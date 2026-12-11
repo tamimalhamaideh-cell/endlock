@@ -269,15 +269,16 @@ export function LandingPage({
         {/* Studio Brand + Free Badge */}
         <div className="border-b border-slate-200/80 px-5 py-5">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-cyan-500 shadow-md shadow-indigo-500/25">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-cyan-500 shadow-md shadow-indigo-500/25">
               <Sparkles size={19} className="text-white" />
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
                 Endlock <span className="bg-gradient-to-r from-indigo-600 to-violet-600 bg-clip-text text-transparent">AI</span>
               </h1>
               <p className="text-[11px] font-medium text-slate-500">{t.landing.studioTagline}</p>
             </div>
+            <LanguageSwitcher variant="header" className="ms-auto md:hidden" />
           </div>
 
           <div className="mt-3.5">
@@ -427,7 +428,7 @@ export function LandingPage({
         />
 
         <div className="relative z-20 flex flex-wrap items-center justify-end gap-2 px-6 pt-4 sm:px-10">
-          <LanguageSwitcher variant="header" />
+          <LanguageSwitcher variant="header" className="hidden md:block" />
           {!byokProviderLabel && onOpenRewardModal && (
             <button
               type="button"

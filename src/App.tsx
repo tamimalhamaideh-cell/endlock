@@ -1434,7 +1434,7 @@ export default function App() {
         {/* Workspace — right 65% */}
         <main ref={workspaceRef} className="flex h-screen w-[65%] flex-col overflow-hidden bg-[#F8FAFC]">
           {/* Workspace toolbar */}
-          <div className="flex shrink-0 items-center gap-2 border-b border-slate-200/90 bg-white/95 px-3 py-2 backdrop-blur-sm">
+          <div className="relative z-20 flex flex-wrap shrink-0 items-center gap-2 border-b border-slate-200/90 bg-white/95 px-3 py-2 backdrop-blur-sm">
             <div className="flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-50/80 p-0.5">
               <button
                 onClick={() => { setWorkspaceView('preview'); setActiveTab('build'); }}
@@ -1463,9 +1463,10 @@ export default function App() {
 
             {/* Free Builds Pill */}
             {byokConfig ? (
-              <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/80 px-3 py-1 text-[11px] font-semibold text-emerald-800 sm:inline-flex">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
                 <InfinityIcon size={12} className="text-emerald-600" />
-                <span>{t.credits.byokFreeUnlimited}</span>
+                <span className="hidden sm:inline">{t.credits.byokFreeUnlimited}</span>
+                <span className="sm:hidden">{t.credits.byokFreeShort}</span>
               </span>
             ) : (
               <button
@@ -1475,10 +1476,12 @@ export default function App() {
                   setShowAdRewardModal(true);
                 }}
                 title={t.credits.addMoreBtn.replace('{amount}', '3.0')}
-                className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/85 px-3 py-1 text-[11px] font-bold tabular-nums text-emerald-800 transition-all hover:border-emerald-300 hover:bg-emerald-100/80 sm:inline-flex"
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/85 px-2.5 py-1 text-[11px] font-bold tabular-nums text-emerald-800 transition-all hover:border-emerald-300 hover:bg-emerald-100/80"
               >
                 <Sparkles size={12} className="text-emerald-600" />
-                <span>{formatCredits(buildCredits)} {t.credits.freeBuildsLabel}</span>
+                <span>
+                  {formatCredits(buildCredits)} <span className="hidden sm:inline">{t.credits.freeBuildsLabel}</span>
+                </span>
                 <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
                   +3.0
                 </span>

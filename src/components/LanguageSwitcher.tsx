@@ -43,22 +43,33 @@ export function LanguageSwitcher({
           onClick={() => setOpen(prev => !prev)}
           aria-expanded={open}
           aria-label={t.settings.language}
-          className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/75 px-3 py-1.5 text-[11px] font-semibold text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.97]"
+          title={`${t.settings.language}: ${current.nativeLabel}`}
+          className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/85 px-3 py-1.5 text-[11px] font-semibold text-sky-800 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.97]"
         >
-          <Globe size={12} />
-          <span>{current.flagEmoji}</span>
-          <span className="font-bold">{current.flag}</span>
-          <ChevronDown size={11} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+          <span aria-hidden="true">🌐</span>
+          <span aria-hidden="true">{current.flagEmoji}</span>
+          <span className="max-w-[105px] truncate font-bold">{current.nativeLabel}</span>
+          <ChevronDown size={11} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
         </button>
 
         {open && (
-          <div className="absolute bottom-full start-0 z-50 mb-1.5 max-h-72 w-56 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl shadow-slate-900/15">
+          <div
+            role="listbox"
+            aria-label={t.settings.language}
+            className="absolute bottom-full start-0 z-50 mb-1.5 max-h-72 w-60 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl shadow-slate-900/15"
+          >
             {LANGUAGES.map(lang => {
               const isSelected = lang.code === language;
+              const displayName =
+                lang.code === 'ar'
+                  ? `${lang.nativeLabel} (${lang.label})`
+                  : lang.nativeLabel;
               return (
                 <button
                   key={lang.code}
                   type="button"
+                  role="option"
+                  aria-selected={isSelected}
                   onClick={() => {
                     setLanguage(lang.code);
                     setOpen(false);
@@ -69,11 +80,8 @@ export function LanguageSwitcher({
                       : 'text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  <span className="text-base leading-none">{lang.flagEmoji}</span>
-                  <span className="min-w-0 flex-1 truncate">{lang.nativeLabel}</span>
-                  <span className="text-[10px] font-bold uppercase text-slate-400">
-                    {lang.flag}
-                  </span>
+                  <span className="text-base leading-none" aria-hidden="true">{lang.flagEmoji}</span>
+                  <span className="min-w-0 flex-1 truncate">{displayName}</span>
                   {isSelected && <Check size={13} className="shrink-0 text-indigo-600" />}
                 </button>
               );
@@ -90,15 +98,19 @@ export function LanguageSwitcher({
         type="button"
         onClick={() => setOpen(prev => !prev)}
         aria-expanded={open}
+        aria-haspopup="listbox"
         aria-label={t.settings.language}
         title={`${t.settings.language}: ${current.nativeLabel}`}
-        className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-white/90 px-3 py-1 text-[11px] font-semibold text-sky-800 shadow-2xs backdrop-blur-sm transition-all hover:border-sky-300 hover:bg-sky-50 hover:text-sky-950 active:scale-[0.97]"
+        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-sky-200 bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-sm shadow-sky-500/10 backdrop-blur-sm transition-all duration-150 hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-sky-50/90 hover:text-indigo-900 active:translate-y-0 active:scale-[0.97]"
       >
-        <span aria-hidden="true">🌐</span>
-        <span className="font-bold tracking-wide">{current.flag}</span>
+        <span aria-hidden="true" className="text-sm leading-none">🌐</span>
+        <span aria-hidden="true" className="text-sm leading-none">{current.flagEmoji}</span>
+        <span className="max-w-[130px] truncate font-bold text-slate-800">
+          {current.nativeLabel}
+        </span>
         <ChevronDown
-          size={12}
-          className={`text-sky-600 transition-transform ${open ? 'rotate-180' : ''}`}
+          size={13}
+          className={`shrink-0 text-indigo-600 transition-transform ${open ? 'rotate-180' : ''}`}
         />
       </button>
 
@@ -106,10 +118,18 @@ export function LanguageSwitcher({
         <div
           role="listbox"
           aria-label={t.settings.language}
-          className="absolute end-0 top-full z-50 mt-1.5 max-h-80 w-60 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl shadow-slate-900/15"
+          className="absolute end-0 top-full z-50 mt-1.5 max-h-80 w-64 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl shadow-slate-900/15"
         >
+          <div className="mb-1 flex items-center gap-1.5 border-b border-slate-100 px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            <Globe size={11} className="text-indigo-500" />
+            <span>{t.settings.language}</span>
+          </div>
           {LANGUAGES.map(lang => {
             const isSelected = lang.code === language;
+            const displayName =
+              lang.code === 'ar'
+                ? `${lang.nativeLabel} (${lang.label})`
+                : lang.nativeLabel;
             return (
               <button
                 key={lang.code}
@@ -130,17 +150,12 @@ export function LanguageSwitcher({
                   {lang.flagEmoji}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate font-semibold">{lang.nativeLabel}</div>
-                  <div className="truncate text-[10px] text-slate-400">{lang.label}</div>
+                  <div className="truncate font-semibold">{displayName}</div>
+                  {lang.label !== lang.nativeLabel && lang.code !== 'ar' && (
+                    <div className="truncate text-[10px] text-slate-400">{lang.label}</div>
+                  )}
                 </div>
-                <span
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                    isSelected ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-500'
-                  }`}
-                >
-                  {lang.flag}
-                </span>
-                {isSelected && <Check size={13} className="shrink-0 text-indigo-600" />}
+                {isSelected && <Check size={14} className="shrink-0 text-indigo-600" />}
               </button>
             );
           })}
