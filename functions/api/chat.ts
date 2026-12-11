@@ -2,19 +2,15 @@
 // Cloudflare Worker + Assets Handler for Kilo AI Gateway (/api/*)
 // - Handles OPTIONS CORS preflight with 204
 // - Matches any /api/* route (including /api/chat)
-// - Rotates free Kilo models with stream: false until HTTP 200 non-empty content
+// - Tries "kilo-auto/free" FIRST with stream: false
+// - Dynamically fetches live free models from Kilo Gateway /models if needed
 // - Returns JSON { content, model, choices: [{ message: { content } }] }
 // - Falls back to env.ASSETS.fetch(request) for all non-/api/ routes
 // ---------------------------------------------------------------------------
 
 const KILO_GATEWAY_URL = 'https://api.kilo.ai/api/gateway/chat/completions';
-
-const KILO_MODELS = [
-  'kilo-auto/free',
-  'qwen/qwen3-coder:free',
-  'google/gemma-4-26b-a4b-it:free',
-  'meta-llama/llama-3.3-70b-instruct:free',
-] as const;
+const KILO_MODELS_URL = 'https://api.kilo.ai/api/gateway/models';
+const PRIMARY_KILO_MODEL = 'kilo-auto/free';
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
@@ -29,6 +25,17 @@ interface ChatRequestBody {
   max_tokens?: unknown;
   stream?: unknown;
   purpose?: unknown;
+}
+
+interface KiloModelEntry {
+  id?: unknown;
+  pricing?: {
+    prompt?: unknown;
+    completion?: unknown;
+  } | null;
+  architecture?: {
+    output_modalities?: unknown;
+  } | null;
 }
 
 export interface Env {
@@ -57,36 +64,6 @@ function jsonResponse(
       ...extraHeaders,
     },
   });
-}
-
-function parseUpstreamErrorDetail(rawText: string): string {
-  const trimmed = rawText.trim();
-  if (!trimmed) return '';
-  try {
-    const parsed = JSON.parse(trimmed) as {
-      error?: string | { message?: string };
-      message?: string;
-    };
-    if (typeof parsed.error === 'string' && parsed.error.trim()) {
-      return parsed.error.trim();
-    }
-    if (
-      parsed.error &&
-      typeof parsed.error === 'object' &&
-      typeof parsed.error.message === 'string' &&
-      parsed.error.message.trim()
-    ) {
-      return parsed.error.message.trim();
-    }
-    if (typeof parsed.message === 'string' && parsed.message.trim()) {
-      return parsed.message.trim();
-    }
-  } catch {
-    if (!/^\s*(?:<!DOCTYPE|<html)/i.test(trimmed) && !/<body[\s>]/i.test(trimmed)) {
-      return trimmed.slice(0, 180).replace(/\s+/g, ' ').trim();
-    }
-  }
-  return '';
 }
 
 function isValidMessagesArray(raw: unknown): raw is IncomingChatMessage[] {
@@ -228,6 +205,132 @@ function extractAssistantContentFromPayload(
   }
 }
 
+async function fetchLiveFreeKiloModels(signal: AbortSignal): Promise<string[]> {
+  try {
+    const res = await fetch(KILO_MODELS_URL, {
+      method: 'GET',
+      signal,
+    });
+    if (!res.ok) return [];
+    const payload = (await res.json()) as { data?: KiloModelEntry[] };
+    const entries = Array.isArray(payload?.data) ? payload.data : [];
+
+    const candidates: Array<{ id: string; isExplicitFree: boolean }> = [];
+    for (const entry of entries) {
+      if (!entry || typeof entry.id !== 'string') continue;
+      const id = entry.id.trim();
+      if (!id || id === PRIMARY_KILO_MODEL) continue;
+
+      const outputMods = entry.architecture?.output_modalities;
+      if (Array.isArray(outputMods) && !outputMods.includes('text')) {
+        continue;
+      }
+
+      const isExplicitFree = id.endsWith(':free');
+      const promptPrice = entry.pricing?.prompt;
+      const completionPrice = entry.pricing?.completion;
+      const isZeroPriced =
+        entry.pricing !== null &&
+        typeof entry.pricing === 'object' &&
+        promptPrice !== undefined &&
+        completionPrice !== undefined &&
+        promptPrice !== '' &&
+        completionPrice !== '' &&
+        Number(promptPrice) === 0 &&
+        Number(completionPrice) === 0;
+
+      if (isExplicitFree || isZeroPriced) {
+        candidates.push({ id, isExplicitFree });
+      }
+    }
+
+    candidates.sort((a, b) => Number(b.isExplicitFree) - Number(a.isExplicitFree));
+    const uniqueIds: string[] = [];
+    for (const item of candidates) {
+      if (!uniqueIds.includes(item.id)) {
+        uniqueIds.push(item.id);
+      }
+      if (uniqueIds.length >= 3) break;
+    }
+    return uniqueIds;
+  } catch {
+    return [];
+  }
+}
+
+async function tryKiloModel(
+  model: string,
+  messages: IncomingChatMessage[],
+  maxTokens: number,
+  signal: AbortSignal
+): Promise<
+  | { ok: true; content: string; id?: string; finishReason?: string }
+  | { ok: false; status: number; rawError: string }
+> {
+  const sendUpstream = (msgPayload: unknown, includeReasoningHint: boolean) =>
+    fetch(KILO_GATEWAY_URL, {
+      method: 'POST',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer anonymous',
+        'HTTP-Referer': 'https://workers.dev',
+        'X-Title': 'Endlock AI',
+      },
+      body: JSON.stringify({
+        model,
+        messages: msgPayload,
+        max_tokens: maxTokens,
+        stream: false,
+        ...(includeReasoningHint ? { reasoning: { effort: 'low' } } : {}),
+      }),
+    });
+
+  let upstreamRes = await sendUpstream(messages, model === PRIMARY_KILO_MODEL);
+
+  if (upstreamRes.status === 400 || upstreamRes.status === 422) {
+    upstreamRes = await sendUpstream(
+      hasImageContent(messages) ? flattenMultimodalMessages(messages) : messages,
+      false
+    );
+  }
+
+  const rawBody = await upstreamRes.text();
+
+  if (!upstreamRes.ok) {
+    return {
+      ok: false,
+      status: upstreamRes.status || 502,
+      rawError: rawBody.trim() || `HTTP ${upstreamRes.status}`,
+    };
+  }
+
+  const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html') || /^\s*(?:<!DOCTYPE\s+html|<html)/i.test(rawBody)) {
+    return {
+      ok: false,
+      status: 502,
+      rawError: `${model} returned unexpected HTML instead of API completion.`,
+    };
+  }
+
+  const extracted = extractAssistantContentFromPayload(rawBody, contentType);
+  if (!extracted.content) {
+    return {
+      ok: false,
+      status: 502,
+      rawError: rawBody.trim() || `${model} returned empty assistant content.`,
+    };
+  }
+
+  return {
+    ok: true,
+    content: extracted.content,
+    id: extracted.id,
+    finishReason: extracted.finishReason,
+  };
+}
+
 async function handleApiRequest(request: Request): Promise<Response> {
   const method = request.method.toUpperCase();
 
@@ -278,104 +381,85 @@ async function handleApiRequest(request: Request): Promise<Response> {
   const maxTokens = Math.max(128, Math.min(32768, rawMaxTokens));
 
   let lastErrorStatus = 502;
-  let lastErrorMessage = 'All Kilo AI Gateway models are temporarily unavailable.';
+  let lastErrorText = 'All Kilo AI Gateway models are temporarily unavailable.';
 
   try {
-    for (const model of KILO_MODELS) {
-      if (request.signal.aborted) break;
-
-      const sendUpstream = (msgPayload: unknown, includeReasoningHint: boolean) =>
-        fetch(KILO_GATEWAY_URL, {
-          method: 'POST',
-          signal: request.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer anonymous',
-            'HTTP-Referer': 'https://workers.dev',
-            'X-Title': 'Endlock AI',
-          },
-          body: JSON.stringify({
-            model,
-            messages: msgPayload,
-            max_tokens: maxTokens,
-            stream: false,
-            ...(includeReasoningHint && model === 'kilo-auto/free'
-              ? { reasoning: { effort: 'low' } }
-              : {}),
-          }),
-        });
-
-      let upstreamRes = await sendUpstream(messages, true);
-
-      if (upstreamRes.status === 400 || upstreamRes.status === 422) {
-        upstreamRes = await sendUpstream(
-          hasImageContent(messages) ? flattenMultimodalMessages(messages) : messages,
-          false
-        );
-      }
-
-      if (!upstreamRes.ok) {
-        lastErrorStatus = upstreamRes.status || 502;
-        let detail = '';
-        try {
-          detail = parseUpstreamErrorDetail(await upstreamRes.text());
-        } catch {
-          // ignore body read error
-        }
-        lastErrorMessage = detail
-          ? `${model} returned HTTP ${upstreamRes.status}: ${detail}`
-          : `${model} returned HTTP ${upstreamRes.status}`;
-        continue;
-      }
-
-      const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
-      if (contentType.includes('text/html')) {
-        lastErrorStatus = 502;
-        lastErrorMessage = `${model} returned unexpected HTML instead of API completion.`;
-        continue;
-      }
-
-      const payloadText = await upstreamRes.text();
-      if (!payloadText.trim() || /^\s*(?:<!DOCTYPE\s+html|<html)/i.test(payloadText)) {
-        lastErrorStatus = 502;
-        lastErrorMessage = `${model} returned an empty or invalid response.`;
-        continue;
-      }
-
-      const extracted = extractAssistantContentFromPayload(payloadText, contentType);
-      if (!extracted.content) {
-        lastErrorStatus = 502;
-        lastErrorMessage = `${model} returned empty assistant content.`;
-        continue;
-      }
-
+    // 1) Try "kilo-auto/free" FIRST
+    const primaryAttempt = await tryKiloModel(
+      PRIMARY_KILO_MODEL,
+      messages,
+      maxTokens,
+      request.signal
+    );
+    if (primaryAttempt.ok) {
       return jsonResponse(
         200,
         {
-          id: extracted.id || `chatcmpl-${Date.now()}`,
+          id: primaryAttempt.id || `chatcmpl-${Date.now()}`,
           object: 'chat.completion',
-          content: extracted.content,
-          model,
+          content: primaryAttempt.content,
+          model: PRIMARY_KILO_MODEL,
           choices: [
             {
               index: 0,
               message: {
                 role: 'assistant',
-                content: extracted.content,
+                content: primaryAttempt.content,
               },
-              finish_reason: extracted.finishReason || 'stop',
+              finish_reason: primaryAttempt.finishReason || 'stop',
             },
           ],
         },
         {
-          'X-Kilo-Model': model,
+          'X-Kilo-Model': PRIMARY_KILO_MODEL,
           'Cache-Control': 'no-cache, no-transform',
         }
       );
     }
 
+    lastErrorStatus = primaryAttempt.status;
+    lastErrorText = primaryAttempt.rawError;
+
+    // 2) Dynamically fetch up to 3 live free models from Kilo Gateway /models
+    const liveFreeModels = await fetchLiveFreeKiloModels(request.signal);
+
+    for (const model of liveFreeModels) {
+      if (request.signal.aborted) break;
+
+      const attempt = await tryKiloModel(model, messages, maxTokens, request.signal);
+      if (attempt.ok) {
+        return jsonResponse(
+          200,
+          {
+            id: attempt.id || `chatcmpl-${Date.now()}`,
+            object: 'chat.completion',
+            content: attempt.content,
+            model,
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: attempt.content,
+                },
+                finish_reason: attempt.finishReason || 'stop',
+              },
+            ],
+          },
+          {
+            'X-Kilo-Model': model,
+            'Cache-Control': 'no-cache, no-transform',
+          }
+        );
+      }
+
+      lastErrorStatus = attempt.status;
+      lastErrorText = attempt.rawError;
+    }
+
+    // 3) All live free models failed: return HTTP 502 with exact upstream response
     return jsonResponse(502, {
-      error: `Kilo Gateway (${lastErrorStatus}): ${lastErrorMessage}`,
+      error: `Kilo Gateway (${lastErrorStatus}): ${lastErrorText}`,
     });
   } catch (err) {
     if (request.signal.aborted) {
