@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, KeyRound, Play, Sparkles, X, Zap } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Clock, KeyRound, Play, Sparkles, X, Zap } from 'lucide-react';
 import {
   REWARDED_AD_CREDITS,
   addBuildCredits,
@@ -18,7 +18,7 @@ interface AdRewardModalProps {
   hasPendingBuild?: boolean;
 }
 
-const REWARD_COUNTDOWN_SECONDS = 5;
+const REWARD_COUNTDOWN_SECONDS = 15;
 
 export function AdRewardModal({
   open,
@@ -32,27 +32,36 @@ export function AdRewardModal({
 }: AdRewardModalProps) {
   const { t } = useLanguage();
   const [countdown, setCountdown] = useState<number | null>(null);
-  const [claimed, setClaimed] = useState(false);
-  const [latestBalance, setLatestBalance] = useState(currentCredits);
+  const [hasLiveAdSense, setHasLiveAdSense] = useState(false);
+  const adSlotRef = useRef<HTMLDivElement>(null);
+  const onRewardGrantedRef = useRef(onRewardGranted);
+  const onCloseRef = useRef(onClose);
+  onRewardGrantedRef.current = onRewardGranted;
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) {
       setCountdown(null);
-      setClaimed(false);
+      setHasLiveAdSense(false);
       return;
     }
     setCountdown(null);
-    setClaimed(false);
-    setLatestBalance(currentCredits);
-  }, [open, currentCredits]);
+    const slotEl = adSlotRef.current;
+    const liveUnit = Boolean(
+      slotEl &&
+        (slotEl.querySelector('ins.adsbygoogle[data-ad-status="filled"], iframe') ||
+          slotEl.children.length > 0)
+    );
+    setHasLiveAdSense(liveUnit);
+  }, [open]);
 
   useEffect(() => {
     if (!open || countdown === null) return;
     if (countdown <= 0) {
       const nextBalance = addBuildCredits(REWARDED_AD_CREDITS);
-      setLatestBalance(nextBalance);
       setCountdown(null);
-      setClaimed(true);
+      onRewardGrantedRef.current?.(REWARDED_AD_CREDITS, nextBalance);
+      onCloseRef.current();
       return;
     }
     const timer = window.setTimeout(() => {
@@ -65,6 +74,12 @@ export function AdRewardModal({
 
   const rewardStr = formatCredits(REWARDED_AD_CREDITS);
   const isWatching = countdown !== null && countdown > 0;
+  const elapsedSeconds =
+    countdown !== null ? Math.max(0, REWARD_COUNTDOWN_SECONDS - countdown) : 0;
+  const progressPct = Math.min(
+    100,
+    Math.round((elapsedSeconds / REWARD_COUNTDOWN_SECONDS) * 100)
+  );
   const shortfall =
     typeof requiredCost === 'number' && requiredCost > currentCredits
       ? Math.max(0, requiredCost - currentCredits)
@@ -75,13 +90,7 @@ export function AdRewardModal({
 
   const handleStartReward = () => {
     if (isWatching) return;
-    setClaimed(false);
     setCountdown(REWARD_COUNTDOWN_SECONDS);
-  };
-
-  const handleContinue = () => {
-    onRewardGranted?.(REWARDED_AD_CREDITS, latestBalance);
-    onClose();
   };
 
   return (
@@ -109,18 +118,16 @@ export function AdRewardModal({
           </div>
           <div>
             <h2 id="endlock-reward-modal-title" className="text-base font-bold text-slate-900">
-              {claimed
-                ? t.credits.getMoreUnlocked.replace('{amount}', rewardStr)
-                : rateLimitReached
+              {rateLimitReached
                 ? t.credits.dailyTokensFinishedTitle
                 : t.credits.getMoreTitle.replace('{amount}', rewardStr)}
             </h2>
             <p className="text-xs text-slate-500">
               {t.credits.balanceLabel}{' '}
               <span className="font-bold tabular-nums text-indigo-700">
-                {formatCredits(claimed ? latestBalance : currentCredits)} {t.credits.buildsUnit}
+                {formatCredits(currentCredits)} {t.credits.buildsUnit}
               </span>
-              {shortfall !== null && !claimed && (
+              {shortfall !== null && (
                 <span>
                   {' '}
                   • {t.credits.needsPrefix} {formatCredits(requiredCost ?? 0)} {t.credits.needsSuffix}
@@ -131,7 +138,7 @@ export function AdRewardModal({
         </div>
 
         {/* Out-of-tokens / Rate-limit Friendly Notice + Direct Keys CTA */}
-        {showOutOfTokensNotice && !claimed && (
+        {showOutOfTokensNotice && (
           <div className="mb-4 rounded-xl border border-amber-200/90 bg-gradient-to-br from-amber-50/90 to-indigo-50/70 p-3.5">
             <p className="text-xs font-bold text-slate-900">
               {t.credits.dailyTokensFinishedTitle}
@@ -159,66 +166,80 @@ export function AdRewardModal({
         {/* Modular Google Ads Rewarded Placeholder Slot (empty container — plug ad unit here later) */}
         <div className="mb-4 rounded-xl border border-dashed border-sky-200 bg-sky-50/50 p-3">
           <div
+            ref={adSlotRef}
             id="endlock-rewarded-ad-slot"
-            className="min-h-[120px] w-full rounded-lg bg-white/80"
+            className="min-h-[12px] w-full empty:hidden"
           >
             {/* PLUG GOOGLE ADS REWARDED UNIT HERE LATER */}
           </div>
-          <p className="mt-2 text-center text-[11px] font-medium text-slate-500">
-            {isWatching
-              ? t.credits.sponsorWaitPrefix.replace('{seconds}', String(countdown ?? 0))
-              : claimed
-              ? t.credits.rewardReadyNote
-              : t.credits.rewardPreNote.replace('{amount}', rewardStr)}
-          </p>
+
+          {!hasLiveAdSense && (
+            <div className="rounded-lg border border-indigo-100/90 bg-gradient-to-br from-white via-sky-50/60 to-indigo-50/70 p-3.5 text-center shadow-2xs">
+              <div className="mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-500/20">
+                <Sparkles size={16} />
+              </div>
+              <p className="text-xs font-bold text-slate-800">
+                {isWatching
+                  ? t.credits.sponsorWaitPrefix.replace('{seconds}', String(countdown ?? 0))
+                  : t.credits.getMoreTitle.replace('{amount}', rewardStr)}
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                {isWatching
+                  ? hasPendingBuild
+                    ? t.credits.continueBuilding
+                    : t.credits.rewardReadyNote
+                  : t.credits.rewardPreNote.replace('{amount}', rewardStr)}
+              </p>
+
+              {isWatching && (
+                <div className="mt-3">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-500 transition-all duration-700 ease-linear"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between text-[10.5px] font-semibold tabular-nums text-indigo-700">
+                    <span>{progressPct}%</span>
+                    <span>{countdown}s</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {hasLiveAdSense && (
+            <p className="mt-2 text-center text-[11px] font-medium text-slate-500">
+              {isWatching
+                ? t.credits.sponsorWaitPrefix.replace('{seconds}', String(countdown ?? 0))
+                : t.credits.rewardPreNote.replace('{amount}', rewardStr)}
+            </p>
+          )}
         </div>
 
         {/* Action Button */}
-        {claimed ? (
-          <div className="space-y-2">
-            <button
-              type="button"
-              onClick={handleContinue}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 px-5 py-3 text-xs font-semibold text-white shadow-md shadow-emerald-500/20 transition-all hover:brightness-105"
-            >
-              <CheckCircle2 size={15} />
-              <span>
-                {hasPendingBuild ? t.credits.continueBuilding : t.credits.backToStudio}
+        <button
+          type="button"
+          onClick={handleStartReward}
+          disabled={isWatching}
+          className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-3 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition-all hover:brightness-110 disabled:cursor-wait disabled:opacity-85"
+        >
+          {isWatching ? (
+            <>
+              <Clock size={14} className="animate-pulse" />
+              <span className="tabular-nums">
+                {t.credits.claimingPrefix
+                  .replace('{amount}', rewardStr)
+                  .replace('{seconds}', String(countdown ?? 0))}
               </span>
-            </button>
-            <button
-              type="button"
-              onClick={handleStartReward}
-              className="flex w-full items-center justify-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-4 py-2 text-[11px] font-semibold text-sky-700 transition-colors hover:border-sky-300 hover:bg-sky-100"
-            >
-              <Sparkles size={12} />
-              <span>{t.credits.addMoreBtn.replace('{amount}', rewardStr)}</span>
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={handleStartReward}
-            disabled={isWatching}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-3 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition-all hover:brightness-110 disabled:cursor-wait disabled:opacity-80"
-          >
-            {isWatching ? (
-              <>
-                <Clock size={14} className="animate-pulse" />
-                <span className="tabular-nums">
-                  {t.credits.claimingPrefix
-                    .replace('{amount}', rewardStr)
-                    .replace('{seconds}', String(countdown ?? 0))}
-                </span>
-              </>
-            ) : (
-              <>
-                <Play size={14} className="fill-current" />
-                <span>{t.credits.watchAdBtn.replace('{amount}', rewardStr)}</span>
-              </>
-            )}
-          </button>
-        )}
+            </>
+          ) : (
+            <>
+              <Play size={14} className="fill-current" />
+              <span>{t.credits.watchAdBtn.replace('{amount}', rewardStr)}</span>
+            </>
+          )}
+        </button>
       </div>
     </div>
   );

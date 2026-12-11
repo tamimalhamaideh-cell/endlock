@@ -1384,7 +1384,7 @@ async function callServerChatProxySingle(
   };
 
   try {
-    const res = await sendFetch(true);
+    const res = await sendFetch(false);
 
     if (!res.ok) {
       throw new ChatApiError(await extractProxyError(res), res.status || 502);
@@ -1403,7 +1403,7 @@ async function callServerChatProxySingle(
       const label = formatKiloModelName(modelUsed);
       callbacks?.onActivity?.({
         kind: 'model',
-        text: `⚡ Streaming ${label} via /api/chat Kilo Gateway...`,
+        text: `⚡ Building with ${label} via /api/chat Kilo Gateway...`,
       });
       callbacks?.onStatus?.(`⚡ Building via Kilo AI Gateway (${label})...`);
     }
@@ -1423,33 +1423,6 @@ async function callServerChatProxySingle(
 
     if (text.trim()) {
       return { text, modelUsed };
-    }
-
-    // Single non-stream fallback if streamed response was empty
-    const fallbackRes = await sendFetch(false);
-    if (!fallbackRes.ok) {
-      throw new ChatApiError(await extractProxyError(fallbackRes), fallbackRes.status || 502);
-    }
-    const fallbackContentType = (fallbackRes.headers.get('content-type') || '').toLowerCase();
-    if (fallbackContentType.includes('text/html')) {
-      throw new ChatApiError(
-        `/api/chat returned an HTML page instead of an AI API response (HTTP ${fallbackRes.status}). Check /api/chat Worker routing.`,
-        502
-      );
-    }
-    const fallbackText = await readResponseText(
-      fallbackRes,
-      callbacks?.onStreamChunk,
-      timeoutController.signal
-    );
-    if (fallbackText.trim() && isGatewaySiteHtmlShell(fallbackText)) {
-      throw new ChatApiError(
-        '/api/chat returned an HTML shell instead of an AI API response. Check /api/chat Worker routing.',
-        502
-      );
-    }
-    if (fallbackText.trim()) {
-      return { text: fallbackText, modelUsed: fallbackRes.headers.get('x-kilo-model') || modelUsed };
     }
 
     throw new ChatApiError('Empty or invalid response returned from /api/chat.', 502);
@@ -2320,7 +2293,7 @@ Explain which file(s) you updated, how to test/play it on the right, and suggest
           },
         ],
         wrappedEditCallbacks,
-        { maxTokens: 16384, timeoutMs: 70000, modeHint: 'edit', purpose: 'edit' }
+        { maxTokens: 16384, timeoutMs: 90000, modeHint: 'edit', purpose: 'edit' }
       );
       callbacks?.onStatus?.('');
       callbacks?.onStepPhase?.('write', 'Patching files');
@@ -2484,7 +2457,7 @@ Explain which file(s) you updated, how to test/play it on the right, and suggest
         { role: 'user', content: buildMultimodalUserContent(engineerUserPrompt, attachments) },
       ],
       wrappedBuildCallbacks,
-      { maxTokens: 16384, timeoutMs: 75000, modeHint: 'build', purpose: 'build' }
+      { maxTokens: 16384, timeoutMs: 90000, modeHint: 'build', purpose: 'build' }
     );
     callbacks?.onStatus?.('');
     callbacks?.onStepPhase?.('write', 'App.tsx');
@@ -2630,17 +2603,24 @@ export async function generatePlan(
         ? 'game feel, tight core loop, responsive controls (WASD/Arrow + Mouse), dynamic lighting, glowing particles, Web Audio SFX, progression, and crisp HUD polish'
         : 'product UX, clean visual hierarchy, responsive Tailwind Bento layouts, interactive state flows, local persistence, and crisp domain polish';
 
-    const system = `You are the user's Endlock Studio Creative Co-Builder in Plan Mode.
+    const system = `You are the user's Endlock Studio Creative Co-Builder in Plan Mode — think of yourself as a friendly, sharp, human game & app designer brainstorming together in a chat.
 
 PERSONA & TONE:
-- Be warm, encouraging, and lightly humorous like a supportive creative partner ("Let's turn this into something players won't stop clicking!"), never robotic or overly chatty.
-- Stay razor-sharp and serious about ${craftFocus} so every generated prompt results in an impressive, high-craft build.
-${hasExistingProject ? '- The user already has a live project in this workspace. Tailor your ideas and prompt to elevate or expand what they already built cleanly.' : ''}
+- Talk naturally and warmly like an excited creative collaborator. React genuinely to what the user pitched, share crisp ideas, and keep your replies concise and easy to scan.
+- Focus on ${craftFocus} so any final design turns into a genuinely fun, polished build.
+${hasExistingProject ? '- The user already has a live project open in this workspace. Reference or build upon what they already made when helpful.' : ''}
 
-OUTPUT FORMAT:
-1. Open with a brief, upbeat reaction + 1 line of light wit (1–2 sentences max).
-2. Share 3–5 crisp, high-impact design bullets covering mechanics/UX, visual polish, and controls/feedback.
-3. End with a clearly labeled ready-to-paste build prompt fenced inside \`\`\`prompt ... \`\`\` so the user can copy or send it straight to the Builder with one click.${languageInstruction}`;
+CONVERSATION RULES (CRITICAL):
+1. BRAINSTORM FIRST — DO NOT DUMP A BUILD PROMPT IMMEDIATELY:
+   - On an initial idea or while exploring options, react enthusiastically, suggest 2–3 specific creative twists or mechanics, and ask **1–2 concise clarifying questions** to nail down the vision (e.g. art vibe/camera, core loop, difficulty, or progression).
+   - Do NOT output a full build prompt, \`[PROMPT_BOX]\`, or code blocks while you are still brainstorming and asking questions!
+2. ONLY GENERATE THE FINAL PROMPT WHEN READY:
+   - Output the final ready-to-build prompt ONLY when the user confirms/agrees with the plan (e.g., "yes", "sounds great", "let's do it", answers your questions to lock it in) OR explicitly asks you to write/give them the build prompt now.
+   - When you DO output the final ready-to-build prompt, wrap ONLY the prompt text inside these exact tags (never use markdown \`\`\`prompt code fences):
+[PROMPT_BOX]
+Write the complete, rich, single-pass build prompt here...
+[/PROMPT_BOX]
+   - Keep a short friendly closing line outside the \`[PROMPT_BOX]\` tags telling them they can copy it or click Send to Builder whenever they are ready.${languageInstruction}`;
 
     const recentHistory = (history || [])
       .filter(m => m.text && m.text.trim())

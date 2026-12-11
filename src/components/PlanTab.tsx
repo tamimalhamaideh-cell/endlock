@@ -3,7 +3,7 @@ import { Lightbulb, Loader2, Send, Sparkles, RotateCcw } from 'lucide-react';
 import type { CreationType, PlanMessage } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { generatePlan, getStoredByokConfig, getStoredUserEmail } from '@/services/aiService';
-import { PlanPromptActions } from '@/components/PlanPromptActions';
+import { PlanMessageBody } from '@/components/PlanPromptActions';
 
 interface PlanTabProps {
   creationType: CreationType;
@@ -171,13 +171,14 @@ export function PlanTab({
                       : 'border border-slate-200 bg-white text-slate-700 shadow-xs'
                   }`}
                 >
-                  <div className="whitespace-pre-wrap">{msg.text}</div>
-                  {msg.role === 'assistant' && !msg.isError && (
-                    <PlanPromptActions
+                  {msg.role === 'assistant' && !msg.isError ? (
+                    <PlanMessageBody
                       messageText={msg.text}
                       onSendToBuilder={onSendToBuilder}
                       builderBusy={builderBusy}
                     />
+                  ) : (
+                    <div className="whitespace-pre-wrap">{msg.text}</div>
                   )}
                 </div>
               </div>

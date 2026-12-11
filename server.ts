@@ -14,7 +14,7 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
 
-  app.all('/api/chat', async (req, res) => {
+  app.all(['/api/chat', '/api/chat/{*path}', '/api/completions'], async (req, res) => {
     await chatHandler(req, res);
   });
 

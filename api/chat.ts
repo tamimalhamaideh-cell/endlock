@@ -127,8 +127,107 @@ function hasImageContent(messages: IncomingChatMessage[]): boolean {
   );
 }
 
+function extractAssistantContentFromPayload(
+  rawText: string,
+  contentType: string
+): { content: string; id?: string; finishReason?: string } {
+  const trimmed = rawText.trim();
+  if (!trimmed) return { content: '' };
+
+  if (contentType.includes('text/event-stream') || trimmed.startsWith('data:')) {
+    let accumulated = '';
+    let id: string | undefined;
+    let finishReason: string | undefined;
+    const frames = trimmed.split(/\r?\n|(?=data:\s*\{)/);
+    for (const line of frames) {
+      const t = line.trim();
+      if (!t.startsWith('data:')) continue;
+      const dataStr = t.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') continue;
+      try {
+        const chunk = JSON.parse(dataStr) as {
+          id?: string;
+          choices?: Array<{
+            finish_reason?: string | null;
+            delta?: { content?: string; text?: string };
+            message?: { content?: unknown };
+            text?: string;
+          }>;
+        };
+        if (chunk.id) id = chunk.id;
+        const c0 = chunk.choices?.[0];
+        if (c0?.finish_reason) finishReason = c0.finish_reason;
+        const deltaText =
+          c0?.delta?.content ??
+          c0?.delta?.text ??
+          (typeof c0?.message?.content === 'string' ? c0.message.content : '') ??
+          c0?.text ??
+          '';
+        if (deltaText) accumulated += deltaText;
+      } catch {
+        // ignore partial SSE frame
+      }
+    }
+    return { content: accumulated.trim(), id, finishReason };
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      id?: string;
+      choices?: Array<{
+        finish_reason?: string | null;
+        message?: { content?: unknown };
+        text?: unknown;
+      }>;
+      content?: unknown;
+      text?: unknown;
+      response?: unknown;
+      output?: unknown;
+    };
+    const choice0 = parsed.choices?.[0];
+    let rawContent = choice0?.message?.content;
+    if (Array.isArray(rawContent)) {
+      rawContent = rawContent
+        .map(part => {
+          if (typeof part === 'string') return part;
+          if (part && typeof part === 'object' && 'text' in part) {
+            const txt = (part as { text?: unknown }).text;
+            return typeof txt === 'string' ? txt : '';
+          }
+          return '';
+        })
+        .join('');
+    }
+    const content =
+      (typeof rawContent === 'string' && rawContent.trim()) ||
+      (typeof choice0?.text === 'string' && choice0.text.trim()) ||
+      (typeof parsed.content === 'string' && parsed.content.trim()) ||
+      (typeof parsed.text === 'string' && parsed.text.trim()) ||
+      (typeof parsed.response === 'string' && parsed.response.trim()) ||
+      (typeof parsed.output === 'string' && parsed.output.trim()) ||
+      '';
+    return {
+      content,
+      id: typeof parsed.id === 'string' ? parsed.id : undefined,
+      finishReason:
+        typeof choice0?.finish_reason === 'string' ? choice0.finish_reason : undefined,
+    };
+  } catch {
+    return { content: '' };
+  }
+}
+
 export default async function handler(req: ReqLike, res: ResLike): Promise<void> {
   const method = (req.method || 'GET').toUpperCase();
+  if (method === 'OPTIONS') {
+    res.statusCode = 204;
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-user-email');
+    res.end();
+    return;
+  }
+
   const rawEmail = extractHeaderValue(req, 'x-user-email').toLowerCase();
 
   if (!rawEmail || rawEmail.length > 254 || !EMAIL_REGEX.test(rawEmail)) {
@@ -144,7 +243,7 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
   }
 
   if (method !== 'POST') {
-    res.setHeader('Allow', 'GET, POST');
+    res.setHeader('Allow', 'GET, POST, OPTIONS');
     sendJson(res, 405, { error: 'Method not allowed' });
     return;
   }
@@ -170,7 +269,6 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
       ? Math.floor(body.max_tokens)
       : 16384;
   const maxTokens = Math.max(128, Math.min(32768, rawMaxTokens));
-  const wantStream = body.stream !== false;
 
   const abortController = new AbortController();
   const onClientClose = () => {
@@ -185,7 +283,7 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
     for (const model of KILO_MODELS) {
       if (abortController.signal.aborted) break;
 
-      const sendUpstream = (msgPayload: unknown, streamFlag: boolean) =>
+      const sendUpstream = (msgPayload: unknown, includeReasoningHint: boolean) =>
         fetch(KILO_GATEWAY_URL, {
           method: 'POST',
           signal: abortController.signal,
@@ -197,21 +295,43 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
             model,
             messages: msgPayload,
             max_tokens: maxTokens,
-            stream: streamFlag,
+            stream: false,
+            ...(includeReasoningHint && model === 'kilo-auto/free'
+              ? { reasoning: { effort: 'low' } }
+              : {}),
           }),
         });
 
-      let upstreamRes = await sendUpstream(messages, wantStream);
+      let upstreamRes = await sendUpstream(messages, true);
 
-      if ((upstreamRes.status === 400 || upstreamRes.status === 422) && hasImageContent(messages)) {
-        upstreamRes = await sendUpstream(flattenMultimodalMessages(messages), wantStream);
+      if (upstreamRes.status === 400 || upstreamRes.status === 422) {
+        upstreamRes = await sendUpstream(
+          hasImageContent(messages) ? flattenMultimodalMessages(messages) : messages,
+          false
+        );
       }
 
       if (!upstreamRes.ok) {
         lastErrorStatus = upstreamRes.status || 502;
         let detail = '';
         try {
-          detail = (await upstreamRes.text()).slice(0, 180).replace(/\s+/g, ' ').trim();
+          const rawErr = (await upstreamRes.text()).trim();
+          if (rawErr) {
+            try {
+              const parsed = JSON.parse(rawErr) as {
+                error?: string | { message?: string };
+                message?: string;
+              };
+              if (typeof parsed.error === 'string') detail = parsed.error.trim();
+              else if (parsed.error && typeof parsed.error === 'object' && typeof parsed.error.message === 'string') {
+                detail = parsed.error.message.trim();
+              } else if (typeof parsed.message === 'string') detail = parsed.message.trim();
+            } catch {
+              if (!/^\s*(?:<!DOCTYPE|<html)/i.test(rawErr)) {
+                detail = rawErr.slice(0, 180).replace(/\s+/g, ' ').trim();
+              }
+            }
+          }
         } catch {
           // ignore body read error
         }
@@ -221,64 +341,44 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
         continue;
       }
 
-      const contentType = upstreamRes.headers.get('content-type') || '';
+      const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
       if (contentType.includes('text/html')) {
         lastErrorStatus = 502;
         lastErrorMessage = `${model} returned unexpected HTML instead of API completion.`;
         continue;
       }
 
-      res.setHeader('X-Kilo-Model', model);
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-
-      if (!wantStream || !upstreamRes.body || contentType.includes('application/json')) {
-        const payloadText = await upstreamRes.text();
-        if (!payloadText.trim() || /^\s*<!DOCTYPE\s+html/i.test(payloadText)) {
-          lastErrorStatus = 502;
-          lastErrorMessage = `${model} returned an empty or invalid response.`;
-          continue;
-        }
-        res.statusCode = 200;
-        res.setHeader(
-          'Content-Type',
-          contentType || 'application/json; charset=utf-8'
-        );
-        res.end(payloadText);
-        return;
-      }
-
-      // Stream upstream SSE / text bytes cleanly to the browser
-      const reader = upstreamRes.body.getReader();
-      let firstRead = await reader.read();
-
-      // Skip empty responses before writing headers so rotation can still happen
-      while (!firstRead.done && (!firstRead.value || firstRead.value.byteLength === 0)) {
-        firstRead = await reader.read();
-      }
-      if (firstRead.done || !firstRead.value) {
-        reader.cancel().catch(() => {});
+      const payloadText = await upstreamRes.text();
+      if (!payloadText.trim() || /^\s*(?:<!DOCTYPE\s+html|<html)/i.test(payloadText)) {
         lastErrorStatus = 502;
-        lastErrorMessage = `${model} closed the stream without data.`;
+        lastErrorMessage = `${model} returned an empty or invalid response.`;
         continue;
       }
 
-      res.statusCode = 200;
-      res.setHeader('Content-Type', contentType || 'text/event-stream; charset=utf-8');
-      res.setHeader('Connection', 'keep-alive');
-      res.write(Buffer.from(firstRead.value));
-
-      while (true) {
-        if (abortController.signal.aborted) {
-          reader.cancel().catch(() => {});
-          break;
-        }
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          res.write(Buffer.from(value));
-        }
+      const extracted = extractAssistantContentFromPayload(payloadText, contentType);
+      if (!extracted.content) {
+        lastErrorStatus = 502;
+        lastErrorMessage = `${model} returned empty assistant content.`;
+        continue;
       }
-      res.end();
+
+      res.setHeader('X-Kilo-Model', model);
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      sendJson(res, 200, {
+        id: extracted.id || `chatcmpl-${Date.now()}`,
+        object: 'chat.completion',
+        model,
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: extracted.content,
+            },
+            finish_reason: extracted.finishReason || 'stop',
+          },
+        ],
+      });
       return;
     }
 

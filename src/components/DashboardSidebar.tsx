@@ -5,7 +5,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { PROMPT_ATTACHMENT_ACCEPT, readPromptFiles } from '@/utils/promptMedia';
 import { LiveProgressCard } from '@/components/LiveProgressCard';
-import { PlanPromptActions } from '@/components/PlanPromptActions';
+import { PlanMessageBody } from '@/components/PlanPromptActions';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import {
   WELCOME_BUILD_CREDITS,
@@ -470,9 +470,10 @@ export function DashboardSidebar({
                     {msg.isError ? <AlertCircle size={12} /> : <Sparkles size={12} />}
                     {msg.isError ? 'Heads up' : 'Endlock Co-Builder • Plan'}
                   </div>
-                  <div className="whitespace-pre-wrap">{msg.text}</div>
-                  {!msg.isError && (
-                    <PlanPromptActions
+                  {msg.isError ? (
+                    <div className="whitespace-pre-wrap">{msg.text}</div>
+                  ) : (
+                    <PlanMessageBody
                       messageText={msg.text}
                       onSendToBuilder={onSendPlanPromptToBuilder}
                       builderBusy={loading}

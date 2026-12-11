@@ -31,8 +31,8 @@ import {
   type ByokConfig,
 } from '@/services/aiService';
 import {
-  addBuildCredits,
   calculatePromptCost,
+  checkAndApplyDailyCreditReset,
   deductBuildCredits,
   formatCredits,
   getStoredBuildCredits,
@@ -154,6 +154,8 @@ export default function App() {
   const [isTokenErrorBanner, setIsTokenErrorBanner] = useState(false);
   const [requiredRewardCost, setRequiredRewardCost] = useState<number | null>(null);
   const [hasPendingBuild, setHasPendingBuild] = useState(false);
+  const [rewardToast, setRewardToast] = useState<string | null>(null);
+  const rewardToastTimerRef = useRef<number | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [planMessages, setPlanMessages] = useState<PlanMessage[]>([]);
   const [activeActivities, setActiveActivities] = useState<BuildActivityEntry[]>([]);
@@ -183,8 +185,24 @@ export default function App() {
   const isTokenErrorBannerRef = useRef(false);
   isTokenErrorBannerRef.current = isTokenErrorBanner;
 
+  const showSuccessRewardToast = useCallback(
+    (addedAmount: number) => {
+      const msg = t.credits.rewardToast.replace('{amount}', formatCredits(addedAmount));
+      setRewardToast(msg);
+      if (rewardToastTimerRef.current !== null) {
+        window.clearTimeout(rewardToastTimerRef.current);
+      }
+      rewardToastTimerRef.current = window.setTimeout(() => {
+        setRewardToast(null);
+        rewardToastTimerRef.current = null;
+      }, 4200);
+    },
+    [t]
+  );
+
   useEffect(() => {
     const refreshFromStore = () => {
+      checkAndApplyDailyCreditReset();
       const savedEmail = getStoredUserEmail();
       const nextByok = getStoredByokConfig();
       setUserEmail(savedEmail);
@@ -203,9 +221,19 @@ export default function App() {
     const unsubCredits = subscribeBuildCreditUpdates(() => {
       setBuildCredits(getStoredBuildCredits());
     });
+    const handleVisibilityOrFocus = () => {
+      checkAndApplyDailyCreditReset();
+      setBuildCredits(getStoredBuildCredits());
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    const dailyCheckInterval = window.setInterval(handleVisibilityOrFocus, 60 * 1000);
     return () => {
       unsubQuota();
       unsubCredits();
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.clearInterval(dailyCheckInterval);
     };
   }, []);
 
@@ -543,20 +571,6 @@ export default function App() {
         return;
       }
 
-      let deductedCost = 0;
-      let refunded = false;
-      const refundDeductedBuild = () => {
-        if (deductedCost > 0 && !refunded) {
-          refunded = true;
-          addBuildCredits(deductedCost);
-        }
-      };
-
-      if (!hasByok && promptCost.cost > 0) {
-        deductBuildCredits(promptCost.cost);
-        deductedCost = promptCost.cost;
-      }
-
       const controller = new AbortController();
       generationAbortRef.current = controller;
       const seq = ++generationSeqRef.current;
@@ -587,7 +601,6 @@ export default function App() {
 
       try {
         if (controller.signal.aborted || seq !== generationSeqRef.current) {
-          refundDeductedBuild();
           return;
         }
 
@@ -624,7 +637,6 @@ export default function App() {
         );
 
         if (controller.signal.aborted || seq !== generationSeqRef.current || result.cancelled) {
-          refundDeductedBuild();
           return;
         }
 
@@ -636,7 +648,6 @@ export default function App() {
           buildStartedAtRef.current > 0 ? Math.max(1, Date.now() - buildStartedAtRef.current) : undefined;
 
         if (result.error) {
-          refundDeductedBuild();
           const capturedErrorSteps = markActiveBuildStepsInterrupted();
           const isDailyTokenLimit = !hasByok && isCreditOrQuotaError(result.error);
           const friendlyError = isDailyTokenLimit
@@ -697,6 +708,12 @@ export default function App() {
           }
 
           if (hasChangedCode && nextFiles) {
+            const hasValidOutputCode =
+              Boolean(result.code && result.code.trim()) ||
+              Object.values(nextFiles).some(content => Boolean(content && content.trim()));
+            if (hasValidOutputCode && !hasByok && promptCost.cost > 0) {
+              deductBuildCredits(promptCost.cost);
+            }
             if (previousCode) {
               setCodeHistory(prev => [...prev, previousCode]);
               setFilesHistory(prev => [...prev, previousFiles]);
@@ -735,7 +752,6 @@ export default function App() {
           }
         }
       } catch (err) {
-        refundDeductedBuild();
         if (!controller.signal.aborted && seq === generationSeqRef.current) {
           const msg = err instanceof Error ? err.message : 'Something went wrong. Please try again.';
           const isDailyTokenLimit = !hasByok && isCreditOrQuotaError(msg);
@@ -1361,12 +1377,13 @@ export default function App() {
             pendingLandingBuildRef.current = null;
             pendingBuildRef.current = null;
           }}
-          onRewardGranted={(_added, nextBalance) => {
+          onRewardGranted={(added, nextBalance) => {
             const pendingLanding = pendingLandingBuildRef.current;
             pendingLandingBuildRef.current = null;
             setRequiredRewardCost(null);
             setRateLimitReached(false);
             setHasPendingBuild(false);
+            showSuccessRewardToast(added);
             if (pendingLanding) {
               const cost = calculatePromptCost(pendingLanding.prompt, {
                 mode: 'build',
@@ -1381,6 +1398,17 @@ export default function App() {
           }}
         />
         <WelcomeModal open={showWelcome} />
+        {rewardToast && (
+          <div
+            role="status"
+            className="fixed bottom-5 end-5 z-[70] flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-white px-4 py-3 text-xs font-bold text-emerald-800 shadow-xl shadow-emerald-500/15"
+          >
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500 text-white">
+              <Check size={13} />
+            </span>
+            <span>{rewardToast}</span>
+          </div>
+        )}
       </div>
     );
   }
@@ -1827,12 +1855,13 @@ export default function App() {
           setHasPendingBuild(false);
           pendingBuildRef.current = null;
         }}
-        onRewardGranted={(_added, nextBalance) => {
+        onRewardGranted={(added, nextBalance) => {
           const pending = pendingBuildRef.current;
           pendingBuildRef.current = null;
           setRequiredRewardCost(null);
           setRateLimitReached(false);
           setHasPendingBuild(false);
+          showSuccessRewardToast(added);
           if (pending) {
             const cost = calculatePromptCost(pending.prompt, {
               mode: 'build',
@@ -1866,6 +1895,17 @@ export default function App() {
         previewCode={gameCode}
       />
       <WelcomeModal open={showWelcome} />
+      {rewardToast && (
+        <div
+          role="status"
+          className="fixed bottom-12 end-5 z-[70] flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-white px-4 py-3 text-xs font-bold text-emerald-800 shadow-xl shadow-emerald-500/15"
+        >
+          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500 text-white">
+            <Check size={13} />
+          </span>
+          <span>{rewardToast}</span>
+        </div>
+      )}
     </div>
   );
 }

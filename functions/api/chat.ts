@@ -136,6 +136,99 @@ function hasImageContent(messages: IncomingChatMessage[]): boolean {
   );
 }
 
+function extractAssistantContentFromPayload(
+  rawText: string,
+  contentType: string
+): { content: string; id?: string; finishReason?: string } {
+  const trimmed = rawText.trim();
+  if (!trimmed) return { content: '' };
+
+  if (
+    contentType.includes('text/event-stream') ||
+    trimmed.startsWith('data:')
+  ) {
+    let accumulated = '';
+    let id: string | undefined;
+    let finishReason: string | undefined;
+    const frames = trimmed.split(/\r?\n|(?=data:\s*\{)/);
+    for (const line of frames) {
+      const t = line.trim();
+      if (!t.startsWith('data:')) continue;
+      const dataStr = t.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') continue;
+      try {
+        const chunk = JSON.parse(dataStr) as {
+          id?: string;
+          choices?: Array<{
+            finish_reason?: string | null;
+            delta?: { content?: string; text?: string };
+            message?: { content?: unknown };
+            text?: string;
+          }>;
+        };
+        if (chunk.id) id = chunk.id;
+        const c0 = chunk.choices?.[0];
+        if (c0?.finish_reason) finishReason = c0.finish_reason;
+        const deltaText =
+          c0?.delta?.content ??
+          c0?.delta?.text ??
+          (typeof c0?.message?.content === 'string' ? c0.message.content : '') ??
+          c0?.text ??
+          '';
+        if (deltaText) accumulated += deltaText;
+      } catch {
+        // ignore partial SSE frame
+      }
+    }
+    return { content: accumulated.trim(), id, finishReason };
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      id?: string;
+      choices?: Array<{
+        finish_reason?: string | null;
+        message?: { content?: unknown };
+        text?: unknown;
+      }>;
+      content?: unknown;
+      text?: unknown;
+      response?: unknown;
+      output?: unknown;
+    };
+    const choice0 = parsed.choices?.[0];
+    let rawContent = choice0?.message?.content;
+    if (Array.isArray(rawContent)) {
+      rawContent = rawContent
+        .map(part => {
+          if (typeof part === 'string') return part;
+          if (part && typeof part === 'object' && 'text' in part) {
+            const txt = (part as { text?: unknown }).text;
+            return typeof txt === 'string' ? txt : '';
+          }
+          return '';
+        })
+        .join('');
+    }
+    const content =
+      (typeof rawContent === 'string' && rawContent.trim()) ||
+      (typeof choice0?.text === 'string' && choice0.text.trim()) ||
+      (typeof parsed.content === 'string' && parsed.content.trim()) ||
+      (typeof parsed.text === 'string' && parsed.text.trim()) ||
+      (typeof parsed.response === 'string' && parsed.response.trim()) ||
+      (typeof parsed.output === 'string' && parsed.output.trim()) ||
+      '';
+    return {
+      content,
+      id: typeof parsed.id === 'string' ? parsed.id : undefined,
+      finishReason:
+        typeof choice0?.finish_reason === 'string' ? choice0.finish_reason : undefined,
+    };
+  } catch {
+    return { content: '' };
+  }
+}
+
 async function handleApiChat(request: Request): Promise<Response> {
   const method = request.method.toUpperCase();
 
@@ -197,7 +290,6 @@ async function handleApiChat(request: Request): Promise<Response> {
       ? Math.floor(body.max_tokens)
       : 16384;
   const maxTokens = Math.max(128, Math.min(32768, rawMaxTokens));
-  const wantStream = body.stream !== false;
 
   let lastErrorStatus = 502;
   let lastErrorMessage = 'All Kilo AI Gateway models are temporarily unavailable.';
@@ -206,7 +298,7 @@ async function handleApiChat(request: Request): Promise<Response> {
     for (const model of KILO_MODELS) {
       if (request.signal.aborted) break;
 
-      const sendUpstream = (msgPayload: unknown, streamFlag: boolean) =>
+      const sendUpstream = (msgPayload: unknown, includeReasoningHint: boolean) =>
         fetch(KILO_GATEWAY_URL, {
           method: 'POST',
           signal: request.signal,
@@ -218,14 +310,20 @@ async function handleApiChat(request: Request): Promise<Response> {
             model,
             messages: msgPayload,
             max_tokens: maxTokens,
-            stream: streamFlag,
+            stream: false,
+            ...(includeReasoningHint && model === 'kilo-auto/free'
+              ? { reasoning: { effort: 'low' } }
+              : {}),
           }),
         });
 
-      let upstreamRes = await sendUpstream(messages, wantStream);
+      let upstreamRes = await sendUpstream(messages, true);
 
-      if ((upstreamRes.status === 400 || upstreamRes.status === 422) && hasImageContent(messages)) {
-        upstreamRes = await sendUpstream(flattenMultimodalMessages(messages), wantStream);
+      if (upstreamRes.status === 400 || upstreamRes.status === 422) {
+        upstreamRes = await sendUpstream(
+          hasImageContent(messages) ? flattenMultimodalMessages(messages) : messages,
+          false
+        );
       }
 
       if (!upstreamRes.ok) {
@@ -242,77 +340,49 @@ async function handleApiChat(request: Request): Promise<Response> {
         continue;
       }
 
-      const contentType = upstreamRes.headers.get('content-type') || '';
+      const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
       if (contentType.includes('text/html')) {
         lastErrorStatus = 502;
         lastErrorMessage = `${model} returned unexpected HTML instead of API completion.`;
         continue;
       }
 
-      if (!wantStream || !upstreamRes.body || contentType.includes('application/json')) {
-        const payloadText = await upstreamRes.text();
-        if (!payloadText.trim() || /^\s*(?:<!DOCTYPE\s+html|<html)/i.test(payloadText)) {
-          lastErrorStatus = 502;
-          lastErrorMessage = `${model} returned an empty or invalid response.`;
-          continue;
-        }
-        return new Response(payloadText, {
-          status: 200,
-          headers: {
-            'Content-Type': contentType || 'application/json; charset=utf-8',
-            'X-Kilo-Model': model,
-            'Cache-Control': 'no-cache, no-transform',
-            ...CORS_HEADERS,
-          },
-        });
-      }
-
-      const reader = upstreamRes.body.getReader();
-      let firstRead = await reader.read();
-
-      while (!firstRead.done && (!firstRead.value || firstRead.value.byteLength === 0)) {
-        firstRead = await reader.read();
-      }
-      if (firstRead.done || !firstRead.value) {
-        reader.cancel().catch(() => {});
+      const payloadText = await upstreamRes.text();
+      if (!payloadText.trim() || /^\s*(?:<!DOCTYPE\s+html|<html)/i.test(payloadText)) {
         lastErrorStatus = 502;
-        lastErrorMessage = `${model} closed the stream without data.`;
+        lastErrorMessage = `${model} returned an empty or invalid response.`;
         continue;
       }
 
-      const firstChunk = firstRead.value;
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(firstChunk);
-        },
-        async pull(controller) {
-          try {
-            const { done, value } = await reader.read();
-            if (done) {
-              controller.close();
-              return;
-            }
-            if (value && value.byteLength > 0) {
-              controller.enqueue(value);
-            }
-          } catch (err) {
-            controller.error(err);
-          }
-        },
-        cancel() {
-          return reader.cancel().catch(() => {});
-        },
-      });
+      const extracted = extractAssistantContentFromPayload(payloadText, contentType);
+      if (!extracted.content) {
+        lastErrorStatus = 502;
+        lastErrorMessage = `${model} returned empty assistant content.`;
+        continue;
+      }
 
-      return new Response(stream, {
-        status: 200,
-        headers: {
-          'Content-Type': contentType || 'text/event-stream; charset=utf-8',
+      return jsonResponse(
+        200,
+        {
+          id: extracted.id || `chatcmpl-${Date.now()}`,
+          object: 'chat.completion',
+          model,
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: extracted.content,
+              },
+              finish_reason: extracted.finishReason || 'stop',
+            },
+          ],
+        },
+        {
           'X-Kilo-Model': model,
           'Cache-Control': 'no-cache, no-transform',
-          ...CORS_HEADERS,
-        },
-      });
+        }
+      );
     }
 
     return jsonResponse(
@@ -328,11 +398,20 @@ async function handleApiChat(request: Request): Promise<Response> {
   }
 }
 
+function isApiChatRoute(pathname: string): boolean {
+  return (
+    pathname === '/api/chat' ||
+    pathname.startsWith('/api/chat/') ||
+    pathname === '/api/completions' ||
+    /^\/api\/.*chat/i.test(pathname)
+  );
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
-    if (url.pathname === '/api/chat' || url.pathname === '/api/chat/') {
+    if (isApiChatRoute(url.pathname)) {
       return handleApiChat(request);
     }
 

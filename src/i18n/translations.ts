@@ -148,6 +148,7 @@ export interface TranslationKeys {
     dailyTokensFinishedTitle: string;
     dailyTokensFinishedBody: string;
     openKeysBtn: string;
+    rewardToast: string;
   };
   emailGate: {
     titlePrefix: string;
@@ -195,6 +196,7 @@ export interface TranslationKeys {
     describeAppIdea: string;
   };
   planActions: {
+    readyPromptTitle: string;
     copyPrompt: string;
     copied: string;
     sendToBuilder: string;
@@ -522,6 +524,7 @@ const en: TranslationKeys = {
     dailyTokensFinishedBody:
       'Your free daily tokens have finished! You can add your own free API key in the Keys section to keep building unlimited right now, or wait until tomorrow for your daily reset.',
     openKeysBtn: 'Open Keys Section',
+    rewardToast: '+{amount} Free Builds added to your balance!',
   },
   emailGate: {
     titlePrefix: 'Start with',
@@ -570,6 +573,7 @@ const en: TranslationKeys = {
     describeAppIdea: 'Describe your app, website, tool, or game idea...',
   },
   planActions: {
+    readyPromptTitle: 'Ready-to-Build Prompt',
     copyPrompt: '📋 Copy Prompt',
     copied: 'Copied!',
     sendToBuilder: '🚀 Send to Builder',
@@ -897,6 +901,7 @@ const ar: TranslationKeys = {
     dailyTokensFinishedBody:
       'انتهت رموزك اليومية المجانية! يمكنك إضافة مفتاح API مجاني خاص بك في قسم المفاتيح لمواصلة البناء بلا حدود الآن، أو الانتظار حتى الغد للتجديد اليومي.',
     openKeysBtn: 'فتح قسم المفاتيح',
+    rewardToast: 'تمت إضافة +{amount} بناءات مجانية إلى رصيدك!',
   },
   emailGate: {
     titlePrefix: 'ابدأ مع',
@@ -945,6 +950,7 @@ const ar: TranslationKeys = {
     describeAppIdea: 'صف فكرة تطبيقك أو موقعك أو أداتك أو لعبتك...',
   },
   planActions: {
+    readyPromptTitle: 'موجه جاهز للبناء',
     copyPrompt: '📋 نسخ الموجه',
     copied: 'تم النسخ!',
     sendToBuilder: '🚀 إرسال للبناء',
@@ -1275,6 +1281,7 @@ const es: TranslationKeys = {
     dailyTokensFinishedBody:
       '¡Tus tokens diarios gratis han terminado! Puedes añadir tu propia clave API gratuita en la sección de Claves para seguir construyendo sin límites ahora mismo, o esperar hasta mañana para el reinicio diario.',
     openKeysBtn: 'Abrir sección de Claves',
+    rewardToast: '¡+{amount} Builds Gratis añadidos a tu saldo!',
   },
   emailGate: {
     titlePrefix: 'Empieza con',
@@ -1302,6 +1309,7 @@ const es: TranslationKeys = {
     describeAppIdea: 'Describe tu app, web, herramienta o juego...',
   },
   planActions: {
+    readyPromptTitle: 'Prompt Listo para Construir',
     copyPrompt: '📋 Copiar Prompt',
     copied: '¡Copiado!',
     sendToBuilder: '🚀 Enviar al Constructor',
@@ -1542,6 +1550,7 @@ const fr: TranslationKeys = {
     dailyTokensFinishedBody:
       'Vos jetons gratuits du jour sont épuisés ! Vous pouvez ajouter votre propre clé API gratuite dans la section Clés pour continuer à construire en illimité dès maintenant, ou attendre demain pour la réinitialisation.',
     openKeysBtn: 'Ouvrir la section Clés',
+    rewardToast: '+{amount} Builds Gratuits ajoutés à votre solde !',
   },
   emailGate: {
     titlePrefix: 'Démarrez avec',
@@ -1564,6 +1573,7 @@ const fr: TranslationKeys = {
     brainstorming: 'Planification...',
   },
   planActions: {
+    readyPromptTitle: 'Prompt Prêt à Construire',
     copyPrompt: '📋 Copier le Prompt',
     copied: 'Copié !',
     sendToBuilder: '🚀 Envoyer au Builder',
@@ -1779,6 +1789,7 @@ const it: TranslationKeys = {
     dailyTokensFinishedBody:
       'I tuoi token giornalieri gratuiti sono terminati! Puoi aggiungere la tua chiave API gratuita nella sezione Chiavi per continuare a costruire senza limiti subito, oppure attendere domani per il ripristino giornaliero.',
     openKeysBtn: 'Apri sezione Chiavi',
+    rewardToast: '+{amount} Build Gratis aggiunte al tuo saldo!',
   },
   emailGate: {
     titlePrefix: 'Inizia con',
@@ -1794,6 +1805,7 @@ const it: TranslationKeys = {
     submitDefault: 'Sblocca Build Gratis',
   },
   planActions: {
+    readyPromptTitle: 'Prompt Pronto per Costruire',
     copyPrompt: '📋 Copia Prompt',
     copied: 'Copiato!',
     sendToBuilder: '🚀 Invia al Builder',
@@ -2009,6 +2021,7 @@ const ru: TranslationKeys = {
     dailyTokensFinishedBody:
       'Ваши бесплатные дневные токены закончились! Вы можете добавить свой бесплатный API-ключ в разделе Ключи, чтобы продолжить безлимитную сборку прямо сейчас, или подождать до завтра для ежедневного обновления.',
     openKeysBtn: 'Открыть раздел Ключи',
+    rewardToast: '+{amount} бесплатных сборок зачислено на баланс!',
   },
   emailGate: {
     titlePrefix: 'Начните с',
@@ -2024,6 +2037,7 @@ const ru: TranslationKeys = {
     submitDefault: 'Получить бесплатные сборки',
   },
   planActions: {
+    readyPromptTitle: 'Готовый промпт для сборки',
     copyPrompt: '📋 Копировать промпт',
     copied: 'Скопировано!',
     sendToBuilder: '🚀 В конструктор',
@@ -2239,6 +2253,7 @@ const ptBR: TranslationKeys = {
     dailyTokensFinishedBody:
       'Seus tokens diários gratuitos acabaram! Você pode adicionar sua própria chave de API gratuita na seção Chaves para continuar construindo sem limites agora mesmo, ou esperar até amanhã pela renovação diária.',
     openKeysBtn: 'Abrir seção Chaves',
+    rewardToast: '+{amount} Builds Grátis adicionados ao seu saldo!',
   },
   emailGate: {
     titlePrefix: 'Comece com',
@@ -2254,6 +2269,7 @@ const ptBR: TranslationKeys = {
     submitDefault: 'Desbloquear Builds Grátis',
   },
   planActions: {
+    readyPromptTitle: 'Prompt Pronto para Construir',
     copyPrompt: '📋 Copiar Prompt',
     copied: 'Copiado!',
     sendToBuilder: '🚀 Enviar ao Builder',
@@ -2469,6 +2485,7 @@ const ja: TranslationKeys = {
     dailyTokensFinishedBody:
       '本日の無料トークンを使い切りました！キー設定セクションからご自身の無料APIキーを追加して今すぐ無制限にビルドを続けるか、明日の日次リセットまでお待ちください。',
     openKeysBtn: 'キー設定を開く',
+    rewardToast: '+{amount} 無料ビルドが残高に追加されました！',
   },
   emailGate: {
     titlePrefix: '初回',
@@ -2484,6 +2501,7 @@ const ja: TranslationKeys = {
     submitDefault: '無料ビルドをアンロック',
   },
   planActions: {
+    readyPromptTitle: 'ビルド準備完了プロンプト',
     copyPrompt: '📋 プロンプトをコピー',
     copied: 'コピー完了！',
     sendToBuilder: '🚀 ビルダーへ送る',
@@ -2699,6 +2717,7 @@ const zh: TranslationKeys = {
     dailyTokensFinishedBody:
       '您的今日免费令牌已用完！您可以前往「密钥」设置页面添加您自己的免费 API 密钥，立即继续无限构建，或等待明天每日重置。',
     openKeysBtn: '打开密钥设置',
+    rewardToast: '+{amount} 次免费构建已添加到您的余额！',
   },
   emailGate: {
     titlePrefix: '开启',
@@ -2714,6 +2733,7 @@ const zh: TranslationKeys = {
     submitDefault: '解锁免费构建',
   },
   planActions: {
+    readyPromptTitle: '可执行构建提示词',
     copyPrompt: '📋 复制提示词',
     copied: '已复制！',
     sendToBuilder: '🚀 发送到构建器',
@@ -2929,6 +2949,7 @@ const de: TranslationKeys = {
     dailyTokensFinishedBody:
       'Deine kostenlosen täglichen Tokens sind aufgebraucht! Du kannst im Bereich Keys deinen eigenen kostenlosen API-Key hinzufügen, um sofort unbegrenzt weiterzubauen, oder bis morgen auf den täglichen Reset warten.',
     openKeysBtn: 'Keys-Bereich öffnen',
+    rewardToast: '+{amount} Gratis Builds zu deinem Guthaben hinzugefügt!',
   },
   emailGate: {
     titlePrefix: 'Starte mit',
@@ -2944,6 +2965,7 @@ const de: TranslationKeys = {
     submitDefault: 'Gratis Builds freischalten',
   },
   planActions: {
+    readyPromptTitle: 'Bereiter Build-Prompt',
     copyPrompt: '📋 Prompt kopieren',
     copied: 'Kopiert!',
     sendToBuilder: '🚀 An Builder senden',
@@ -3159,6 +3181,7 @@ const nl: TranslationKeys = {
     dailyTokensFinishedBody:
       'Je gratis dagelijkse tokens zijn op! Je kunt je eigen gratis API-sleutel toevoegen in het gedeelte Sleutels om nu direct onbeperkt verder te bouwen, of wachten tot morgen voor de dagelijkse reset.',
     openKeysBtn: 'Open Sleutels-sectie',
+    rewardToast: '+{amount} Gratis Builds toegevoegd aan je saldo!',
   },
   emailGate: {
     titlePrefix: 'Start met',
@@ -3174,6 +3197,7 @@ const nl: TranslationKeys = {
     submitDefault: 'Gratis Builds Ontgrendelen',
   },
   planActions: {
+    readyPromptTitle: 'Bouwklare Prompt',
     copyPrompt: '📋 Prompt Kopiëren',
     copied: 'Gekopieerd!',
     sendToBuilder: '🚀 Stuur naar Builder',
