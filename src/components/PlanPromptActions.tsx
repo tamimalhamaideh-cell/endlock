@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Copy, Check, Rocket } from 'lucide-react';
+import { useLanguage } from '@/i18n/LanguageContext';
 
 export function extractPlanBuildPrompt(rawText: string): string {
   const text = (rawText || '').trim();
@@ -58,6 +59,7 @@ export function PlanPromptActions({
   onSendToBuilder,
   builderBusy = false,
 }: PlanPromptActionsProps) {
+  const { t } = useLanguage();
   const [copied, setCopied] = useState(false);
 
   const buildPrompt = extractPlanBuildPrompt(messageText);
@@ -82,12 +84,12 @@ export function PlanPromptActions({
         {copied ? (
           <>
             <Check size={12} />
-            <span>Copied!</span>
+            <span>{t.planActions.copied}</span>
           </>
         ) : (
           <>
             <Copy size={12} />
-            <span>📋 Copy Prompt</span>
+            <span>{t.planActions.copyPrompt}</span>
           </>
         )}
       </button>
@@ -101,7 +103,7 @@ export function PlanPromptActions({
           className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-sm shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 hover:shadow-md hover:shadow-indigo-500/30 active:translate-y-0 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0"
         >
           <Rocket size={12} />
-          <span>🚀 Send to Builder</span>
+          <span>{t.planActions.sendToBuilder}</span>
         </button>
       )}
     </div>

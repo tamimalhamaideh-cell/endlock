@@ -1,11 +1,12 @@
-import { FolderClock, Sparkles, Settings, Gamepad2, Smartphone, ArrowLeft, Check, AlertCircle, Loader, Globe, FilePlus, Infinity as InfinityIcon, Send, Square, Plus, X, Mic, MicOff, FileCode2, Zap, Wrench, FileText, Tv, RotateCcw } from 'lucide-react';
+import { FolderClock, Sparkles, Settings, Gamepad2, Smartphone, ArrowLeft, Check, AlertCircle, Loader, FilePlus, Infinity as InfinityIcon, Send, Square, Plus, X, Mic, MicOff, FileCode2, Zap, Wrench, FileText, Tv, RotateCcw } from 'lucide-react';
 import type { CreationType, TabId, ChatMessage, PlanMessage, PromptAttachment, BuildActivityEntry, BuildChecklistStep } from '@/types';
-import { useLanguage, LANGUAGES } from '@/i18n/LanguageContext';
+import { useLanguage } from '@/i18n/LanguageContext';
 import { useState, useRef, useEffect } from 'react';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { PROMPT_ATTACHMENT_ACCEPT, readPromptFiles } from '@/utils/promptMedia';
 import { LiveProgressCard } from '@/components/LiveProgressCard';
 import { PlanPromptActions } from '@/components/PlanPromptActions';
+import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import {
   WELCOME_BUILD_CREDITS,
   calculatePromptCost,
@@ -176,12 +177,10 @@ export function DashboardSidebar({
   hasByokKey = false,
   onOpenRewardModal,
 }: Props) {
-  const { t, language, setLanguage } = useLanguage();
-  const [langOpen, setLangOpen] = useState(false);
+  const { t } = useLanguage();
   const [planInput, setPlanInput] = useState('');
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [attachError, setAttachError] = useState('');
-  const langRef = useRef<HTMLDivElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const planEndRef = useRef<HTMLDivElement>(null);
   const attachInputRef = useRef<HTMLInputElement>(null);
@@ -213,15 +212,6 @@ export function DashboardSidebar({
     },
   });
 
-  useEffect(() => {
-    if (!langOpen) return;
-    const h = (e: MouseEvent) => {
-      if (langRef.current && !langRef.current.contains(e.target as Node)) setLangOpen(false);
-    };
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
-  }, [langOpen]);
-
   const buildStepsSignature = activeBuildSteps?.map(s => s.status).join(',') || '';
   useEffect(() => {
     if (sidebarMode === 'build') {
@@ -238,8 +228,6 @@ export function DashboardSidebar({
   useEffect(() => {
     setPlanInput('');
   }, [projectScopeKey]);
-
-  const currentLang = LANGUAGES.find(l => l.code === language) ?? LANGUAGES.at(0);
 
   const handleAttachChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -287,9 +275,9 @@ export function DashboardSidebar({
 
   const starters = isGame
     ? [
-        'Pitch me 3 killer mechanics + juice upgrades for this game',
-        'Design tight WASD/Mouse controls, combos, and Web Audio SFX',
-        'Give me a complete polished build prompt ready for the builder',
+        t.sidebar.quickStarter1,
+        t.sidebar.quickStarter2,
+        t.sidebar.quickStarter3,
       ]
     : [t.plan.starterApp1, t.plan.starterApp2, t.plan.starterApp3];
 
@@ -310,7 +298,7 @@ export function DashboardSidebar({
         <div className="flex items-center gap-2.5">
           <button
             onClick={onBackToLanding}
-            title="Back to Studio Home"
+            title={t.sidebar.backHome}
             className="flex h-8 w-8 items-center justify-center rounded-full border border-sky-200/90 bg-sky-50/75 text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.96]"
           >
             <ArrowLeft size={15} />
@@ -323,17 +311,17 @@ export function DashboardSidebar({
           {hasByokKey ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-600 px-2.5 py-1 text-[10px] font-bold text-white shadow-sm">
               <InfinityIcon size={11} />
-              BYOK • Free
+              {t.credits.byokFreeShort}
             </span>
           ) : (
             <button
               type="button"
               onClick={onOpenRewardModal}
-              title="Click to add +3.0 Free Builds via a short ad break"
+              title={t.credits.getMoreTitle.replace('{amount}', '3.0')}
               className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-600 px-2.5 py-1 text-[10px] font-bold tabular-nums text-white shadow-sm transition-all hover:brightness-105"
             >
               <Sparkles size={11} />
-              {formatCredits(buildCredits)} Free Builds
+              {formatCredits(buildCredits)} {t.credits.freeBuildsLabel}
             </button>
           )}
         </div>
@@ -355,7 +343,7 @@ export function DashboardSidebar({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <span>🧠 Plan</span>
+            <span>{t.sidebar.tabPlanPill}</span>
             {planMessages.length > 0 && (
               <span
                 className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
@@ -380,7 +368,7 @@ export function DashboardSidebar({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <span>⚡ Build</span>
+            <span>{t.sidebar.tabBuildPill}</span>
             {chatMessages.length > 0 && (
               <span
                 className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
@@ -431,25 +419,25 @@ export function DashboardSidebar({
               <div className="space-y-3">
                 <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-br from-amber-50/70 via-white to-indigo-50/40 p-4 text-xs leading-relaxed text-slate-600 shadow-xs">
                   <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-amber-700">
-                    <span>🧠 Creative Plan Mode</span>
+                    <span>{t.sidebar.planWelcomeTitle}</span>
                   </div>
                   <p>
                     {hasGenerated
-                      ? 'Your live build stays safe on the right while we plot upgrades! Bounce wild mechanics, visual juice, or UI ideas here—then copy or ship the prompt straight to the builder.'
-                      : 'Tell me your game or app spark and we will craft a rock-solid blueprint together—complete with mechanics, visual polish, and a ready-to-build prompt.'}
+                      ? t.sidebar.planWelcomeExisting
+                      : t.sidebar.planWelcomeNew}
                   </p>
                 </div>
 
                 <div className="space-y-1.5">
                   <p className="px-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Quick Plan Starters
+                    {t.sidebar.planQuickStarters}
                   </p>
                   {starters.map(starter => (
                     <button
                       key={starter}
                       type="button"
                       onClick={() => handleSubmitPlan(starter)}
-                      className="block w-full rounded-xl border border-slate-200/90 bg-white px-3 py-2 text-left text-[11px] font-medium text-slate-700 transition-colors hover:border-amber-300 hover:bg-amber-50/40 hover:text-slate-900"
+                      className="block w-full rounded-xl border border-slate-200/90 bg-white px-3 py-2 text-start text-[11px] font-medium text-slate-700 transition-colors hover:border-amber-300 hover:bg-amber-50/40 hover:text-slate-900"
                     >
                       {starter}
                     </button>
@@ -497,7 +485,7 @@ export function DashboardSidebar({
             {planLoading && (
               <div className="flex items-center gap-2 rounded-2xl border border-amber-200/80 bg-amber-50/50 px-3.5 py-2.5 text-xs font-medium text-amber-800">
                 <Loader size={13} className="animate-spin text-amber-600" />
-                <span>Cooking up mechanics &amp; polish...</span>
+                <span>{t.sidebar.planThinking}</span>
               </div>
             )}
 
@@ -509,7 +497,7 @@ export function DashboardSidebar({
                   className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3.5 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 active:scale-[0.98]"
                 >
                   <RotateCcw size={12} />
-                  Retry Plan
+                  {t.sidebar.retryPlan}
                 </button>
               </div>
             )}
@@ -531,7 +519,7 @@ export function DashboardSidebar({
                   }}
                   rows={3}
                   dir={voiceLang === 'ar-SA' && !planInput ? 'rtl' : 'auto'}
-                  placeholder="Brainstorm mechanics, visual style, upgrades, or ask for a build prompt..."
+                  placeholder={t.sidebar.planPlaceholder}
                   className="w-full resize-none rounded-[calc(0.75rem-1.5px)] border-0 bg-transparent p-3 text-xs text-slate-900 placeholder-slate-400 focus:outline-none"
                 />
               </div>
@@ -591,7 +579,7 @@ export function DashboardSidebar({
                   className="flex h-9 flex-1 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-900 px-4 text-xs font-semibold text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.98]"
                 >
                   <Square size={12} className="fill-current" />
-                  Stop
+                  {t.sidebar.stop}
                 </button>
               ) : (
                 <button
@@ -602,9 +590,9 @@ export function DashboardSidebar({
                   className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-4 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 hover:shadow-lg active:translate-y-0 active:scale-[0.98] disabled:opacity-40 disabled:hover:translate-y-0 disabled:shadow-none"
                 >
                   <Send size={13} />
-                  <span>Brainstorm</span>
+                  <span>{t.sidebar.brainstorm}</span>
                   <span className="rounded-full bg-emerald-400/25 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-emerald-50 ring-1 ring-emerald-300/40">
-                    {planCost.badgeText}
+                    {t.credits.freeZero}
                   </span>
                 </button>
               )}
@@ -621,7 +609,7 @@ export function DashboardSidebar({
                   Endlock AI Co-Builder
                 </div>
                 <p>
-                  Tell me what you want to build—a web app, SaaS dashboard, website, calculator, or 2D/3D game. I&apos;ll architect and build it live on the right, and iterate with you step by step.
+                  {t.sidebar.buildWelcome}
                 </p>
               </div>
             )}
@@ -743,7 +731,7 @@ export function DashboardSidebar({
                     className="flex items-center gap-1 rounded-full border border-sky-200/90 bg-sky-50/80 px-2.5 py-1 text-[11px] font-semibold text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97]"
                   >
                     <FilePlus size={11} />
-                    New
+                    {t.sidebar.newBtn}
                   </button>
                 )}
               </div>
@@ -797,7 +785,7 @@ export function DashboardSidebar({
                   dir={voiceLang === 'ar-SA' && !prompt ? 'rtl' : 'auto'}
                   placeholder={
                     hasGenerated
-                      ? 'Ask a question, request a tweak, or add a feature...'
+                      ? t.sidebar.editPlaceholder
                       : t.sidebar.promptPlaceholderGame
                   }
                   className="w-full resize-none rounded-[calc(0.75rem-1.5px)] border-0 bg-transparent p-3 text-xs text-slate-900 placeholder-slate-400 focus:outline-none"
@@ -874,12 +862,12 @@ export function DashboardSidebar({
                 <button
                   type="button"
                   onClick={() => onStopGeneration?.()}
-                  title="Stop generating"
-                  aria-label="Stop generating"
+                  title={t.sidebar.stop}
+                  aria-label={t.sidebar.stop}
                   className="flex h-9 flex-1 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-900 px-4 text-xs font-semibold text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.98]"
                 >
                   <Square size={12} className="fill-current" />
-                  Stop
+                  {t.sidebar.stop}
                 </button>
               ) : (
                 <button
@@ -892,7 +880,7 @@ export function DashboardSidebar({
                   {hasGenerated ? (
                     <>
                       <Send size={13} />
-                      <span>Send</span>
+                      <span>{t.sidebar.send}</span>
                     </>
                   ) : (
                     <>
@@ -909,7 +897,9 @@ export function DashboardSidebar({
                         : 'bg-white/20 text-white'
                     }`}
                   >
-                    {buildCost.badgeText}
+                    {buildCost.isFree
+                      ? t.credits.freeByok
+                      : `${t.credits.costPrefix} ${formatCredits(buildCost.cost)}`}
                   </span>
                 </button>
               )}
@@ -920,35 +910,7 @@ export function DashboardSidebar({
 
       {/* Footer */}
       <div className="flex items-center justify-between border-t border-[#E2E8F0] px-4 py-3">
-        <div className="relative" ref={langRef}>
-          <button
-            onClick={() => setLangOpen(!langOpen)}
-            className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/70 px-3 py-1.5 text-[11px] font-semibold text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.97]"
-          >
-            <Globe size={12} />
-            <span>{currentLang?.flag}</span>
-            <span>{currentLang?.name}</span>
-          </button>
-          {langOpen && (
-            <div className="absolute bottom-full left-0 z-50 mb-1 w-40 rounded-xl border border-[#E2E8F0] bg-white p-1 shadow-lg">
-              {LANGUAGES.map(l => (
-                <button
-                  key={l.code}
-                  onClick={() => {
-                    setLanguage(l.code);
-                    setLangOpen(false);
-                  }}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                    language === l.code ? 'bg-cyan-500/10 text-cyan-700' : 'text-slate-500 hover:bg-slate-50'
-                  }`}
-                >
-                  <span>{l.flag}</span>
-                  <span>{l.name}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <LanguageSwitcher variant="sidebar" />
         <button
           onClick={onOpenSettings}
           className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/70 px-3 py-1.5 text-[11px] font-semibold text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.97]"

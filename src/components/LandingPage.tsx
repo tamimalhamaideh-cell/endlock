@@ -24,6 +24,7 @@ import { PROMPT_ATTACHMENT_ACCEPT, readPromptFiles } from '@/utils/promptMedia';
 import { ChannelView } from '@/components/ChannelView';
 import { PlayArcadeView } from '@/components/PlayArcadeView';
 import { BannerAdSlot } from '@/components/AdRewardModal';
+import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { FEATURED_ARCADE_SAMPLES } from '@/data/arcadeSamples';
 import {
   WELCOME_BUILD_CREDITS,
@@ -275,7 +276,7 @@ export function LandingPage({
               <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
                 Endlock <span className="bg-gradient-to-r from-indigo-600 to-violet-600 bg-clip-text text-transparent">AI</span>
               </h1>
-              <p className="text-[11px] font-medium text-slate-500">AI App &amp; Game Studio</p>
+              <p className="text-[11px] font-medium text-slate-500">{t.landing.studioTagline}</p>
             </div>
           </div>
 
@@ -283,17 +284,17 @@ export function LandingPage({
             {byokProviderLabel ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-600 px-3 py-1 text-[11px] font-bold text-white shadow-sm shadow-indigo-500/15">
                 <InfinityIcon size={12} />
-                BYOK • Free Unlimited
+                {t.credits.byokFreeUnlimited}
               </span>
             ) : (
               <button
                 type="button"
                 onClick={onOpenRewardModal}
-                title="Click to earn +3.0 Free Builds via a short rewarded ad"
+                title={t.credits.getMoreTitle.replace('{amount}', '3.0')}
                 className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-600 px-3 py-1 text-[11px] font-bold tabular-nums text-white shadow-sm shadow-indigo-500/15 transition-all hover:brightness-105"
               >
                 <Sparkles size={12} />
-                {formatCredits(buildCredits)} Free Builds
+                {formatCredits(buildCredits)} {t.credits.freeBuildsLabel}
               </button>
             )}
           </div>
@@ -312,12 +313,12 @@ export function LandingPage({
             <span className={`flex h-6 w-6 items-center justify-center rounded-lg ${activeTab === 'new' ? 'bg-white/20' : 'bg-indigo-50'}`}>
               <Plus size={14} className={activeTab === 'new' ? 'text-white' : 'text-indigo-600'} />
             </span>
-            <span className="flex-1">+ New Project</span>
+            <span className="flex-1">{t.sidebar.tabNewProject}</span>
           </button>
 
           <button
             onClick={() => setActiveTab('projects')}
-            className={`flex flex-1 items-center gap-2.5 rounded-xl px-3.5 py-3 text-left text-xs font-semibold transition-all duration-200 md:flex-none ${
+            className={`flex flex-1 items-center gap-2.5 rounded-xl px-3.5 py-3 text-start text-xs font-semibold transition-all duration-200 md:flex-none ${
               activeTab === 'projects'
                 ? 'bg-cyan-50/90 text-cyan-900 ring-1 ring-cyan-500/35 shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -330,7 +331,7 @@ export function LandingPage({
             >
               <FolderOpen size={14} />
             </span>
-            <span className="flex-1">Your Projects</span>
+            <span className="flex-1">{t.sidebar.tabProjects}</span>
             <span
               className={`inline-flex min-w-[22px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
                 activeTab === 'projects'
@@ -344,7 +345,7 @@ export function LandingPage({
 
           <button
             onClick={() => setActiveTab('channel')}
-            className={`flex flex-1 items-center gap-2.5 rounded-xl px-3.5 py-3 text-left text-xs font-semibold transition-all duration-200 md:flex-none ${
+            className={`flex flex-1 items-center gap-2.5 rounded-xl px-3.5 py-3 text-start text-xs font-semibold transition-all duration-200 md:flex-none ${
               activeTab === 'channel'
                 ? 'bg-indigo-50/90 text-indigo-900 ring-1 ring-indigo-500/35 shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -357,7 +358,7 @@ export function LandingPage({
             >
               <Tv size={14} />
             </span>
-            <span className="flex-1">Your Channel</span>
+            <span className="flex-1">{t.sidebar.tabChannel}</span>
             <span
               className={`inline-flex min-w-[22px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
                 activeTab === 'channel'
@@ -371,7 +372,7 @@ export function LandingPage({
 
           <button
             onClick={() => setActiveTab('play')}
-            className={`flex flex-1 items-center gap-2.5 rounded-xl px-3.5 py-3 text-left text-xs font-semibold transition-all duration-200 md:flex-none ${
+            className={`flex flex-1 items-center gap-2.5 rounded-xl px-3.5 py-3 text-start text-xs font-semibold transition-all duration-200 md:flex-none ${
               activeTab === 'play'
                 ? 'bg-violet-50/90 text-violet-900 ring-1 ring-violet-500/35 shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -384,7 +385,7 @@ export function LandingPage({
             >
               <Gamepad2 size={14} />
             </span>
-            <span className="flex-1">🎮 Play</span>
+            <span className="flex-1">{t.sidebar.tabPlay}</span>
             <span
               className={`inline-flex min-w-[22px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
                 activeTab === 'play'
@@ -400,7 +401,7 @@ export function LandingPage({
         {/* Sidebar Bottom Note */}
         <div className="hidden border-t border-slate-200/80 px-5 py-3.5 md:block">
           <p className="text-[11px] font-medium text-slate-400">
-            Zero keys • Auto-saved in your browser
+            {t.landing.zeroKeysNote}
           </p>
         </div>
       </aside>
@@ -425,47 +426,46 @@ export function LandingPage({
           }}
         />
 
-        {(onOpenApiKeys || onOpenRewardModal) && (
-          <div className="relative z-10 flex flex-wrap items-center justify-end gap-2 px-6 pt-4 sm:px-10">
-            {!byokProviderLabel && (
-              <button
-                type="button"
-                onClick={onOpenRewardModal}
-                title="View your Free Builds balance or earn +3.0 Free Builds"
-                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1 text-[11px] font-bold tabular-nums text-emerald-800 shadow-2xs backdrop-blur-sm transition-all hover:border-emerald-300 hover:bg-emerald-100/80"
-              >
-                <Sparkles size={12} className="text-emerald-600" />
-                <span>{formatCredits(buildCredits)} Free Builds</span>
-                <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
-                  +3.0
+        <div className="relative z-20 flex flex-wrap items-center justify-end gap-2 px-6 pt-4 sm:px-10">
+          <LanguageSwitcher variant="header" />
+          {!byokProviderLabel && onOpenRewardModal && (
+            <button
+              type="button"
+              onClick={onOpenRewardModal}
+              title={t.credits.getMoreTitle.replace('{amount}', '3.0')}
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1 text-[11px] font-bold tabular-nums text-emerald-800 shadow-2xs backdrop-blur-sm transition-all hover:border-emerald-300 hover:bg-emerald-100/80"
+            >
+              <Sparkles size={12} className="text-emerald-600" />
+              <span>{formatCredits(buildCredits)} {t.credits.freeBuildsLabel}</span>
+              <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
+                +3.0
+              </span>
+            </button>
+          )}
+          {onOpenApiKeys && (
+            <button
+              type="button"
+              onClick={onOpenApiKeys}
+              title={
+                byokProviderLabel
+                  ? `Using your ${byokProviderLabel} key (click to manage or clear)`
+                  : 'Optional: Use your own free Gemini, Groq, or OpenRouter API key'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-2xs backdrop-blur-sm transition-all ${
+                byokProviderLabel
+                  ? 'border-indigo-300 bg-indigo-50/90 text-indigo-700 hover:border-indigo-400 hover:bg-indigo-100/80'
+                  : 'border-slate-200/90 bg-white/85 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700'
+              }`}
+            >
+              <span>{t.sidebar.apiKeysOptional}</span>
+              {byokProviderLabel && (
+                <span className="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
+                  {byokProviderLabel}
                 </span>
-              </button>
-            )}
-            {onOpenApiKeys && (
-              <button
-                type="button"
-                onClick={onOpenApiKeys}
-                title={
-                  byokProviderLabel
-                    ? `Using your ${byokProviderLabel} key (click to manage or clear)`
-                    : 'Optional: Use your own free Gemini, Groq, or OpenRouter API key'
-                }
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-2xs backdrop-blur-sm transition-all ${
-                  byokProviderLabel
-                    ? 'border-indigo-300 bg-indigo-50/90 text-indigo-700 hover:border-indigo-400 hover:bg-indigo-100/80'
-                    : 'border-slate-200/90 bg-white/85 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700'
-                }`}
-              >
-                <span>🔑 API Keys (Optional)</span>
-                {byokProviderLabel && (
-                  <span className="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
-                    {byokProviderLabel}
-                  </span>
-                )}
-              </button>
-            )}
-          </div>
-        )}
+              )}
+            </button>
+          )}
+        </div>
 
         <main
           className={`relative z-10 mx-auto flex w-full flex-1 flex-col ${
@@ -536,10 +536,10 @@ export function LandingPage({
                       </div>
                       <div>
                         <h3 className="text-base font-bold tracking-tight text-slate-900">
-                          Start a New Project
+                          {t.landing.startNewProject}
                         </h3>
                         <p className="text-xs text-slate-500">
-                          Web apps, SaaS dashboards, websites, calculators &amp; 2D/3D games
+                          {t.landing.startNewProjectDesc}
                         </p>
                       </div>
                     </div>
@@ -549,7 +549,7 @@ export function LandingPage({
                       className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm shadow-emerald-500/20 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-105 hover:shadow-md active:translate-y-0 active:scale-[0.98]"
                     >
                       <Plus size={13} />
-                      Blank Studio
+                      {t.landing.blankStudio}
                     </button>
                   </div>
 
@@ -611,7 +611,7 @@ export function LandingPage({
                           className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97]"
                         >
                           <Plus size={14} />
-                          <span>Attach</span>
+                          <span>{t.landing.attach}</span>
                         </button>
                         <input
                           ref={attachInputRef}
@@ -657,7 +657,7 @@ export function LandingPage({
                           }`}
                         >
                           {isRecording ? <MicOff size={14} /> : <Mic size={14} />}
-                          <span>{isRecording ? 'Stop' : 'Voice'}</span>
+                          <span>{isRecording ? t.landing.stopVoice : t.landing.voice}</span>
                         </button>
                       </div>
                     </div>
@@ -686,7 +686,9 @@ export function LandingPage({
                             : 'bg-white/20 text-white'
                         }`}
                       >
-                        {promptCost.badgeText}
+                        {promptCost.isFree
+                          ? t.credits.freeByok
+                          : `${t.credits.costPrefix} ${formatCredits(promptCost.cost)}`}
                       </span>
                       <ArrowRight size={16} className="transition-transform duration-200 group-hover:translate-x-1" />
                     </button>
@@ -696,7 +698,7 @@ export function LandingPage({
                       className="flex items-center justify-center gap-2 rounded-full border border-sky-200/90 bg-sky-50/80 px-5 py-3.5 text-sm font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:translate-y-0 active:scale-[0.98]"
                     >
                       <Upload size={15} />
-                      Import .html
+                      {t.landing.importHtml}
                     </button>
                     <input
                       ref={fileInputRef}
@@ -723,13 +725,13 @@ export function LandingPage({
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <h2 className="text-xl font-bold text-slate-900">Your Projects</h2>
+                      <h2 className="text-xl font-bold text-slate-900">{t.landing.yourProjectsTitle}</h2>
                       <span className="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-bold tabular-nums text-indigo-700 ring-1 ring-indigo-200/70">
                         {sortedProjects.length}
                       </span>
                     </div>
                     <p className="text-xs text-slate-500">
-                      Every app, website, tool, and game you build or edit is auto-saved here with full chat history
+                      {t.landing.yourProjectsSubtitle}
                     </p>
                   </div>
                 </div>
@@ -739,7 +741,7 @@ export function LandingPage({
                   className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-4 py-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 hover:shadow-lg active:translate-y-0 active:scale-[0.98]"
                 >
                   <Plus size={14} />
-                  New Project
+                  {t.sidebar.tabNewProject}
                 </button>
               </div>
 
@@ -749,16 +751,16 @@ export function LandingPage({
                   <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
                     <FolderOpen size={24} />
                   </div>
-                  <p className="text-base font-semibold text-slate-700">No saved projects yet</p>
+                  <p className="text-base font-semibold text-slate-700">{t.landing.noProjectsTitle}</p>
                   <p className="mt-1 max-w-md text-xs text-slate-500">
-                    Create your first web app, website, tool, or game — or import an .html file from + New Project.
+                    {t.landing.noProjectsDesc}
                   </p>
                   <button
                     onClick={() => setActiveTab('new')}
                     className="mt-5 flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.98]"
                   >
                     <Sparkles size={14} />
-                    Create App or Game
+                    {t.landing.buildGame}
                   </button>
                 </div>
               ) : (
@@ -826,7 +828,7 @@ export function LandingPage({
                                 title={formatExactDate(project.updated_at)}
                               >
                                 <Clock size={11} />
-                                <span>Last edited {formatLastEdited(project.updated_at)}</span>
+                                <span>{t.landing.lastEdited} {formatLastEdited(project.updated_at)}</span>
                               </div>
                             </div>
                           </div>
@@ -835,7 +837,7 @@ export function LandingPage({
                         <div className="space-y-2 border-t border-[#F1F5F9] pt-3.5">
                           {isConfirmingDelete ? (
                             <div className="flex items-center gap-2">
-                              <span className="flex-1 text-[11px] font-medium text-red-600">Delete project?</span>
+                              <span className="flex-1 text-[11px] font-medium text-red-600">{t.projects.deleteConfirm}</span>
                               <button
                                 onClick={() => {
                                   onDeleteProject(project.id);
@@ -843,13 +845,13 @@ export function LandingPage({
                                 }}
                                 className="rounded-full bg-rose-600 px-3 py-1.5 text-[11px] font-semibold text-white transition-all hover:bg-rose-700 active:scale-[0.98]"
                               >
-                                Delete
+                                {t.projects.confirm}
                               </button>
                               <button
                                 onClick={() => setConfirmDeleteId(null)}
                                 className="rounded-full border border-sky-200/90 bg-sky-50/75 px-3 py-1.5 text-[11px] font-semibold text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.98]"
                               >
-                                Cancel
+                                {t.projects.cancel}
                               </button>
                             </div>
                           ) : (
@@ -858,7 +860,7 @@ export function LandingPage({
                                 onClick={() => onLoadProject(project)}
                                 className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-3.5 py-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 hover:shadow-lg hover:shadow-indigo-500/30 active:translate-y-0 active:scale-[0.98]"
                               >
-                                Continue Building →
+                                {t.landing.continueBuilding}
                               </button>
                               <div className="flex items-center gap-2">
                                 <button
@@ -866,7 +868,7 @@ export function LandingPage({
                                   className="flex flex-1 items-center justify-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/75 px-3 py-1.5 text-[11px] font-semibold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97]"
                                 >
                                   <Pencil size={11} />
-                                  Rename
+                                  {t.projects.rename}
                                 </button>
                                 <button
                                   onClick={() => {
@@ -876,7 +878,7 @@ export function LandingPage({
                                   className="flex flex-1 items-center justify-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/75 px-3 py-1.5 text-[11px] font-semibold text-slate-600 shadow-2xs transition-all hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 active:scale-[0.97]"
                                 >
                                   <Trash2 size={11} />
-                                  Delete
+                                  {t.projects.delete}
                                 </button>
                               </div>
                             </>

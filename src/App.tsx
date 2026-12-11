@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Copy, Check, Undo2, FileCode2, FolderOpen, Mail, Sparkles, Infinity as InfinityIcon } from 'lucide-react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Copy, Check, Undo2, FileCode2, FolderOpen, Mail, Sparkles, Infinity as InfinityIcon, KeyRound } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
 import { PreviewFrame } from '@/components/PreviewFrame';
@@ -14,6 +14,7 @@ import { WelcomeModal } from '@/components/WelcomeModal';
 import { EmailUnlockModal } from '@/components/EmailUnlockModal';
 import { ByokApiKeyModal } from '@/components/ByokApiKeyModal';
 import { AdRewardModal, BannerAdSlot } from '@/components/AdRewardModal';
+import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { useProjects } from '@/hooks/useProjects';
 import { useCreatorChannel } from '@/hooks/useCreatorChannel';
@@ -23,6 +24,7 @@ import {
   getByokProviderLabel,
   getStoredByokConfig,
   getStoredUserEmail,
+  isCreditOrQuotaError,
   isValidUserEmail,
   subscribeQuotaUpdates,
   type BuildActivityInput,
@@ -87,7 +89,7 @@ function genId(): string {
 }
 
 export default function App() {
-  const { showWelcome } = useLanguage();
+  const { showWelcome, language, t } = useLanguage();
   const {
     projects,
     loading: projectsLoading,
@@ -148,6 +150,8 @@ export default function App() {
   const [showEmailModal, setShowEmailModal] = useState(false);
   const [showByokModal, setShowByokModal] = useState(false);
   const [showAdRewardModal, setShowAdRewardModal] = useState(false);
+  const [rateLimitReached, setRateLimitReached] = useState(false);
+  const [isTokenErrorBanner, setIsTokenErrorBanner] = useState(false);
   const [requiredRewardCost, setRequiredRewardCost] = useState<number | null>(null);
   const [hasPendingBuild, setHasPendingBuild] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -176,12 +180,23 @@ export default function App() {
   // Last prompts sent for follow-up edit context
   const recentPromptsRef = useRef<string[]>([]);
 
+  const isTokenErrorBannerRef = useRef(false);
+  isTokenErrorBannerRef.current = isTokenErrorBanner;
+
   useEffect(() => {
     const refreshFromStore = () => {
       const savedEmail = getStoredUserEmail();
+      const nextByok = getStoredByokConfig();
       setUserEmail(savedEmail);
-      setByokConfig(getStoredByokConfig());
+      setByokConfig(nextByok);
       setBuildCredits(getStoredBuildCredits());
+      if (nextByok) {
+        setRateLimitReached(false);
+        if (isTokenErrorBannerRef.current) {
+          setIsTokenErrorBanner(false);
+          setError('');
+        }
+      }
     };
     refreshFromStore();
     const unsubQuota = subscribeQuotaUpdates(refreshFromStore);
@@ -356,6 +371,7 @@ export default function App() {
         pendingLandingBuildRef.current = { prompt: landingPrompt, attachments };
         pendingBuildRef.current = null;
         setHasPendingBuild(true);
+        setRateLimitReached(false);
         setRequiredRewardCost(estimate.cost);
         setShowAdRewardModal(true);
         return;
@@ -521,6 +537,7 @@ export default function App() {
         pendingBuildRef.current = { prompt: genPrompt, attachments };
         pendingLandingBuildRef.current = null;
         setHasPendingBuild(true);
+        setRateLimitReached(false);
         setRequiredRewardCost(promptCost.cost);
         setShowAdRewardModal(true);
         return;
@@ -548,6 +565,8 @@ export default function App() {
       const previousFiles = virtualFiles;
       setLoading(true);
       setError('');
+      setIsTokenErrorBanner(false);
+      setRateLimitReached(false);
       setStreamingCode('');
       setAiStatus('');
       clearActivities();
@@ -619,12 +638,17 @@ export default function App() {
         if (result.error) {
           refundDeductedBuild();
           const capturedErrorSteps = markActiveBuildStepsInterrupted();
-          const friendlyError =
-            /\b429\b|rate[\s-]*limit|too many requests|temporarily busy/i.test(result.error) &&
-            !/optional free key/i.test(result.error)
-              ? `${result.error} (Free pool temporarily busy — retry shortly or add an optional free key.)`
-              : result.error;
+          const isDailyTokenLimit = !hasByok && isCreditOrQuotaError(result.error);
+          const friendlyError = isDailyTokenLimit
+            ? t.credits.dailyTokensFinishedBody
+            : result.error;
           setError(friendlyError);
+          setIsTokenErrorBanner(isDailyTokenLimit);
+          if (isDailyTokenLimit) {
+            setRequiredRewardCost(null);
+            setRateLimitReached(true);
+            setShowAdRewardModal(true);
+          }
           const errMsg: ChatMessage = {
             id: genId(),
             role: 'assistant',
@@ -714,12 +738,28 @@ export default function App() {
         refundDeductedBuild();
         if (!controller.signal.aborted && seq === generationSeqRef.current) {
           const msg = err instanceof Error ? err.message : 'Something went wrong. Please try again.';
-          const friendlyError =
-            /\b429\b|rate[\s-]*limit|too many requests|temporarily busy/i.test(msg)
-              ? `${msg} (Free pool temporarily busy — retry shortly or add an optional free key.)`
-              : msg;
+          const isDailyTokenLimit = !hasByok && isCreditOrQuotaError(msg);
+          const friendlyError = isDailyTokenLimit
+            ? t.credits.dailyTokensFinishedBody
+            : msg;
           markActiveBuildStepsInterrupted();
           setError(friendlyError);
+          setIsTokenErrorBanner(isDailyTokenLimit);
+          if (isDailyTokenLimit) {
+            setRequiredRewardCost(null);
+            setRateLimitReached(true);
+            setShowAdRewardModal(true);
+          }
+          updateChat([
+            ...msgsAfterUser,
+            {
+              id: genId(),
+              role: 'assistant',
+              text: friendlyError,
+              createdAt: Date.now(),
+              isError: true,
+            },
+          ]);
         }
       } finally {
         if (generationAbortRef.current === controller) {
@@ -748,6 +788,7 @@ export default function App() {
       currentProjectId,
       gameCode,
       virtualFiles,
+      t,
     ]
   );
 
@@ -950,7 +991,8 @@ export default function App() {
           creationType,
           { signal: controller.signal },
           priorHistory,
-          Object.keys(virtualFiles).length > 0 ? virtualFiles : undefined
+          Object.keys(virtualFiles).length > 0 ? virtualFiles : undefined,
+          language
         );
 
         if (
@@ -961,18 +1003,35 @@ export default function App() {
           return;
         }
 
+        const isPlanTokenLimit = Boolean(
+          result.error && !getStoredByokConfig() && isCreditOrQuotaError(result.error)
+        );
+        const replyText = result.error
+          ? isPlanTokenLimit
+            ? t.credits.dailyTokensFinishedBody
+            : result.error
+          : result.text || 'No response generated.';
+
+        if (isPlanTokenLimit) {
+          setError(t.credits.dailyTokensFinishedBody);
+          setIsTokenErrorBanner(true);
+          setRequiredRewardCost(null);
+          setRateLimitReached(true);
+          setShowAdRewardModal(true);
+        }
+
         const replyMsg: PlanMessage = result.error
           ? {
               id: genId(),
               role: 'assistant',
-              text: result.error,
+              text: replyText,
               createdAt: Date.now(),
               isError: true,
             }
           : {
               id: genId(),
               role: 'assistant',
-              text: result.text || 'No response generated.',
+              text: replyText,
               createdAt: Date.now(),
             };
 
@@ -994,9 +1053,11 @@ export default function App() {
       creationType,
       gameCode,
       virtualFiles,
+      language,
       saveProject,
       updatePlan,
       updateProjectPlanMessages,
+      t,
     ]
   );
 
@@ -1277,6 +1338,7 @@ export default function App() {
           buildCredits={buildCredits}
           onOpenRewardModal={() => {
             setRequiredRewardCost(null);
+            setRateLimitReached(false);
             setShowAdRewardModal(true);
           }}
         />
@@ -1285,9 +1347,15 @@ export default function App() {
           open={showAdRewardModal}
           currentCredits={buildCredits}
           requiredCost={requiredRewardCost}
+          rateLimitReached={rateLimitReached}
           hasPendingBuild={Boolean(pendingLandingBuildRef.current || pendingBuildRef.current)}
+          onOpenApiKeys={() => {
+            setRateLimitReached(false);
+            setShowByokModal(true);
+          }}
           onClose={() => {
             setShowAdRewardModal(false);
+            setRateLimitReached(false);
             setRequiredRewardCost(null);
             setHasPendingBuild(false);
             pendingLandingBuildRef.current = null;
@@ -1297,6 +1365,7 @@ export default function App() {
             const pendingLanding = pendingLandingBuildRef.current;
             pendingLandingBuildRef.current = null;
             setRequiredRewardCost(null);
+            setRateLimitReached(false);
             setHasPendingBuild(false);
             if (pendingLanding) {
               const cost = calculatePromptCost(pendingLanding.prompt, {
@@ -1374,7 +1443,7 @@ export default function App() {
                 }`}
               >
                 <Monitor size={13} />
-                Preview
+                {t.toolbar.preview}
               </button>
               <button
                 onClick={() => { setWorkspaceView('code'); setActiveTab('build'); }}
@@ -1383,7 +1452,7 @@ export default function App() {
                 }`}
               >
                 <Code2 size={13} />
-                Code
+                {t.toolbar.code}
                 {orderedFilePaths.length > 1 && (
                   <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-indigo-700">
                     {orderedFilePaths.length}
@@ -1396,7 +1465,7 @@ export default function App() {
             {byokConfig ? (
               <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/80 px-3 py-1 text-[11px] font-semibold text-emerald-800 sm:inline-flex">
                 <InfinityIcon size={12} className="text-emerald-600" />
-                <span>BYOK • Free Unlimited</span>
+                <span>{t.credits.byokFreeUnlimited}</span>
               </span>
             ) : (
               <button
@@ -1405,11 +1474,11 @@ export default function App() {
                   setRequiredRewardCost(null);
                   setShowAdRewardModal(true);
                 }}
-                title="Click to earn +3.0 Free Builds via a short rewarded ad"
+                title={t.credits.addMoreBtn.replace('{amount}', '3.0')}
                 className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/85 px-3 py-1 text-[11px] font-bold tabular-nums text-emerald-800 transition-all hover:border-emerald-300 hover:bg-emerald-100/80 sm:inline-flex"
               >
                 <Sparkles size={12} className="text-emerald-600" />
-                <span>{formatCredits(buildCredits)} Free Builds</span>
+                <span>{formatCredits(buildCredits)} {t.credits.freeBuildsLabel}</span>
                 <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
                   +3.0
                 </span>
@@ -1432,45 +1501,46 @@ export default function App() {
               }`}
             >
               <Mail size={12} className={userEmail ? 'text-slate-500' : 'text-indigo-600'} />
-              <span className="max-w-[130px] truncate">{userEmail || 'Unlock Email'}</span>
+              <span className="max-w-[130px] truncate">{userEmail || t.toolbar.unlockEmail}</span>
             </button>
 
-            <div className="ml-auto flex items-center gap-1.5">
+            <div className="ms-auto flex items-center gap-1.5">
               <button
                 onClick={handleRunPreview}
                 disabled={!gameCode}
-                title="Run Live Preview"
+                title={t.toolbar.run}
                 className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm shadow-emerald-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-105 hover:shadow-md active:translate-y-0 active:scale-[0.98] disabled:opacity-40 disabled:hover:translate-y-0"
               >
                 <Play size={12} />
-                <span className="hidden lg:inline">Run</span>
+                <span className="hidden lg:inline">{t.toolbar.run}</span>
               </button>
               <button
                 onClick={handleRunPreview}
                 disabled={!gameCode}
-                title="Restart"
+                title={t.toolbar.restart}
                 className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0"
               >
                 <RotateCcw size={12} />
-                <span className="hidden lg:inline">Restart</span>
+                <span className="hidden lg:inline">{t.toolbar.restart}</span>
               </button>
               <button
                 onClick={handleUndoEdit}
                 disabled={codeHistory.length === 0 || loading}
-                title="Undo Edit"
+                title={t.toolbar.undoEdit}
                 className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0"
               >
                 <Undo2 size={12} />
-                <span className="hidden lg:inline">Undo Edit</span>
+                <span className="hidden lg:inline">{t.toolbar.undoEdit}</span>
               </button>
               <button
                 onClick={handleToggleFullscreen}
-                title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                title={isFullscreen ? t.toolbar.exitFullscreen : t.toolbar.fullscreen}
                 className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97]"
               >
                 {isFullscreen ? <Minimize size={12} /> : <Maximize size={12} />}
-                <span className="hidden lg:inline">{isFullscreen ? 'Exit' : 'Fullscreen'}</span>
+                <span className="hidden lg:inline">{isFullscreen ? t.toolbar.exitFullscreen : t.toolbar.fullscreen}</span>
               </button>
+              <LanguageSwitcher variant="header" />
               <button
                 type="button"
                 onClick={() => setShowByokModal(true)}
@@ -1497,9 +1567,19 @@ export default function App() {
 
           {/* Error banner with retry */}
           {error && (
-            <div className="flex items-center gap-3 border-b border-red-200 bg-red-50 px-5 py-2.5">
+            <div className="flex flex-wrap items-center gap-3 border-b border-red-200 bg-red-50 px-5 py-2.5">
               <AlertCircle size={17} className="shrink-0 text-red-600" />
-              <p className="flex-1 text-xs font-medium text-red-700">{error}</p>
+              <p className="min-w-[200px] flex-1 text-xs font-medium text-red-700">{error}</p>
+              {isTokenErrorBanner && (
+                <button
+                  type="button"
+                  onClick={() => setShowByokModal(true)}
+                  className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:brightness-110"
+                >
+                  <KeyRound size={12} />
+                  <span>{t.credits.openKeysBtn}</span>
+                </button>
+              )}
               <button
                 onClick={handleRetry}
                 disabled={loading}
@@ -1509,7 +1589,10 @@ export default function App() {
                 Retry
               </button>
               <button
-                onClick={() => setError('')}
+                onClick={() => {
+                  setError('');
+                  setIsTokenErrorBanner(false);
+                }}
                 className="text-red-500 transition-colors hover:text-red-700"
               >
                 <X size={16} />
@@ -1544,7 +1627,7 @@ export default function App() {
                       <div className="flex items-center justify-between border-b border-[#E2E8F0] px-3 py-2.5">
                         <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                           <FolderOpen size={12} className="text-indigo-600" />
-                          Files
+                          {t.toolbar.files}
                         </span>
                         <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-500 ring-1 ring-[#E2E8F0]">
                           {orderedFilePaths.length}
@@ -1560,7 +1643,7 @@ export default function App() {
                               <button
                                 key={filePath}
                                 onClick={() => setSelectedFilePath(filePath)}
-                                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-xs transition-colors ${
                                   active
                                     ? 'bg-indigo-50 font-semibold text-indigo-700 ring-1 ring-indigo-200'
                                     : 'text-slate-600 hover:bg-white hover:text-slate-900'
@@ -1594,7 +1677,7 @@ export default function App() {
                           }`}
                         >
                           {copiedCode ? <Check size={12} /> : <Copy size={12} />}
-                          {copiedCode ? 'Copied' : 'Copy'}
+                          {copiedCode ? t.toolbar.copied : t.toolbar.copy}
                         </button>
                       </div>
                       <pre className="flex-1 overflow-auto bg-white p-4 text-[11px] leading-relaxed text-slate-700">
@@ -1728,9 +1811,15 @@ export default function App() {
         open={showAdRewardModal}
         currentCredits={buildCredits}
         requiredCost={requiredRewardCost}
+        rateLimitReached={rateLimitReached}
         hasPendingBuild={Boolean(pendingBuildRef.current)}
+        onOpenApiKeys={() => {
+          setRateLimitReached(false);
+          setShowByokModal(true);
+        }}
         onClose={() => {
           setShowAdRewardModal(false);
+          setRateLimitReached(false);
           setRequiredRewardCost(null);
           setHasPendingBuild(false);
           pendingBuildRef.current = null;
@@ -1739,6 +1828,7 @@ export default function App() {
           const pending = pendingBuildRef.current;
           pendingBuildRef.current = null;
           setRequiredRewardCost(null);
+          setRateLimitReached(false);
           setHasPendingBuild(false);
           if (pending) {
             const cost = calculatePromptCost(pending.prompt, {

@@ -139,12 +139,12 @@ export function ProjectsTab({
       {/* Search + filter bar */}
       <div className="flex items-center gap-3 border-b border-slate-200/80 bg-white px-5 py-3">
         <div className="relative flex-1">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search size={14} className="absolute start-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             value={search}
             onChange={e => setSearch(e.target.value)}
             placeholder={t.projects.searchPlaceholder}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 pl-9 pr-3 text-xs text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
+            className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 ps-9 pe-3 text-xs text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
           />
         </div>
         <div className="flex gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
@@ -271,7 +271,7 @@ export function ProjectsTab({
                             <h3 className="truncate text-sm font-bold text-slate-900">{project.title}</h3>
                             {isActive && (
                               <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                                Active
+                                {t.projects.active}
                               </span>
                             )}
                           </div>
@@ -321,11 +321,11 @@ export function ProjectsTab({
                             className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm shadow-indigo-500/20 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 hover:shadow-md hover:shadow-indigo-500/30 active:translate-y-0 active:scale-[0.98]"
                           >
                             <Plus size={12} />
-                            {isActive ? 'Switch / Reload' : t.projects.openInEditor}
+                            {isActive ? t.projects.switchReload : t.projects.openInEditor}
                           </button>
                           <button
                             onClick={() => handleStartRename(project)}
-                            className="ml-auto inline-flex h-8 items-center gap-1 rounded-full border border-sky-200/90 bg-sky-50/75 px-2.5 text-[11px] font-semibold text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.98]"
+                            className="ms-auto inline-flex h-8 items-center gap-1 rounded-full border border-sky-200/90 bg-sky-50/75 px-2.5 text-[11px] font-semibold text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.98]"
                             title={t.projects.rename}
                           >
                             <Pencil size={12} />

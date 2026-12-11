@@ -14,6 +14,12 @@ import {
   sanitizeHtmlPreview,
   sanitizeVirtualFiles,
 } from '@/utils/virtualBundler';
+import {
+  DEFAULT_LANGUAGE,
+  getLanguageOption,
+  isSupportedLanguage,
+  type LanguageCode,
+} from '@/i18n/translations';
 
 // ---------------------------------------------------------------------------
 // Zero-Key Serverless /api/chat Kilo AI Gateway Client
@@ -1336,25 +1342,60 @@ async function callServerChatProxySingle(
       }),
     });
 
+  const extractProxyError = async (response: Response): Promise<string> => {
+    const status = response.status || 502;
+    const ct = (response.headers.get('content-type') || '').toLowerCase();
+    try {
+      const rawErr = await response.text();
+      const trimmed = rawErr.trim();
+      if (trimmed) {
+        try {
+          const parsed = JSON.parse(trimmed) as {
+            error?: string | { message?: string };
+            message?: string;
+          };
+          if (typeof parsed.error === 'string' && parsed.error.trim()) {
+            return parsed.error.trim();
+          }
+          if (
+            parsed.error &&
+            typeof parsed.error === 'object' &&
+            typeof parsed.error.message === 'string' &&
+            parsed.error.message.trim()
+          ) {
+            return parsed.error.message.trim();
+          }
+          if (typeof parsed.message === 'string' && parsed.message.trim()) {
+            return parsed.message.trim();
+          }
+        } catch {
+          if (ct.includes('text/html') || /^\s*(?:<!DOCTYPE|<html)/i.test(trimmed)) {
+            return `/api/chat returned an HTML error page (HTTP ${status}). Make sure the /api/chat Worker route is active.`;
+          }
+          return `HTTP ${status}: ${trimmed.slice(0, 180).replace(/\s+/g, ' ').trim()}`;
+        }
+      }
+    } catch {
+      // ignore body read error
+    }
+    return ct.includes('text/html')
+      ? `/api/chat returned an HTML page instead of an AI response (HTTP ${status}).`
+      : `HTTP ${status} from /api/chat`;
+  };
+
   try {
     const res = await sendFetch(true);
 
     if (!res.ok) {
-      let errMsg = `HTTP ${res.status}`;
-      try {
-        const rawErr = await res.text();
-        if (rawErr.trim()) {
-          try {
-            const parsed = JSON.parse(rawErr) as { error?: string };
-            if (parsed.error) errMsg = parsed.error;
-          } catch {
-            errMsg = `HTTP ${res.status}: ${rawErr.slice(0, 160)}`;
-          }
-        }
-      } catch {
-        // ignore body read error
-      }
-      throw new ChatApiError(errMsg, res.status);
+      throw new ChatApiError(await extractProxyError(res), res.status || 502);
+    }
+
+    const resContentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (resContentType.includes('text/html')) {
+      throw new ChatApiError(
+        `/api/chat returned an HTML page instead of an AI API response (HTTP ${res.status}). Check /api/chat Worker routing.`,
+        502
+      );
     }
 
     const modelUsed = res.headers.get('x-kilo-model') || undefined;
@@ -1373,21 +1414,41 @@ async function callServerChatProxySingle(
       timeoutController.signal
     );
 
-    if (text.trim() && !isGatewaySiteHtmlShell(text)) {
+    if (text.trim() && isGatewaySiteHtmlShell(text)) {
+      throw new ChatApiError(
+        '/api/chat returned an HTML shell instead of an AI API response. Check /api/chat Worker routing.',
+        502
+      );
+    }
+
+    if (text.trim()) {
       return { text, modelUsed };
     }
 
     // Single non-stream fallback if streamed response was empty
     const fallbackRes = await sendFetch(false);
     if (!fallbackRes.ok) {
-      throw new ChatApiError(`HTTP ${fallbackRes.status} from /api/chat`, fallbackRes.status);
+      throw new ChatApiError(await extractProxyError(fallbackRes), fallbackRes.status || 502);
+    }
+    const fallbackContentType = (fallbackRes.headers.get('content-type') || '').toLowerCase();
+    if (fallbackContentType.includes('text/html')) {
+      throw new ChatApiError(
+        `/api/chat returned an HTML page instead of an AI API response (HTTP ${fallbackRes.status}). Check /api/chat Worker routing.`,
+        502
+      );
     }
     const fallbackText = await readResponseText(
       fallbackRes,
       callbacks?.onStreamChunk,
       timeoutController.signal
     );
-    if (fallbackText.trim() && !isGatewaySiteHtmlShell(fallbackText)) {
+    if (fallbackText.trim() && isGatewaySiteHtmlShell(fallbackText)) {
+      throw new ChatApiError(
+        '/api/chat returned an HTML shell instead of an AI API response. Check /api/chat Worker routing.',
+        502
+      );
+    }
+    if (fallbackText.trim()) {
       return { text: fallbackText, modelUsed: fallbackRes.headers.get('x-kilo-model') || modelUsed };
     }
 
@@ -2541,7 +2602,8 @@ export async function generatePlan(
   creationType: CreationType,
   callbacks?: AiRequestCallbacks,
   history?: Array<{ role: 'user' | 'assistant'; text: string }>,
-  existingFiles?: VirtualFiles
+  existingFiles?: VirtualFiles,
+  uiLanguage?: LanguageCode | string
 ): Promise<{ text: string; error?: string }> {
   try {
     const effectiveType = resolveEffectiveCreationType(prompt, creationType);
@@ -2549,6 +2611,19 @@ export async function generatePlan(
     const projectSummary = hasExistingProject && existingFiles
       ? summarizeAppForPlanner(existingFiles).slice(0, 1400)
       : '';
+
+    const storedLang =
+      typeof localStorage !== 'undefined' ? localStorage.getItem('endlock_lang') : null;
+    const resolvedLang: LanguageCode = isSupportedLanguage(uiLanguage)
+      ? uiLanguage
+      : isSupportedLanguage(storedLang)
+      ? storedLang
+      : DEFAULT_LANGUAGE;
+    const langOption = getLanguageOption(resolvedLang);
+    const languageInstruction =
+      resolvedLang !== 'en'
+        ? `\n\nLANGUAGE:\n- Respond strictly in ${langOption.label} (${langOption.nativeLabel}) for all conversational text, greetings, explanations, headings, design bullets, and the prompt description.\n- Keep technical code identifiers, filenames, React/Tailwind keywords, and HTML/JS terms clean.`
+        : '';
 
     const craftFocus =
       effectiveType === 'game'
@@ -2565,7 +2640,7 @@ ${hasExistingProject ? '- The user already has a live project in this workspace.
 OUTPUT FORMAT:
 1. Open with a brief, upbeat reaction + 1 line of light wit (1–2 sentences max).
 2. Share 3–5 crisp, high-impact design bullets covering mechanics/UX, visual polish, and controls/feedback.
-3. End with a clearly labeled ready-to-paste build prompt fenced inside \`\`\`prompt ... \`\`\` so the user can copy or send it straight to the Builder with one click.`;
+3. End with a clearly labeled ready-to-paste build prompt fenced inside \`\`\`prompt ... \`\`\` so the user can copy or send it straight to the Builder with one click.${languageInstruction}`;
 
     const recentHistory = (history || [])
       .filter(m => m.text && m.text.trim())

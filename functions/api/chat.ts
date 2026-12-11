@@ -35,6 +35,13 @@ export interface Env {
   };
 }
 
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, x-user-email',
+  'Access-Control-Max-Age': '86400',
+};
+
 function jsonResponse(
   status: number,
   payload: unknown,
@@ -44,9 +51,40 @@ function jsonResponse(
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
+      ...CORS_HEADERS,
       ...extraHeaders,
     },
   });
+}
+
+function parseUpstreamErrorDetail(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: string | { message?: string };
+      message?: string;
+    };
+    if (typeof parsed.error === 'string' && parsed.error.trim()) {
+      return parsed.error.trim();
+    }
+    if (
+      parsed.error &&
+      typeof parsed.error === 'object' &&
+      typeof parsed.error.message === 'string' &&
+      parsed.error.message.trim()
+    ) {
+      return parsed.error.message.trim();
+    }
+    if (typeof parsed.message === 'string' && parsed.message.trim()) {
+      return parsed.message.trim();
+    }
+  } catch {
+    if (!/^\s*(?:<!DOCTYPE|<html)/i.test(trimmed) && !/<body[\s>]/i.test(trimmed)) {
+      return trimmed.slice(0, 180).replace(/\s+/g, ' ').trim();
+    }
+  }
+  return '';
 }
 
 function isValidMessagesArray(raw: unknown): raw is IncomingChatMessage[] {
@@ -100,6 +138,14 @@ function hasImageContent(messages: IncomingChatMessage[]): boolean {
 
 async function handleApiChat(request: Request): Promise<Response> {
   const method = request.method.toUpperCase();
+
+  if (method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: CORS_HEADERS,
+    });
+  }
+
   const rawEmail = (request.headers.get('x-user-email') || '').trim().toLowerCase();
 
   if (!rawEmail || rawEmail.length > 254 || !EMAIL_REGEX.test(rawEmail)) {
@@ -116,7 +162,7 @@ async function handleApiChat(request: Request): Promise<Response> {
     return jsonResponse(
       405,
       { error: 'Method not allowed' },
-      { Allow: 'GET, POST' }
+      { Allow: 'GET, POST, OPTIONS' }
     );
   }
 
@@ -186,7 +232,7 @@ async function handleApiChat(request: Request): Promise<Response> {
         lastErrorStatus = upstreamRes.status || 502;
         let detail = '';
         try {
-          detail = (await upstreamRes.text()).slice(0, 180).replace(/\s+/g, ' ').trim();
+          detail = parseUpstreamErrorDetail(await upstreamRes.text());
         } catch {
           // ignore body read error
         }
@@ -205,7 +251,7 @@ async function handleApiChat(request: Request): Promise<Response> {
 
       if (!wantStream || !upstreamRes.body || contentType.includes('application/json')) {
         const payloadText = await upstreamRes.text();
-        if (!payloadText.trim() || /^\s*<!DOCTYPE\s+html/i.test(payloadText)) {
+        if (!payloadText.trim() || /^\s*(?:<!DOCTYPE\s+html|<html)/i.test(payloadText)) {
           lastErrorStatus = 502;
           lastErrorMessage = `${model} returned an empty or invalid response.`;
           continue;
@@ -216,6 +262,7 @@ async function handleApiChat(request: Request): Promise<Response> {
             'Content-Type': contentType || 'application/json; charset=utf-8',
             'X-Kilo-Model': model,
             'Cache-Control': 'no-cache, no-transform',
+            ...CORS_HEADERS,
           },
         });
       }
@@ -263,6 +310,7 @@ async function handleApiChat(request: Request): Promise<Response> {
           'Content-Type': contentType || 'text/event-stream; charset=utf-8',
           'X-Kilo-Model': model,
           'Cache-Control': 'no-cache, no-transform',
+          ...CORS_HEADERS,
         },
       });
     }
@@ -273,7 +321,7 @@ async function handleApiChat(request: Request): Promise<Response> {
     );
   } catch (err) {
     if (request.signal.aborted) {
-      return new Response(null, { status: 499 });
+      return new Response(null, { status: 499, headers: CORS_HEADERS });
     }
     const message = err instanceof Error ? err.message : 'Upstream Kilo AI Gateway error';
     return jsonResponse(502, { error: message });
@@ -286,6 +334,13 @@ export default {
 
     if (url.pathname === '/api/chat' || url.pathname === '/api/chat/') {
       return handleApiChat(request);
+    }
+
+    if (url.pathname.startsWith('/api/')) {
+      if (request.method.toUpperCase() === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: CORS_HEADERS });
+      }
+      return jsonResponse(404, { error: `API route not found: ${url.pathname}` });
     }
 
     if (env?.ASSETS) {

@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, Play, Sparkles, X, Zap } from 'lucide-react';
+import { CheckCircle2, Clock, KeyRound, Play, Sparkles, X, Zap } from 'lucide-react';
 import {
   REWARDED_AD_CREDITS,
   addBuildCredits,
   formatCredits,
 } from '@/utils/buildCredits';
+import { useLanguage } from '@/i18n/LanguageContext';
 
 interface AdRewardModalProps {
   open: boolean;
   currentCredits: number;
   requiredCost?: number | null;
+  rateLimitReached?: boolean;
   onClose: () => void;
+  onOpenApiKeys?: () => void;
   onRewardGranted?: (added: number, nextBalance: number) => void;
   hasPendingBuild?: boolean;
 }
@@ -21,10 +24,13 @@ export function AdRewardModal({
   open,
   currentCredits,
   requiredCost,
+  rateLimitReached = false,
   onClose,
+  onOpenApiKeys,
   onRewardGranted,
   hasPendingBuild = false,
 }: AdRewardModalProps) {
+  const { t } = useLanguage();
   const [countdown, setCountdown] = useState<number | null>(null);
   const [claimed, setClaimed] = useState(false);
   const [latestBalance, setLatestBalance] = useState(currentCredits);
@@ -57,11 +63,15 @@ export function AdRewardModal({
 
   if (!open) return null;
 
+  const rewardStr = formatCredits(REWARDED_AD_CREDITS);
   const isWatching = countdown !== null && countdown > 0;
   const shortfall =
     typeof requiredCost === 'number' && requiredCost > currentCredits
       ? Math.max(0, requiredCost - currentCredits)
       : null;
+  const showOutOfTokensNotice = Boolean(
+    rateLimitReached || currentCredits <= 0 || shortfall !== null
+  );
 
   const handleStartReward = () => {
     if (isWatching) return;
@@ -87,7 +97,7 @@ export function AdRewardModal({
           onClick={onClose}
           disabled={isWatching}
           aria-label="Close"
-          className="absolute right-4 top-4 rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+          className="absolute end-4 top-4 rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
         >
           <X size={18} />
         </button>
@@ -100,23 +110,51 @@ export function AdRewardModal({
           <div>
             <h2 id="endlock-reward-modal-title" className="text-base font-bold text-slate-900">
               {claimed
-                ? `+${formatCredits(REWARDED_AD_CREDITS)} Free Builds Unlocked!`
-                : `Get +${formatCredits(REWARDED_AD_CREDITS)} Free Builds`}
+                ? t.credits.getMoreUnlocked.replace('{amount}', rewardStr)
+                : rateLimitReached
+                ? t.credits.dailyTokensFinishedTitle
+                : t.credits.getMoreTitle.replace('{amount}', rewardStr)}
             </h2>
             <p className="text-xs text-slate-500">
-              Balance:{' '}
+              {t.credits.balanceLabel}{' '}
               <span className="font-bold tabular-nums text-indigo-700">
-                {formatCredits(claimed ? latestBalance : currentCredits)} Builds
+                {formatCredits(claimed ? latestBalance : currentCredits)} {t.credits.buildsUnit}
               </span>
               {shortfall !== null && !claimed && (
                 <span>
                   {' '}
-                  • Needs {formatCredits(requiredCost ?? 0)} for this build
+                  • {t.credits.needsPrefix} {formatCredits(requiredCost ?? 0)} {t.credits.needsSuffix}
                 </span>
               )}
             </p>
           </div>
         </div>
+
+        {/* Out-of-tokens / Rate-limit Friendly Notice + Direct Keys CTA */}
+        {showOutOfTokensNotice && !claimed && (
+          <div className="mb-4 rounded-xl border border-amber-200/90 bg-gradient-to-br from-amber-50/90 to-indigo-50/70 p-3.5">
+            <p className="text-xs font-bold text-slate-900">
+              {t.credits.dailyTokensFinishedTitle}
+            </p>
+            <p className="mt-1 text-[11.5px] leading-relaxed text-slate-600">
+              {t.credits.dailyTokensFinishedBody}
+            </p>
+            {onOpenApiKeys && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenApiKeys();
+                }}
+                disabled={isWatching}
+                className="mt-2.5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm shadow-indigo-500/20 transition-all hover:brightness-110 disabled:opacity-50"
+              >
+                <KeyRound size={14} />
+                <span>{t.credits.openKeysBtn}</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Modular Google Ads Rewarded Placeholder Slot (empty container — plug ad unit here later) */}
         <div className="mb-4 rounded-xl border border-dashed border-sky-200 bg-sky-50/50 p-3">
@@ -128,10 +166,10 @@ export function AdRewardModal({
           </div>
           <p className="mt-2 text-center text-[11px] font-medium text-slate-500">
             {isWatching
-              ? `Sponsor break • Reward unlocks in ${countdown}s...`
+              ? t.credits.sponsorWaitPrefix.replace('{seconds}', String(countdown ?? 0))
               : claimed
-              ? `Reward ready! Plan Mode (🧠 Plan) and optional BYOK keys stay 100% free.`
-              : `Watch a short rewarded spot to add +${formatCredits(REWARDED_AD_CREDITS)} Builds — Plan Mode is always free.`}
+              ? t.credits.rewardReadyNote
+              : t.credits.rewardPreNote.replace('{amount}', rewardStr)}
           </p>
         </div>
 
@@ -145,7 +183,7 @@ export function AdRewardModal({
             >
               <CheckCircle2 size={15} />
               <span>
-                {hasPendingBuild ? 'Continue Building Now' : 'Back to Studio'}
+                {hasPendingBuild ? t.credits.continueBuilding : t.credits.backToStudio}
               </span>
             </button>
             <button
@@ -154,7 +192,7 @@ export function AdRewardModal({
               className="flex w-full items-center justify-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-4 py-2 text-[11px] font-semibold text-sky-700 transition-colors hover:border-sky-300 hover:bg-sky-100"
             >
               <Sparkles size={12} />
-              <span>Add Another +{formatCredits(REWARDED_AD_CREDITS)} Builds</span>
+              <span>{t.credits.addMoreBtn.replace('{amount}', rewardStr)}</span>
             </button>
           </div>
         ) : (
@@ -168,13 +206,15 @@ export function AdRewardModal({
               <>
                 <Clock size={14} className="animate-pulse" />
                 <span className="tabular-nums">
-                  Claiming +{formatCredits(REWARDED_AD_CREDITS)} Builds in {countdown}s...
+                  {t.credits.claimingPrefix
+                    .replace('{amount}', rewardStr)
+                    .replace('{seconds}', String(countdown ?? 0))}
                 </span>
               </>
             ) : (
               <>
                 <Play size={14} className="fill-current" />
-                <span>Watch Short Ad (+{formatCredits(REWARDED_AD_CREDITS)} Builds)</span>
+                <span>{t.credits.watchAdBtn.replace('{amount}', rewardStr)}</span>
               </>
             )}
           </button>
@@ -191,6 +231,7 @@ interface BannerAdSlotProps {
 }
 
 export function BannerAdSlot({ className = '' }: BannerAdSlotProps) {
+  const { t } = useLanguage();
   const [dismissed, setDismissed] = useState(false);
   const [refreshCycle, setRefreshCycle] = useState(0);
 
@@ -209,7 +250,7 @@ export function BannerAdSlot({ className = '' }: BannerAdSlotProps) {
       className={`flex shrink-0 items-center justify-between gap-3 border-t border-[#E2E8F0] bg-white/90 px-4 py-1.5 backdrop-blur-sm ${className}`}
     >
       <span className="hidden text-[10px] font-semibold uppercase tracking-wider text-slate-400 sm:inline">
-        Sponsored
+        {t.credits.sponsored}
       </span>
 
       <div
@@ -223,8 +264,8 @@ export function BannerAdSlot({ className = '' }: BannerAdSlotProps) {
       <button
         type="button"
         onClick={() => setDismissed(true)}
-        title="Hide banner"
-        aria-label="Dismiss ad banner"
+        title={t.credits.hideBanner}
+        aria-label={t.credits.hideBanner}
         className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
       >
         <X size={13} />

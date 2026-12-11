@@ -1,7 +1,42 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
-import { translations, LANGUAGES, DEFAULT_LANGUAGE, getLanguageOption, type LanguageCode, type TranslationKeys } from '@/i18n/translations';
+import {
+  translations,
+  LANGUAGES,
+  DEFAULT_LANGUAGE,
+  getLanguageOption,
+  isSupportedLanguage,
+  type LanguageCode,
+  type TranslationKeys,
+} from '@/i18n/translations';
 
-const STORAGE_KEY = 'endlock_language';
+export const LANGUAGE_STORAGE_KEY = 'endlock_lang';
+const LEGACY_LANGUAGE_STORAGE_KEY = 'endlock_language';
+
+export function getStoredLanguageCode(): LanguageCode {
+  try {
+    const primary = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    if (isSupportedLanguage(primary)) return primary;
+    const legacy = localStorage.getItem(LEGACY_LANGUAGE_STORAGE_KEY);
+    if (isSupportedLanguage(legacy)) return legacy;
+  } catch {
+    // ignore storage access issues
+  }
+  return DEFAULT_LANGUAGE;
+}
+
+function hasStoredLanguageChoice(): boolean {
+  try {
+    const primary = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    return isSupportedLanguage(primary);
+  } catch {
+    return false;
+  }
+}
+
+export function getAiLanguageName(code: LanguageCode): string {
+  const opt = getLanguageOption(code);
+  return `${opt.label} (${opt.nativeLabel})`;
+}
 
 interface LanguageContextValue {
   language: LanguageCode;
@@ -16,28 +51,20 @@ interface LanguageContextValue {
 const LanguageContext = createContext<LanguageContextValue | null>(null);
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
-  const [language, setLanguageState] = useState<LanguageCode>(DEFAULT_LANGUAGE);
-  const [hasChosen, setHasChosen] = useState(false);
-  const [showWelcome, setShowWelcome] = useState(false);
-
-  useEffect(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored) {
-      const code = stored as LanguageCode;
-      if (translations[code]) {
-        setLanguageState(code);
-        setHasChosen(true);
-      }
-    } else {
-      setShowWelcome(true);
-    }
-  }, []);
+  const [language, setLanguageState] = useState<LanguageCode>(() => getStoredLanguageCode());
+  const [hasChosen, setHasChosen] = useState<boolean>(() => hasStoredLanguageChoice());
+  const [showWelcome, setShowWelcome] = useState<boolean>(() => !hasStoredLanguageChoice());
 
   const setLanguage = useCallback((code: LanguageCode) => {
     setLanguageState(code);
     setHasChosen(true);
     setShowWelcome(false);
-    localStorage.setItem(STORAGE_KEY, code);
+    try {
+      localStorage.setItem(LANGUAGE_STORAGE_KEY, code);
+      localStorage.removeItem(LEGACY_LANGUAGE_STORAGE_KEY);
+    } catch {
+      // ignore storage write issues
+    }
   }, []);
 
   const option = getLanguageOption(language);

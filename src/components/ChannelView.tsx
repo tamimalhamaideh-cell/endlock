@@ -31,6 +31,7 @@ import {
 } from '@/hooks/useCreatorChannel';
 import { EditPublishedGameModal } from '@/components/EditPublishedGameModal';
 import { PublishModal } from '@/components/PublishModal';
+import { useLanguage } from '@/i18n/LanguageContext';
 import type {
   ChannelProfile,
   CreationType,
@@ -145,6 +146,7 @@ function ChannelPlayerModal({
   onShare,
   onAddComment,
 }: ChannelPlayerModalProps) {
+  const { t } = useLanguage();
   const [commentText, setCommentText] = useState('');
   const [replayNonce, setReplayNonce] = useState(0);
   const [copiedShare, setCopiedShare] = useState(false);
@@ -176,8 +178,8 @@ function ChannelPlayerModal({
               {project.title}
             </h3>
             <p className="truncate text-xs text-slate-500">
-              by {project.creator} •{' '}
-              <span className="tabular-nums">{formatMetric(project.views)} plays</span>
+              {t.arcade.byPrefix} {project.creator} •{' '}
+              <span className="tabular-nums">{formatMetric(project.views)} {t.arcade.playsSuffix}</span>
             </p>
           </div>
 
@@ -214,24 +216,24 @@ function ChannelPlayerModal({
               className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold tabular-nums text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.98]"
             >
               {copiedShare ? <Check size={13} className="text-emerald-600" /> : <Share2 size={13} />}
-              <span>{copiedShare ? 'Copied' : formatMetric(project.shares || 0)}</span>
+              <span>{copiedShare ? t.channel.copied : formatMetric(project.shares || 0)}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setReplayNonce(n => n + 1)}
-              title="Restart game"
+              title={t.arcade.restart}
               className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.98]"
             >
               <RotateCcw size={13} />
-              <span className="hidden sm:inline">Restart</span>
+              <span className="hidden sm:inline">{t.arcade.restart}</span>
             </button>
 
             <button
               type="button"
               onClick={onClose}
               aria-label="Close player"
-              className="ml-1 flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+              className="ms-1 flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
             >
               <X size={18} />
             </button>
@@ -250,11 +252,11 @@ function ChannelPlayerModal({
             />
           </div>
 
-          <aside className="flex h-56 flex-col border-t border-slate-200 bg-white lg:h-auto lg:w-[320px] lg:border-l lg:border-t-0">
+          <aside className="flex h-56 flex-col border-t border-slate-200 bg-white lg:h-auto lg:w-[320px] lg:border-s lg:border-t-0">
             <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600">
                 <MessageSquare size={14} className="text-indigo-600" />
-                <span>Comments</span>
+                <span>{t.arcade.comments}</span>
               </div>
               <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold tabular-nums text-slate-600">
                 {countProjectComments(project.comments)}
@@ -265,9 +267,9 @@ function ChannelPlayerModal({
               {project.comments.length === 0 ? (
                 <div className="flex h-full flex-col items-center justify-center text-center">
                   <MessageSquare size={24} className="mb-2 text-slate-300" />
-                  <p className="text-xs font-medium text-slate-500">No comments yet</p>
+                  <p className="text-xs font-medium text-slate-500">{t.arcade.noComments}</p>
                   <p className="mt-0.5 text-[11px] text-slate-400">
-                    Share feedback or play-test notes below.
+                    {t.arcade.beFirst}
                   </p>
                 </div>
               ) : (
@@ -282,8 +284,8 @@ function ChannelPlayerModal({
                           <span className="truncate text-xs font-semibold text-slate-900">
                             {c.author}
                             {c.editedAt && (
-                              <span className="ml-1 text-[10px] font-normal text-slate-400">
-                                (edited)
+                              <span className="ms-1 text-[10px] font-normal text-slate-400">
+                                {t.channel.editedTag}
                               </span>
                             )}
                           </span>
@@ -297,15 +299,15 @@ function ChannelPlayerModal({
                       </div>
                     </div>
                     {c.replies && c.replies.length > 0 && (
-                      <div className="mt-2 space-y-1.5 border-t border-slate-200/70 pt-2 pl-4">
+                      <div className="mt-2 space-y-1.5 border-t border-slate-200/70 pt-2 ps-4">
                         {c.replies.map(r => (
                           <div key={r.id} className="rounded-lg bg-white px-2.5 py-1.5 text-[11px]">
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-semibold text-slate-800">
                                 {r.author}
                                 {r.editedAt && (
-                                  <span className="ml-1 text-[10px] font-normal text-slate-400">
-                                    (edited)
+                                  <span className="ms-1 text-[10px] font-normal text-slate-400">
+                                    {t.channel.editedTag}
                                   </span>
                                 )}
                               </span>
@@ -331,7 +333,7 @@ function ChannelPlayerModal({
                   onKeyDown={e => {
                     if (e.key === 'Enter') handleSubmitComment();
                   }}
-                  placeholder="Post a comment..."
+                  placeholder={t.channel.addCommentPlaceholder}
                   className="flex-1 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
                 />
                 <button
@@ -368,6 +370,7 @@ export function ChannelView({
   onGoToCreate,
   scrollable = true,
 }: ChannelViewProps) {
+  const { t } = useLanguage();
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [draftName, setDraftName] = useState(channelProfile.name);
   const [draftBio, setDraftBio] = useState(channelProfile.bio);
@@ -492,31 +495,31 @@ export function ChannelView({
 
   const statCards = [
     {
-      label: 'Total Plays',
+      label: t.channel.totalPlays,
       value: analytics.totalPlays,
       icon: Play,
       iconClass: 'bg-cyan-50 text-cyan-600 ring-cyan-200/80',
     },
     {
-      label: 'Total Likes',
+      label: t.channel.totalLikes,
       value: analytics.totalLikes,
       icon: ThumbsUp,
       iconClass: 'bg-emerald-50 text-emerald-600 ring-emerald-200/80',
     },
     {
-      label: 'Total Dislikes',
+      label: t.channel.totalDislikes,
       value: analytics.totalDislikes,
       icon: ThumbsDown,
       iconClass: 'bg-rose-50 text-rose-600 ring-rose-200/80',
     },
     {
-      label: 'Total Comments',
+      label: t.channel.totalComments,
       value: analytics.totalComments,
       icon: MessageSquare,
       iconClass: 'bg-violet-50 text-violet-600 ring-violet-200/80',
     },
     {
-      label: 'Shares',
+      label: t.channel.shares,
       value: analytics.totalShares,
       icon: Share2,
       iconClass: 'bg-indigo-50 text-indigo-600 ring-indigo-200/80',
@@ -538,20 +541,20 @@ export function ChannelView({
                   </h2>
                   <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200/80 bg-indigo-50/80 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
                     <Tv size={11} />
-                    Creator Channel
+                    {t.channel.creatorChannel}
                   </span>
                 </div>
                 <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-slate-600">
-                  {channelProfile.bio || 'No channel bio yet. Click Edit Channel to introduce your studio.'}
+                  {channelProfile.bio || t.channel.noBioYet}
                 </p>
                 <div className="mt-2.5 flex flex-wrap items-center gap-4 text-xs font-medium text-slate-500">
                   <span className="tabular-nums">
                     <strong className="font-bold text-slate-800">{analytics.totalPublished}</strong>{' '}
-                    published {analytics.totalPublished === 1 ? 'game' : 'games'}
+                    {t.channel.publishedLabel}
                   </span>
                   <span className="tabular-nums">
                     <strong className="font-bold text-slate-800">{formatMetric(analytics.totalPlays)}</strong>{' '}
-                    total plays
+                    {t.channel.totalPlaysLabel}
                   </span>
                 </div>
               </div>
@@ -564,7 +567,7 @@ export function ChannelView({
                 className="inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-full border border-sky-200/90 bg-sky-50/80 px-4 py-2 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.98]"
               >
                 <Pencil size={13} />
-                Edit Channel
+                {t.channel.editChannel}
               </button>
             )}
           </div>
@@ -574,7 +577,7 @@ export function ChannelView({
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
                 <div className="space-y-3 lg:col-span-5">
                   <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Profile Photo or Avatar
+                    {t.channel.profilePhotoLabel}
                   </label>
                   <div className="flex items-center gap-3.5">
                     <ChannelAvatar
@@ -593,7 +596,7 @@ export function ChannelView({
                         className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50"
                       >
                         <Upload size={13} />
-                        {photoProcessing ? 'Processing...' : 'Upload Photo'}
+                        {photoProcessing ? '...' : t.channel.uploadPhoto}
                       </button>
                       {draftAvatarDataUrl && (
                         <button
@@ -602,7 +605,7 @@ export function ChannelView({
                           className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
                         >
                           <Trash2 size={12} />
-                          Remove
+                          {t.publish.removeCover}
                         </button>
                       )}
                       <input
@@ -651,13 +654,13 @@ export function ChannelView({
                 <div className="space-y-3.5 lg:col-span-7">
                   <div>
                     <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-500">
-                      Channel Name
+                      {t.channel.channelNameLabel}
                     </label>
                     <input
                       value={draftName}
                       onChange={e => setDraftName(e.target.value)}
                       maxLength={48}
-                      placeholder="Your creator or studio name"
+                      placeholder={t.publish.creatorPlaceholder}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm font-medium text-slate-900 outline-none transition-colors focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
                     />
                   </div>
@@ -665,7 +668,7 @@ export function ChannelView({
                   <div>
                     <div className="mb-1.5 flex items-center justify-between">
                       <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
-                        Short Bio
+                        {t.channel.shortBioLabel}
                       </label>
                       <span className="text-[11px] tabular-nums text-slate-400">
                         {draftBio.length}/200
@@ -676,7 +679,7 @@ export function ChannelView({
                       onChange={e => setDraftBio(e.target.value)}
                       maxLength={200}
                       rows={3}
-                      placeholder="Tell players what kind of games and apps you build..."
+                      placeholder={t.channel.noBioYet}
                       className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
                     />
                   </div>
@@ -687,7 +690,7 @@ export function ChannelView({
                       onClick={() => setIsEditingProfile(false)}
                       className="rounded-full border border-sky-200/90 bg-sky-50/75 px-4 py-2 text-xs font-semibold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.98]"
                     >
-                      Cancel
+                      {t.channel.cancel}
                     </button>
                     <button
                       type="button"
@@ -695,7 +698,7 @@ export function ChannelView({
                       className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.98]"
                     >
                       <Check size={13} />
-                      Save Channel
+                      {t.channel.saveChannel}
                     </button>
                   </div>
                 </div>
@@ -708,10 +711,10 @@ export function ChannelView({
         <section className="space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Channel Analytics
+              {t.channel.channelAnalytics}
             </h3>
             <span className="text-xs tabular-nums text-slate-500">
-              Across {analytics.totalPublished} published {analytics.totalPublished === 1 ? 'release' : 'releases'}
+              {t.channel.acrossLabel} {analytics.totalPublished} {t.channel.releasesLabel}
             </span>
           </div>
 
@@ -745,23 +748,23 @@ export function ChannelView({
             <div className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-2xs">
               <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-2.5">
                 <span className="text-xs font-bold text-slate-700">
-                  Performance Breakdown per Published Game
+                  {t.channel.performanceBreakdown}
                 </span>
                 <span className="text-[11px] tabular-nums text-slate-500">
-                  {publishedProjects.length} total
+                  {publishedProjects.length}
                 </span>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[600px] border-collapse text-left text-xs">
+                <table className="w-full min-w-[600px] border-collapse text-start text-xs">
                   <thead>
                     <tr className="border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                      <th className="px-4 py-2.5">Game / Release</th>
-                      <th className="px-3 py-2.5 text-right">Plays</th>
-                      <th className="px-3 py-2.5 text-right">Likes</th>
-                      <th className="px-3 py-2.5 text-right">Dislikes</th>
-                      <th className="px-3 py-2.5 text-right">Comments</th>
-                      <th className="px-3 py-2.5 text-right">Shares</th>
-                      <th className="px-4 py-2.5 text-right">Launch</th>
+                      <th className="px-4 py-2.5 text-start">{t.channel.gameReleaseCol}</th>
+                      <th className="px-3 py-2.5 text-end">{t.channel.playsCol}</th>
+                      <th className="px-3 py-2.5 text-end">{t.channel.likesCol}</th>
+                      <th className="px-3 py-2.5 text-end">{t.channel.dislikesCol}</th>
+                      <th className="px-3 py-2.5 text-end">{t.channel.commentsCol}</th>
+                      <th className="px-3 py-2.5 text-end">{t.channel.sharesCol}</th>
+                      <th className="px-4 py-2.5 text-end">{t.channel.launchCol}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -780,29 +783,29 @@ export function ChannelView({
                             <span className="max-w-[220px] truncate">{item.title}</span>
                           </div>
                         </td>
-                        <td className="px-3 py-2 text-right font-mono font-medium tabular-nums text-slate-700">
+                        <td className="px-3 py-2 text-end font-mono font-medium tabular-nums text-slate-700">
                           {formatMetric(item.views || 0)}
                         </td>
-                        <td className="px-3 py-2 text-right font-mono font-medium tabular-nums text-emerald-700">
+                        <td className="px-3 py-2 text-end font-mono font-medium tabular-nums text-emerald-700">
                           {formatMetric(item.likes || 0)}
                         </td>
-                        <td className="px-3 py-2 text-right font-mono font-medium tabular-nums text-rose-700">
+                        <td className="px-3 py-2 text-end font-mono font-medium tabular-nums text-rose-700">
                           {formatMetric(item.dislikes || 0)}
                         </td>
-                        <td className="px-3 py-2 text-right font-mono font-medium tabular-nums text-slate-700">
+                        <td className="px-3 py-2 text-end font-mono font-medium tabular-nums text-slate-700">
                           {formatMetric(countProjectComments(item.comments))}
                         </td>
-                        <td className="px-3 py-2 text-right font-mono font-medium tabular-nums text-indigo-700">
+                        <td className="px-3 py-2 text-end font-mono font-medium tabular-nums text-indigo-700">
                           {formatMetric(item.shares || 0)}
                         </td>
-                        <td className="px-4 py-2 text-right">
+                        <td className="px-4 py-2 text-end">
                           <button
                             type="button"
                             onClick={() => handleLaunchGame(item)}
                             className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/80 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-600 hover:text-white"
                           >
                             <Play size={10} />
-                            Play
+                            {t.channel.playBtn}
                           </button>
                         </td>
                       </tr>
@@ -819,10 +822,10 @@ export function ChannelView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-bold tracking-tight text-slate-900">
-                Published Games Showcase
+                {t.channel.showcaseTitle}
               </h3>
               <p className="text-xs text-slate-500">
-                Launch any release right inside the app, test interactions, and manage player feedback
+                {t.channel.showcaseSubtitle}
               </p>
             </div>
 
@@ -831,13 +834,13 @@ export function ChannelView({
                 <div className="relative">
                   <Search
                     size={13}
-                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                    className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400"
                   />
                   <input
                     value={searchQuery}
                     onChange={e => setSearchQuery(e.target.value)}
-                    placeholder="Filter published games..."
-                    className="w-52 rounded-xl border border-slate-200 bg-white py-2 pl-8 pr-3 text-xs text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/15"
+                    placeholder={t.channel.filterPlaceholder}
+                    className="w-52 rounded-xl border border-slate-200 bg-white py-2 ps-8 pe-3 text-xs text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/15"
                   />
                 </div>
               )}
@@ -850,14 +853,14 @@ export function ChannelView({
                     className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-emerald-500/20 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-105 hover:shadow-lg active:scale-[0.98]"
                   >
                     <Rocket size={13} />
-                    Publish Saved Project
+                    {t.channel.publishSavedBtn}
                   </button>
 
                   {showSavedPicker && (
-                    <div className="absolute right-0 top-full z-30 mt-2 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+                    <div className="absolute end-0 top-full z-30 mt-2 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
                       <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2.5">
                         <span className="text-xs font-bold text-slate-800">
-                          Publish from Your Projects
+                          {t.channel.publishSavedBtn}
                         </span>
                         <button
                           type="button"
@@ -876,7 +879,7 @@ export function ChannelView({
                               setShowSavedPicker(false);
                               setPendingQuickPublish(sp);
                             }}
-                            className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-indigo-50/70"
+                            className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-start transition-colors hover:bg-indigo-50/70"
                           >
                             {sp.creation_type === 'game' ? (
                               <Gamepad2 size={14} className="shrink-0 text-indigo-600" />
@@ -888,7 +891,7 @@ export function ChannelView({
                                 {sp.title}
                               </p>
                               <p className="truncate text-[11px] text-slate-400">
-                                {sp.creation_type === 'game' ? 'Game' : 'Web App'}
+                                {sp.creation_type === 'game' ? t.arcade.gameTag : t.arcade.appTag}
                               </p>
                             </div>
                             <Plus size={14} className="shrink-0 text-indigo-600" />
@@ -908,10 +911,10 @@ export function ChannelView({
                 <Tv size={22} />
               </div>
               <h4 className="text-base font-bold text-slate-900">
-                No games published to your channel yet
+                {t.channel.noPublishedTitle}
               </h4>
               <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-500">
-                Build a game or web app in the Studio and click Publish Project to showcase it here with live plays, likes, dislikes, shares, and comments.
+                {t.channel.noPublishedDesc}
               </p>
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                 {onQuickPublishSaved && unPublishedSaved.length > 0 && (
@@ -921,7 +924,7 @@ export function ChannelView({
                     className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-md shadow-emerald-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-105 active:scale-[0.98]"
                   >
                     <Rocket size={14} />
-                    Publish a Saved Project ({unPublishedSaved.length})
+                    {t.channel.publishSavedBtn} ({unPublishedSaved.length})
                   </button>
                 )}
                 {onGoToCreate && (
@@ -931,7 +934,7 @@ export function ChannelView({
                     className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-4 py-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.98]"
                   >
                     <Sparkles size={14} />
-                    Build a New Game
+                    {t.channel.buildNewGame}
                   </button>
                 )}
               </div>
@@ -939,14 +942,14 @@ export function ChannelView({
           ) : filteredPublished.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white px-6 py-10 text-center">
               <p className="text-sm font-semibold text-slate-700">
-                No published games match &ldquo;{searchQuery}&rdquo;
+                {t.arcade.noMatches} &ldquo;{searchQuery}&rdquo;
               </p>
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 className="mt-2 text-xs font-semibold text-indigo-600 hover:text-indigo-700"
               >
-                Clear filter
+                {t.arcade.resetFilters}
               </button>
             </div>
           ) : (
@@ -984,12 +987,12 @@ export function ChannelView({
                             {isGame ? <Gamepad2 size={24} /> : <Layers size={24} />}
                           </div>
                           <span className="rounded-md bg-white/85 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 backdrop-blur-xs">
-                            {isGame ? 'Playable Game' : 'Interactive App'}
+                            {isGame ? t.arcade.gameTag : t.arcade.appTag}
                           </span>
                         </div>
                       )}
 
-                      <div className="absolute left-3 top-3 flex items-center gap-1.5">
+                      <div className="absolute start-3 top-3 flex items-center gap-1.5">
                         <span className="rounded-md border border-white/80 bg-white/90 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-slate-600 backdrop-blur-xs">
                           {formatRelativeTime(item.createdAt)}
                         </span>
@@ -1003,7 +1006,7 @@ export function ChannelView({
                       >
                         <span className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-lg">
                           <Play size={13} className="fill-current" />
-                          Launch Inside App
+                          {t.arcade.playNow}
                         </span>
                       </button>
                     </div>
@@ -1025,7 +1028,7 @@ export function ChannelView({
                           className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 hover:shadow-lg active:scale-[0.98]"
                         >
                           <Play size={12} className="fill-current" />
-                          Play
+                          {t.channel.playBtn}
                         </button>
                       </div>
 
@@ -1039,7 +1042,7 @@ export function ChannelView({
                               className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/75 px-3 py-1 text-[11px] font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.98]"
                             >
                               <Pencil size={11} />
-                              <span>Edit Game</span>
+                              <span>{t.channel.editGame}</span>
                             </button>
                           )}
 
@@ -1047,7 +1050,7 @@ export function ChannelView({
                             isConfirmingDelete ? (
                               <div className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50/90 px-2.5 py-1">
                                 <span className="text-[11px] font-semibold text-rose-700">
-                                  Delete this game?
+                                  {t.channel.deleteConfirm}
                                 </span>
                                 <button
                                   type="button"
@@ -1057,14 +1060,14 @@ export function ChannelView({
                                   }}
                                   className="rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-semibold text-white transition-all hover:bg-rose-700 active:scale-[0.98]"
                                 >
-                                  Confirm
+                                  {t.channel.confirm}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteId(null)}
                                   className="rounded-full border border-sky-200 bg-white px-2.5 py-0.5 text-[10px] font-semibold text-sky-700 transition-all hover:bg-sky-50 active:scale-[0.98]"
                                 >
-                                  Cancel
+                                  {t.channel.cancel}
                                 </button>
                               </div>
                             ) : (
@@ -1074,7 +1077,7 @@ export function ChannelView({
                                 className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/75 px-3 py-1 text-[11px] font-semibold text-slate-600 shadow-2xs transition-all duration-150 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 active:scale-[0.98]"
                               >
                                 <Trash2 size={11} />
-                                <span>Delete</span>
+                                <span>{t.channel.deleteBtn}</span>
                               </button>
                             )
                           )}
@@ -1125,7 +1128,7 @@ export function ChannelView({
                           {isCopied ? (
                             <>
                               <Check size={12} className="text-emerald-600" />
-                              <span className="text-emerald-700">Copied</span>
+                              <span className="text-emerald-700">{t.channel.copied}</span>
                             </>
                           ) : (
                             <>
@@ -1139,7 +1142,7 @@ export function ChannelView({
                           type="button"
                           onClick={() => toggleCommentsDrawer(item.id)}
                           aria-expanded={commentsOpen}
-                          className={`ml-auto inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums shadow-2xs transition-all active:scale-[0.96] ${
+                          className={`ms-auto inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold tabular-nums shadow-2xs transition-all active:scale-[0.96] ${
                             commentsOpen
                               ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
                               : 'border-sky-200/90 bg-sky-50/80 text-sky-700 hover:border-sky-300 hover:bg-sky-100'
@@ -1156,16 +1159,16 @@ export function ChannelView({
                         <div className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
                           <div className="mb-2 flex items-center justify-between">
                             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                              Player Comments ({countProjectComments(item.comments)})
+                              {t.channel.playerComments} ({countProjectComments(item.comments)})
                             </span>
                           </div>
 
                           {item.comments.length === 0 ? (
                             <p className="py-2 text-xs text-slate-500">
-                              No comments yet. Post the first note below!
+                              {t.channel.noComments}
                             </p>
                           ) : (
-                            <div className="mb-2.5 max-h-40 space-y-2 overflow-y-auto pr-1">
+                            <div className="mb-2.5 max-h-40 space-y-2 overflow-y-auto pe-1">
                               {item.comments.map(c => (
                                 <div
                                   key={c.id}
@@ -1175,8 +1178,8 @@ export function ChannelView({
                                     <span className="text-[11px] font-semibold text-slate-900">
                                       {c.author}
                                       {c.editedAt && (
-                                        <span className="ml-1 text-[10px] font-normal text-slate-400">
-                                          (edited)
+                                        <span className="ms-1 text-[10px] font-normal text-slate-400">
+                                          {t.channel.editedTag}
                                         </span>
                                       )}
                                     </span>
@@ -1188,15 +1191,15 @@ export function ChannelView({
                                     {c.text}
                                   </p>
                                   {c.replies && c.replies.length > 0 && (
-                                    <div className="mt-2 space-y-1.5 border-t border-slate-100 pt-1.5 pl-3">
+                                    <div className="mt-2 space-y-1.5 border-t border-slate-100 pt-1.5 ps-3">
                                       {c.replies.map(r => (
                                         <div key={r.id} className="text-[11px]">
                                           <div className="flex items-center justify-between gap-2">
                                             <span className="font-semibold text-slate-800">
                                               {r.author}
                                               {r.editedAt && (
-                                                <span className="ml-1 text-[10px] font-normal text-slate-400">
-                                                  (edited)
+                                                <span className="ms-1 text-[10px] font-normal text-slate-400">
+                                                  {t.channel.editedTag}
                                                 </span>
                                               )}
                                             </span>
@@ -1226,7 +1229,7 @@ export function ChannelView({
                               onKeyDown={e => {
                                 if (e.key === 'Enter') handlePostCardComment(item.id);
                               }}
-                              placeholder="Add a comment..."
+                              placeholder={t.channel.addCommentPlaceholder}
                               className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/15"
                             />
                             <button
@@ -1236,7 +1239,7 @@ export function ChannelView({
                               className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-40"
                             >
                               <Send size={11} />
-                              Post
+                              {t.channel.postBtn}
                             </button>
                           </div>
                         </div>

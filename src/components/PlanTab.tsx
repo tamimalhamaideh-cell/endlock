@@ -22,7 +22,7 @@ export function PlanTab({
   builderBusy = false,
   onRequireEmail,
 }: PlanTabProps) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const [localMessages, setLocalMessages] = useState<PlanMessage[]>([]);
   const messages = planMessages ?? localMessages;
   const setMessages = (updater: PlanMessage[] | ((prev: PlanMessage[]) => PlanMessage[])) => {
@@ -74,7 +74,7 @@ export function PlanTab({
     const history = messages
       .filter(m => !m.isError)
       .map(m => ({ role: m.role, text: m.text }));
-    const result = await generatePlan(prompt, creationType, undefined, history);
+    const result = await generatePlan(prompt, creationType, undefined, history, undefined, language);
 
     if (result.error) {
       setMessages([

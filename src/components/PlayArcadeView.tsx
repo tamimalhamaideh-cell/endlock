@@ -22,6 +22,7 @@ import { PreviewFrame } from '@/components/PreviewFrame';
 import { EditPublishedGameModal } from '@/components/EditPublishedGameModal';
 import { FEATURED_ARCADE_SAMPLES } from '@/data/arcadeSamples';
 import { countProjectComments } from '@/hooks/useCreatorChannel';
+import { useLanguage } from '@/i18n/LanguageContext';
 import type { Comment, CommentReply, ProjectVote, PublishedProject } from '@/types';
 
 const SAMPLE_STATS_KEY = 'endlock_arcade_sample_stats';
@@ -146,6 +147,7 @@ export function PlayArcadeView({
   onGoToCreate,
   scrollable = true,
 }: PlayArcadeViewProps) {
+  const { t } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [sortMode, setSortMode] = useState<SortMode>('newest');
@@ -397,9 +399,9 @@ export function PlayArcadeView({
         : `#play-${project.id}`;
     try {
       await navigator.clipboard.writeText(shareUrl);
-      setToastMessage(`Copied share link for "${project.title}"!`);
+      setToastMessage(`${t.arcade.linkCopiedToast} "${project.title}"`);
     } catch {
-      setToastMessage(`Shared "${project.title}"!`);
+      setToastMessage(`${t.arcade.linkCopiedToast} "${project.title}"`);
     }
   };
 
@@ -627,7 +629,7 @@ export function PlayArcadeView({
       {toastMessage && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-[60] flex items-center gap-2 rounded-xl border border-emerald-200 bg-white px-4 py-2.5 text-xs font-semibold text-emerald-700 shadow-lg"
+          className="fixed bottom-5 end-5 z-[60] flex items-center gap-2 rounded-xl border border-emerald-200 bg-white px-4 py-2.5 text-xs font-semibold text-emerald-700 shadow-lg"
         >
           <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
             <Check size={12} />
@@ -647,17 +649,15 @@ export function PlayArcadeView({
               <div>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h2 className="text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">
-                    🎮 Community Play Arcade
+                    {t.arcade.title}
                   </h2>
                   <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200/80 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
                     <Sparkles size={11} />
-                    {hasCommunityGames ? 'Community Uploaded' : 'Featured Arcade'}
+                    {hasCommunityGames ? t.arcade.communityBadge : t.arcade.featuredBadge}
                   </span>
                 </div>
                 <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-500 sm:text-sm">
-                  {hasCommunityGames
-                    ? 'Discover, play, and rate every game and app uploaded by creators. Plays, likes, comments, and shares sync live with creator channels.'
-                    : 'No community games uploaded yet — jump straight into our featured playable arcade titles below, or build & publish your own!'}
+                  {hasCommunityGames ? t.arcade.subtitleCommunity : t.arcade.subtitleEmpty}
                 </p>
               </div>
             </div>
@@ -666,7 +666,7 @@ export function PlayArcadeView({
               <div className="flex items-center gap-5 rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-2.5">
                 <div>
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Titles
+                    {t.arcade.titlesStat}
                   </div>
                   <div className="text-base font-extrabold tabular-nums text-slate-900">
                     {formatMetric(catalogTotals.count)}
@@ -675,7 +675,7 @@ export function PlayArcadeView({
                 <div className="h-7 w-px bg-slate-200" />
                 <div>
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Plays
+                    {t.arcade.playsStat}
                   </div>
                   <div className="text-base font-extrabold tabular-nums text-slate-900">
                     {formatMetric(catalogTotals.plays)}
@@ -684,7 +684,7 @@ export function PlayArcadeView({
                 <div className="h-7 w-px bg-slate-200" />
                 <div>
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Likes
+                    {t.arcade.likesStat}
                   </div>
                   <div className="text-base font-extrabold tabular-nums text-slate-900">
                     {formatMetric(catalogTotals.likes)}
@@ -699,7 +699,7 @@ export function PlayArcadeView({
                   className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-4 py-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 hover:shadow-lg hover:shadow-indigo-500/30 active:translate-y-0 active:scale-[0.98]"
                 >
                   <Plus size={14} />
-                  Create Game
+                  {t.arcade.createGame}
                 </button>
               )}
             </div>
@@ -710,21 +710,21 @@ export function PlayArcadeView({
             <div className="relative flex-1 sm:max-w-sm">
               <Search
                 size={14}
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-400"
               />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Search games or creators..."
-                className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] py-2 pl-9 pr-8 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+                placeholder={t.arcade.searchPlaceholder}
+                className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] py-2 ps-9 pe-8 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
                   aria-label="Clear search"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  className="absolute end-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                 >
                   <X size={13} />
                 </button>
@@ -735,10 +735,10 @@ export function PlayArcadeView({
               <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-[#F8FAFC] p-1">
                 {(
                   [
-                    { id: 'all', label: hasCommunityGames ? 'Uploaded' : 'All' },
-                    { id: 'game', label: 'Games' },
-                    { id: 'app', label: 'Apps' },
-                    ...(hasCommunityGames ? [{ id: 'featured' as const, label: 'Featured' }] : []),
+                    { id: 'all', label: hasCommunityGames ? t.arcade.filterUploaded : t.arcade.filterAll },
+                    { id: 'game', label: t.arcade.filterGames },
+                    { id: 'app', label: t.arcade.filterApps },
+                    ...(hasCommunityGames ? [{ id: 'featured' as const, label: t.arcade.filterFeatured }] : []),
                   ] as { id: FilterMode; label: string }[]
                 ).map(item => (
                   <button
@@ -762,9 +762,9 @@ export function PlayArcadeView({
                 aria-label="Sort games"
                 className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 focus:border-indigo-400 focus:outline-none"
               >
-                <option value="newest">Newest</option>
-                <option value="plays">Most Played</option>
-                <option value="likes">Most Liked</option>
+                <option value="newest">{t.arcade.sortNewest}</option>
+                <option value="plays">{t.arcade.sortPlays}</option>
+                <option value="likes">{t.arcade.sortLikes}</option>
               </select>
             </div>
           </div>
@@ -776,9 +776,9 @@ export function PlayArcadeView({
             <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-500">
               <Gamepad2 size={24} />
             </div>
-            <p className="text-sm font-bold text-slate-800">No matching games found</p>
+            <p className="text-sm font-bold text-slate-800">{t.arcade.noMatches}</p>
             <p className="mt-1 max-w-md text-xs text-slate-500">
-              Try clearing your search or switching filters, or create and publish a brand-new game!
+              {t.arcade.noMatchesDesc}
             </p>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
               {(searchQuery || filterMode !== 'all') && (
@@ -790,7 +790,7 @@ export function PlayArcadeView({
                   }}
                   className="rounded-full border border-sky-200/90 bg-sky-50/75 px-4 py-2 text-xs font-semibold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.98]"
                 >
-                  Reset Filters
+                  {t.arcade.resetFilters}
                 </button>
               )}
               {hasCommunityGames && filterMode !== 'featured' && (
@@ -799,7 +799,7 @@ export function PlayArcadeView({
                   onClick={() => setFilterMode('featured')}
                   className="rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-indigo-500/20 transition-all hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.98]"
                 >
-                  Browse Featured Arcade
+                  {t.arcade.browseFeatured}
                 </button>
               )}
             </div>
@@ -847,23 +847,23 @@ export function PlayArcadeView({
                         <Play size={22} className="ml-0.5 fill-current" />
                       </div>
                       <span className="text-[11px] font-bold tracking-wide text-white/95 drop-shadow-xs">
-                        Click to Launch Live
+                        {t.arcade.clickToLaunch}
                       </span>
                     </div>
 
-                    <div className="absolute left-3 top-3 flex items-center gap-1.5">
+                    <div className="absolute start-3 top-3 flex items-center gap-1.5">
                       <span className="inline-flex items-center gap-1 rounded-md bg-slate-950/55 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-xs">
                         {isGameType ? <Gamepad2 size={10} /> : <Smartphone size={10} />}
-                        {isGameType ? 'Game' : 'App'}
+                        {isGameType ? t.arcade.gameTag : t.arcade.appTag}
                       </span>
                       {isSample && (
                         <span className="inline-flex items-center gap-1 rounded-md bg-amber-400/90 px-2 py-0.5 text-[10px] font-bold text-slate-950">
-                          Featured
+                          {t.arcade.featuredTag}
                         </span>
                       )}
                     </div>
 
-                    <span className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-md bg-slate-950/55 px-2 py-0.5 text-[10px] font-bold tabular-nums text-white backdrop-blur-xs">
+                    <span className="absolute end-3 top-3 inline-flex items-center gap-1 rounded-md bg-slate-950/55 px-2 py-0.5 text-[10px] font-bold tabular-nums text-white backdrop-blur-xs">
                       <Eye size={10} />
                       {formatMetric(project.views)}
                     </span>
@@ -879,7 +879,7 @@ export function PlayArcadeView({
                         {project.title}
                       </h3>
                       <p className="mt-0.5 text-[11px] font-semibold text-indigo-600">
-                        by {project.creator || 'Creator'}
+                        {t.arcade.byPrefix} {project.creator || 'Creator'}
                       </p>
                       <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-slate-500">
                         {project.desc || 'Interactive playable creation built with Endlock AI.'}
@@ -896,14 +896,14 @@ export function PlayArcadeView({
                             className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/75 px-3 py-1 text-[11px] font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.98]"
                           >
                             <Pencil size={11} />
-                            <span>Edit Game</span>
+                            <span>{t.arcade.editGame}</span>
                           </button>
                         )}
                         {onDeletePublished && (
                           confirmDeleteGameId === project.id ? (
                             <div className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50/90 px-2.5 py-1">
                               <span className="text-[11px] font-semibold text-rose-700">
-                                Delete?
+                                {t.arcade.deleteBtn}?
                               </span>
                               <button
                                 type="button"
@@ -914,14 +914,14 @@ export function PlayArcadeView({
                                 }}
                                 className="rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-semibold text-white transition-all hover:bg-rose-700 active:scale-[0.98]"
                               >
-                                Confirm
+                                {t.arcade.confirm}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteGameId(null)}
                                 className="rounded-full border border-sky-200 bg-white px-2.5 py-0.5 text-[10px] font-semibold text-sky-700 transition-all hover:bg-sky-50 active:scale-[0.98]"
                               >
-                                Cancel
+                                {t.arcade.cancel}
                               </button>
                             </div>
                           ) : (
@@ -931,7 +931,7 @@ export function PlayArcadeView({
                               className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/75 px-3 py-1 text-[11px] font-semibold text-slate-600 shadow-2xs transition-all duration-150 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 active:scale-[0.98]"
                             >
                               <Trash2 size={11} />
-                              <span>Delete</span>
+                              <span>{t.arcade.deleteBtn}</span>
                             </button>
                           )
                         )}
@@ -941,14 +941,14 @@ export function PlayArcadeView({
                     {/* Counters Row */}
                     <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3 text-[11px] font-semibold text-slate-500">
                       <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
-                        <span className="inline-flex items-center gap-1 px-1 text-slate-500" title="Total Plays">
+                        <span className="inline-flex items-center gap-1 px-1 text-slate-500" title={t.arcade.playsStat}>
                           <Play size={11} className="text-sky-500" />
                           {formatMetric(project.views)}
                         </span>
                         <button
                           type="button"
                           onClick={() => handleRate(project, 'like')}
-                          title="Like"
+                          title={t.arcade.like}
                           className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 transition-all active:scale-[0.96] ${
                             vote === 'like'
                               ? 'border-emerald-300 bg-emerald-50 text-emerald-700 shadow-2xs'
@@ -961,7 +961,7 @@ export function PlayArcadeView({
                         <button
                           type="button"
                           onClick={() => handleRate(project, 'dislike')}
-                          title="Dislike"
+                          title={t.arcade.dislike}
                           className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 transition-all active:scale-[0.96] ${
                             vote === 'dislike'
                               ? 'border-rose-300 bg-rose-50 text-rose-700 shadow-2xs'
@@ -974,7 +974,7 @@ export function PlayArcadeView({
                         <button
                           type="button"
                           onClick={() => handlePlay(project)}
-                          title="Comments"
+                          title={t.arcade.comments}
                           className="inline-flex items-center gap-1 rounded-full border border-sky-200/90 bg-sky-50/75 px-2 py-0.5 text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.96]"
                         >
                           <MessageSquare size={11} />
@@ -985,7 +985,7 @@ export function PlayArcadeView({
                       <button
                         type="button"
                         onClick={() => void handleShare(project)}
-                        title="Share link"
+                        title={t.arcade.share}
                         className="inline-flex items-center gap-1 rounded-full border border-sky-200/90 bg-sky-50/75 px-2 py-1 text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.96]"
                       >
                         <Share2 size={11} />
@@ -998,7 +998,7 @@ export function PlayArcadeView({
                       onClick={() => handlePlay(project)}
                       className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 hover:shadow-lg hover:shadow-indigo-500/30 active:translate-y-0 active:scale-[0.98]"
                     >
-                      <span>▶ Play Now</span>
+                      <span>{t.arcade.playNow}</span>
                     </button>
                   </div>
                 </article>
@@ -1035,11 +1035,11 @@ export function PlayArcadeView({
                   </h3>
                   <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-500">
                     <span className="font-semibold text-indigo-600">
-                      by {activeGame.creator || 'Creator'}
+                      {t.arcade.byPrefix} {activeGame.creator || 'Creator'}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">
-                      {formatMetric(activeGame.views)} plays
+                      {formatMetric(activeGame.views)} {t.arcade.playsSuffix}
                     </span>
                   </div>
                 </div>
@@ -1049,11 +1049,11 @@ export function PlayArcadeView({
                 <button
                   type="button"
                   onClick={() => setReplayKey(k => k + 1)}
-                  title="Restart game"
+                  title={t.arcade.restart}
                   className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.98]"
                 >
                   <RotateCcw size={13} />
-                  <span className="hidden sm:inline">Restart</span>
+                  <span className="hidden sm:inline">{t.arcade.restart}</span>
                 </button>
 
                 <button
@@ -1066,7 +1066,7 @@ export function PlayArcadeView({
                   }`}
                 >
                   <ThumbsUp size={13} />
-                  <span>Like</span>
+                  <span>{t.arcade.like}</span>
                   <span>{formatMetric(activeGame.likes)}</span>
                 </button>
 
@@ -1080,7 +1080,7 @@ export function PlayArcadeView({
                   }`}
                 >
                   <ThumbsDown size={13} />
-                  <span>Dislike</span>
+                  <span>{t.arcade.dislike}</span>
                   <span>{formatMetric(activeGame.dislikes ?? 0)}</span>
                 </button>
 
@@ -1090,14 +1090,14 @@ export function PlayArcadeView({
                   className="inline-flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.98]"
                 >
                   <Share2 size={13} />
-                  <span>Share</span>
+                  <span>{t.arcade.share}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setActiveGameId(null)}
                   aria-label="Close arcade player"
-                  className="ml-1 flex h-8 w-8 items-center justify-center rounded-full border border-sky-200/90 bg-sky-50/75 text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.96]"
+                  className="ms-1 flex h-8 w-8 items-center justify-center rounded-full border border-sky-200/90 bg-sky-50/75 text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.96]"
                 >
                   <X size={16} />
                 </button>
@@ -1120,17 +1120,17 @@ export function PlayArcadeView({
                 />
               </div>
 
-              <aside className="flex h-72 shrink-0 flex-col border-t border-slate-200 bg-white lg:h-auto lg:w-[360px] lg:border-l lg:border-t-0">
+              <aside className="flex h-72 shrink-0 flex-col border-t border-slate-200 bg-white lg:h-auto lg:w-[360px] lg:border-s lg:border-t-0">
                 <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
                     <MessageSquare size={14} className="text-indigo-600" />
-                    <span>Comments</span>
+                    <span>{t.arcade.comments}</span>
                     <span className="tabular-nums text-slate-500">
                       ({countProjectComments(activeGame.comments)})
                     </span>
                   </div>
                   <span className="text-[11px] font-medium tabular-nums text-slate-400">
-                    {formatMetric(activeGame.shares ?? 0)} shares
+                    {formatMetric(activeGame.shares ?? 0)} {t.arcade.sharesSuffix}
                   </span>
                 </div>
 
@@ -1138,9 +1138,9 @@ export function PlayArcadeView({
                   {activeGame.comments.length === 0 ? (
                     <div className="flex h-full flex-col items-center justify-center py-8 text-center">
                       <MessageSquare size={22} className="mb-2 text-slate-300" />
-                      <p className="text-xs font-semibold text-slate-600">No comments yet</p>
+                      <p className="text-xs font-semibold text-slate-600">{t.arcade.noComments}</p>
                       <p className="mt-0.5 text-[11px] text-slate-400">
-                        Be the first to share your thoughts or high score!
+                        {t.arcade.beFirst}
                       </p>
                     </div>
                   ) : (
@@ -1165,7 +1165,7 @@ export function PlayArcadeView({
                               </span>
                               {c.editedAt && (
                                 <span className="text-[10px] font-normal text-slate-400">
-                                  (edited)
+                                  {t.arcade.editedTag}
                                 </span>
                               )}
                             </div>
@@ -1203,7 +1203,7 @@ export function PlayArcadeView({
                                   onClick={() => setEditingTarget(null)}
                                   className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
                                 >
-                                  Cancel
+                                  {t.arcade.cancel}
                                 </button>
                                 <button
                                   type="button"
@@ -1211,7 +1211,7 @@ export function PlayArcadeView({
                                   disabled={!editingTarget.text.trim()}
                                   className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
                                 >
-                                  Save
+                                  {t.arcade.saveBtn}
                                 </button>
                               </div>
                             </div>
@@ -1257,11 +1257,11 @@ export function PlayArcadeView({
                                 }`}
                               >
                                 <MessageSquare size={11} />
-                                <span>Reply</span>
+                                <span>{t.arcade.replyBtn}</span>
                               </button>
 
                               {ownParent && (
-                                <div className="ml-auto flex items-center gap-1">
+                                <div className="ms-auto flex items-center gap-1">
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -1271,22 +1271,22 @@ export function PlayArcadeView({
                                         text: c.text,
                                       });
                                     }}
-                                    title="Edit comment"
+                                    title={t.arcade.editBtn}
                                     className="inline-flex items-center gap-1 rounded-full border border-sky-200/90 bg-sky-50/75 px-2 py-0.5 text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.96]"
                                   >
                                     <Pencil size={10} />
-                                    <span>Edit</span>
+                                    <span>{t.arcade.editBtn}</span>
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() =>
                                       handleDeleteCommentOrReply(activeGame, c.id)
                                     }
-                                    title="Delete comment"
+                                    title={t.arcade.deleteBtn}
                                     className="inline-flex items-center gap-1 rounded-full border border-sky-200/90 bg-sky-50/75 px-2 py-0.5 text-slate-600 transition-all hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 active:scale-[0.96]"
                                   >
                                     <Trash2 size={10} />
-                                    <span>Delete</span>
+                                    <span>{t.arcade.deleteBtn}</span>
                                   </button>
                                 </div>
                               )}
@@ -1306,7 +1306,7 @@ export function PlayArcadeView({
                                 type="text"
                                 value={replyText}
                                 onChange={e => setReplyText(e.target.value)}
-                                placeholder={`Reply to ${c.author}...`}
+                                placeholder={`${t.arcade.replyPlaceholder} ${c.author}...`}
                                 maxLength={280}
                                 autoFocus
                                 className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
@@ -1316,7 +1316,7 @@ export function PlayArcadeView({
                                 disabled={!replyText.trim()}
                                 className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
                               >
-                                Reply
+                                {t.arcade.replyBtn}
                               </button>
                               <button
                                 type="button"
@@ -1324,7 +1324,7 @@ export function PlayArcadeView({
                                   setReplyingToId(null);
                                   setReplyText('');
                                 }}
-                                aria-label="Cancel reply"
+                                aria-label={t.arcade.cancel}
                                 className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-100"
                               >
                                 <X size={12} />
@@ -1334,7 +1334,7 @@ export function PlayArcadeView({
 
                           {/* Nested Replies */}
                           {replies.length > 0 && (
-                            <div className="mt-2.5 space-y-2 border-t border-slate-200/70 pt-2.5 pl-4">
+                            <div className="mt-2.5 space-y-2 border-t border-slate-200/70 pt-2.5 ps-4">
                               {replies.map(r => {
                                 const ownReply = isOwnCommentEntry(activeGame, r);
                                 const replyLiked = isCommentLiked(activeGame, c.id, r.id);
@@ -1354,7 +1354,7 @@ export function PlayArcadeView({
                                         </span>
                                         {r.editedAt && (
                                           <span className="text-[10px] font-normal text-slate-400">
-                                            (edited)
+                                            {t.arcade.editedTag}
                                           </span>
                                         )}
                                       </div>
@@ -1391,7 +1391,7 @@ export function PlayArcadeView({
                                             onClick={() => setEditingTarget(null)}
                                             className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
                                           >
-                                            Cancel
+                                            {t.arcade.cancel}
                                           </button>
                                           <button
                                             type="button"
@@ -1399,7 +1399,7 @@ export function PlayArcadeView({
                                             disabled={!editingTarget.text.trim()}
                                             className="rounded-md bg-indigo-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
                                           >
-                                            Save
+                                            {t.arcade.saveBtn}
                                           </button>
                                         </div>
                                       </div>
@@ -1428,7 +1428,7 @@ export function PlayArcadeView({
                                         </button>
 
                                         {ownReply && (
-                                          <div className="ml-auto flex items-center gap-1">
+                                          <div className="ms-auto flex items-center gap-1">
                                             <button
                                               type="button"
                                               onClick={() => {
@@ -1439,11 +1439,11 @@ export function PlayArcadeView({
                                                   text: r.text,
                                                 });
                                               }}
-                                              title="Edit reply"
+                                              title={t.arcade.editBtn}
                                               className="inline-flex items-center gap-1 rounded-full border border-sky-200/90 bg-sky-50/75 px-2 py-0.5 text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.96]"
                                             >
                                               <Pencil size={10} />
-                                              <span>Edit</span>
+                                              <span>{t.arcade.editBtn}</span>
                                             </button>
                                             <button
                                               type="button"
@@ -1454,11 +1454,11 @@ export function PlayArcadeView({
                                                   r.id
                                                 )
                                               }
-                                              title="Delete reply"
+                                              title={t.arcade.deleteBtn}
                                               className="inline-flex items-center gap-1 rounded-full border border-sky-200/90 bg-sky-50/75 px-2 py-0.5 text-slate-600 transition-all hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 active:scale-[0.96]"
                                             >
                                               <Trash2 size={10} />
-                                              <span>Delete</span>
+                                              <span>{t.arcade.deleteBtn}</span>
                                             </button>
                                           </div>
                                         )}
@@ -1487,7 +1487,7 @@ export function PlayArcadeView({
                       type="text"
                       value={commentText}
                       onChange={e => setCommentText(e.target.value)}
-                      placeholder="Write a comment..."
+                      placeholder={t.arcade.writeCommentPlaceholder}
                       maxLength={280}
                       className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
                     />

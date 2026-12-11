@@ -141,7 +141,7 @@ export function PublishModal({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-500">
-                {isGame ? 'Game Title' : t.publish.projectTitle}
+                {isGame ? t.publish.gameTitle : t.publish.projectTitle}
               </label>
               <input
                 value={title}
@@ -171,7 +171,7 @@ export function PublishModal({
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
-                {isGame ? 'Game Bio / Idea Description' : 'App Description'}
+                {isGame ? t.publish.gameBioLabel : t.publish.appBioLabel}
               </label>
               <span className="text-[11px] tabular-nums text-slate-400">
                 {desc.length}/320
@@ -182,11 +182,7 @@ export function PublishModal({
               onChange={e => setDesc(e.target.value)}
               maxLength={320}
               rows={3}
-              placeholder={
-                isGame
-                  ? 'Explain what the game is about, the goal, and how to play (e.g. Move with Mouse or WASD, collect neon cores, dodge meteors)...'
-                  : 'Explain what this app does and how to use it...'
-              }
+              placeholder={isGame ? t.publish.gameBioPlaceholder : t.publish.appBioPlaceholder}
               className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
             />
           </div>
@@ -195,7 +191,7 @@ export function PublishModal({
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
-                {isGame ? 'Game Cover Image' : 'Cover Image'}
+                {isGame ? t.publish.gameCoverLabel : t.publish.coverImageLabel}
               </label>
               {coverImage && (
                 <button
@@ -204,7 +200,7 @@ export function PublishModal({
                   className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:text-rose-700"
                 >
                   <Trash2 size={11} />
-                  Remove
+                  {t.publish.removeCover}
                 </button>
               )}
             </div>
@@ -224,10 +220,10 @@ export function PublishModal({
                     <ImageIcon size={18} />
                   </div>
                   <p className="text-xs font-semibold text-slate-600">
-                    Upload a cover image or auto-capture a preview thumbnail
+                    {t.publish.coverHint}
                   </p>
                   <p className="text-[11px] text-slate-400">
-                    Optional — defaults to a stylized studio banner if left empty
+                    {t.publish.coverOptional}
                   </p>
                 </div>
               )}
@@ -246,16 +242,16 @@ export function PublishModal({
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3.5 py-2 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100/85 hover:text-sky-900 active:translate-y-0 active:scale-[0.98]"
                 >
                   <Upload size={13} />
-                  <span>Upload Image</span>
+                  <span>{t.publish.uploadImage}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleAutoCapture}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3.5 py-2 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100/85 hover:text-sky-900 active:translate-y-0 active:scale-[0.98]"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3.5 py-2 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100/85 hover:text-sky-900 active:scale-[0.98]"
                 >
                   <Camera size={13} />
-                  <span>Auto-Capture Preview</span>
+                  <span>{t.publish.autoCapture}</span>
                 </button>
               </div>
             </div>

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { X, Upload, Camera, Trash2, Check, Image as ImageIcon } from 'lucide-react';
 import type { PublishedProject } from '@/types';
 import { autoCapturePreviewCover, resizeCoverImage } from '@/utils/coverImage';
+import { useLanguage } from '@/i18n/LanguageContext';
 
 interface EditPublishedGameModalProps {
   project: PublishedProject | null;
@@ -17,6 +18,7 @@ export function EditPublishedGameModal({
   onClose,
   onSave,
 }: EditPublishedGameModalProps) {
+  const { t } = useLanguage();
   const [title, setTitle] = useState('');
   const [desc, setDesc] = useState('');
   const [coverImage, setCoverImage] = useState<string | null>(null);
@@ -88,22 +90,22 @@ export function EditPublishedGameModal({
         </button>
 
         <h3 className="text-lg font-bold tracking-tight text-slate-900">
-          ✏️ Edit Game Details
+          {t.publish.editGameTitle}
         </h3>
         <p className="mt-0.5 text-xs text-slate-500">
-          Update title, bio &amp; controls description, or swap the cover image. Changes sync everywhere immediately.
+          {t.publish.editGameSubtitle}
         </p>
 
         <div className="mt-5 space-y-4">
           <div>
             <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Game Title
+              {t.publish.gameTitle}
             </label>
             <input
               value={title}
               onChange={e => setTitle(e.target.value)}
               maxLength={64}
-              placeholder="Enter game title..."
+              placeholder={t.publish.titlePlaceholderGame}
               className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm font-medium text-slate-900 outline-none transition-colors focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
               autoFocus
             />
@@ -112,7 +114,7 @@ export function EditPublishedGameModal({
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Game Bio / Idea Description
+                {t.publish.gameBioLabel}
               </label>
               <span className="text-[11px] tabular-nums text-slate-400">
                 {desc.length}/320
@@ -123,7 +125,7 @@ export function EditPublishedGameModal({
               onChange={e => setDesc(e.target.value)}
               maxLength={320}
               rows={3}
-              placeholder="Explain what the game is about and how to play..."
+              placeholder={t.publish.gameBioPlaceholder}
               className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-slate-900 outline-none transition-colors focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
             />
           </div>
@@ -131,7 +133,7 @@ export function EditPublishedGameModal({
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Cover Image
+                {t.publish.coverImageLabel}
               </label>
               {coverImage && (
                 <button
@@ -140,7 +142,7 @@ export function EditPublishedGameModal({
                   className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:text-rose-700"
                 >
                   <Trash2 size={11} />
-                  Remove Cover
+                  {t.publish.removeCover}
                 </button>
               )}
             </div>
@@ -181,7 +183,7 @@ export function EditPublishedGameModal({
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3.5 py-2 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100/85 hover:text-sky-900 active:translate-y-0 active:scale-[0.98]"
                 >
                   <Upload size={13} />
-                  <span>Upload New Cover</span>
+                  <span>{t.publish.uploadNewCover}</span>
                 </button>
 
                 <button
@@ -190,7 +192,7 @@ export function EditPublishedGameModal({
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3.5 py-2 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100/85 hover:text-sky-900 active:translate-y-0 active:scale-[0.98]"
                 >
                   <Camera size={13} />
-                  <span>Auto-Capture Preview</span>
+                  <span>{t.publish.autoCapture}</span>
                 </button>
               </div>
             </div>
@@ -207,7 +209,7 @@ export function EditPublishedGameModal({
             onClick={onClose}
             className="rounded-full border border-sky-200/90 bg-sky-50/75 px-4 py-2 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.98]"
           >
-            Cancel
+            {t.publish.cancel}
           </button>
           <button
             type="button"
@@ -216,7 +218,7 @@ export function EditPublishedGameModal({
             className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 hover:shadow-lg active:translate-y-0 active:scale-[0.98] disabled:opacity-40 disabled:hover:translate-y-0"
           >
             <Check size={14} />
-            Save Changes
+            {t.publish.saveChanges}
           </button>
         </div>
       </div>
