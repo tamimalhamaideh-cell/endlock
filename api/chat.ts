@@ -13,6 +13,7 @@ const KILO_MODELS = [
   'kilo-auto/free',
   'qwen/qwen3-coder:free',
   'google/gemma-4-26b-a4b-it:free',
+  'meta-llama/llama-3.3-70b-instruct:free',
 ] as const;
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -290,6 +291,8 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
           headers: {
             'Content-Type': 'application/json',
             Authorization: 'Bearer anonymous',
+            'HTTP-Referer': 'https://workers.dev',
+            'X-Title': 'Endlock AI',
           },
           body: JSON.stringify({
             model,
@@ -367,6 +370,7 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
       sendJson(res, 200, {
         id: extracted.id || `chatcmpl-${Date.now()}`,
         object: 'chat.completion',
+        content: extracted.content,
         model,
         choices: [
           {
@@ -382,8 +386,8 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
       return;
     }
 
-    sendJson(res, lastErrorStatus >= 400 && lastErrorStatus < 600 ? lastErrorStatus : 502, {
-      error: lastErrorMessage,
+    sendJson(res, 502, {
+      error: `Kilo Gateway (${lastErrorStatus}): ${lastErrorMessage}`,
     });
   } catch (err) {
     if (abortController.signal.aborted) {
@@ -392,7 +396,7 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
     }
     const message = err instanceof Error ? err.message : 'Upstream Kilo AI Gateway error';
     if (!res.headersSent) {
-      sendJson(res, 502, { error: message });
+      sendJson(res, 502, { error: `Kilo Gateway (502): ${message}` });
     } else if (!res.writableEnded) {
       res.end();
     }

@@ -175,6 +175,7 @@ export default function App() {
   const lastPlanPromptRef = useRef('');
   const pendingBuildRef = useRef<{ prompt: string; attachments?: PromptAttachment[] } | null>(null);
   const pendingLandingBuildRef = useRef<{ prompt: string; attachments?: PromptAttachment[] } | null>(null);
+  const pendingAutoStartRef = useRef<{ prompt: string; attachments?: PromptAttachment[] } | null>(null);
   const pendingPlanRef = useRef<string | null>(null);
   // Version history: every successful edit pushes the previous snapshot here
   const [codeHistory, setCodeHistory] = useState<string[]>([]);
@@ -406,9 +407,8 @@ export default function App() {
       }
     }
     setPrompt(landingPrompt);
+    pendingAutoStartRef.current = { prompt: landingPrompt, attachments };
     handleSelectCreation('game');
-    // Give the state a tick to settle, then generate
-    setTimeout(() => handleGenerateRef.current(landingPrompt, attachments), 350);
   };
 
   // Homepage '+ New Project': open a fresh blank studio session
@@ -636,16 +636,38 @@ export default function App() {
           attachments
         );
 
-        if (controller.signal.aborted || seq !== generationSeqRef.current || result.cancelled) {
+        if (controller.signal.aborted || seq !== generationSeqRef.current) {
           return;
         }
-
-        recentPromptsRef.current = [...recentPromptsRef.current.slice(-1), genPrompt];
 
         const capturedActivities =
           activeActivitiesRef.current.length > 0 ? [...activeActivitiesRef.current] : undefined;
         const totalDurationMs =
           buildStartedAtRef.current > 0 ? Math.max(1, Date.now() - buildStartedAtRef.current) : undefined;
+
+        if (result.cancelled) {
+          const capturedErrorSteps = markActiveBuildStepsInterrupted();
+          const cancelledMsg =
+            'Request was interrupted or timed out waiting for Kilo AI Gateway. Please try again.';
+          setSidebarMode('build');
+          setError(cancelledMsg);
+          updateChat([
+            ...msgsAfterUser,
+            {
+              id: genId(),
+              role: 'assistant',
+              text: cancelledMsg,
+              createdAt: Date.now(),
+              isError: true,
+              ...(capturedActivities ? { activities: capturedActivities } : {}),
+              ...(capturedErrorSteps ? { buildSteps: capturedErrorSteps } : {}),
+              ...(typeof totalDurationMs === 'number' ? { buildDurationMs: totalDurationMs } : {}),
+            },
+          ]);
+          return;
+        }
+
+        recentPromptsRef.current = [...recentPromptsRef.current.slice(-1), genPrompt];
 
         if (result.error) {
           const capturedErrorSteps = markActiveBuildStepsInterrupted();
@@ -653,6 +675,7 @@ export default function App() {
           const friendlyError = isDailyTokenLimit
             ? t.credits.dailyTokensFinishedBody
             : result.error;
+          setSidebarMode('build');
           setError(friendlyError);
           setIsTokenErrorBanner(isDailyTokenLimit);
           if (isDailyTokenLimit) {
@@ -672,15 +695,46 @@ export default function App() {
           };
           updateChat([...msgsAfterUser, errMsg]);
         } else {
-          advanceBuildStep('done');
-          const capturedSteps =
-            activeBuildStepsRef.current.length > 0 ? [...activeBuildStepsRef.current] : undefined;
           const hasChangedCode = result.codeChanged !== false;
           const nextFiles: VirtualFiles | null = hasChangedCode
             ? result.files && Object.keys(result.files).length > 0
               ? result.files
-              : { 'index.html': result.code }
+              : result.code && result.code.trim()
+              ? { 'index.html': result.code }
+              : null
             : null;
+          const hasValidOutputCode =
+            Boolean(result.code && result.code.trim()) ||
+            Boolean(
+              nextFiles &&
+                Object.values(nextFiles).some(content => Boolean(content && content.trim()))
+            );
+
+          if (hasChangedCode && !hasValidOutputCode) {
+            const capturedErrorSteps = markActiveBuildStepsInterrupted();
+            const emptyErr =
+              'Kilo AI Gateway returned empty code instead of a playable build. Please try again.';
+            setSidebarMode('build');
+            setError(emptyErr);
+            updateChat([
+              ...msgsAfterUser,
+              {
+                id: genId(),
+                role: 'assistant',
+                text: emptyErr,
+                createdAt: Date.now(),
+                isError: true,
+                ...(capturedActivities ? { activities: capturedActivities } : {}),
+                ...(capturedErrorSteps ? { buildSteps: capturedErrorSteps } : {}),
+                ...(typeof totalDurationMs === 'number' ? { buildDurationMs: totalDurationMs } : {}),
+              },
+            ]);
+            return;
+          }
+
+          advanceBuildStep('done');
+          const capturedSteps =
+            activeBuildStepsRef.current.length > 0 ? [...activeBuildStepsRef.current] : undefined;
           const generatedFileList = nextFiles ? sortVirtualPaths(Object.keys(nextFiles)) : undefined;
 
           const shouldAddAssistantMsg = Boolean(
@@ -708,9 +762,6 @@ export default function App() {
           }
 
           if (hasChangedCode && nextFiles) {
-            const hasValidOutputCode =
-              Boolean(result.code && result.code.trim()) ||
-              Object.values(nextFiles).some(content => Boolean(content && content.trim()));
             if (hasValidOutputCode && !hasByok && promptCost.cost > 0) {
               deductBuildCredits(promptCost.cost);
             }
@@ -857,9 +908,17 @@ export default function App() {
     [runGeneration]
   );
 
-  // Ref so the landing-page handler can trigger generation after navigation
+  // Ref so the landing-page handler can trigger generation reliably after creationType settles
   const handleGenerateRef = useRef(handleGenerate);
   useEffect(() => { handleGenerateRef.current = handleGenerate; }, [handleGenerate]);
+
+  useEffect(() => {
+    if (creationType && !transitioning && pendingAutoStartRef.current) {
+      const pending = pendingAutoStartRef.current;
+      pendingAutoStartRef.current = null;
+      handleGenerateRef.current(pending.prompt, pending.attachments);
+    }
+  }, [creationType, transitioning]);
 
   const handleRetry = useCallback(() => {
     if (lastPrompt) {

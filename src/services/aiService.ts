@@ -105,7 +105,7 @@ class ChatApiError extends Error {
 function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true;
   if (err instanceof GenerationCancelledError) return true;
-  if (err instanceof Error && err.name === 'AbortError') return true;
+  if (!signal && err instanceof Error && err.name === 'AbortError') return true;
   return false;
 }
 
@@ -317,6 +317,7 @@ function formatKiloModelName(model: string): string {
   if (model === 'kilo-auto/free') return 'Kilo Auto Free';
   if (model === 'qwen/qwen3-coder:free') return 'Qwen3 Coder Free';
   if (model === 'google/gemma-4-26b-a4b-it:free') return 'Gemma 4 26B Free';
+  if (model === 'meta-llama/llama-3.3-70b-instruct:free') return 'Llama 3.3 70B Free';
   return model;
 }
 
@@ -553,7 +554,11 @@ function extractHtmlDocumentFromProse(raw: string): { html: string; prose: strin
 }
 
 function hasRenderableJsxOutput(code: string): boolean {
-  return /\breturn\s*\(?[\s\S]*<[A-Za-z]/.test(code) || /=>\s*\(?[\s\S]*<[A-Za-z]/.test(code);
+  return (
+    /\breturn\s*\(?[\s\S]*<[A-Za-z]/.test(code) ||
+    /=>\s*\(?[\s\S]*<[A-Za-z]/.test(code) ||
+    /React\.createElement\s*\(/.test(code)
+  );
 }
 
 function looksLikeReactOrTsCode(text: string): boolean {
@@ -1422,6 +1427,18 @@ async function callServerChatProxySingle(
     }
 
     if (text.trim()) {
+      try {
+        const maybeErrObj = JSON.parse(text.trim()) as { error?: string | { message?: string } };
+        if (maybeErrObj && typeof maybeErrObj === 'object' && maybeErrObj.error) {
+          const errStr =
+            typeof maybeErrObj.error === 'string'
+              ? maybeErrObj.error
+              : maybeErrObj.error?.message || 'Kilo Gateway returned an error.';
+          throw new ChatApiError(errStr, 502);
+        }
+      } catch (e) {
+        if (e instanceof ChatApiError) throw e;
+      }
       return { text, modelUsed };
     }
 
@@ -1430,9 +1447,9 @@ async function callServerChatProxySingle(
     if (isAbortError(err, parentSignal)) {
       throw new GenerationCancelledError();
     }
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (timeoutController.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
       throw new ChatApiError(
-        `Request timed out after ${Math.round(timeoutMs / 1000)}s.`,
+        `Request timed out after ${Math.round(timeoutMs / 1000)}s waiting for Kilo AI Gateway. Please retry.`,
         504
       );
     }
@@ -1698,12 +1715,16 @@ function extractProjectFilesSmart(raw: string): {
   }
 
   const fenceRegex =
-    /(?:^|\n)[ \t]*```([a-zA-Z0-9_-]*)(?:[ \t]+([^\r\n`]+))?[ \t]*\r?\n([\s\S]*?)(?:\r?\n[ \t]*```(?=[ \t]*(?:\r?\n|$))|$)/g;
+    /(?:^|\n)[ \t]*```([a-zA-Z0-9_-]*)(?:[ \t]+([^\r\n`]+))?[ \t]*(?:\r?\n|(?=<|import\b|export\b|<!))([\s\S]*?)(?:[ \t]*\r?\n?[ \t]*```(?=[ \t]*(?:\r?\n|$))|$)/g;
   const proseChunks: string[] = [];
   let lastEnd = 0;
   let match: RegExpExecArray | null;
   let foundAnyFence = false;
   const codeCandidates: Array<{ lang: string; body: string }> = [];
+
+  const looksLikeHtmlDoc = (src: string): boolean =>
+    /(?:^|\n)\s*(?:<!--[\s\S]*?-->\s*)?(?:<!DOCTYPE\s+html|<html\b|<head\b|<body\b)/i.test(src) ||
+    (/<script\b/i.test(src) && !/\bimport\s+[\s\S]*?\s+from\s+['"]react['"]/i.test(src));
 
   while ((match = fenceRegex.exec(unwrapped)) !== null) {
     foundAnyFence = true;
@@ -1717,11 +1738,11 @@ function extractProjectFilesSmart(raw: string): {
 
     if (lang === 'css') {
       if (!files['styles.css']) files['styles.css'] = body.replace(/<\/?style[^>]*>/gi, '').trim();
-    } else if (lang === 'html' || lang === 'htm') {
-      codeCandidates.push({ lang, body });
+    } else if (lang === 'html' || lang === 'htm' || looksLikeHtmlDoc(body)) {
+      codeCandidates.push({ lang: 'html', body });
     } else if (
       !lang ||
-      /^(tsx|jsx|ts|js|typescript|javascript)$/i.test(lang) ||
+      /^(tsx|jsx|ts|js|typescript|javascript|react)$/i.test(lang) ||
       looksLikeReactOrTsCode(body)
     ) {
       codeCandidates.push({ lang, body });
@@ -1734,16 +1755,18 @@ function extractProjectFilesSmart(raw: string): {
         c =>
           c.lang !== 'html' &&
           c.lang !== 'htm' &&
+          !looksLikeHtmlDoc(c.body) &&
           (/\bexport\s+default\b|\bfunction\s+App\b|\bimport\s+/.test(c.body) || c.body.length > 0)
       ) ||
       codeCandidates
-        .filter(c => c.lang !== 'html' && c.lang !== 'htm')
+        .filter(c => c.lang !== 'html' && c.lang !== 'htm' && !looksLikeHtmlDoc(c.body))
         .sort((a, b) => b.body.length - a.body.length)[0];
 
     if (reactCandidate) {
       const body = reactCandidate.body;
-      if (/^<!DOCTYPE\s+html|^<html\b/i.test(body)) {
-        files['index.html'] = sanitizeHtmlPreview(body);
+      if (looksLikeHtmlDoc(body)) {
+        const extractedHtml = extractHtmlDocumentFromProse(body);
+        files['index.html'] = extractedHtml ? extractedHtml.html : sanitizeHtmlPreview(body);
       } else if (
         !/\bimport\s+/.test(body) &&
         !/\bexport\s+default\b/.test(body) &&
@@ -1756,7 +1779,7 @@ function extractProjectFilesSmart(raw: string): {
       }
     } else {
       const htmlBody = codeCandidates[0].body;
-      if (/^<!DOCTYPE\s+html|^<html\b/i.test(htmlBody)) {
+      if (looksLikeHtmlDoc(htmlBody)) {
         const extractedHtml = extractHtmlDocumentFromProse(htmlBody);
         files['index.html'] = extractedHtml ? extractedHtml.html : sanitizeHtmlPreview(htmlBody);
       } else if (/<div\b/i.test(htmlBody)) {
@@ -2168,7 +2191,7 @@ Return ONLY 4 to 6 concise bullet lines (- ...), no code fences, under 950 chara
       },
       {
         maxTokens: 700,
-        timeoutMs: 30000,
+        timeoutMs: 20000,
         modeHint: 'plan',
         purpose: 'plan',
       }
@@ -2293,7 +2316,7 @@ Explain which file(s) you updated, how to test/play it on the right, and suggest
           },
         ],
         wrappedEditCallbacks,
-        { maxTokens: 16384, timeoutMs: 90000, modeHint: 'edit', purpose: 'edit' }
+        { maxTokens: 8192, timeoutMs: 120000, modeHint: 'edit', purpose: 'edit' }
       );
       callbacks?.onStatus?.('');
       callbacks?.onStepPhase?.('write', 'Patching files');
@@ -2457,7 +2480,7 @@ Explain which file(s) you updated, how to test/play it on the right, and suggest
         { role: 'user', content: buildMultimodalUserContent(engineerUserPrompt, attachments) },
       ],
       wrappedBuildCallbacks,
-      { maxTokens: 16384, timeoutMs: 90000, modeHint: 'build', purpose: 'build' }
+      { maxTokens: 8192, timeoutMs: 120000, modeHint: 'build', purpose: 'build' }
     );
     callbacks?.onStatus?.('');
     callbacks?.onStepPhase?.('write', 'App.tsx');

@@ -1,9 +1,10 @@
 // ---------------------------------------------------------------------------
-// Cloudflare Worker + Assets Handler for Kilo AI Gateway (/api/chat)
-// - Intercepts /api/chat with identical Kilo AI Gateway routing as api/chat.ts
-// - Validates x-user-email
-// - Rotates across free Kilo models without browser CORS
-// - Falls back to env.ASSETS.fetch(request) for all static site & SPA routes
+// Cloudflare Worker + Assets Handler for Kilo AI Gateway (/api/*)
+// - Handles OPTIONS CORS preflight with 204
+// - Matches any /api/* route (including /api/chat)
+// - Rotates free Kilo models with stream: false until HTTP 200 non-empty content
+// - Returns JSON { content, model, choices: [{ message: { content } }] }
+// - Falls back to env.ASSETS.fetch(request) for all non-/api/ routes
 // ---------------------------------------------------------------------------
 
 const KILO_GATEWAY_URL = 'https://api.kilo.ai/api/gateway/chat/completions';
@@ -12,9 +13,9 @@ const KILO_MODELS = [
   'kilo-auto/free',
   'qwen/qwen3-coder:free',
   'google/gemma-4-26b-a4b-it:free',
+  'meta-llama/llama-3.3-70b-instruct:free',
 ] as const;
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
 interface IncomingChatMessage {
@@ -24,13 +25,14 @@ interface IncomingChatMessage {
 
 interface ChatRequestBody {
   messages?: unknown;
+  mode?: unknown;
   max_tokens?: unknown;
   stream?: unknown;
   purpose?: unknown;
 }
 
 export interface Env {
-  ASSETS?: {
+  ASSETS: {
     fetch: (request: Request) => Promise<Response>;
   };
 }
@@ -143,10 +145,7 @@ function extractAssistantContentFromPayload(
   const trimmed = rawText.trim();
   if (!trimmed) return { content: '' };
 
-  if (
-    contentType.includes('text/event-stream') ||
-    trimmed.startsWith('data:')
-  ) {
+  if (contentType.includes('text/event-stream') || trimmed.startsWith('data:')) {
     let accumulated = '';
     let id: string | undefined;
     let finishReason: string | undefined;
@@ -229,26 +228,11 @@ function extractAssistantContentFromPayload(
   }
 }
 
-async function handleApiChat(request: Request): Promise<Response> {
+async function handleApiRequest(request: Request): Promise<Response> {
   const method = request.method.toUpperCase();
 
-  if (method === 'OPTIONS') {
-    return new Response(null, {
-      status: 204,
-      headers: CORS_HEADERS,
-    });
-  }
-
-  const rawEmail = (request.headers.get('x-user-email') || '').trim().toLowerCase();
-
-  if (!rawEmail || rawEmail.length > 254 || !EMAIL_REGEX.test(rawEmail)) {
-    return jsonResponse(400, {
-      error: 'Please unlock with a valid email address before using AI builds.',
-    });
-  }
-
   if (method === 'GET') {
-    return jsonResponse(200, { email: rawEmail, ok: true });
+    return jsonResponse(200, { ok: true, provider: 'kilo' });
   }
 
   if (method !== 'POST') {
@@ -285,10 +269,12 @@ async function handleApiChat(request: Request): Promise<Response> {
   }
 
   const messages = body.messages;
+  const mode = typeof body.mode === 'string' ? body.mode.toLowerCase() : '';
+  const defaultMaxTokens = mode === 'plan' ? 4096 : 8192;
   const rawMaxTokens =
     typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
       ? Math.floor(body.max_tokens)
-      : 16384;
+      : defaultMaxTokens;
   const maxTokens = Math.max(128, Math.min(32768, rawMaxTokens));
 
   let lastErrorStatus = 502;
@@ -305,6 +291,8 @@ async function handleApiChat(request: Request): Promise<Response> {
           headers: {
             'Content-Type': 'application/json',
             Authorization: 'Bearer anonymous',
+            'HTTP-Referer': 'https://workers.dev',
+            'X-Title': 'Endlock AI',
           },
           body: JSON.stringify({
             model,
@@ -366,6 +354,7 @@ async function handleApiChat(request: Request): Promise<Response> {
         {
           id: extracted.id || `chatcmpl-${Date.now()}`,
           object: 'chat.completion',
+          content: extracted.content,
           model,
           choices: [
             {
@@ -385,47 +374,29 @@ async function handleApiChat(request: Request): Promise<Response> {
       );
     }
 
-    return jsonResponse(
-      lastErrorStatus >= 400 && lastErrorStatus < 600 ? lastErrorStatus : 502,
-      { error: lastErrorMessage }
-    );
+    return jsonResponse(502, {
+      error: `Kilo Gateway (${lastErrorStatus}): ${lastErrorMessage}`,
+    });
   } catch (err) {
     if (request.signal.aborted) {
       return new Response(null, { status: 499, headers: CORS_HEADERS });
     }
     const message = err instanceof Error ? err.message : 'Upstream Kilo AI Gateway error';
-    return jsonResponse(502, { error: message });
+    return jsonResponse(502, { error: `Kilo Gateway (502): ${message}` });
   }
-}
-
-function isApiChatRoute(pathname: string): boolean {
-  return (
-    pathname === '/api/chat' ||
-    pathname.startsWith('/api/chat/') ||
-    pathname === '/api/completions' ||
-    /^\/api\/.*chat/i.test(pathname)
-  );
 }
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    if (request.method.toUpperCase() === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
     const url = new URL(request.url);
-
-    if (isApiChatRoute(url.pathname)) {
-      return handleApiChat(request);
-    }
-
     if (url.pathname.startsWith('/api/')) {
-      if (request.method.toUpperCase() === 'OPTIONS') {
-        return new Response(null, { status: 204, headers: CORS_HEADERS });
-      }
-      return jsonResponse(404, { error: `API route not found: ${url.pathname}` });
+      return handleApiRequest(request);
     }
 
-    if (env?.ASSETS) {
-      return env.ASSETS.fetch(request);
-    }
-
-    return new Response('Not found', { status: 404 });
+    return env.ASSETS.fetch(request);
   },
 };
