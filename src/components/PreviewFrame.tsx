@@ -15,7 +15,11 @@ import {
 } from 'lucide-react';
 import type { CreationType, VirtualFiles } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
-import { repairGameError } from '@/services/aiService';
+import {
+  containsDiffMarkers,
+  isCompleteHtmlDocument,
+  repairGameError,
+} from '@/services/aiService';
 import { buildProjectZipBlob } from '@/utils/projectExport';
 import { ENGINE_HELPERS_SOURCE } from '@/utils/engineHelpersTemplate';
 import {
@@ -496,9 +500,15 @@ export function PreviewFrame({
 
   const sanitizedIncomingFiles = useMemo(() => {
     if (files && Object.keys(files).length > 0) {
+      const hasAnyDiffMarker = Object.values(files).some(v => containsDiffMarkers(v));
+      if (hasAnyDiffMarker) return undefined;
+      if (!hasCodeFiles(files) && files['index.html'] && !isCompleteHtmlDocument(files['index.html'])) {
+        return undefined;
+      }
       return sanitizeVirtualFiles(files, creationType);
     }
     if (code && code.trim()) {
+      if (!isCompleteHtmlDocument(code)) return undefined;
       return sanitizeVirtualFiles({ 'index.html': code }, creationType);
     }
     return undefined;
@@ -512,14 +522,21 @@ export function PreviewFrame({
         ? buildImportMapPreviewHtml(sanitizedIncomingFiles, creationType)
         : bundleVirtualFiles(sanitizedIncomingFiles, creationType);
     }
-    return code ? sanitizeHtmlPreview(code) : '';
+    if (code && isCompleteHtmlDocument(code)) {
+      return sanitizeHtmlPreview(code);
+    }
+    return '';
   }, [sanitizedIncomingFiles, code, creationType]);
 
   const displayedCode = useMemo(() => {
     if (fixedCode && (!fixedFiles || !hasCodeFiles(fixedFiles))) {
+      if (!isCompleteHtmlDocument(fixedCode)) return bundledSource;
       return sanitizeHtmlPreview(fixedCode);
     }
     if (fixedFiles && Object.keys(fixedFiles).length > 0) {
+      if (Object.values(fixedFiles).some(v => containsDiffMarkers(v))) {
+        return bundledSource;
+      }
       return hasCodeFiles(fixedFiles)
         ? buildImportMapPreviewHtml(fixedFiles, creationType)
         : bundleVirtualFiles(fixedFiles, creationType);
@@ -528,10 +545,11 @@ export function PreviewFrame({
   }, [fixedCode, fixedFiles, bundledSource, creationType]);
 
   const srcDocHtml = useMemo(() => {
-    if (!displayedCode) return '';
+    if (!displayedCode || containsDiffMarkers(displayedCode)) return '';
     if (hasCodeFiles(activeFiles)) {
       return displayedCode;
     }
+    if (!isCompleteHtmlDocument(displayedCode)) return '';
     return injectErrorHook(displayedCode);
   }, [displayedCode, activeFiles]);
 
@@ -591,38 +609,57 @@ export function PreviewFrame({
 
       if (result.files) {
         const cleanRepaired = sanitizeVirtualFiles(result.files, creationType);
+        const repairedHasDiff = Object.values(cleanRepaired).some(v => containsDiffMarkers(v));
         const nextBundle = hasCodeFiles(cleanRepaired)
           ? buildImportMapPreviewHtml(cleanRepaired, creationType)
           : result.code || bundleVirtualFiles(cleanRepaired, creationType);
-        const changedFiles = Object.keys(cleanRepaired).filter(
-          fp => cleanRepaired[fp] !== currentFiles?.[fp]
-        );
-        const healedFiles = changedFiles.length > 0 ? changedFiles : Object.keys(cleanRepaired);
-        setFixedFiles(cleanRepaired);
-        setFixedCode(nextBundle);
-        filesRef.current = cleanRepaired;
-        codeRef.current = nextBundle;
-        onFilesRepairedRef.current?.(cleanRepaired, nextBundle);
-        onAutoHealLogRef.current?.({
-          phase: 'fixed',
-          message: `Auto-healed preview error (${healedFiles.length} file${healedFiles.length === 1 ? '' : 's'} patched).`,
-          files: healedFiles,
-        });
-        setAutoFixNote('Fixed! Your project was patched automatically.');
-        setTimeout(() => setAutoFixNote(''), 5000);
-      } else if (result.code) {
+        const isHtmlResultValid =
+          hasCodeFiles(cleanRepaired) || isCompleteHtmlDocument(nextBundle);
+        if (!repairedHasDiff && isHtmlResultValid) {
+          const changedFiles = Object.keys(cleanRepaired).filter(
+            fp => cleanRepaired[fp] !== currentFiles?.[fp]
+          );
+          const healedFiles = changedFiles.length > 0 ? changedFiles : Object.keys(cleanRepaired);
+          setFixedFiles(cleanRepaired);
+          setFixedCode(nextBundle);
+          filesRef.current = cleanRepaired;
+          codeRef.current = nextBundle;
+          onFilesRepairedRef.current?.(cleanRepaired, nextBundle);
+          onAutoHealLogRef.current?.({
+            phase: 'fixed',
+            message: `Auto-healed preview error (${healedFiles.length} file${healedFiles.length === 1 ? '' : 's'} patched).`,
+            files: healedFiles,
+          });
+          setAutoFixNote('Fixed! Your project was patched automatically.');
+          setTimeout(() => setAutoFixNote(''), 5000);
+        } else {
+          onAutoHealLogRef.current?.({
+            phase: 'failed',
+            message: 'Auto-heal returned incomplete output; kept existing preview.',
+          });
+          setAutoFixNote('');
+        }
+      } else if (result.code && isCompleteHtmlDocument(result.code)) {
         const cleanHtml = sanitizeHtmlPreview(result.code);
-        const nextFiles: VirtualFiles = { 'index.html': cleanHtml };
-        setFixedCode(cleanHtml);
-        codeRef.current = cleanHtml;
-        onFilesRepairedRef.current?.(nextFiles, cleanHtml);
-        onAutoHealLogRef.current?.({
-          phase: 'fixed',
-          message: 'Auto-healed preview runtime error in index.html.',
-          files: ['index.html'],
-        });
-        setAutoFixNote('Fixed! Your project was patched automatically.');
-        setTimeout(() => setAutoFixNote(''), 5000);
+        if (isCompleteHtmlDocument(cleanHtml)) {
+          const nextFiles: VirtualFiles = { 'index.html': cleanHtml };
+          setFixedCode(cleanHtml);
+          codeRef.current = cleanHtml;
+          onFilesRepairedRef.current?.(nextFiles, cleanHtml);
+          onAutoHealLogRef.current?.({
+            phase: 'fixed',
+            message: 'Auto-healed preview runtime error in index.html.',
+            files: ['index.html'],
+          });
+          setAutoFixNote('Fixed! Your project was patched automatically.');
+          setTimeout(() => setAutoFixNote(''), 5000);
+        } else {
+          onAutoHealLogRef.current?.({
+            phase: 'failed',
+            message: 'Auto-heal returned incomplete HTML; kept existing preview.',
+          });
+          setAutoFixNote('');
+        }
       } else {
         onAutoHealLogRef.current?.({
           phase: 'failed',

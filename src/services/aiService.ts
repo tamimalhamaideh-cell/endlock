@@ -1747,6 +1747,18 @@ function tryExtractJsonFilesObject(text: string): VirtualFiles | null {
   return null;
 }
 
+const DIFF_MARKER_REGEX = /<<<+\s*SEARCH\b|>>>+\s*REPLACE\b/i;
+
+export function containsDiffMarkers(text: string): boolean {
+  return DIFF_MARKER_REGEX.test(text);
+}
+
+export function isCompleteHtmlDocument(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || containsDiffMarkers(trimmed)) return false;
+  return /(?:<!DOCTYPE\s+html\b|<html\b)/i.test(trimmed);
+}
+
 function extractProjectFilesSmart(raw: string): {
   files: VirtualFiles;
   extractedReply: string | null;
@@ -1756,11 +1768,23 @@ function extractProjectFilesSmart(raw: string): {
 
   const jsonFiles = tryExtractJsonFilesObject(unwrapped) || tryExtractJsonFilesObject(raw);
   if (jsonFiles) {
-    return { files: jsonFiles, extractedReply: null, hasRunnableEntry: true };
+    const jsonHasDiff = Object.values(jsonFiles).some(v => containsDiffMarkers(v));
+    const jsonHtmlValid = !jsonFiles['index.html'] || isCompleteHtmlDocument(jsonFiles['index.html']);
+    if (!jsonHasDiff && jsonHtmlValid) {
+      return { files: jsonFiles, extractedReply: null, hasRunnableEntry: true };
+    }
   }
 
   const parsed = parseAiVirtualOutput(unwrapped);
   let files: VirtualFiles = normalizeFileKeysToCanonicalApp(parsed.files);
+  for (const [k, v] of Object.entries(files)) {
+    if (containsDiffMarkers(v)) {
+      delete files[k];
+    }
+  }
+  if (files['index.html'] && !isCompleteHtmlDocument(files['index.html'])) {
+    delete files['index.html'];
+  }
   let extractedReply = parsed.extractedReply;
 
   if (files['App.tsx'] || files['index.html']) {
@@ -1787,7 +1811,7 @@ function extractProjectFilesSmart(raw: string): {
 
     const lang = (match[1] || '').toLowerCase();
     const body = match[3].trim();
-    if (!body) continue;
+    if (!body || containsDiffMarkers(body)) continue;
 
     if (lang === 'css') {
       if (!files['styles.css']) files['styles.css'] = body.replace(/<\/?style[^>]*>/gi, '').trim();
@@ -1819,7 +1843,10 @@ function extractProjectFilesSmart(raw: string): {
       const body = reactCandidate.body;
       if (looksLikeHtmlDoc(body)) {
         const extractedHtml = extractHtmlDocumentFromProse(body);
-        files['index.html'] = extractedHtml ? extractedHtml.html : sanitizeHtmlPreview(body);
+        const candidateHtml = extractedHtml ? extractedHtml.html : sanitizeHtmlPreview(body);
+        if (isCompleteHtmlDocument(candidateHtml)) {
+          files['index.html'] = candidateHtml;
+        }
       } else if (
         !/\bimport\s+/.test(body) &&
         !/\bexport\s+default\b/.test(body) &&
@@ -1834,11 +1861,12 @@ function extractProjectFilesSmart(raw: string): {
       const htmlBody = codeCandidates[0].body;
       if (looksLikeHtmlDoc(htmlBody)) {
         const extractedHtml = extractHtmlDocumentFromProse(htmlBody);
-        files['index.html'] = extractedHtml ? extractedHtml.html : sanitizeHtmlPreview(htmlBody);
-      } else if (/<div\b/i.test(htmlBody)) {
+        const candidateHtml = extractedHtml ? extractedHtml.html : sanitizeHtmlPreview(htmlBody);
+        if (isCompleteHtmlDocument(candidateHtml)) {
+          files['index.html'] = candidateHtml;
+        }
+      } else if (/<div\b/i.test(htmlBody) && !containsDiffMarkers(htmlBody)) {
         files['App.tsx'] = wrapBareJsxSnippetAsApp(htmlBody);
-      } else {
-        files['index.html'] = sanitizeHtmlPreview(htmlBody);
       }
     }
   }
@@ -1852,14 +1880,22 @@ function extractProjectFilesSmart(raw: string): {
   }
 
   files = normalizeFileKeysToCanonicalApp(files);
-  if (files['App.tsx'] || files['index.html']) {
+  if (files['App.tsx'] || (files['index.html'] && isCompleteHtmlDocument(files['index.html']))) {
     return { files, extractedReply, hasRunnableEntry: true };
+  }
+
+  if (containsDiffMarkers(unwrapped)) {
+    return { files: {}, extractedReply, hasRunnableEntry: false };
   }
 
   const stripped = stripCodeFences(unwrapped);
   const extractedHtml =
     extractHtmlDocumentFromProse(stripped) || extractHtmlDocumentFromProse(unwrapped);
-  if (extractedHtml && !/\bimport\s+[\s\S]*?\s+from\s+['"]react['"]/i.test(unwrapped)) {
+  if (
+    extractedHtml &&
+    isCompleteHtmlDocument(extractedHtml.html) &&
+    !/\bimport\s+[\s\S]*?\s+from\s+['"]react['"]/i.test(unwrapped)
+  ) {
     files['index.html'] = extractedHtml.html;
     if (!extractedReply && extractedHtml.prose) extractedReply = extractedHtml.prose;
     files = normalizeFileKeysToCanonicalApp(files);
@@ -1926,13 +1962,17 @@ function applySearchReplacePatches(existingCode: string, patchOutput: string): s
 // ---------------------------------------------------------------------------
 
 const HIGH_GRAPHICS_GAME_SYSTEM_PROMPT = `You are an elite Web Game Engineer.
-Output ONLY ONE complete, self-contained <!DOCTYPE html> playable game file wrapped inside \`\`\`html ... \`\`\` ending with </html>.
+CRITICAL OUTPUT RULE: ALWAYS output ONE COMPLETE, FULL <!DOCTYPE html> ... </html> playable game file from start to finish wrapped inside \`\`\`html ... \`\`\`. NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE), patches, or truncated snippets.
 Do NOT write prose explanations before or after the code block — output clean, runnable code immediately.
 
 DOM & ZERO-CRASH ARCHITECTURE (MANDATORY):
 - Include Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>) in <head> and custom styles inside <style>.
 - Place ALL JavaScript inside ONE <script> block right before </body> wrapped inside document.addEventListener('DOMContentLoaded', () => { ... });.
 - ALWAYS use optional chaining for event listeners (document.getElementById('btn')?.addEventListener('click', ...)) AND use event delegation on container elements so "Cannot read properties of null (reading 'addEventListener')" can NEVER occur.
+
+SAFE WEB AUDIO RULE (MANDATORY):
+- Whenever using Web Audio API sound effects, wrap ALL audio creation/playback code inside a safe try { ... } catch(e) {} helper using valid audioCtx.createBufferSource() / audioCtx.createOscillator().
+- ONLY initialize or call audioCtx.resume() inside a direct user click or keydown event handler so browser autoplay restrictions never trigger a runtime error.
 
 PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
 - Full-viewport responsive layout (html,body{margin:0;width:100%;height:100%;overflow:hidden}) and zero external broken image URLs.
@@ -1944,13 +1984,16 @@ PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
 - Crisp HUD (Score, Lives/HP, Wave/Level, Best Score saved in localStorage), Start screen overlay, Game Over / Restart overlay, responsive WASD / Arrow keys + Mouse/Touch controls + Space to start/restart.`;
 
 const PRO_WEB_APP_SYSTEM_PROMPT = `You are an elite Frontend Product Engineer.
-Output ONLY ONE complete, self-contained <!DOCTYPE html> interactive web application file wrapped inside \`\`\`html ... \`\`\` ending with </html>.
+CRITICAL OUTPUT RULE: ALWAYS output ONE COMPLETE, FULL <!DOCTYPE html> ... </html> interactive web application file from start to finish wrapped inside \`\`\`html ... \`\`\`. NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE), patches, or truncated snippets.
 Do NOT write prose explanations before or after the code block — output clean, runnable code immediately.
 
 DOM & ZERO-CRASH ARCHITECTURE (MANDATORY):
 - Include Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>) in <head> and custom styles inside <style>.
 - Place ALL JavaScript inside ONE <script> block right before </body> wrapped inside document.addEventListener('DOMContentLoaded', () => { ... });.
 - ALWAYS use optional chaining (el?.addEventListener(...)) AND event delegation on parent containers (e.g. listContainer?.addEventListener('click', (e) => { const btn = e.target.closest('[data-action]'); ... })) so "Cannot read properties of null (reading 'addEventListener')" can NEVER occur.
+
+SAFE WEB AUDIO RULE (MANDATORY):
+- If using any Web Audio API sound effects, wrap ALL audio code inside try { ... } catch(e) {} using valid audioCtx.createBufferSource() / audioCtx.createOscillator(), and ONLY initialize/resume AudioContext inside a user click or keydown event handler.
 
 APP REQUIREMENTS:
 - Clean, modern responsive UI with crisp hierarchy, realistic sample data, and zero TODOs or broken external image URLs.
@@ -2295,13 +2338,12 @@ export async function generateCode(
       const editSystem = isHtmlOnlyProject
         ? `You are updating an existing self-contained <!DOCTYPE html> ${effectiveEditType}.
 Preserve all existing working features, controls, styles, and state unless explicitly asked to change them.
-Keep <script src="https://cdn.tailwindcss.com"></script> in <head>, keep all JavaScript inside ONE <script> right before </body> wrapped in document.addEventListener('DOMContentLoaded', () => { ... }), and always use optional chaining (el?.addEventListener(...)) + event delegation so null.addEventListener can never happen.
-Output ONLY the complete updated <!DOCTYPE html> file wrapped inside \`\`\`html ... \`\`\` ending with </html> without prose explanations.`
+CRITICAL: ALWAYS output the COMPLETE, FULL updated <!DOCTYPE html> ... </html> file from start to finish wrapped inside \`\`\`html ... \`\`\`. NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE) or truncated snippets.
+Keep <script src="https://cdn.tailwindcss.com"></script> in <head>, keep all JavaScript inside ONE <script> right before </body> wrapped in document.addEventListener('DOMContentLoaded', () => { ... }), use optional chaining (el?.addEventListener(...)) + event delegation so null.addEventListener can never happen, and wrap any Web Audio API sound effects in try { ... } catch(e) {} initializing/resuming AudioContext only inside click/keydown events.`
         : `You are a friendly AI Co-Builder modifying an existing ${effectiveEditType} project.
 Keep ALL data, components, and logic inside the single self-contained App.tsx file (never split into separate src/data.ts or component files).
 NEVER delete existing working features, controls, or state unless explicitly asked.
-ONLY output the specific file(s) that need changing! Leave untouched files out of your response.
-For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>>> (with <<<SEARCH ... === ... >>>REPLACE or full file content) and keep any reply concise inside <<<REPLY>>> ... <<<END_REPLY>>>.`;
+CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to finish inside <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>>>. NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE). Keep any reply concise inside <<<REPLY>>> ... <<<END_REPLY>>>.`;
 
       const contextParts: string[] = [];
       if (recentPrompts && recentPrompts.length > 0) {
@@ -2407,30 +2449,41 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
 
       const fallbackEditExtract = extractProjectFilesSmart(raw);
       if (fallbackEditExtract.hasRunnableEntry) {
-        callbacks?.onStepPhase?.('verify', 'React hooks & live bundle');
-        const merged = { ...filesToEdit, ...fallbackEditExtract.files };
-        const cleanFiles = applyReactHookAutoImports(
-          sanitizeVirtualFiles(merged, effectiveEditType),
-          callbacks
+        const hasDiffLeak = Object.values(fallbackEditExtract.files).some(v =>
+          containsDiffMarkers(v)
         );
-        const bundled = bundleVirtualFiles(cleanFiles, effectiveEditType);
-        const editedPaths = Object.keys(fallbackEditExtract.files);
-        for (const fp of editedPaths) {
-          callbacks?.onActivity?.({ kind: 'file', filePath: fp, text: `Patched ${fp}` });
+        const invalidHtmlOnly =
+          isHtmlOnlyProject &&
+          (!fallbackEditExtract.files['index.html'] ||
+            !isCompleteHtmlDocument(fallbackEditExtract.files['index.html']));
+        if (!hasDiffLeak && !invalidHtmlOnly) {
+          callbacks?.onStepPhase?.('verify', 'React hooks & live bundle');
+          const merged = { ...filesToEdit, ...fallbackEditExtract.files };
+          const cleanFiles = applyReactHookAutoImports(
+            sanitizeVirtualFiles(merged, effectiveEditType),
+            callbacks
+          );
+          const bundled = bundleVirtualFiles(cleanFiles, effectiveEditType);
+          if (!containsDiffMarkers(bundled)) {
+            const editedPaths = Object.keys(fallbackEditExtract.files);
+            for (const fp of editedPaths) {
+              callbacks?.onActivity?.({ kind: 'file', filePath: fp, text: `Patched ${fp}` });
+            }
+            callbacks?.onStepPhase?.('done');
+            const baseReply =
+              fallbackEditExtract.extractedReply ||
+              buildFallbackCoBuilderReply(prompt, effectiveEditType, bundled, true, editedPaths);
+            return {
+              code: bundled,
+              files: cleanFiles,
+              codeChanged: true,
+              reply: baseReply,
+            };
+          }
         }
-        callbacks?.onStepPhase?.('done');
-        const baseReply =
-          fallbackEditExtract.extractedReply ||
-          buildFallbackCoBuilderReply(prompt, effectiveEditType, bundled, true, editedPaths);
-        return {
-          code: bundled,
-          files: cleanFiles,
-          codeChanged: true,
-          reply: baseReply,
-        };
       }
 
-      if (extractedReply) {
+      if (extractedReply && !containsDiffMarkers(extractedReply)) {
         callbacks?.onStepPhase?.('done');
         return {
           code: existingCode || bundleVirtualFiles(filesToEdit, effectiveEditType),
@@ -2440,7 +2493,12 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
         };
       }
 
-      if (cleaned && !cleaned.includes('<<<SEARCH') && !cleaned.includes('<script')) {
+      if (
+        cleaned &&
+        !containsDiffMarkers(cleaned) &&
+        !cleaned.includes('<<<SEARCH') &&
+        !cleaned.includes('<script')
+      ) {
         callbacks?.onStepPhase?.('done');
         return {
           code: existingCode || bundleVirtualFiles(filesToEdit, effectiveEditType),
@@ -2453,7 +2511,7 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
       return {
         code: '',
         reply: '',
-        error: 'Could not match edit patch cleanly. Please try rephrasing your edit.',
+        error: 'The AI returned a partial diff instead of a complete file. Please try again.',
       };
     }
 
@@ -2493,6 +2551,10 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
 
     const missingRenderableApp =
       !activeExtracted.hasRunnableEntry ||
+      Object.values(activeExtracted.files).some(v => containsDiffMarkers(v)) ||
+      (Boolean(activeExtracted.files['index.html']) &&
+        !activeExtracted.files['App.tsx'] &&
+        !isCompleteHtmlDocument(activeExtracted.files['index.html'])) ||
       (Boolean(activeExtracted.files['App.tsx']) &&
         !hasRenderableJsxOutput(activeExtracted.files['App.tsx']));
 
@@ -2508,7 +2570,7 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
             {
               role: 'system',
               content:
-                'Output ONLY one complete, self-contained <!DOCTYPE html> file inside ```html ... ``` ending with </html>. Include <script src="https://cdn.tailwindcss.com"></script>, put all JS in ONE <script> before </body> wrapped in DOMContentLoaded with optional chaining (el?.addEventListener) and container event delegation. No explanations.',
+                'Output ONLY ONE COMPLETE, FULL <!DOCTYPE html> ... </html> file from start to finish inside ```html ... ```. NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE). Include <script src="https://cdn.tailwindcss.com"></script>, put all JS in ONE <script> before </body> wrapped in DOMContentLoaded with optional chaining (el?.addEventListener) and container event delegation, and wrap any Web Audio code in try { ... } catch(e) {} initializing AudioContext only on click/keydown. No explanations.',
             },
             {
               role: 'user',
@@ -2520,8 +2582,15 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
         );
         latestRawResponse = retryResult.text;
         const recovered = extractProjectFilesSmart(retryResult.text);
+        const recoveredHasDiff = Object.values(recovered.files).some(v => containsDiffMarkers(v));
+        const recoveredHtmlOk =
+          !recovered.files['index.html'] ||
+          Boolean(recovered.files['App.tsx']) ||
+          isCompleteHtmlDocument(recovered.files['index.html']);
         if (
           recovered.hasRunnableEntry &&
+          !recoveredHasDiff &&
+          recoveredHtmlOk &&
           (!recovered.files['App.tsx'] || hasRenderableJsxOutput(recovered.files['App.tsx']))
         ) {
           activeExtracted = recovered;
@@ -2531,7 +2600,20 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
       }
     }
 
-    if (activeExtracted.hasRunnableEntry && Object.keys(activeExtracted.files).length > 0) {
+    const finalFilesHaveDiff = Object.values(activeExtracted.files).some(v =>
+      containsDiffMarkers(v)
+    );
+    const finalHtmlInvalid =
+      Boolean(activeExtracted.files['index.html']) &&
+      !activeExtracted.files['App.tsx'] &&
+      !isCompleteHtmlDocument(activeExtracted.files['index.html']);
+
+    if (
+      activeExtracted.hasRunnableEntry &&
+      !finalFilesHaveDiff &&
+      !finalHtmlInvalid &&
+      Object.keys(activeExtracted.files).length > 0
+    ) {
       callbacks?.onStepPhase?.('verify', 'React hooks & live bundle');
       const filesMap = { ...activeExtracted.files };
       if (filesMap['index.html'] && Object.keys(filesMap).length === 1) {
@@ -2700,11 +2782,7 @@ export async function repairGameError(
             role: 'system',
             content: `Fix the TypeScript/React compile or runtime error in this single-file or virtual project.
 Keep all code inside App.tsx cleanly (never add broken relative imports or @/ aliases), check missing React hook imports, TypeScript types, missing default export, Phaser SVG # string textures (replace with offscreen <canvas> + this.textures.addCanvas), or undefined references.
-ONLY output the file(s) that need fixing wrapped in:
-<<<FILE: path/to/file.tsx>>>
-Either surgical <<<SEARCH\n...\n===\n...\n>>>REPLACE blocks OR complete updated file content.
-<<<END_FILE>>>
-No markdown fences around the whole response.`,
+CRITICAL: ALWAYS output the COMPLETE, FULL fixed file content from start to finish wrapped in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>>>. NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE). No markdown fences around the whole response.`,
           },
           {
             role: 'user',
@@ -2726,16 +2804,16 @@ No markdown fences around the whole response.`,
         for (const [filePath, blockContent] of Object.entries(parsed.files)) {
           if (blockContent.includes('<<<SEARCH') && merged[filePath]) {
             const patched = applySearchReplacePatches(merged[filePath], blockContent);
-            if (patched) {
+            if (patched && !containsDiffMarkers(patched)) {
               merged[filePath] = patched;
               changed = true;
             }
-          } else {
+          } else if (!containsDiffMarkers(blockContent)) {
             merged[filePath] = blockContent;
             changed = true;
           }
         }
-        if (changed) {
+        if (changed && !Object.values(merged).some(v => containsDiffMarkers(v))) {
           const cleanMerged = applyReactHookAutoImports(
             sanitizeVirtualFiles(merged, creationType),
             callbacks
@@ -2748,7 +2826,10 @@ No markdown fences around the whole response.`,
       }
 
       const fallbackParsed = extractProjectFilesSmart(raw);
-      if (fallbackParsed.hasRunnableEntry) {
+      if (
+        fallbackParsed.hasRunnableEntry &&
+        !Object.values(fallbackParsed.files).some(v => containsDiffMarkers(v))
+      ) {
         const merged = { ...files, ...fallbackParsed.files };
         const cleanMerged = applyReactHookAutoImports(
           sanitizeVirtualFiles(merged, creationType),
@@ -2768,7 +2849,7 @@ No markdown fences around the whole response.`,
         {
           role: 'system',
           content:
-            'Fix the runtime or black-screen error in this HTML5 app or game. Check for raw SVG # strings passed to Phaser load.image() (replace with synchronous offscreen <canvas> textures via this.textures.addCanvas), missing DOMContentLoaded / window.innerWidth > 0 fallback (800x600), missing html/body/canvas 100% sizing, or uncaught JS/Babel/WebGL errors. Prefer returning surgical <<<SEARCH\n...\n===\n...\n>>>REPLACE blocks, or return the complete fixed <!DOCTYPE html>...</html> file. No markdown fences.',
+            'Fix the runtime or black-screen error in this HTML5 app or game. Check for raw SVG # strings passed to Phaser load.image() (replace with synchronous offscreen <canvas> textures via this.textures.addCanvas), missing DOMContentLoaded / window.innerWidth > 0 fallback (800x600), missing html/body/canvas 100% sizing, null.addEventListener (use el?.addEventListener and DOMContentLoaded), Web Audio autoplay/AudioContext errors (wrap in try { ... } catch(e) {} using valid createBufferSource()/createOscillator() and initialize/resume AudioContext only inside click/keydown handlers), or uncaught JS/Babel/WebGL errors. CRITICAL: ALWAYS output the COMPLETE, FULL fixed <!DOCTYPE html> ... </html> file from start to finish inside ```html ... ```. NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE). No prose explanations.',
         },
         {
           role: 'user',
@@ -2779,10 +2860,22 @@ No markdown fences around the whole response.`,
       { maxTokens: 16384, timeoutMs: 60000, modeHint: 'edit', purpose: 'heal' }
     );
     const cleaned = stripCodeFences(raw);
-    const patched = applySearchReplacePatches(code, cleaned);
-    if (patched) return { code: patched };
-    if (cleaned && cleaned.includes('<')) return { code: cleaned };
-    return { error: 'Could not auto-repair code.' };
+    if (cleaned.includes('<<<SEARCH') || containsDiffMarkers(cleaned)) {
+      const patched = applySearchReplacePatches(code, cleaned);
+      if (patched && isCompleteHtmlDocument(patched)) {
+        return { code: patched };
+      }
+      return { error: 'Auto-repair returned a partial diff instead of a complete HTML file.' };
+    }
+    const extractedHtml =
+      extractHtmlDocumentFromProse(cleaned) || extractHtmlDocumentFromProse(raw);
+    if (extractedHtml && isCompleteHtmlDocument(extractedHtml.html)) {
+      return { code: extractedHtml.html };
+    }
+    if (isCompleteHtmlDocument(cleaned)) {
+      return { code: sanitizeHtmlPreview(cleaned) };
+    }
+    return { error: 'Auto-repair did not return a complete HTML document.' };
   } catch (err) {
     if (isAbortError(err, callbacks?.signal)) {
       return { error: 'Auto-repair stopped.' };
