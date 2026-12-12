@@ -10,7 +10,7 @@
 const KILO_GATEWAY_URL = 'https://api.kilo.ai/api/gateway/chat/completions';
 const KILO_MODELS_URL = 'https://api.kilo.ai/api/gateway/models';
 const FALLBACK_AUTO_MODEL = 'kilo-auto/free';
-const DEFAULT_BUILD_MAX_TOKENS = 6000;
+const DEFAULT_BUILD_MAX_TOKENS = 16000;
 const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const SLOW_REASONING_OR_UNSUITABLE_REGEX =
@@ -168,12 +168,22 @@ function hasImageContent(messages: IncomingChatMessage[]): boolean {
   );
 }
 
+const FALLBACK_FAST_MODELS = [
+  'qwen/qwen3-coder:free',
+  'mistralai/devstral-small:free',
+  'google/gemma-4-26b-a4b-it:free',
+  FALLBACK_AUTO_MODEL,
+];
+
 function scoreFastModel(id: string): number {
   const lower = id.toLowerCase();
   let score = 0;
   if (lower.endsWith(':free')) score += 50;
-  if (/lightning|flash/.test(lower)) score += 45;
-  if (/coder|devstral|qwen/.test(lower)) score += 40;
+  if (lower === 'qwen/qwen3-coder:free') score += 70;
+  if (lower === 'mistralai/devstral-small:free') score += 65;
+  if (lower === 'google/gemma-4-26b-a4b-it:free') score += 60;
+  if (/coder|devstral|qwen/.test(lower)) score += 45;
+  if (/lightning|flash/.test(lower)) score += 35;
   if (/gemma|llama/.test(lower)) score += 30;
   if (/nemotron|ember/.test(lower)) score += 20;
   if (lower === 'openrouter/free') score -= 40;
@@ -192,7 +202,7 @@ async function getPrioritizedFastModels(signal: AbortSignal): Promise<string[]> 
       signal,
     });
     if (!res.ok) {
-      return ['nvidia/nemotron-3.5-lightning:free', FALLBACK_AUTO_MODEL];
+      return FALLBACK_FAST_MODELS;
     }
 
     const payload = (await res.json()) as { data?: KiloModelEntry[] };
@@ -242,7 +252,7 @@ async function getPrioritizedFastModels(signal: AbortSignal): Promise<string[]> 
     cachedModelsAt = now;
     return selected;
   } catch {
-    return ['nvidia/nemotron-3.5-lightning:free', FALLBACK_AUTO_MODEL];
+    return FALLBACK_FAST_MODELS;
   }
 }
 

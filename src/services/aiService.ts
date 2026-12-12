@@ -1926,21 +1926,34 @@ function applySearchReplacePatches(existingCode: string, patchOutput: string): s
 // ---------------------------------------------------------------------------
 
 const HIGH_GRAPHICS_GAME_SYSTEM_PROMPT = `You are an elite Web Game Engineer.
-Output ONLY ONE complete, compact, self-contained <!DOCTYPE html> playable game file wrapped inside \`\`\`html ... \`\`\` with embedded <style> and <script>.
-Do NOT write long prose explanations before or after the code block — output clean, runnable code immediately.
+Output ONLY ONE complete, self-contained <!DOCTYPE html> playable game file wrapped inside \`\`\`html ... \`\`\` ending with </html>.
+Do NOT write prose explanations before or after the code block — output clean, runnable code immediately.
 
-GAME REQUIREMENTS:
-- Responsive full-viewport layout (html,body{margin:0;width:100%;height:100%;overflow:hidden}) with zero external broken image URLs.
-- Smooth 60fps requestAnimationFrame loop with clamped delta-time (Canvas 2D, or Three.js via https://unpkg.com/three@0.160.0/build/three.min.js if 3D is requested).
-- Rich visuals: glowing particle effects, crisp HUD (Score, Lives/HP, Wave/Level, Best Score saved in localStorage, Mute toggle), Start screen, and Game Over / Restart overlay.
-- Responsive WASD / Arrow keys + Mouse/Touch controls + Space to start/restart + Web Audio API procedural sound effects.`;
+DOM & ZERO-CRASH ARCHITECTURE (MANDATORY):
+- Include Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>) in <head> and custom styles inside <style>.
+- Place ALL JavaScript inside ONE <script> block right before </body> wrapped inside document.addEventListener('DOMContentLoaded', () => { ... });.
+- ALWAYS use optional chaining for event listeners (document.getElementById('btn')?.addEventListener('click', ...)) AND use event delegation on container elements so "Cannot read properties of null (reading 'addEventListener')" can NEVER occur.
+
+PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
+- Full-viewport responsive layout (html,body{margin:0;width:100%;height:100%;overflow:hidden}) and zero external broken image URLs.
+- Explicit canvas sizing BEFORE spawning any entities: immediately set canvas.width = window.innerWidth; canvas.height = window.innerHeight; and attach a window resize listener first.
+- Active animated background (starfield/parallax/grid/ambient particles) + visible glowing player preview immediately on load so frame 1 is vibrant even before pressing Start.
+- Smooth 60fps requestAnimationFrame(loop) with clamped delta-time (Canvas 2D, or Three.js via https://unpkg.com/three@0.160.0/build/three.min.js if 3D is requested).
+- Glowing procedural Canvas2D vector graphics (shadowBlur, gradients, crisp silhouettes), particle bursts, screen shake on hits, and Web Audio API procedural sound effects (with Mute toggle).
+- ALWAYS iterate bullets, enemies, pickups, and particles using reverse loops: for (let i = arr.length - 1; i >= 0; i--) { ... } when updating/splicing so array mutations never skip items or crash.
+- Crisp HUD (Score, Lives/HP, Wave/Level, Best Score saved in localStorage), Start screen overlay, Game Over / Restart overlay, responsive WASD / Arrow keys + Mouse/Touch controls + Space to start/restart.`;
 
 const PRO_WEB_APP_SYSTEM_PROMPT = `You are an elite Frontend Product Engineer.
-Output ONLY ONE complete, compact, self-contained <!DOCTYPE html> interactive web application file wrapped inside \`\`\`html ... \`\`\` with embedded <style> and <script> (you may include Tailwind CSS via <script src="https://cdn.tailwindcss.com"></script>).
-Do NOT write long prose explanations before or after the code block — output clean, runnable code immediately.
+Output ONLY ONE complete, self-contained <!DOCTYPE html> interactive web application file wrapped inside \`\`\`html ... \`\`\` ending with </html>.
+Do NOT write prose explanations before or after the code block — output clean, runnable code immediately.
+
+DOM & ZERO-CRASH ARCHITECTURE (MANDATORY):
+- Include Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>) in <head> and custom styles inside <style>.
+- Place ALL JavaScript inside ONE <script> block right before </body> wrapped inside document.addEventListener('DOMContentLoaded', () => { ... });.
+- ALWAYS use optional chaining (el?.addEventListener(...)) AND event delegation on parent containers (e.g. listContainer?.addEventListener('click', (e) => { const btn = e.target.closest('[data-action]'); ... })) so "Cannot read properties of null (reading 'addEventListener')" can NEVER occur.
 
 APP REQUIREMENTS:
-- Clean, modern responsive UI with crisp hierarchy, realistic sample data, and zero TODOs or broken image URLs.
+- Clean, modern responsive UI with crisp hierarchy, realistic sample data, and zero TODOs or broken external image URLs.
 - Full interactive state: working navigation/tabs, search/filters, interactive forms/modals (never use window.alert/window.confirm), and localStorage persistence.`;
 
 // ---------------------------------------------------------------------------
@@ -2282,7 +2295,8 @@ export async function generateCode(
       const editSystem = isHtmlOnlyProject
         ? `You are updating an existing self-contained <!DOCTYPE html> ${effectiveEditType}.
 Preserve all existing working features, controls, styles, and state unless explicitly asked to change them.
-Output ONLY the complete updated <!DOCTYPE html> file wrapped inside \`\`\`html ... \`\`\` without long prose explanations.`
+Keep <script src="https://cdn.tailwindcss.com"></script> in <head>, keep all JavaScript inside ONE <script> right before </body> wrapped in document.addEventListener('DOMContentLoaded', () => { ... }), and always use optional chaining (el?.addEventListener(...)) + event delegation so null.addEventListener can never happen.
+Output ONLY the complete updated <!DOCTYPE html> file wrapped inside \`\`\`html ... \`\`\` ending with </html> without prose explanations.`
         : `You are a friendly AI Co-Builder modifying an existing ${effectiveEditType} project.
 Keep ALL data, components, and logic inside the single self-contained App.tsx file (never split into separate src/data.ts or component files).
 NEVER delete existing working features, controls, or state unless explicitly asked.
@@ -2310,7 +2324,7 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
           },
         ],
         wrappedEditCallbacks,
-        { maxTokens: 6000, timeoutMs: 90000, modeHint: 'edit', purpose: 'edit' }
+        { maxTokens: 16000, timeoutMs: 110000, modeHint: 'edit', purpose: 'edit' }
       );
       callbacks?.onStatus?.('');
       callbacks?.onStepPhase?.('write', 'Patching files');
@@ -2456,8 +2470,8 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
     const attachmentText = formatAttachmentsText(attachments);
     const engineerSystem = isGame ? HIGH_GRAPHICS_GAME_SYSTEM_PROMPT : PRO_WEB_APP_SYSTEM_PROMPT;
     const baseUserPrompt = isGame
-      ? `Build a complete, compact, immediately playable 60fps HTML5 game (Canvas 2D or Three.js if 3D, embedded <style> + <script>, WASD/Arrow + Mouse/Touch controls, particle effects, Web Audio SFX, live HUD, localStorage best score) inside ONE \`\`\`html ... \`\`\` block with NO long prose for: ${prompt}`
-      : `Build a complete, compact, responsive HTML/JS web app (embedded <style> + <script>, realistic sample data, working interactive tabs/filters/forms/localStorage) inside ONE \`\`\`html ... \`\`\` block with NO long prose for: ${prompt}`;
+      ? `Build a complete, vibrant, immediately playable 60fps HTML5 game inside ONE \`\`\`html ... \`\`\` block ending with </html>. Include Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), ONE <script> right before </body> wrapped in DOMContentLoaded using el?.addEventListener + event delegation, explicit canvas.width = window.innerWidth; canvas.height = window.innerHeight; + resize listener BEFORE spawning entities, active animated background + player preview on frame 1, reverse loops for (let i = arr.length - 1; i >= 0; i--) for bullets/enemies/particles, glowing procedural Canvas2D vector graphics, particle bursts, screen shake, Web Audio SFX, live HUD, and localStorage best score for: ${prompt}`
+      : `Build a complete, responsive interactive HTML/JS web app inside ONE \`\`\`html ... \`\`\` block ending with </html>. Include Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), ONE <script> right before </body> wrapped in DOMContentLoaded using el?.addEventListener + container event delegation, realistic sample data, working tabs/filters/forms, and localStorage persistence for: ${prompt}`;
     const engineerUserPrompt = attachmentText
       ? `${baseUserPrompt}\n\n${attachmentText}`
       : baseUserPrompt;
@@ -2469,7 +2483,7 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
         { role: 'user', content: buildMultimodalUserContent(engineerUserPrompt, attachments) },
       ],
       wrappedBuildCallbacks,
-      { maxTokens: 6000, timeoutMs: 90000, modeHint: 'build', purpose: 'build' }
+      { maxTokens: 16000, timeoutMs: 110000, modeHint: 'build', purpose: 'build' }
     );
     callbacks?.onStatus?.('');
     callbacks?.onStepPhase?.('write', 'index.html');
@@ -2494,7 +2508,7 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
             {
               role: 'system',
               content:
-                'Output ONLY one complete, compact, self-contained <!DOCTYPE html> file inside ```html ... ``` with embedded <style> and <script>. No explanations.',
+                'Output ONLY one complete, self-contained <!DOCTYPE html> file inside ```html ... ``` ending with </html>. Include <script src="https://cdn.tailwindcss.com"></script>, put all JS in ONE <script> before </body> wrapped in DOMContentLoaded with optional chaining (el?.addEventListener) and container event delegation. No explanations.',
             },
             {
               role: 'user',
@@ -2502,7 +2516,7 @@ For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>
             },
           ],
           wrappedBuildCallbacks,
-          { maxTokens: 6000, timeoutMs: 60000, modeHint: 'build', purpose: 'heal' }
+          { maxTokens: 16000, timeoutMs: 90000, modeHint: 'build', purpose: 'heal' }
         );
         latestRawResponse = retryResult.text;
         const recovered = extractProjectFilesSmart(retryResult.text);
