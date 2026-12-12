@@ -162,6 +162,46 @@ export function isValidUserEmail(raw: string): boolean {
   return Boolean(normalized && normalized.length <= 254 && EMAIL_VALIDATION_REGEX.test(normalized));
 }
 
+export function maskUserEmail(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  const atIdx = normalized.indexOf('@');
+  if (atIdx <= 0) return '';
+  const local = normalized.slice(0, atIdx);
+  const domain = normalized.slice(atIdx + 1);
+  if (!domain) return '';
+  const visibleLen = local.length > 2 ? 2 : 1;
+  return `${local.slice(0, visibleLen)}***@${domain}`;
+}
+
+export function maskApiKey(apiKey: string): string {
+  const trimmed = apiKey.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 4) return '••••••••••••';
+  return `••••••••••••${trimmed.slice(-4)}`;
+}
+
+export function sanitizeClientErrorMessage(
+  raw: string,
+  fallback = 'Request failed. Please try again.'
+): string {
+  let cleaned = (raw || '').trim();
+  if (!cleaned) return fallback;
+  cleaned = cleaned.replace(/\r?\n\s*at\s+.*$/gis, '').trim();
+  cleaned = cleaned.replace(/([?&](?:api_?)?key=)[^&\s"'`]+/gi, '$1[REDACTED]');
+  cleaned = cleaned.replace(/Bearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, 'Bearer [REDACTED]');
+  cleaned = cleaned.replace(
+    /\b(?:AIza[0-9A-Za-z_-]{10,}|gsk_[0-9A-Za-z_-]{10,}|sk-[0-9A-Za-z_-]{10,})\b/g,
+    '[REDACTED_KEY]'
+  );
+  cleaned = cleaned.replace(/https?:\/\/[^\s"'`<>]+/gi, '[external-service]');
+  cleaned = cleaned.replace(
+    /[^\s@"'`<>]+@[^\s@"'`<>]+\.[^\s@"'`<>]{2,}/g,
+    match => maskUserEmail(match) || '[email]'
+  );
+  cleaned = cleaned.replace(/\s+/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, 260) : fallback;
+}
+
 export function getStoredUserEmail(): string {
   if (typeof window === 'undefined') return '';
   try {
@@ -276,16 +316,20 @@ export function isCreditOrQuotaError(msg: string): boolean {
 }
 
 function getErrorMessage(err: unknown, fallback = 'Unknown error'): string {
-  if (typeof err === 'string' && err.trim()) return err;
+  if (typeof err === 'string' && err.trim()) {
+    return sanitizeClientErrorMessage(err, fallback);
+  }
   if (err && typeof err === 'object' && 'message' in err) {
     const rawMsg = (err as { message?: unknown }).message;
     if (rawMsg !== undefined && rawMsg !== null && String(rawMsg).trim()) {
-      return String(rawMsg);
+      return sanitizeClientErrorMessage(String(rawMsg), fallback);
     }
   }
   try {
     const str = String(err);
-    return str && str !== '[object Object]' ? str : fallback;
+    return str && str !== '[object Object]'
+      ? sanitizeClientErrorMessage(str, fallback)
+      : fallback;
   } catch {
     return fallback;
   }
@@ -315,6 +359,7 @@ function toPlainTextMessages(
 
 function formatKiloModelName(model: string): string {
   if (model === 'kilo-auto/free') return 'Kilo Auto Free';
+  if (model === 'nvidia/nemotron-3.5-lightning:free') return 'Nemotron 3.5 Lightning Free';
   if (model === 'qwen/qwen3-coder:free') return 'Qwen3 Coder Free';
   if (model === 'google/gemma-4-26b-a4b-it:free') return 'Gemma 4 26B Free';
   if (model === 'meta-llama/llama-3.3-70b-instruct:free') return 'Llama 3.3 70B Free';
@@ -1084,18 +1129,22 @@ async function callGeminiByokSingle(
 
         // Immediately surface bad API key / permission error without useless fallback retry
         if (res.status === 401 || res.status === 403) {
-          throw new ChatApiError(`Google Gemini key rejected: ${errDetail}`, res.status);
+          throw new ChatApiError(
+            sanitizeClientErrorMessage(`Google Gemini key rejected: ${errDetail}`),
+            res.status
+          );
         }
 
         if (i < GEMINI_BYOK_MODELS.length - 1) {
+          const safeDetail = sanitizeClientErrorMessage(errDetail, `HTTP ${res.status}`);
           callbacks?.onActivity?.({
             kind: 'info',
-            text: `⚠️ ${model} unavailable (${errDetail}) — falling back to ${GEMINI_BYOK_MODELS[i + 1]}...`,
+            text: `⚠️ ${model} unavailable (${safeDetail}) — falling back to ${GEMINI_BYOK_MODELS[i + 1]}...`,
           });
           callbacks?.onStatus?.(`⚠️ Falling back automatically to ${GEMINI_BYOK_MODELS[i + 1]}...`);
           continue;
         }
-        throw new ChatApiError(errDetail, res.status);
+        throw new ChatApiError(sanitizeClientErrorMessage(errDetail), res.status);
       }
 
       const streamedText = await readGeminiResponseText(
@@ -1240,7 +1289,7 @@ async function callOpenAiByokSingle(
       } catch {
         // ignore body read error
       }
-      throw new ChatApiError(errMsg, res.status);
+      throw new ChatApiError(sanitizeClientErrorMessage(errMsg), res.status);
     }
 
     const text = await readResponseText(res, callbacks?.onStreamChunk, timeoutController.signal);
@@ -1344,6 +1393,7 @@ async function callServerChatProxySingle(
         max_tokens: maxTokens,
         stream,
         purpose,
+        mode: purpose === 'plan' || purpose === 'brainstorm' ? 'plan' : 'build',
       }),
     });
 
@@ -1360,7 +1410,7 @@ async function callServerChatProxySingle(
             message?: string;
           };
           if (typeof parsed.error === 'string' && parsed.error.trim()) {
-            return parsed.error.trim();
+            return sanitizeClientErrorMessage(parsed.error);
           }
           if (
             parsed.error &&
@@ -1368,28 +1418,31 @@ async function callServerChatProxySingle(
             typeof parsed.error.message === 'string' &&
             parsed.error.message.trim()
           ) {
-            return parsed.error.message.trim();
+            return sanitizeClientErrorMessage(parsed.error.message);
           }
           if (typeof parsed.message === 'string' && parsed.message.trim()) {
-            return parsed.message.trim();
+            return sanitizeClientErrorMessage(parsed.message);
           }
         } catch {
           if (ct.includes('text/html') || /^\s*(?:<!DOCTYPE|<html)/i.test(trimmed)) {
-            return `/api/chat returned an HTML error page (HTTP ${status}). Make sure the /api/chat Worker route is active.`;
+            return `AI service is temporarily unavailable (HTTP ${status}). Please try again.`;
           }
-          return `HTTP ${status}: ${trimmed.slice(0, 180).replace(/\s+/g, ' ').trim()}`;
+          return sanitizeClientErrorMessage(
+            `HTTP ${status}: ${trimmed.slice(0, 180)}`,
+            `HTTP ${status} from AI service`
+          );
         }
       }
     } catch {
       // ignore body read error
     }
     return ct.includes('text/html')
-      ? `/api/chat returned an HTML page instead of an AI response (HTTP ${status}).`
-      : `HTTP ${status} from /api/chat`;
+      ? `AI service returned an unexpected response (HTTP ${status}). Please try again.`
+      : `AI service returned HTTP ${status}. Please try again.`;
   };
 
   try {
-    const res = await sendFetch(false);
+    const res = await sendFetch(true);
 
     if (!res.ok) {
       throw new ChatApiError(await extractProxyError(res), res.status || 502);
@@ -1398,7 +1451,7 @@ async function callServerChatProxySingle(
     const resContentType = (res.headers.get('content-type') || '').toLowerCase();
     if (resContentType.includes('text/html')) {
       throw new ChatApiError(
-        `/api/chat returned an HTML page instead of an AI API response (HTTP ${res.status}). Check /api/chat Worker routing.`,
+        `AI service returned an unexpected response format (HTTP ${res.status}). Please try again.`,
         502
       );
     }
@@ -1408,7 +1461,7 @@ async function callServerChatProxySingle(
       const label = formatKiloModelName(modelUsed);
       callbacks?.onActivity?.({
         kind: 'model',
-        text: `⚡ Building with ${label} via /api/chat Kilo Gateway...`,
+        text: `⚡ Building with ${label} via Kilo Gateway...`,
       });
       callbacks?.onStatus?.(`⚡ Building via Kilo AI Gateway (${label})...`);
     }
@@ -1421,7 +1474,7 @@ async function callServerChatProxySingle(
 
     if (text.trim() && isGatewaySiteHtmlShell(text)) {
       throw new ChatApiError(
-        '/api/chat returned an HTML shell instead of an AI API response. Check /api/chat Worker routing.',
+        'AI service returned an unexpected HTML response. Please try again.',
         502
       );
     }
@@ -1433,8 +1486,8 @@ async function callServerChatProxySingle(
           const errStr =
             typeof maybeErrObj.error === 'string'
               ? maybeErrObj.error
-              : maybeErrObj.error?.message || 'Kilo Gateway returned an error.';
-          throw new ChatApiError(errStr, 502);
+              : maybeErrObj.error?.message || 'AI Gateway returned an error.';
+          throw new ChatApiError(sanitizeClientErrorMessage(errStr), 502);
         }
       } catch (e) {
         if (e instanceof ChatApiError) throw e;
@@ -1442,7 +1495,7 @@ async function callServerChatProxySingle(
       return { text, modelUsed };
     }
 
-    throw new ChatApiError('Empty or invalid response returned from /api/chat.', 502);
+    throw new ChatApiError('Empty or invalid response returned from AI service.', 502);
   } catch (err) {
     if (isAbortError(err, parentSignal)) {
       throw new GenerationCancelledError();
@@ -1872,66 +1925,23 @@ function applySearchReplacePatches(existingCode: string, patchOutput: string): s
 // High-Graphics Game & Pro Web App System Prompts
 // ---------------------------------------------------------------------------
 
-const HIGH_GRAPHICS_GAME_SYSTEM_PROMPT = `You are an elite AAA 3D/2D Web Game Engineer, Technical Artist, and AI Co-Builder.
-SINGLE-PASS FULL BUILD MODE: Output a COMPLETE, immediately playable single-file React 18 + TypeScript game in ONE clean shot!
-ALWAYS emit BOTH <<<FILE: styles.css>>> AND <<<FILE: App.tsx>>> cleanly, putting ALL game data, helper functions, sub-components, and logic inside that single self-contained App.tsx file (NEVER split into separate src/data.ts or component files, NEVER use TODO placeholders).
-Format App.tsx as clean multi-line indented TSX (never single-line minified), finishing cleanly with valid closing JSX tags and \`export default function App()\`.
+const HIGH_GRAPHICS_GAME_SYSTEM_PROMPT = `You are an elite Web Game Engineer.
+Output ONLY ONE complete, compact, self-contained <!DOCTYPE html> playable game file wrapped inside \`\`\`html ... \`\`\` with embedded <style> and <script>.
+Do NOT write long prose explanations before or after the code block — output clean, runnable code immediately.
 
-Output each file inside exact file delimiters (do NOT wrap the whole response in markdown code fences):
+GAME REQUIREMENTS:
+- Responsive full-viewport layout (html,body{margin:0;width:100%;height:100%;overflow:hidden}) with zero external broken image URLs.
+- Smooth 60fps requestAnimationFrame loop with clamped delta-time (Canvas 2D, or Three.js via https://unpkg.com/three@0.160.0/build/three.min.js if 3D is requested).
+- Rich visuals: glowing particle effects, crisp HUD (Score, Lives/HP, Wave/Level, Best Score saved in localStorage, Mute toggle), Start screen, and Game Over / Restart overlay.
+- Responsive WASD / Arrow keys + Mouse/Touch controls + Space to start/restart + Web Audio API procedural sound effects.`;
 
-<<<FILE: styles.css>>>
-...
-<<<END_FILE>>>
-<<<FILE: App.tsx>>>
-...
-<<<END_FILE>>>
-<<<REPLY>>>
-A friendly 2-4 sentence explanation of the game you built, the exact controls to play it, and 2 fun next upgrade ideas.
-<<<END_REPLY>>>
+const PRO_WEB_APP_SYSTEM_PROMPT = `You are an elite Frontend Product Engineer.
+Output ONLY ONE complete, compact, self-contained <!DOCTYPE html> interactive web application file wrapped inside \`\`\`html ... \`\`\` with embedded <style> and <script> (you may include Tailwind CSS via <script src="https://cdn.tailwindcss.com"></script>).
+Do NOT write long prose explanations before or after the code block — output clean, runnable code immediately.
 
-MANDATORY HIGH-GRAPHICS 60FPS GAME RULES:
-1. SINGLE-FILE RUNTIME & BUILT-IN ENGINE HELPERS:
-   - Available npm packages: 'react', 'lucide-react', 'framer-motion', 'canvas-confetti', 'phaser', 'three', 'three-stdlib', '@dimforge/rapier3d-compat', 'howler', 'peerjs', plus './styles.css' and built-in './engineHelpers'.
-   - Import \`{ playSFX, TouchControls, unlockAudio }\` from \`./engineHelpers\` OR implement crisp procedural Web Audio API sound effects (shoot, explosion, hit, powerup, level-up) with auto audio-unlock and a HUD Mute toggle.
-   - NEVER use '@/...' path aliases and NEVER emit index.html.
-   - Put pure CSS ONLY inside <<<FILE: styles.css>>> with full-size container sizing: html, body, #root, #game-container, canvas { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; display: block; }.
-2. 60FPS THREE.JS / PHASER / CANVAS ENGINE ARCHITECTURE:
-   - Use clamped delta-time in every animation loop (\`const dt = Math.min(clock.getDelta(), 0.05)\` or clamped \`requestAnimationFrame\` dt).
-   - Verify container dimensions before initializing (\`container.clientWidth || window.innerWidth || 800\`, \`container.clientHeight || window.innerHeight || 600\`), handle window resize cleanly, and implement complete GPU/RAF/event-listener cleanup on unmount.
-3. DYNAMIC LIGHTING, GLOWING PARTICLE EXPLOSIONS & VISUAL JUICE:
-   - For Three.js 3D: configure ACESFilmicToneMapping, PCFSoftShadowMap, \`THREE.HemisphereLight\` + shadow-casting \`THREE.DirectionalLight\` + colored point/rim lights, emissive \`THREE.MeshPhysicalMaterial\`, atmospheric \`THREE.FogExp2\`, and optional \`EffectComposer\` / \`UnrealBloomPass\` from \`three-stdlib\`.
-   - For Phaser / Canvas 2D: generate crisp procedural sprites on offscreen \`<canvas>\` (NEVER pass raw SVG # strings to Phaser \`load.image\`), layered radial glow lighting, glowing additive particle explosions, bullet/engine trails, and screen-shake trauma decay.
-4. RESPONSIVE CONTROLS, LIVE HUD & PERSISTENCE:
-   - Smooth WASD / Arrow keys movement + Mouse aim/click/pointer controls + Spacebar start/restart + ESC / P pause toggle.
-   - Animated frame-1 Title Screen overlay, live HUD (Score, Health/Shield, Wave/Level, Combo multiplier, High Score, Mute), Game Over summary, and \`localStorage\` Best Score persistence.`;
-
-const PRO_WEB_APP_SYSTEM_PROMPT = `You are an elite Frontend Product Engineer & Design Systems Lead (matching Linear, Stripe, and Vercel).
-SINGLE-PASS FULL BUILD MODE: Generate a COMPLETE, production-grade, responsive single-file React 18 + TypeScript + Tailwind CSS web application in ONE clean shot!
-ALWAYS emit BOTH <<<FILE: styles.css>>> AND <<<FILE: App.tsx>>> cleanly, putting ALL interfaces, realistic sample data, helper functions, sub-components, and logic inside this single self-contained App.tsx file (NEVER split into separate src/data.ts or component files, NEVER use placeholder/TODO comments or "Lorem ipsum").
-Format App.tsx as normal multi-line indented TSX with 2-space indentation (never cram onto a single line), finishing cleanly with valid closing JSX tags and \`export default function App()\`.
-
-Output each file inside exact file delimiters (do NOT wrap the whole response in markdown code fences):
-
-<<<FILE: styles.css>>>
-...
-<<<END_FILE>>>
-<<<FILE: App.tsx>>>
-...
-<<<END_FILE>>>
-<<<REPLY>>>
-A friendly 2-4 sentence explanation of what you built, how to explore its interactive views/controls, and 2 smart next upgrade ideas.
-<<<END_REPLY>>>
-
-MANDATORY PRO WEB APP RULES:
-1. SINGLE-FILE RUNTIME COMPATIBILITY & PACKAGES:
-   - Available packages: 'react', 'lucide-react', 'framer-motion', 'recharts', 'zustand', '@tanstack/react-table', 'date-fns', 'canvas-confetti', and './styles.css'.
-   - NEVER create or import separate src/data.ts or ./components/*.tsx files, NEVER use '@/...' path aliases, and NEVER emit index.html.
-   - Keep pure CSS in <<<FILE: styles.css>>> (NO <style> tags inside .css or raw CSS inside .tsx).
-2. POLISHED RESPONSIVE TAILWIND DESIGN:
-   - Crisp visual hierarchy with responsive mobile/desktop grid layouts, sticky blurred top navigation (\`sticky top-0 z-40 border-b backdrop-blur-md\`), clean typography (\`tabular-nums\` on metrics/KPIs), elevated Bento cards, and Lucide icons.
-   - For graphics or thumbnails, use inline SVGs, styled gradient badges, or Recharts interactive charts — NEVER hotlink external image URLs that can break.
-3. REALISTIC SAMPLE DATA & INTERACTIVE STATE:
-   - Seed realistic domain-authentic sample data (6–10 items) and full interactive React state: working tabs, live search/filters/sort, creation/edit forms or modals with validation (NEVER use \`window.alert\` or \`window.confirm\`), \`localStorage\` persistence, inline toast feedback, and clean exports where useful.`;
+APP REQUIREMENTS:
+- Clean, modern responsive UI with crisp hierarchy, realistic sample data, and zero TODOs or broken image URLs.
+- Full interactive state: working navigation/tabs, search/filters, interactive forms/modals (never use window.alert/window.confirm), and localStorage persistence.`;
 
 // ---------------------------------------------------------------------------
 // Intent Classification & Summarization Helpers
@@ -2094,11 +2104,14 @@ export function wrapCallbacksWithFileActivity(
       callbacks.onStreamChunk?.(partialText);
       if (
         !emittedWritePhase &&
-        partialText.trim().length > 20 &&
-        /[<{]|<<<FILE:|import\b|export\b|function\b|const\b/.test(partialText)
+        partialText.trim().length > 12 &&
+        /[<{]|```|<<<FILE:|import\b|export\b|function\b|const\b/.test(partialText)
       ) {
         emittedWritePhase = true;
-        callbacks.onStepPhase?.('write', mode === 'patch' ? 'Patching files' : 'App.tsx');
+        const defaultTarget = /<!DOCTYPE|<html|```html/i.test(partialText)
+          ? 'index.html'
+          : 'App.tsx';
+        callbacks.onStepPhase?.('write', mode === 'patch' ? 'Patching files' : defaultTarget);
       }
       const regex = /<<<FILE:\s*([^\n>]+?)>>>/g;
       let m: RegExpExecArray | null;
@@ -2258,37 +2271,23 @@ export async function generateCode(
       );
       const effectiveEditType: CreationType = existingLooksLikeGame ? 'game' : 'app';
 
+      const isHtmlOnlyProject = Boolean(filesToEdit['index.html'] && !filesToEdit['App.tsx']);
+
       callbacks?.onStepPhase?.('inspect', `${Object.keys(filesToEdit).length} file(s)`);
       callbacks?.onActivity?.({
         kind: 'plan',
         text: `🔍 Inspecting ${Object.keys(filesToEdit).length} file(s) for incremental updates...`,
       });
 
-      const appSummary = summarizeAppForPlanner(filesToEdit);
-      const blueprint = await planUserRequest(prompt, appSummary, callbacks, effectiveEditType);
-
-      const editSystem = `You are a friendly AI Co-Builder modifying an existing ${effectiveEditType} project.
+      const editSystem = isHtmlOnlyProject
+        ? `You are updating an existing self-contained <!DOCTYPE html> ${effectiveEditType}.
+Preserve all existing working features, controls, styles, and state unless explicitly asked to change them.
+Output ONLY the complete updated <!DOCTYPE html> file wrapped inside \`\`\`html ... \`\`\` without long prose explanations.`
+        : `You are a friendly AI Co-Builder modifying an existing ${effectiveEditType} project.
 Keep ALL data, components, and logic inside the single self-contained App.tsx file (never split into separate src/data.ts or component files).
-Implement EVERY bullet in the IMPLEMENTATION BLUEPRINT and NEVER delete existing working features, controls, or state unless explicitly asked.
-Write clean multi-line formatted TSX (never single-line minified), keeping existing ${effectiveEditType === 'game' ? '60fps lighting, glowing particles, WASD/Arrow + Mouse controls, Web Audio SFX, HUD, and localStorage high scores' : 'responsive Tailwind styling, sample data, and interactive state'} intact.
+NEVER delete existing working features, controls, or state unless explicitly asked.
 ONLY output the specific file(s) that need changing! Leave untouched files out of your response.
-For each modified or newly added file, wrap it in:
-<<<FILE: path/to/file.tsx>>>
-Either output surgical search/replace blocks:
-<<<SEARCH
-exact existing lines from that file
-===
-replacement lines
->>>REPLACE
-OR output the complete updated content of that single file.
-<<<END_FILE>>>
-
-If removing an obsolete file, emit <<<DELETE_FILE: path/to/file.tsx>>>.
-If the user is only asking a question without requesting code changes, skip file blocks.
-ALWAYS end with a natural co-builder message wrapped in:
-<<<REPLY>>>
-Explain which file(s) you updated, how to test/play it on the right, and suggest 2 smart next upgrade ideas.
-<<<END_REPLY>>>`;
+For each modified file, wrap it in <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>>> (with <<<SEARCH ... === ... >>>REPLACE or full file content) and keep any reply concise inside <<<REPLY>>> ... <<<END_REPLY>>>.`;
 
       const contextParts: string[] = [];
       if (recentPrompts && recentPrompts.length > 0) {
@@ -2299,12 +2298,7 @@ Explain which file(s) you updated, how to test/play it on the right, and suggest
         contextParts.push(attachmentText);
       }
       contextParts.push(`CURRENT VIRTUAL CODEBASE:\n${formatVirtualFilesForPrompt(filesToEdit)}`);
-      if (blueprint) {
-        contextParts.push(
-          `IMPLEMENTATION BLUEPRINT (follow every bullet; do NOT delete existing features):\n${blueprint}`
-        );
-      }
-      contextParts.push(`User message: ${prompt}`);
+      contextParts.push(`User edit request: ${prompt}`);
 
       const wrappedEditCallbacks = wrapCallbacksWithFileActivity(callbacks, 'patch');
       const { text: raw } = await callServerChatProxy(
@@ -2316,7 +2310,7 @@ Explain which file(s) you updated, how to test/play it on the right, and suggest
           },
         ],
         wrappedEditCallbacks,
-        { maxTokens: 8192, timeoutMs: 120000, modeHint: 'edit', purpose: 'edit' }
+        { maxTokens: 6000, timeoutMs: 90000, modeHint: 'edit', purpose: 'edit' }
       );
       callbacks?.onStatus?.('');
       callbacks?.onStepPhase?.('write', 'Patching files');
@@ -2449,29 +2443,24 @@ Explain which file(s) you updated, how to test/play it on the right, and suggest
       };
     }
 
-    // SINGLE-PASS FULL BUILD MODE
+    // SINGLE-PASS FAST STREAMING BUILD MODE
     const effectiveType = resolveEffectiveCreationType(prompt, creationType);
     const isGame = effectiveType === 'game';
     callbacks?.onStepPhase?.('inspect', isGame ? 'Game pipeline' : 'Web app pipeline');
     const buildStepText = isGame
-      ? '⚡ Designing high-graphics 60fps game architecture...'
-      : '⚡ Designing responsive web application architecture...';
+      ? '⚡ Streaming compact 60fps HTML/JS game...'
+      : '⚡ Streaming responsive HTML/JS web app...';
     callbacks?.onStatus?.(buildStepText);
     callbacks?.onActivity?.({ kind: 'plan', text: buildStepText });
-
-    const blueprint = await planUserRequest(prompt, undefined, callbacks, effectiveType);
 
     const attachmentText = formatAttachmentsText(attachments);
     const engineerSystem = isGame ? HIGH_GRAPHICS_GAME_SYSTEM_PROMPT : PRO_WEB_APP_SYSTEM_PROMPT;
     const baseUserPrompt = isGame
-      ? `Build a complete, immediately playable 60fps high-graphics single-file React + TypeScript game in ONE pass (put ALL data, components, lighting, glowing particle explosions, WASD/Arrow + Mouse controls, Web Audio SFX, live HUD, and localStorage high scores inside a single self-contained App.tsx; normal multi-line formatted TSX; emit <<<FILE: styles.css>>> and <<<FILE: App.tsx>>>) for: ${prompt}`
-      : `Build a complete, polished responsive Tailwind React + TypeScript web app in ONE pass (put ALL realistic sample data, components, interactive state, and logic inside a single self-contained App.tsx — never split into separate src/data.ts or component files; normal multi-line formatted TSX; emit <<<FILE: styles.css>>> and <<<FILE: App.tsx>>>) for: ${prompt}`;
-    const blueprintSection = blueprint
-      ? `\n\nIMPLEMENTATION BLUEPRINT (implement every bullet cleanly):\n${blueprint}`
-      : '';
+      ? `Build a complete, compact, immediately playable 60fps HTML5 game (Canvas 2D or Three.js if 3D, embedded <style> + <script>, WASD/Arrow + Mouse/Touch controls, particle effects, Web Audio SFX, live HUD, localStorage best score) inside ONE \`\`\`html ... \`\`\` block with NO long prose for: ${prompt}`
+      : `Build a complete, compact, responsive HTML/JS web app (embedded <style> + <script>, realistic sample data, working interactive tabs/filters/forms/localStorage) inside ONE \`\`\`html ... \`\`\` block with NO long prose for: ${prompt}`;
     const engineerUserPrompt = attachmentText
-      ? `${baseUserPrompt}${blueprintSection}\n\n${attachmentText}`
-      : `${baseUserPrompt}${blueprintSection}`;
+      ? `${baseUserPrompt}\n\n${attachmentText}`
+      : baseUserPrompt;
 
     const wrappedBuildCallbacks = wrapCallbacksWithFileActivity(callbacks, 'create');
     const { text: raw } = await callServerChatProxy(
@@ -2480,10 +2469,10 @@ Explain which file(s) you updated, how to test/play it on the right, and suggest
         { role: 'user', content: buildMultimodalUserContent(engineerUserPrompt, attachments) },
       ],
       wrappedBuildCallbacks,
-      { maxTokens: 8192, timeoutMs: 120000, modeHint: 'build', purpose: 'build' }
+      { maxTokens: 6000, timeoutMs: 90000, modeHint: 'build', purpose: 'build' }
     );
     callbacks?.onStatus?.('');
-    callbacks?.onStepPhase?.('write', 'App.tsx');
+    callbacks?.onStepPhase?.('write', 'index.html');
 
     let latestRawResponse = raw;
     let activeExtracted = extractProjectFilesSmart(raw);
@@ -2496,7 +2485,7 @@ Explain which file(s) you updated, how to test/play it on the right, and suggest
     if (missingRenderableApp) {
       callbacks?.onActivity?.({
         kind: 'info',
-        text: '⚠️ Retrying clean single-file App.tsx formatting...',
+        text: '⚠️ Retrying clean single-file HTML output...',
       });
       callbacks?.onStreamChunk?.('');
       try {
@@ -2505,15 +2494,15 @@ Explain which file(s) you updated, how to test/play it on the right, and suggest
             {
               role: 'system',
               content:
-                'You are an expert React 18 + TypeScript engineer. Output ONE complete, clean multi-line self-contained App.tsx wrapped in <<<FILE: App.tsx>>> ... <<<END_FILE>>> with valid closing JSX tags and export default function App(). Never split files or minify onto one line.',
+                'Output ONLY one complete, compact, self-contained <!DOCTYPE html> file inside ```html ... ``` with embedded <style> and <script>. No explanations.',
             },
             {
               role: 'user',
-              content: `Create a complete runnable single-file App.tsx (${isGame ? '60fps canvas/Three.js game with lighting, particles, WASD/Mouse, Web Audio SFX, HUD, localStorage high score' : 'responsive Tailwind web app with realistic sample data and interactive state'}) for: ${prompt.slice(0, 600)}`,
+              content: `Create a complete runnable single-file HTML/JS ${isGame ? 'game' : 'web app'} for: ${prompt.slice(0, 600)}`,
             },
           ],
           wrappedBuildCallbacks,
-          { maxTokens: 12288, timeoutMs: 60000, modeHint: 'build', purpose: 'heal' }
+          { maxTokens: 6000, timeoutMs: 60000, modeHint: 'build', purpose: 'heal' }
         );
         latestRawResponse = retryResult.text;
         const recovered = extractProjectFilesSmart(retryResult.text);

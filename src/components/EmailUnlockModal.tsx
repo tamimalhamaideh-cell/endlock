@@ -3,6 +3,7 @@ import { ArrowRight, Mail, Sparkles, X, Zap } from 'lucide-react';
 import {
   getStoredUserEmail,
   isValidUserEmail,
+  maskUserEmail,
   setStoredUserEmail,
 } from '@/services/aiService';
 import { WELCOME_BUILD_CREDITS, formatCredits } from '@/utils/buildCredits';
@@ -23,13 +24,15 @@ export function EmailUnlockModal({
 }: EmailUnlockModalProps) {
   const { t } = useLanguage();
   const [emailInput, setEmailInput] = useState('');
+  const [savedEmail, setSavedEmail] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    setEmailInput(getStoredUserEmail());
+    setSavedEmail(getStoredUserEmail());
+    setEmailInput('');
     setErrorMsg('');
     setSubmitting(false);
     const timer = setTimeout(() => {
@@ -41,6 +44,7 @@ export function EmailUnlockModal({
   if (!open) return null;
 
   const welcomeAmount = formatCredits(WELCOME_BUILD_CREDITS);
+  const maskedSavedEmail = savedEmail ? maskUserEmail(savedEmail) : '';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -90,12 +94,19 @@ export function EmailUnlockModal({
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label
-              htmlFor="endlock-email-gate-input"
-              className="mb-1.5 block text-xs font-semibold text-slate-700"
-            >
-              {t.emailGate.emailLabel}
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label
+                htmlFor="endlock-email-gate-input"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                {t.emailGate.emailLabel}
+              </label>
+              {maskedSavedEmail && (
+                <span className="rounded-md border border-indigo-200/80 bg-indigo-50 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-700">
+                  {maskedSavedEmail}
+                </span>
+              )}
+            </div>
             <div className="relative">
               <Mail
                 size={15}
@@ -110,8 +121,8 @@ export function EmailUnlockModal({
                   setEmailInput(e.target.value);
                   if (errorMsg) setErrorMsg('');
                 }}
-                placeholder={t.emailGate.emailPlaceholder}
-                autoComplete="email"
+                placeholder={maskedSavedEmail || t.emailGate.emailPlaceholder}
+                autoComplete="off"
                 className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/60 py-2.5 pe-3 ps-9 text-sm text-slate-900 placeholder-slate-400 transition-colors focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
               />
             </div>

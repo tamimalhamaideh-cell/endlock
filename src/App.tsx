@@ -26,6 +26,7 @@ import {
   getStoredUserEmail,
   isCreditOrQuotaError,
   isValidUserEmail,
+  maskUserEmail,
   subscribeQuotaUpdates,
   type BuildActivityInput,
   type ByokConfig,
@@ -1576,23 +1577,28 @@ export default function App() {
             )}
 
             {/* Builder Email Pill */}
-            <button
-              type="button"
-              onClick={() => setShowEmailModal(true)}
-              title={
-                userEmail
-                  ? `${userEmail} (click to switch builder email)`
-                  : 'Set your builder email for free default AI builds'
-              }
-              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all xl:inline-flex ${
-                userEmail
-                  ? 'border-slate-200 bg-slate-50/80 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-700'
-                  : 'border-indigo-200 bg-indigo-50/80 text-indigo-700 hover:border-indigo-300 hover:bg-indigo-100/70'
-              }`}
-            >
-              <Mail size={12} className={userEmail ? 'text-slate-500' : 'text-indigo-600'} />
-              <span className="max-w-[130px] truncate">{userEmail || t.toolbar.unlockEmail}</span>
-            </button>
+            {(() => {
+              const maskedUserEmail = userEmail ? maskUserEmail(userEmail) : '';
+              return (
+                <button
+                  type="button"
+                  onClick={() => setShowEmailModal(true)}
+                  title={
+                    maskedUserEmail
+                      ? `${maskedUserEmail} (click to switch builder email)`
+                      : 'Set your builder email for free default AI builds'
+                  }
+                  className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all xl:inline-flex ${
+                    userEmail
+                      ? 'border-slate-200 bg-slate-50/80 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-700'
+                      : 'border-indigo-200 bg-indigo-50/80 text-indigo-700 hover:border-indigo-300 hover:bg-indigo-100/70'
+                  }`}
+                >
+                  <Mail size={12} className={userEmail ? 'text-slate-500' : 'text-indigo-600'} />
+                  <span className="max-w-[130px] truncate">{maskedUserEmail || t.toolbar.unlockEmail}</span>
+                </button>
+              );
+            })()}
 
             <div className="ms-auto flex items-center gap-1.5">
               <button

@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Clock, KeyRound, Play, Sparkles, X, Zap } from 'lucide-react';
 import {
+  MidnightCountdown,
   REWARDED_AD_CREDITS,
   addBuildCredits,
+  checkAndApplyDailyCreditReset,
   formatCredits,
+  getTimeUntilLocalMidnight,
 } from '@/utils/buildCredits';
 import { useLanguage } from '@/i18n/LanguageContext';
 
@@ -32,6 +35,9 @@ export function AdRewardModal({
 }: AdRewardModalProps) {
   const { t } = useLanguage();
   const [countdown, setCountdown] = useState<number | null>(null);
+  const [midnightCountdown, setMidnightCountdown] = useState<MidnightCountdown>(() =>
+    getTimeUntilLocalMidnight()
+  );
   const [hasLiveAdSense, setHasLiveAdSense] = useState(false);
   const adSlotRef = useRef<HTMLDivElement>(null);
   const onRewardGrantedRef = useRef(onRewardGranted);
@@ -46,6 +52,7 @@ export function AdRewardModal({
       return;
     }
     setCountdown(null);
+    setMidnightCountdown(getTimeUntilLocalMidnight());
     const slotEl = adSlotRef.current;
     const liveUnit = Boolean(
       slotEl &&
@@ -53,6 +60,12 @@ export function AdRewardModal({
           slotEl.children.length > 0)
     );
     setHasLiveAdSense(liveUnit);
+
+    const midnightTimer = window.setInterval(() => {
+      checkAndApplyDailyCreditReset();
+      setMidnightCountdown(getTimeUntilLocalMidnight());
+    }, 1000);
+    return () => window.clearInterval(midnightTimer);
   }, [open]);
 
   useEffect(() => {
@@ -92,6 +105,10 @@ export function AdRewardModal({
     if (isWatching) return;
     setCountdown(REWARD_COUNTDOWN_SECONDS);
   };
+
+  const midnightCountdownLabel = t.credits.midnightResetCountdown
+    .replace('{hours}', String(midnightCountdown.hours))
+    .replace('{minutes}', String(midnightCountdown.minutes));
 
   return (
     <div
@@ -137,8 +154,8 @@ export function AdRewardModal({
           </div>
         </div>
 
-        {/* Out-of-tokens / Rate-limit Friendly Notice + Direct Keys CTA */}
-        {showOutOfTokensNotice && (
+        {/* Out-of-tokens / Rate-limit Friendly Notice + Live Midnight Countdown + Direct Keys CTA */}
+        {showOutOfTokensNotice ? (
           <div className="mb-4 rounded-xl border border-amber-200/90 bg-gradient-to-br from-amber-50/90 to-indigo-50/70 p-3.5">
             <p className="text-xs font-bold text-slate-900">
               {t.credits.dailyTokensFinishedTitle}
@@ -146,6 +163,10 @@ export function AdRewardModal({
             <p className="mt-1 text-[11.5px] leading-relaxed text-slate-600">
               {t.credits.dailyTokensFinishedBody}
             </p>
+            <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-amber-200/70 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold tabular-nums text-amber-800">
+              <Clock size={13} className="shrink-0 text-amber-600" />
+              <span>{midnightCountdownLabel}</span>
+            </div>
             {onOpenApiKeys && (
               <button
                 type="button"
@@ -160,6 +181,13 @@ export function AdRewardModal({
                 <span>{t.credits.openKeysBtn}</span>
               </button>
             )}
+          </div>
+        ) : (
+          <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-slate-50/80 px-3 py-2 text-[11.5px] font-semibold tabular-nums text-slate-700">
+            <span className="flex items-center gap-1.5">
+              <Clock size={13} className="shrink-0 text-indigo-600" />
+              <span>{midnightCountdownLabel}</span>
+            </span>
           </div>
         )}
 

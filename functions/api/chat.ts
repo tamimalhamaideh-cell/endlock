@@ -1,16 +1,20 @@
 // ---------------------------------------------------------------------------
 // Cloudflare Worker + Assets Handler for Kilo AI Gateway (/api/*)
 // - Handles OPTIONS CORS preflight with 204
-// - Matches any /api/* route (including /api/chat)
-// - Tries "kilo-auto/free" FIRST with stream: false
-// - Dynamically fetches live free models from Kilo Gateway /models if needed
-// - Returns JSON { content, model, choices: [{ message: { content } }] }
+// - Dynamically selects fast, non-reasoning free/zero-cost models from Kilo /models
+// - Falls back to "kilo-auto/free" with reasoning: { effort: "none" }
+// - Streams live SSE (stream: true -> Content-Type: text/event-stream) to browser
 // - Falls back to env.ASSETS.fetch(request) for all non-/api/ routes
 // ---------------------------------------------------------------------------
 
 const KILO_GATEWAY_URL = 'https://api.kilo.ai/api/gateway/chat/completions';
 const KILO_MODELS_URL = 'https://api.kilo.ai/api/gateway/models';
-const PRIMARY_KILO_MODEL = 'kilo-auto/free';
+const FALLBACK_AUTO_MODEL = 'kilo-auto/free';
+const DEFAULT_BUILD_MAX_TOKENS = 6000;
+const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const SLOW_REASONING_OR_UNSUITABLE_REGEX =
+  /(?:thinking|reason|qwq|toolcall|lyria|(?:^|[/:_-])(?:r1|o1|o3)(?:$|[/:_-]))/i;
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
@@ -51,6 +55,16 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Max-Age': '86400',
 };
 
+const SECURITY_HEADERS: Record<string, string> = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+};
+
+let cachedModelsList: string[] = [];
+let cachedModelsAt = 0;
+
 function jsonResponse(
   status: number,
   payload: unknown,
@@ -60,10 +74,49 @@ function jsonResponse(
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
+      ...SECURITY_HEADERS,
       ...CORS_HEADERS,
       ...extraHeaders,
     },
   });
+}
+
+function withSecurityHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(SECURITY_HEADERS)) {
+    headers.set(key, value);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function sanitizeUpstreamError(status: number, rawBody = ''): string {
+  const detail = rawBody.toLowerCase();
+  if (
+    status === 402 ||
+    /insufficient|credit|balance|quota|allowance|billing|payment/.test(detail)
+  ) {
+    return 'Free AI gateway daily limit or quota reached. Please add your own free API key or try again later.';
+  }
+  if (status === 429 || /rate\s*limit|too\s*many\s*requests/.test(detail)) {
+    return 'AI gateway rate limit reached (429). Please wait a moment and try again.';
+  }
+  if (status === 401 || status === 403) {
+    return 'AI gateway authorization could not be completed. Please retry shortly.';
+  }
+  if (status === 408 || status === 504 || /timeout|timed\s*out/.test(detail)) {
+    return 'AI gateway request timed out. Please try again.';
+  }
+  if (status === 400 || status === 422) {
+    return 'The AI service could not process that request format. Please try again.';
+  }
+  if (status === 404) {
+    return 'Requested AI model is temporarily unavailable. Please try again.';
+  }
+  return 'AI service is temporarily unavailable. Please try again in a moment.';
 }
 
 function isValidMessagesArray(raw: unknown): raw is IncomingChatMessage[] {
@@ -115,227 +168,111 @@ function hasImageContent(messages: IncomingChatMessage[]): boolean {
   );
 }
 
-function extractAssistantContentFromPayload(
-  rawText: string,
-  contentType: string
-): { content: string; id?: string; finishReason?: string } {
-  const trimmed = rawText.trim();
-  if (!trimmed) return { content: '' };
-
-  if (contentType.includes('text/event-stream') || trimmed.startsWith('data:')) {
-    let accumulated = '';
-    let id: string | undefined;
-    let finishReason: string | undefined;
-    const frames = trimmed.split(/\r?\n|(?=data:\s*\{)/);
-    for (const line of frames) {
-      const t = line.trim();
-      if (!t.startsWith('data:')) continue;
-      const dataStr = t.slice(5).trim();
-      if (!dataStr || dataStr === '[DONE]') continue;
-      try {
-        const chunk = JSON.parse(dataStr) as {
-          id?: string;
-          choices?: Array<{
-            finish_reason?: string | null;
-            delta?: { content?: string; text?: string };
-            message?: { content?: unknown };
-            text?: string;
-          }>;
-        };
-        if (chunk.id) id = chunk.id;
-        const c0 = chunk.choices?.[0];
-        if (c0?.finish_reason) finishReason = c0.finish_reason;
-        const deltaText =
-          c0?.delta?.content ??
-          c0?.delta?.text ??
-          (typeof c0?.message?.content === 'string' ? c0.message.content : '') ??
-          c0?.text ??
-          '';
-        if (deltaText) accumulated += deltaText;
-      } catch {
-        // ignore partial SSE frame
-      }
-    }
-    return { content: accumulated.trim(), id, finishReason };
-  }
-
-  try {
-    const parsed = JSON.parse(trimmed) as {
-      id?: string;
-      choices?: Array<{
-        finish_reason?: string | null;
-        message?: { content?: unknown };
-        text?: unknown;
-      }>;
-      content?: unknown;
-      text?: unknown;
-      response?: unknown;
-      output?: unknown;
-    };
-    const choice0 = parsed.choices?.[0];
-    let rawContent = choice0?.message?.content;
-    if (Array.isArray(rawContent)) {
-      rawContent = rawContent
-        .map(part => {
-          if (typeof part === 'string') return part;
-          if (part && typeof part === 'object' && 'text' in part) {
-            const txt = (part as { text?: unknown }).text;
-            return typeof txt === 'string' ? txt : '';
-          }
-          return '';
-        })
-        .join('');
-    }
-    const content =
-      (typeof rawContent === 'string' && rawContent.trim()) ||
-      (typeof choice0?.text === 'string' && choice0.text.trim()) ||
-      (typeof parsed.content === 'string' && parsed.content.trim()) ||
-      (typeof parsed.text === 'string' && parsed.text.trim()) ||
-      (typeof parsed.response === 'string' && parsed.response.trim()) ||
-      (typeof parsed.output === 'string' && parsed.output.trim()) ||
-      '';
-    return {
-      content,
-      id: typeof parsed.id === 'string' ? parsed.id : undefined,
-      finishReason:
-        typeof choice0?.finish_reason === 'string' ? choice0.finish_reason : undefined,
-    };
-  } catch {
-    return { content: '' };
-  }
+function scoreFastModel(id: string): number {
+  const lower = id.toLowerCase();
+  let score = 0;
+  if (lower.endsWith(':free')) score += 50;
+  if (/lightning|flash/.test(lower)) score += 45;
+  if (/coder|devstral|qwen/.test(lower)) score += 40;
+  if (/gemma|llama/.test(lower)) score += 30;
+  if (/nemotron|ember/.test(lower)) score += 20;
+  if (lower === 'openrouter/free') score -= 40;
+  return score;
 }
 
-async function fetchLiveFreeKiloModels(signal: AbortSignal): Promise<string[]> {
+async function getPrioritizedFastModels(signal: AbortSignal): Promise<string[]> {
+  const now = Date.now();
+  if (cachedModelsList.length > 0 && now - cachedModelsAt < MODELS_CACHE_TTL_MS) {
+    return cachedModelsList;
+  }
+
   try {
     const res = await fetch(KILO_MODELS_URL, {
       method: 'GET',
       signal,
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      return ['nvidia/nemotron-3.5-lightning:free', FALLBACK_AUTO_MODEL];
+    }
+
     const payload = (await res.json()) as { data?: KiloModelEntry[] };
     const entries = Array.isArray(payload?.data) ? payload.data : [];
 
-    const candidates: Array<{ id: string; isExplicitFree: boolean }> = [];
+    const ranked: Array<{ id: string; score: number }> = [];
     for (const entry of entries) {
       if (!entry || typeof entry.id !== 'string') continue;
       const id = entry.id.trim();
-      if (!id || id === PRIMARY_KILO_MODEL) continue;
+      if (!id || id === FALLBACK_AUTO_MODEL) continue;
+
+      if (SLOW_REASONING_OR_UNSUITABLE_REGEX.test(id)) continue;
 
       const outputMods = entry.architecture?.output_modalities;
-      if (Array.isArray(outputMods) && !outputMods.includes('text')) {
+      if (Array.isArray(outputMods) && (!outputMods.includes('text') || outputMods.includes('audio'))) {
         continue;
       }
 
       const isExplicitFree = id.endsWith(':free');
       const promptPrice = entry.pricing?.prompt;
-      const completionPrice = entry.pricing?.completion;
-      const isZeroPriced =
+      const isZeroPrompt =
         entry.pricing !== null &&
         typeof entry.pricing === 'object' &&
         promptPrice !== undefined &&
-        completionPrice !== undefined &&
         promptPrice !== '' &&
-        completionPrice !== '' &&
-        Number(promptPrice) === 0 &&
-        Number(completionPrice) === 0;
+        Number(promptPrice) === 0;
 
-      if (isExplicitFree || isZeroPriced) {
-        candidates.push({ id, isExplicitFree });
+      if (isExplicitFree || isZeroPrompt) {
+        ranked.push({ id, score: scoreFastModel(id) });
       }
     }
 
-    candidates.sort((a, b) => Number(b.isExplicitFree) - Number(a.isExplicitFree));
-    const uniqueIds: string[] = [];
-    for (const item of candidates) {
-      if (!uniqueIds.includes(item.id)) {
-        uniqueIds.push(item.id);
+    ranked.sort((a, b) => b.score - a.score);
+    const selected: string[] = [];
+    for (const item of ranked) {
+      if (!selected.includes(item.id)) {
+        selected.push(item.id);
       }
-      if (uniqueIds.length >= 3) break;
+      if (selected.length >= 4) break;
     }
-    return uniqueIds;
+
+    if (!selected.includes(FALLBACK_AUTO_MODEL)) {
+      selected.push(FALLBACK_AUTO_MODEL);
+    }
+
+    cachedModelsList = selected;
+    cachedModelsAt = now;
+    return selected;
   } catch {
-    return [];
+    return ['nvidia/nemotron-3.5-lightning:free', FALLBACK_AUTO_MODEL];
   }
 }
 
-async function tryKiloModel(
-  model: string,
-  messages: IncomingChatMessage[],
-  maxTokens: number,
-  signal: AbortSignal
-): Promise<
-  | { ok: true; content: string; id?: string; finishReason?: string }
-  | { ok: false; status: number; rawError: string }
-> {
-  const sendUpstream = (msgPayload: unknown, includeReasoningHint: boolean) =>
-    fetch(KILO_GATEWAY_URL, {
-      method: 'POST',
-      signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer anonymous',
-        'HTTP-Referer': 'https://workers.dev',
-        'X-Title': 'Endlock AI',
-      },
-      body: JSON.stringify({
-        model,
-        messages: msgPayload,
-        max_tokens: maxTokens,
-        stream: false,
-        ...(includeReasoningHint ? { reasoning: { effort: 'low' } } : {}),
-      }),
-    });
-
-  let upstreamRes = await sendUpstream(messages, model === PRIMARY_KILO_MODEL);
-
-  if (upstreamRes.status === 400 || upstreamRes.status === 422) {
-    upstreamRes = await sendUpstream(
-      hasImageContent(messages) ? flattenMultimodalMessages(messages) : messages,
-      false
-    );
-  }
-
-  const rawBody = await upstreamRes.text();
-
-  if (!upstreamRes.ok) {
-    return {
-      ok: false,
-      status: upstreamRes.status || 502,
-      rawError: rawBody.trim() || `HTTP ${upstreamRes.status}`,
+function extractJsonAssistantContent(rawText: string): string {
+  try {
+    const parsed = JSON.parse(rawText.trim()) as {
+      choices?: Array<{
+        message?: { content?: unknown };
+        text?: unknown;
+      }>;
+      content?: unknown;
+      text?: unknown;
     };
+    const c0 = parsed.choices?.[0];
+    const msgContent = c0?.message?.content;
+    if (typeof msgContent === 'string' && msgContent.trim()) return msgContent.trim();
+    if (typeof c0?.text === 'string' && c0.text.trim()) return c0.text.trim();
+    if (typeof parsed.content === 'string' && parsed.content.trim()) return parsed.content.trim();
+    if (typeof parsed.text === 'string' && parsed.text.trim()) return parsed.text.trim();
+  } catch {
+    // ignore JSON error
   }
-
-  const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
-  if (contentType.includes('text/html') || /^\s*(?:<!DOCTYPE\s+html|<html)/i.test(rawBody)) {
-    return {
-      ok: false,
-      status: 502,
-      rawError: `${model} returned unexpected HTML instead of API completion.`,
-    };
-  }
-
-  const extracted = extractAssistantContentFromPayload(rawBody, contentType);
-  if (!extracted.content) {
-    return {
-      ok: false,
-      status: 502,
-      rawError: rawBody.trim() || `${model} returned empty assistant content.`,
-    };
-  }
-
-  return {
-    ok: true,
-    content: extracted.content,
-    id: extracted.id,
-    finishReason: extracted.finishReason,
-  };
+  return '';
 }
 
 async function handleApiRequest(request: Request): Promise<Response> {
   const method = request.method.toUpperCase();
 
   if (method === 'GET') {
-    return jsonResponse(200, { ok: true, provider: 'kilo' });
+    return jsonResponse(200, { ok: true, provider: 'kilo', streaming: true });
   }
 
   if (method !== 'POST') {
@@ -360,9 +297,8 @@ async function handleApiRequest(request: Request): Promise<Response> {
       return jsonResponse(400, { error: 'Request payload too large' });
     }
     body = rawText ? (JSON.parse(rawText) as ChatRequestBody) : {};
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Invalid JSON request body';
-    return jsonResponse(400, { error: msg });
+  } catch {
+    return jsonResponse(400, { error: 'Invalid JSON request body.' });
   }
 
   if (!isValidMessagesArray(body.messages)) {
@@ -373,7 +309,7 @@ async function handleApiRequest(request: Request): Promise<Response> {
 
   const messages = body.messages;
   const mode = typeof body.mode === 'string' ? body.mode.toLowerCase() : '';
-  const defaultMaxTokens = mode === 'plan' ? 4096 : 8192;
+  const defaultMaxTokens = mode === 'plan' ? 4096 : DEFAULT_BUILD_MAX_TOKENS;
   const rawMaxTokens =
     typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
       ? Math.floor(body.max_tokens)
@@ -381,99 +317,140 @@ async function handleApiRequest(request: Request): Promise<Response> {
   const maxTokens = Math.max(128, Math.min(32768, rawMaxTokens));
 
   let lastErrorStatus = 502;
-  let lastErrorText = 'All Kilo AI Gateway models are temporarily unavailable.';
+  let lastSafeErrorMessage = sanitizeUpstreamError(502);
 
   try {
-    // 1) Try "kilo-auto/free" FIRST
-    const primaryAttempt = await tryKiloModel(
-      PRIMARY_KILO_MODEL,
-      messages,
-      maxTokens,
-      request.signal
-    );
-    if (primaryAttempt.ok) {
+    const candidateModels = await getPrioritizedFastModels(request.signal);
+
+    for (const model of candidateModels) {
+      if (request.signal.aborted) break;
+
+      const sendUpstream = (msgPayload: unknown, includeReasoningNone: boolean) =>
+        fetch(KILO_GATEWAY_URL, {
+          method: 'POST',
+          signal: request.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer anonymous',
+            'HTTP-Referer': 'https://workers.dev',
+            'X-Title': 'Endlock AI',
+          },
+          body: JSON.stringify({
+            model,
+            messages: msgPayload,
+            max_tokens: maxTokens,
+            stream: true,
+            ...(includeReasoningNone ? { reasoning: { effort: 'none' } } : {}),
+          }),
+        });
+
+      let upstreamRes = await sendUpstream(messages, true);
+
+      if (upstreamRes.status === 400 || upstreamRes.status === 422) {
+        const errBody = await upstreamRes.text().catch(() => '');
+        // Skip models that force mandatory reasoning or require tool arrays
+        if (/reasoning is mandatory|requires a non-empty 'tools' array/i.test(errBody)) {
+          lastErrorStatus = upstreamRes.status;
+          lastSafeErrorMessage = sanitizeUpstreamError(upstreamRes.status, errBody);
+          continue;
+        }
+        upstreamRes = await sendUpstream(
+          hasImageContent(messages) ? flattenMultimodalMessages(messages) : messages,
+          false
+        );
+      }
+
+      if (!upstreamRes.ok) {
+        lastErrorStatus = upstreamRes.status || 502;
+        const errBody = await upstreamRes.text().catch(() => '');
+        lastSafeErrorMessage = sanitizeUpstreamError(lastErrorStatus, errBody);
+        continue;
+      }
+
+      const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html')) {
+        lastErrorStatus = 502;
+        lastSafeErrorMessage = 'AI service returned an unexpected response format. Please try again.';
+        continue;
+      }
+
+      // Stream live SSE directly from gateway -> Cloudflare -> Browser
+      if (upstreamRes.body && !contentType.includes('application/json')) {
+        return new Response(upstreamRes.body, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            'X-Kilo-Model': model,
+            ...SECURITY_HEADERS,
+            ...CORS_HEADERS,
+          },
+        });
+      }
+
+      // Non-streaming JSON fallback if upstream returned application/json
+      const rawJson = await upstreamRes.text();
+      const content = extractJsonAssistantContent(rawJson);
+      if (!content) {
+        lastErrorStatus = 502;
+        lastSafeErrorMessage = 'The AI model returned an empty response. Please try again.';
+        continue;
+      }
+
       return jsonResponse(
         200,
         {
-          id: primaryAttempt.id || `chatcmpl-${Date.now()}`,
+          id: `chatcmpl-${Date.now()}`,
           object: 'chat.completion',
-          content: primaryAttempt.content,
-          model: PRIMARY_KILO_MODEL,
+          content,
+          model,
           choices: [
             {
               index: 0,
               message: {
                 role: 'assistant',
-                content: primaryAttempt.content,
+                content,
               },
-              finish_reason: primaryAttempt.finishReason || 'stop',
+              finish_reason: 'stop',
             },
           ],
         },
         {
-          'X-Kilo-Model': PRIMARY_KILO_MODEL,
+          'X-Kilo-Model': model,
           'Cache-Control': 'no-cache, no-transform',
         }
       );
     }
 
-    lastErrorStatus = primaryAttempt.status;
-    lastErrorText = primaryAttempt.rawError;
-
-    // 2) Dynamically fetch up to 3 live free models from Kilo Gateway /models
-    const liveFreeModels = await fetchLiveFreeKiloModels(request.signal);
-
-    for (const model of liveFreeModels) {
-      if (request.signal.aborted) break;
-
-      const attempt = await tryKiloModel(model, messages, maxTokens, request.signal);
-      if (attempt.ok) {
-        return jsonResponse(
-          200,
-          {
-            id: attempt.id || `chatcmpl-${Date.now()}`,
-            object: 'chat.completion',
-            content: attempt.content,
-            model,
-            choices: [
-              {
-                index: 0,
-                message: {
-                  role: 'assistant',
-                  content: attempt.content,
-                },
-                finish_reason: attempt.finishReason || 'stop',
-              },
-            ],
-          },
-          {
-            'X-Kilo-Model': model,
-            'Cache-Control': 'no-cache, no-transform',
-          }
-        );
-      }
-
-      lastErrorStatus = attempt.status;
-      lastErrorText = attempt.rawError;
-    }
-
-    // 3) All live free models failed: return HTTP 502 with exact upstream response
-    return jsonResponse(502, {
-      error: `Kilo Gateway (${lastErrorStatus}): ${lastErrorText}`,
+    return jsonResponse(lastErrorStatus >= 400 && lastErrorStatus < 600 ? lastErrorStatus : 502, {
+      error: lastSafeErrorMessage,
     });
-  } catch (err) {
+  } catch {
     if (request.signal.aborted) {
-      return new Response(null, { status: 499, headers: CORS_HEADERS });
+      return new Response(null, {
+        status: 499,
+        headers: {
+          ...SECURITY_HEADERS,
+          ...CORS_HEADERS,
+        },
+      });
     }
-    const message = err instanceof Error ? err.message : 'Upstream Kilo AI Gateway error';
-    return jsonResponse(502, { error: `Kilo Gateway (502): ${message}` });
+    return jsonResponse(502, {
+      error: 'Unable to reach the AI gateway right now. Please try again.',
+    });
   }
 }
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method.toUpperCase() === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...SECURITY_HEADERS,
+          ...CORS_HEADERS,
+        },
+      });
     }
 
     const url = new URL(request.url);
@@ -481,6 +458,7 @@ export default {
       return handleApiRequest(request);
     }
 
-    return env.ASSETS.fetch(request);
+    const assetRes = await env.ASSETS.fetch(request);
+    return withSecurityHeaders(assetRes);
   },
 };

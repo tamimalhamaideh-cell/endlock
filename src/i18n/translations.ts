@@ -147,6 +147,7 @@ export interface TranslationKeys {
     hideBanner: string;
     dailyTokensFinishedTitle: string;
     dailyTokensFinishedBody: string;
+    midnightResetCountdown: string;
     openKeysBtn: string;
     rewardToast: string;
   };
@@ -520,9 +521,10 @@ const en: TranslationKeys = {
     addMoreBtn: 'Add Another +{amount} Builds',
     sponsored: 'Sponsored',
     hideBanner: 'Hide banner',
-    dailyTokensFinishedTitle: 'Free Daily Tokens Finished',
+    dailyTokensFinishedTitle: 'Free Daily Builds Finished',
     dailyTokensFinishedBody:
-      'Your free daily tokens have finished! You can add your own free API key in the Keys section to keep building unlimited right now, or wait until tomorrow for your daily reset.',
+      'Your free daily builds have finished! Watch a short ad for +3.0 instant builds, add your own free API key in the Keys section, or wait until after midnight (00:00) for your 6.0 Free Builds to automatically reset.',
+    midnightResetCountdown: 'Resets after midnight in {hours}h {minutes}m',
     openKeysBtn: 'Open Keys Section',
     rewardToast: '+{amount} Free Builds added to your balance!',
   },
@@ -897,9 +899,10 @@ const ar: TranslationKeys = {
     addMoreBtn: 'أضف +{amount} بناءات إضافية',
     sponsored: 'إعلان',
     hideBanner: 'إخفاء الشريط',
-    dailyTokensFinishedTitle: 'انتهت رموزك اليومية المجانية',
+    dailyTokensFinishedTitle: 'انتهت بناءاتك اليومية المجانية',
     dailyTokensFinishedBody:
-      'انتهت رموزك اليومية المجانية! يمكنك إضافة مفتاح API مجاني خاص بك في قسم المفاتيح لمواصلة البناء بلا حدود الآن، أو الانتظار حتى الغد للتجديد اليومي.',
+      'لقد انتهت بناءاتك اليومية المجانية! شاهد إعلاناً قصيراً للحصول على +3.0 بناءات فورية، أو أضف مفتاح API مجاني خاصاً بك في قسم المفاتيح، أو انتظر حتى بعد منتصف الليل (00:00) ليتم إعادة تعيين 6.0 بناءات مجانية تلقائياً.',
+    midnightResetCountdown: 'تتم إعادة التعيين بعد منتصف الليل خلال {hours}س {minutes}د',
     openKeysBtn: 'فتح قسم المفاتيح',
     rewardToast: 'تمت إضافة +{amount} بناءات مجانية إلى رصيدك!',
   },
@@ -1277,9 +1280,10 @@ const es: TranslationKeys = {
     addMoreBtn: 'Sumar Otros +{amount} Builds',
     sponsored: 'Patrocinado',
     hideBanner: 'Ocultar banner',
-    dailyTokensFinishedTitle: '¡Tus tokens diarios gratis se terminaron!',
+    dailyTokensFinishedTitle: '¡Tus builds diarios gratis se terminaron!',
     dailyTokensFinishedBody:
-      '¡Tus tokens diarios gratis han terminado! Puedes añadir tu propia clave API gratuita en la sección de Claves para seguir construyendo sin límites ahora mismo, o esperar hasta mañana para el reinicio diario.',
+      '¡Tus builds diarios gratis han terminado! Mira un anuncio corto para obtener +3.0 builds al instante, añade tu propia clave API gratuita en la sección Claves o espera hasta después de medianoche (00:00) para que tus 6.0 Builds Gratis se reinicien automáticamente.',
+    midnightResetCountdown: 'Se reinicia después de medianoche en {hours}h {minutes}m',
     openKeysBtn: 'Abrir sección de Claves',
     rewardToast: '¡+{amount} Builds Gratis añadidos a tu saldo!',
   },
@@ -1546,9 +1550,10 @@ const fr: TranslationKeys = {
     addMoreBtn: 'Ajouter +{amount} Builds',
     sponsored: 'Sponsorisé',
     hideBanner: 'Masquer',
-    dailyTokensFinishedTitle: 'Jetons quotidiens gratuits épuisés',
+    dailyTokensFinishedTitle: 'Builds quotidiens gratuits épuisés',
     dailyTokensFinishedBody:
-      'Vos jetons gratuits du jour sont épuisés ! Vous pouvez ajouter votre propre clé API gratuite dans la section Clés pour continuer à construire en illimité dès maintenant, ou attendre demain pour la réinitialisation.',
+      'Vos builds quotidiens gratuits sont épuisés ! Regardez une courte publicité pour obtenir +3.0 builds instantanés, ajoutez votre propre clé API gratuite dans la section Clés, ou attendez après minuit (00:00) pour que vos 6.0 Builds Gratuits se réinitialisent automatiquement.',
+    midnightResetCountdown: 'Réinitialisation après minuit dans {hours}h {minutes}m',
     openKeysBtn: 'Ouvrir la section Clés',
     rewardToast: '+{amount} Builds Gratuits ajoutés à votre solde !',
   },
@@ -1785,9 +1790,10 @@ const it: TranslationKeys = {
     addMoreBtn: 'Aggiungi Altri +{amount} Build',
     sponsored: 'Sponsorizzato',
     hideBanner: 'Nascondi',
-    dailyTokensFinishedTitle: 'Token giornalieri gratuiti terminati',
+    dailyTokensFinishedTitle: 'Build giornalieri gratuiti terminati',
     dailyTokensFinishedBody:
-      'I tuoi token giornalieri gratuiti sono terminati! Puoi aggiungere la tua chiave API gratuita nella sezione Chiavi per continuare a costruire senza limiti subito, oppure attendere domani per il ripristino giornaliero.',
+      'I tuoi build giornalieri gratuiti sono terminati! Guarda un breve annuncio per ottenere +3.0 build istantanei, aggiungi la tua chiave API gratuita nella sezione Chiavi, oppure attendi dopo la mezzanotte (00:00) per il ripristino automatico dei tuoi 6.0 Build Gratis.',
+    midnightResetCountdown: 'Ripristino dopo mezzanotte tra {hours}h {minutes}m',
     openKeysBtn: 'Apri sezione Chiavi',
     rewardToast: '+{amount} Build Gratis aggiunte al tuo saldo!',
   },
@@ -2017,9 +2023,10 @@ const ru: TranslationKeys = {
     addMoreBtn: 'Добавить ещё +{amount}',
     sponsored: 'Реклама',
     hideBanner: 'Скрыть',
-    dailyTokensFinishedTitle: 'Бесплатные дневные токены закончились',
+    dailyTokensFinishedTitle: 'Бесплатные дневные сборки закончились',
     dailyTokensFinishedBody:
-      'Ваши бесплатные дневные токены закончились! Вы можете добавить свой бесплатный API-ключ в разделе Ключи, чтобы продолжить безлимитную сборку прямо сейчас, или подождать до завтра для ежедневного обновления.',
+      'Ваши бесплатные дневные сборки закончились! Посмотрите короткую рекламу для +3.0 мгновенных сборок, добавьте свой бесплатный API-ключ в разделе Ключи или дождитесь полуночи (00:00), чтобы 6.0 бесплатных сборок сбросились автоматически.',
+    midnightResetCountdown: 'Сброс после полуночи через {hours}ч {minutes}м',
     openKeysBtn: 'Открыть раздел Ключи',
     rewardToast: '+{amount} бесплатных сборок зачислено на баланс!',
   },
@@ -2249,9 +2256,10 @@ const ptBR: TranslationKeys = {
     addMoreBtn: 'Adicionar Mais +{amount} Builds',
     sponsored: 'Patrocinado',
     hideBanner: 'Ocultar',
-    dailyTokensFinishedTitle: 'Seus tokens diários grátis acabaram',
+    dailyTokensFinishedTitle: 'Seus builds diários grátis acabaram',
     dailyTokensFinishedBody:
-      'Seus tokens diários gratuitos acabaram! Você pode adicionar sua própria chave de API gratuita na seção Chaves para continuar construindo sem limites agora mesmo, ou esperar até amanhã pela renovação diária.',
+      'Seus builds diários grátis acabaram! Assista a um anúncio curto para ganhar +3.0 builds instantâneos, adicione sua própria chave API gratuita na seção Chaves ou aguarde até depois da meia-noite (00:00) para que seus 6.0 Builds Grátis sejam reiniciados automaticamente.',
+    midnightResetCountdown: 'Reinicia após a meia-noite em {hours}h {minutes}m',
     openKeysBtn: 'Abrir seção Chaves',
     rewardToast: '+{amount} Builds Grátis adicionados ao seu saldo!',
   },
@@ -2481,9 +2489,10 @@ const ja: TranslationKeys = {
     addMoreBtn: 'さらに +{amount} ビルド追加',
     sponsored: '広告',
     hideBanner: '閉じる',
-    dailyTokensFinishedTitle: '本日の無料トークンが終了しました',
+    dailyTokensFinishedTitle: '本日の無料ビルドが終了しました',
     dailyTokensFinishedBody:
-      '本日の無料トークンを使い切りました！キー設定セクションからご自身の無料APIキーを追加して今すぐ無制限にビルドを続けるか、明日の日次リセットまでお待ちください。',
+      '本日の無料ビルドを使い切りました！短い広告を見て +3.0 の即時ビルドを獲得するか、キー設定セクションで無料のAPIキーを追加するか、深夜0時（00:00）過ぎの 6.0 無料ビルド自動リセットまでお待ちください。',
+    midnightResetCountdown: '深夜0時以降のリセットまであと {hours}時間 {minutes}分',
     openKeysBtn: 'キー設定を開く',
     rewardToast: '+{amount} 無料ビルドが残高に追加されました！',
   },
@@ -2713,9 +2722,10 @@ const zh: TranslationKeys = {
     addMoreBtn: '再增加 +{amount} 次构建',
     sponsored: '赞助',
     hideBanner: '隐藏',
-    dailyTokensFinishedTitle: '今日免费额度已用完',
+    dailyTokensFinishedTitle: '今日免费构建已用完',
     dailyTokensFinishedBody:
-      '您的今日免费令牌已用完！您可以前往「密钥」设置页面添加您自己的免费 API 密钥，立即继续无限构建，或等待明天每日重置。',
+      '您的今日免费构建已用完！观看简短广告即可立即获得 +3.0 次构建，在「密钥」部分添加您自己的免费 API 密钥，或等到午夜 (00:00) 过后自动重置您的 6.0 次免费构建。',
+    midnightResetCountdown: '午夜后重置倒计时 {hours}小时 {minutes}分钟',
     openKeysBtn: '打开密钥设置',
     rewardToast: '+{amount} 次免费构建已添加到您的余额！',
   },
@@ -2945,9 +2955,10 @@ const de: TranslationKeys = {
     addMoreBtn: 'Weitere +{amount} Builds',
     sponsored: 'Gesponsert',
     hideBanner: 'Ausblenden',
-    dailyTokensFinishedTitle: 'Gratis-Tageslimit erreicht',
+    dailyTokensFinishedTitle: 'Kostenlose tägliche Builds aufgebraucht',
     dailyTokensFinishedBody:
-      'Deine kostenlosen täglichen Tokens sind aufgebraucht! Du kannst im Bereich Keys deinen eigenen kostenlosen API-Key hinzufügen, um sofort unbegrenzt weiterzubauen, oder bis morgen auf den täglichen Reset warten.',
+      'Deine kostenlosen täglichen Builds sind aufgebraucht! Sieh dir einen kurzen Spot für +3.0 Sofort-Builds an, füge im Bereich Keys deinen eigenen kostenlosen API-Key hinzu oder warte bis nach Mitternacht (00:00), bis deine 6.0 Gratis-Builds automatisch zurückgesetzt werden.',
+    midnightResetCountdown: 'Zurücksetzung nach Mitternacht in {hours}h {minutes}m',
     openKeysBtn: 'Keys-Bereich öffnen',
     rewardToast: '+{amount} Gratis Builds zu deinem Guthaben hinzugefügt!',
   },
@@ -3177,9 +3188,10 @@ const nl: TranslationKeys = {
     addMoreBtn: 'Nog +{amount} Builds Toevoegen',
     sponsored: 'Gesponsord',
     hideBanner: 'Verberg',
-    dailyTokensFinishedTitle: 'Gratis dagelijkse tokens zijn op',
+    dailyTokensFinishedTitle: 'Gratis dagelijkse builds zijn op',
     dailyTokensFinishedBody:
-      'Je gratis dagelijkse tokens zijn op! Je kunt je eigen gratis API-sleutel toevoegen in het gedeelte Sleutels om nu direct onbeperkt verder te bouwen, of wachten tot morgen voor de dagelijkse reset.',
+      'Je gratis dagelijkse builds zijn op! Bekijk een korte advertentie voor +3.0 directe builds, voeg je eigen gratis API-sleutel toe in de sectie Sleutels, of wacht tot na middernacht (00:00) zodat je 6.0 Gratis Builds automatisch worden gereset.',
+    midnightResetCountdown: 'Reset na middernacht over {hours}u {minutes}m',
     openKeysBtn: 'Open Sleutels-sectie',
     rewardToast: '+{amount} Gratis Builds toegevoegd aan je saldo!',
   },

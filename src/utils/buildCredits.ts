@@ -12,6 +12,31 @@ export function getLocalDateString(date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+export interface MidnightCountdown {
+  hours: number;
+  minutes: number;
+  diffMs: number;
+}
+
+export function getTimeUntilLocalMidnight(now = new Date()): MidnightCountdown {
+  const nextMidnight = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    0,
+    0,
+    0,
+    0
+  );
+  const diffMs = Math.max(0, nextMidnight.getTime() - now.getTime());
+  const totalMinutes = diffMs > 0 ? Math.max(1, Math.ceil(diffMs / 60000)) : 0;
+  return {
+    hours: Math.floor(totalMinutes / 60),
+    minutes: totalMinutes % 60,
+    diffMs,
+  };
+}
+
 export function roundCredits(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.round(value * 10) / 10);

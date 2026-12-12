@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Eye, EyeOff, KeyRound, ShieldCheck, Trash2, X, Zap } from 'lucide-react';
+import { Check, KeyRound, ShieldCheck, Trash2, X, Zap } from 'lucide-react';
 import {
   clearStoredByokConfig,
   getStoredByokConfig,
   getStoredByokKey,
   getStoredByokProvider,
+  maskApiKey,
   setStoredByokConfig,
   type ByokProvider,
 } from '@/services/aiService';
@@ -49,7 +50,7 @@ const PROVIDER_OPTIONS: ProviderOption[] = [
 export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
   const [selectedProvider, setSelectedProvider] = useState<ByokProvider>('gemini');
   const [apiKey, setApiKey] = useState('');
-  const [showKey, setShowKey] = useState(false);
+  const [savedKey, setSavedKey] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
   const [isActive, setIsActive] = useState(false);
@@ -58,10 +59,11 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
   useEffect(() => {
     if (!open) return;
     const savedConfig = getStoredByokConfig();
+    const existingKey = savedConfig?.apiKey ?? getStoredByokKey();
     setSelectedProvider(savedConfig?.provider ?? getStoredByokProvider());
-    setApiKey(savedConfig?.apiKey ?? getStoredByokKey());
+    setSavedKey(existingKey);
+    setApiKey('');
     setIsActive(Boolean(savedConfig));
-    setShowKey(false);
     setErrorMsg('');
     setSavedNotice(false);
     const timer = setTimeout(() => {
@@ -74,17 +76,20 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
 
   const activeOption =
     PROVIDER_OPTIONS.find(opt => opt.id === selectedProvider) ?? PROVIDER_OPTIONS[0];
+  const maskedPreview = maskApiKey(apiKey.trim() || savedKey);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = apiKey.trim();
-    if (!trimmed) {
+    const keyToSave = apiKey.trim() || savedKey;
+    if (!keyToSave) {
       setErrorMsg('Paste an API key to save, or click Clear Key to use the built-in zero-key relay.');
       return;
     }
     setErrorMsg('');
     try {
-      setStoredByokConfig(selectedProvider, trimmed);
+      setStoredByokConfig(selectedProvider, keyToSave);
+      setSavedKey(keyToSave);
+      setApiKey('');
       setIsActive(true);
       setSavedNotice(true);
       setTimeout(() => {
@@ -99,6 +104,7 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
   const handleClearKey = () => {
     clearStoredByokConfig();
     setApiKey('');
+    setSavedKey('');
     setIsActive(false);
     setErrorMsg('');
     setSavedNotice(false);
@@ -205,26 +211,30 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
               <input
                 ref={inputRef}
                 id="endlock-byok-key-input"
-                type={showKey ? 'text' : 'password'}
+                type="password"
                 value={apiKey}
                 onChange={e => {
                   setApiKey(e.target.value);
                   if (errorMsg) setErrorMsg('');
                   setSavedNotice(false);
                 }}
-                placeholder={`Paste your ${activeOption.name} key (${activeOption.placeholder})`}
+                placeholder={
+                  maskedPreview || `Paste your ${activeOption.name} key (${activeOption.placeholder})`
+                }
                 autoComplete="off"
                 spellCheck={false}
-                className="w-full rounded-xl border border-[#E2E8F0] bg-slate-50/60 py-2.5 pl-3.5 pr-10 text-xs text-slate-900 placeholder-slate-400 transition-colors focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+                className={`w-full rounded-xl border border-[#E2E8F0] bg-slate-50/60 py-2.5 pl-3.5 text-xs text-slate-900 placeholder-slate-400 transition-colors focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15 ${
+                  maskedPreview ? 'pr-36' : 'pr-3.5'
+                }`}
               />
-              <button
-                type="button"
-                onClick={() => setShowKey(s => !s)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-600"
-                aria-label={showKey ? 'Hide API key' : 'Show API key'}
-              >
-                {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
-              </button>
+              {maskedPreview && (
+                <span
+                  aria-label="Masked API key preview"
+                  className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md border border-indigo-200/80 bg-indigo-50/90 px-2 py-0.5 font-mono text-[10.5px] font-semibold tracking-tight text-indigo-700"
+                >
+                  {maskedPreview}
+                </span>
+              )}
             </div>
             {errorMsg && <p className="mt-1.5 text-xs font-medium text-red-600">{errorMsg}</p>}
             <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500">
@@ -246,7 +256,7 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
             <button
               type="button"
               onClick={handleClearKey}
-              disabled={!apiKey && !isActive}
+              disabled={!apiKey && !savedKey && !isActive}
               className="flex items-center justify-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-4 py-2.5 text-xs font-semibold text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
             >
               <Trash2 size={13} />

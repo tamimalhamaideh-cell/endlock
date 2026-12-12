@@ -14,6 +14,7 @@ import {
   getStoredByokConfig,
   getStoredUserEmail,
   isValidUserEmail,
+  maskUserEmail,
   setStoredUserEmail,
 } from '@/services/aiService';
 import {
@@ -31,6 +32,7 @@ interface SettingsModalProps {
 export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModalProps) {
   const { t, language, setLanguage } = useLanguage();
   const [emailInput, setEmailInput] = useState('');
+  const [savedEmail, setSavedEmail] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
   const [emailError, setEmailError] = useState('');
   const [buildCredits, setBuildCredits] = useState(() => getStoredBuildCredits());
@@ -38,8 +40,8 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
 
   useEffect(() => {
     if (!open) return;
-    const currentEmail = getStoredUserEmail();
-    setEmailInput(currentEmail);
+    setSavedEmail(getStoredUserEmail());
+    setEmailInput('');
     setSavedNotice(false);
     setEmailError('');
     setBuildCredits(getStoredBuildCredits());
@@ -47,6 +49,8 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   }, [open]);
 
   if (!open) return null;
+
+  const maskedSavedEmail = savedEmail ? maskUserEmail(savedEmail) : '';
 
   const handleSaveEmail = async () => {
     const normalized = emailInput.trim().toLowerCase();
@@ -56,13 +60,15 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     }
     setEmailError('');
     const saved = setStoredUserEmail(normalized);
-    setEmailInput(saved);
+    setSavedEmail(saved);
+    setEmailInput('');
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2000);
   };
 
   const handleClearEmail = () => {
     clearStoredUserEmail();
+    setSavedEmail('');
     setEmailInput('');
     setSavedNotice(false);
     setEmailError('');
@@ -123,13 +129,20 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
 
         {/* Unlocked Email Card */}
         <div className="mb-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-          <label
-            htmlFor="settings-user-email"
-            className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-800"
-          >
-            <Mail size={13} className="text-indigo-600" />
-            {t.settings.builderEmailTitle}
-          </label>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <label
+              htmlFor="settings-user-email"
+              className="flex items-center gap-1.5 text-xs font-bold text-slate-800"
+            >
+              <Mail size={13} className="text-indigo-600" />
+              {t.settings.builderEmailTitle}
+            </label>
+            {maskedSavedEmail && (
+              <span className="rounded-md border border-indigo-200/80 bg-indigo-50 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-700">
+                {maskedSavedEmail}
+              </span>
+            )}
+          </div>
           <p className="mb-2.5 text-[11px] leading-relaxed text-slate-500">
             {t.settings.builderEmailDesc}
           </p>
@@ -144,7 +157,8 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
                 setSavedNotice(false);
                 if (emailError) setEmailError('');
               }}
-              placeholder={t.emailGate.emailPlaceholder}
+              placeholder={maskedSavedEmail || t.emailGate.emailPlaceholder}
+              autoComplete="off"
               className="flex-1 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
             />
             <button
@@ -155,7 +169,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
               {savedNotice ? <Check size={13} /> : null}
               {savedNotice ? t.settings.saved : t.settings.save}
             </button>
-            {emailInput && (
+            {(emailInput || savedEmail) && (
               <button
                 type="button"
                 onClick={handleClearEmail}
