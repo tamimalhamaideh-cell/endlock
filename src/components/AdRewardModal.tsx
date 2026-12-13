@@ -10,68 +10,6 @@ import {
 } from '@/utils/buildCredits';
 import { useLanguage } from '@/i18n/LanguageContext';
 
-declare global {
-  interface Window {
-    adsbygoogle?: Record<string, unknown>[];
-  }
-}
-
-const ADSENSE_CLIENT_ID = (import.meta.env.VITE_ADSENSE_CLIENT_ID || '').trim();
-const ADSENSE_REWARD_SLOT = (import.meta.env.VITE_ADSENSE_REWARD_SLOT || '').trim();
-const ADSENSE_BANNER_SLOT = (import.meta.env.VITE_ADSENSE_BANNER_SLOT || '').trim();
-
-function isValidAdSenseClientId(clientId: string): boolean {
-  return /^(?:ca-)?pub-\d{10,}$/i.test(clientId);
-}
-
-function isValidAdSenseSlotId(slotId: string): boolean {
-  return /^\d{6,}$/.test(slotId);
-}
-
-const HAS_VALID_ADSENSE_CLIENT = isValidAdSenseClientId(ADSENSE_CLIENT_ID);
-const HAS_VALID_REWARD_SLOT = isValidAdSenseSlotId(ADSENSE_REWARD_SLOT);
-const HAS_VALID_BANNER_SLOT = isValidAdSenseSlotId(ADSENSE_BANNER_SLOT);
-
-let adsenseScriptInjected = false;
-
-function ensureAdSenseScriptLoaded(clientId: string) {
-  if (!isValidAdSenseClientId(clientId) || typeof document === 'undefined') return;
-  const scriptSrc = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(clientId)}`;
-  if (
-    !adsenseScriptInjected &&
-    !document.querySelector('script[src^="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"]')
-  ) {
-    adsenseScriptInjected = true;
-    const script = document.createElement('script');
-    script.async = true;
-    script.src = scriptSrc;
-    script.crossOrigin = 'anonymous';
-    document.head.appendChild(script);
-  }
-}
-
-function scheduleAdSensePush(insEl: HTMLElement | null): () => void {
-  if (typeof window === 'undefined' || !insEl) return () => {};
-  const rafId = window.requestAnimationFrame(() => {
-    if (!insEl.isConnected) return;
-    if (
-      insEl.hasAttribute('data-adsbygoogle-status') ||
-      insEl.hasAttribute('data-ad-status') ||
-      insEl.dataset.endlockAdPushed === '1'
-    ) {
-      return;
-    }
-    insEl.dataset.endlockAdPushed = '1';
-    try {
-      window.adsbygoogle = window.adsbygoogle || [];
-      window.adsbygoogle.push({});
-    } catch {
-      // Ignore duplicate or blocked AdSense push attempts safely
-    }
-  });
-  return () => window.cancelAnimationFrame(rafId);
-}
-
 interface AdRewardModalProps {
   open: boolean;
   currentCredits: number;
@@ -100,49 +38,27 @@ export function AdRewardModal({
   const [midnightCountdown, setMidnightCountdown] = useState<MidnightCountdown>(() =>
     getTimeUntilLocalMidnight()
   );
-  const [hasLiveAdSense, setHasLiveAdSense] = useState(false);
-  const adSlotRef = useRef<HTMLDivElement>(null);
-  const rewardInsRef = useRef<HTMLModElement>(null);
   const onRewardGrantedRef = useRef(onRewardGranted);
   const onCloseRef = useRef(onClose);
   onRewardGrantedRef.current = onRewardGranted;
   onCloseRef.current = onClose;
 
-  const isRewardAdConfigured = HAS_VALID_ADSENSE_CLIENT && HAS_VALID_REWARD_SLOT;
-
   useEffect(() => {
     if (!open) {
       setCountdown(null);
-      setHasLiveAdSense(false);
       return;
     }
     setCountdown(null);
     setMidnightCountdown(getTimeUntilLocalMidnight());
-
-    let cancelAdPush = () => {};
-    if (isRewardAdConfigured) {
-      ensureAdSenseScriptLoaded(ADSENSE_CLIENT_ID);
-      cancelAdPush = scheduleAdSensePush(rewardInsRef.current);
-      setHasLiveAdSense(true);
-    } else {
-      const slotEl = adSlotRef.current;
-      const liveUnit = Boolean(
-        slotEl &&
-          (slotEl.querySelector('ins.adsbygoogle[data-ad-status="filled"], iframe') ||
-            slotEl.children.length > 0)
-      );
-      setHasLiveAdSense(liveUnit);
-    }
 
     const midnightTimer = window.setInterval(() => {
       checkAndApplyDailyCreditReset();
       setMidnightCountdown(getTimeUntilLocalMidnight());
     }, 1000);
     return () => {
-      cancelAdPush();
       window.clearInterval(midnightTimer);
     };
-  }, [open, isRewardAdConfigured]);
+  }, [open]);
 
   useEffect(() => {
     if (!open || countdown === null) return;
@@ -267,67 +183,40 @@ export function AdRewardModal({
           </div>
         )}
 
-        {/* Modular Google AdSense Rewarded Slot (renders live AdSense unit when VITE_ADSENSE_CLIENT_ID + VITE_ADSENSE_REWARD_SLOT are set; otherwise falls back cleanly to promo countdown) */}
+        {/* 15-second Promo Countdown Reward Card */}
         <div className="mb-4 rounded-xl border border-dashed border-sky-200 bg-sky-50/50 p-3">
-          <div
-            ref={adSlotRef}
-            id="endlock-rewarded-ad-slot"
-            className="min-h-[12px] w-full empty:hidden"
-          >
-            {isRewardAdConfigured && (
-              <ins
-                ref={rewardInsRef}
-                className="adsbygoogle block min-h-[120px] w-full overflow-hidden rounded-lg"
-                data-ad-client={ADSENSE_CLIENT_ID}
-                data-ad-slot={ADSENSE_REWARD_SLOT}
-                data-ad-format="auto"
-                data-full-width-responsive="true"
-              />
-            )}
-          </div>
-
-          {!hasLiveAdSense && (
-            <div className="rounded-lg border border-indigo-100/90 bg-gradient-to-br from-white via-sky-50/60 to-indigo-50/70 p-3.5 text-center shadow-2xs">
-              <div className="mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-500/20">
-                <Sparkles size={16} />
-              </div>
-              <p className="text-xs font-bold text-slate-800">
-                {isWatching
-                  ? t.credits.sponsorWaitPrefix.replace('{seconds}', String(countdown ?? 0))
-                  : t.credits.getMoreTitle.replace('{amount}', rewardStr)}
-              </p>
-              <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                {isWatching
-                  ? hasPendingBuild
-                    ? t.credits.continueBuilding
-                    : t.credits.rewardReadyNote
-                  : t.credits.rewardPreNote.replace('{amount}', rewardStr)}
-              </p>
-
-              {isWatching && (
-                <div className="mt-3">
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-500 transition-all duration-700 ease-linear"
-                      style={{ width: `${progressPct}%` }}
-                    />
-                  </div>
-                  <div className="mt-1.5 flex items-center justify-between text-[10.5px] font-semibold tabular-nums text-indigo-700">
-                    <span>{progressPct}%</span>
-                    <span>{countdown}s</span>
-                  </div>
-                </div>
-              )}
+          <div className="rounded-lg border border-indigo-100/90 bg-gradient-to-br from-white via-sky-50/60 to-indigo-50/70 p-3.5 text-center shadow-2xs">
+            <div className="mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-500/20">
+              <Sparkles size={16} />
             </div>
-          )}
-
-          {hasLiveAdSense && (
-            <p className="mt-2 text-center text-[11px] font-medium text-slate-500">
+            <p className="text-xs font-bold text-slate-800">
               {isWatching
                 ? t.credits.sponsorWaitPrefix.replace('{seconds}', String(countdown ?? 0))
+                : t.credits.getMoreTitle.replace('{amount}', rewardStr)}
+            </p>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+              {isWatching
+                ? hasPendingBuild
+                  ? t.credits.continueBuilding
+                  : t.credits.rewardReadyNote
                 : t.credits.rewardPreNote.replace('{amount}', rewardStr)}
             </p>
-          )}
+
+            {isWatching && (
+              <div className="mt-3">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-500 transition-all duration-700 ease-linear"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+                <div className="mt-1.5 flex items-center justify-between text-[10.5px] font-semibold tabular-nums text-indigo-700">
+                  <span>{progressPct}%</span>
+                  <span>{countdown}s</span>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Action Button */}
@@ -358,8 +247,6 @@ export function AdRewardModal({
   );
 }
 
-const BANNER_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
-
 interface BannerAdSlotProps {
   className?: string;
 }
@@ -367,24 +254,6 @@ interface BannerAdSlotProps {
 export function BannerAdSlot({ className = '' }: BannerAdSlotProps) {
   const { t } = useLanguage();
   const [dismissed, setDismissed] = useState(false);
-  const [refreshCycle, setRefreshCycle] = useState(0);
-  const bannerInsRef = useRef<HTMLModElement>(null);
-
-  const isBannerAdConfigured = HAS_VALID_ADSENSE_CLIENT && HAS_VALID_BANNER_SLOT;
-
-  useEffect(() => {
-    if (dismissed || !isBannerAdConfigured) return;
-    ensureAdSenseScriptLoaded(ADSENSE_CLIENT_ID);
-    return scheduleAdSensePush(bannerInsRef.current);
-  }, [dismissed, refreshCycle, isBannerAdConfigured]);
-
-  useEffect(() => {
-    if (dismissed || !isBannerAdConfigured) return;
-    const timer = window.setInterval(() => {
-      setRefreshCycle(c => c + 1);
-    }, BANNER_REFRESH_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [dismissed, isBannerAdConfigured]);
 
   if (dismissed) return null;
 
@@ -397,25 +266,12 @@ export function BannerAdSlot({ className = '' }: BannerAdSlotProps) {
       </span>
 
       <div
-        id="endlock-banner-ad-slot"
-        data-refresh-cycle={refreshCycle}
+        id="endlock-banner-promo-slot"
         className="flex min-h-[28px] flex-1 items-center justify-center rounded-lg border border-dashed border-slate-200/90 bg-slate-50/70 px-2"
       >
-        {isBannerAdConfigured ? (
-          <ins
-            ref={bannerInsRef}
-            key={refreshCycle}
-            className="adsbygoogle block min-h-[32px] w-full overflow-hidden"
-            data-ad-client={ADSENSE_CLIENT_ID}
-            data-ad-slot={ADSENSE_BANNER_SLOT}
-            data-ad-format="horizontal"
-            data-full-width-responsive="true"
-          />
-        ) : (
-          <span className="text-[10.5px] font-medium text-slate-400">
-            Endlock AI Studio — Build &amp; share web apps free
-          </span>
-        )}
+        <span className="text-[10.5px] font-medium text-slate-400">
+          Endlock AI Studio — Build &amp; share web apps free
+        </span>
       </div>
 
       <button
