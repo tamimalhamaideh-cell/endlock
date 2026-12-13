@@ -35,6 +35,7 @@ import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { ShareDropdown } from '@/components/ShareDropdown';
 import { getFeedbackUiLabels } from '@/components/FeedbackModal';
+import { LiveCreditsStatusBar } from '@/components/LiveCreditsStatusBar';
 import { enhanceUserPrompt } from '@/utils/promptEnhancer';
 import { FEATURED_ARCADE_SAMPLES } from '@/data/arcadeSamples';
 import {
@@ -623,6 +624,14 @@ export function LandingPage({
                     </button>
                   </div>
 
+                  <LiveCreditsStatusBar
+                    prompt={prompt}
+                    buildCredits={buildCredits}
+                    hasByokOrKilo={Boolean(byokProviderLabel || kiloUserActive)}
+                    onOpenRewardModal={onOpenRewardModal || (() => {})}
+                    hasGenerated={false}
+                    hasAttachments={attachments.length > 0}
+                  />
                   <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-2 transition-colors focus-within:border-indigo-400 focus-within:bg-white focus-within:ring-4 focus-within:ring-indigo-500/10">
                     {/* Attachment chips */}
                     {attachments.length > 0 && (

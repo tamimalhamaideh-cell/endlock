@@ -9,6 +9,7 @@ import { LiveProgressCard } from '@/components/LiveProgressCard';
 import { PlanMessageBody } from '@/components/PlanPromptActions';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { getFeedbackUiLabels } from '@/components/FeedbackModal';
+import { LiveCreditsStatusBar } from '@/components/LiveCreditsStatusBar';
 import {
   WELCOME_BUILD_CREDITS,
   calculatePromptCost,
@@ -770,6 +771,14 @@ export function DashboardSidebar({
               </div>
             )}
 
+            <LiveCreditsStatusBar
+              prompt={prompt}
+              buildCredits={buildCredits}
+              hasByokOrKilo={hasByokKey}
+              onOpenRewardModal={onOpenRewardModal || (() => {})}
+              hasGenerated={hasGenerated}
+              hasAttachments={attachments.length > 0}
+            />
             <div className="rounded-xl bg-gradient-to-r from-indigo-100 via-violet-100 to-cyan-100 p-[1.5px] shadow-sm">
               <div className="rounded-[calc(0.75rem-1.5px)] bg-white">
                 {/* Attachment chips */}

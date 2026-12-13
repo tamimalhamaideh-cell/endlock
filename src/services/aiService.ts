@@ -640,6 +640,11 @@ async function readSseStream(
 
     return accumulated;
   } catch (err) {
+    if (accumulated.trim().length >= 400) {
+      onRawPartial?.(accumulated);
+      onStreamChunk?.(accumulated);
+      return accumulated;
+    }
     if (accumulated.trim()) {
       onRawPartial?.(accumulated);
     }
@@ -689,8 +694,14 @@ async function readResponseText(
     onStreamChunk?.(unwrapped);
     return unwrapped;
   } catch (err) {
+    const unwrappedPartial = unwrapOpenAiPayload(accumulated);
+    if (unwrappedPartial.trim().length >= 400) {
+      onRawPartial?.(unwrappedPartial);
+      onStreamChunk?.(unwrappedPartial);
+      return unwrappedPartial;
+    }
     if (accumulated.trim()) {
-      onRawPartial?.(unwrapOpenAiPayload(accumulated));
+      onRawPartial?.(unwrappedPartial);
     }
     reader.cancel().catch(() => {});
     throw err;

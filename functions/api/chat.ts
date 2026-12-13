@@ -563,13 +563,23 @@ async function openVerifiedSseStream(
   }
 
   const encoder = new TextEncoder();
+  let keepaliveInterval: any = null;
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
+      keepaliveInterval = setInterval(() => {
+        try {
+          controller.enqueue(encoder.encode(': keepalive\n\n'));
+        } catch {
+          // stream closed
+        }
+      }, 4000);
+
       try {
         for (const token of queuedTokens) {
           controller.enqueue(formatOpenAiSseChunk(token));
         }
         if (upstreamDone) {
+          if (keepaliveInterval) clearInterval(keepaliveInterval);
           controller.enqueue(encoder.encode('data: [DONE]\n\n'));
           controller.close();
           return;
@@ -577,12 +587,14 @@ async function openVerifiedSseStream(
 
         while (true) {
           if (parentSignal.aborted) {
+            if (keepaliveInterval) clearInterval(keepaliveInterval);
             await reader.cancel().catch(() => {});
             controller.close();
             return;
           }
           const { done, value } = await reader.read();
           if (done) {
+            if (keepaliveInterval) clearInterval(keepaliveInterval);
             buffer += decoder.decode();
             if (buffer.trim()) {
               for (const line of buffer.split('\n')) {
@@ -615,6 +627,7 @@ async function openVerifiedSseStream(
                 controller.enqueue(formatOpenAiSseChunk(parsed.content));
               }
               if (parsed.done) {
+                if (keepaliveInterval) clearInterval(keepaliveInterval);
                 controller.enqueue(encoder.encode('data: [DONE]\n\n'));
                 controller.close();
                 await reader.cancel().catch(() => {});
@@ -629,6 +642,7 @@ async function openVerifiedSseStream(
           }
         }
       } catch {
+        if (keepaliveInterval) clearInterval(keepaliveInterval);
         await reader.cancel().catch(() => {});
         try {
           controller.enqueue(encoder.encode('data: [DONE]\n\n'));
@@ -639,6 +653,7 @@ async function openVerifiedSseStream(
       }
     },
     cancel() {
+      if (keepaliveInterval) clearInterval(keepaliveInterval);
       reader.cancel().catch(() => {});
     },
   });
