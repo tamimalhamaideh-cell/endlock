@@ -21,9 +21,11 @@ import {
   Info,
   MessageSquarePlus,
   Lock,
+  Settings,
 } from 'lucide-react';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { isGameBuildPrompt } from '@/services/aiService';
+import { getActiveKiloToken } from '@/services/kiloAuth';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { PROMPT_ATTACHMENT_ACCEPT, readPromptFiles } from '@/utils/promptMedia';
 import { ChannelView } from '@/components/ChannelView';
@@ -100,7 +102,9 @@ interface LandingPageProps {
     coverImage?: string;
   }) => void;
   onOpenApiKeys?: () => void;
+  onOpenSettings?: () => void;
   byokProviderLabel?: string | null;
+  kiloUserActive?: boolean;
   buildCredits?: number;
   onOpenRewardModal?: () => void;
   onOpenFeedback?: () => void;
@@ -171,7 +175,9 @@ export function LandingPage({
   onDeletePublishedProject,
   onQuickPublishSaved,
   onOpenApiKeys,
+  onOpenSettings,
   byokProviderLabel,
+  kiloUserActive = false,
   buildCredits = WELCOME_BUILD_CREDITS,
   onOpenRewardModal,
   onOpenFeedback,
@@ -256,7 +262,8 @@ export function LandingPage({
   const canSubmit = Boolean(prompt.trim() || attachments.length > 0);
   const promptCost = calculatePromptCost(prompt, {
     mode: 'build',
-    hasByokKey: Boolean(byokProviderLabel),
+    hasByokKey: Boolean(byokProviderLabel) || kiloUserActive || Boolean(getActiveKiloToken()),
+    hasAttachments: attachments.length > 0,
   });
 
   const handleSubmitBuild = () => {
@@ -468,7 +475,7 @@ export function LandingPage({
         <div className="relative z-20 flex flex-wrap items-center justify-end gap-2 px-6 pt-4 sm:px-10">
           <PWAInstallButton />
           <LanguageSwitcher variant="header" className="hidden md:block" />
-          {!byokProviderLabel && onOpenRewardModal && (
+          {!byokProviderLabel && !kiloUserActive && onOpenRewardModal && (
             <button
               type="button"
               onClick={onOpenRewardModal}
@@ -480,6 +487,21 @@ export function LandingPage({
               <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
                 +3.0
               </span>
+            </button>
+          )}
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title="Continue with Kilo & Builder Email Settings"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-2xs backdrop-blur-sm transition-all ${
+                kiloUserActive
+                  ? 'border-emerald-300 bg-emerald-50/90 text-emerald-800 hover:border-emerald-400 hover:bg-emerald-100/80'
+                  : 'border-slate-200/90 bg-white/85 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700'
+              }`}
+            >
+              <Settings size={12} />
+              <span>{kiloUserActive ? 'Kilo Connected' : t.sidebar.settings}</span>
             </button>
           )}
           {onOpenApiKeys && (
@@ -759,7 +781,7 @@ export function LandingPage({
                       >
                         {promptCost.isFree
                           ? t.credits.freeByok
-                          : `${t.credits.costPrefix} ${formatCredits(promptCost.cost)}`}
+                          : promptCost.badgeText}
                       </span>
                       <ArrowRight size={16} className="transition-transform duration-200 group-hover:translate-x-1" />
                     </button>

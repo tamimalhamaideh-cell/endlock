@@ -539,6 +539,18 @@ function isGatewaySiteHtmlShell(text: string): boolean {
   );
 }
 
+function extractOpenAiChunkError(part: unknown): string {
+  if (!part || typeof part !== 'object') return '';
+  const err = (part as { error?: unknown }).error;
+  if (!err) return '';
+  if (typeof err === 'string' && err.trim()) return err.trim();
+  if (typeof err === 'object') {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim()) return msg.trim();
+  }
+  return 'AI service returned an error.';
+}
+
 async function readSseStream(
   res: Response,
   onStreamChunk?: (partial: string) => void,
@@ -558,50 +570,72 @@ async function readSseStream(
   const decoder = new TextDecoder();
   let buffer = '';
   let accumulated = '';
+  let rawFallback = '';
+  let streamErrorMsg = '';
+
+  const processFrameLine = (rawLine: string) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith(':')) return;
+    let payload = '';
+    if (trimmed.startsWith('data:')) {
+      payload = trimmed.slice(5).trim();
+    } else if (trimmed.startsWith('{')) {
+      payload = trimmed;
+    } else {
+      return;
+    }
+    if (!payload || payload === '[DONE]') return;
+    try {
+      const json = JSON.parse(payload) as OpenAiPayloadChunk;
+      const errMsg = extractOpenAiChunkError(json);
+      if (errMsg && !streamErrorMsg) {
+        streamErrorMsg = errMsg;
+      }
+      const delta = extractOpenAiChunkText(json);
+      if (delta) {
+        accumulated += delta;
+        onRawPartial?.(accumulated);
+        onStreamChunk?.(accumulated);
+      }
+    } catch {
+      // ignore partial JSON chunk
+    }
+  };
 
   try {
     while (true) {
       throwIfAborted(signal);
       const { done, value } = await raceWithAbort(reader.read(), signal);
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      const decoded = decoder.decode(value, { stream: true });
+      rawFallback += decoded;
+      buffer += decoded;
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
 
       for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        const payload = trimmed.slice(5).trim();
-        if (!payload || payload === '[DONE]') continue;
-        try {
-          const json = JSON.parse(payload) as OpenAiPayloadChunk;
-          const delta = extractOpenAiChunkText(json);
-          if (delta) {
-            accumulated += delta;
-            onRawPartial?.(accumulated);
-            onStreamChunk?.(accumulated);
-          }
-        } catch {
-          // ignore partial JSON chunk
-        }
+        processFrameLine(line);
       }
     }
 
-    if (buffer.trim().startsWith('data:')) {
-      const payload = buffer.trim().slice(5).trim();
-      if (payload && payload !== '[DONE]') {
-        try {
-          const json = JSON.parse(payload) as OpenAiPayloadChunk;
-          const delta = extractOpenAiChunkText(json);
-          if (delta) {
-            accumulated += delta;
-            onRawPartial?.(accumulated);
-            onStreamChunk?.(accumulated);
-          }
-        } catch {
-          // ignore trailing partial frame
-        }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const line of buffer.split('\n')) {
+        processFrameLine(line);
       }
+    }
+
+    if (!accumulated.trim() && rawFallback.trim()) {
+      const unwrapped = unwrapOpenAiPayload(rawFallback);
+      if (unwrapped.trim()) {
+        accumulated = unwrapped;
+        onRawPartial?.(accumulated);
+        onStreamChunk?.(accumulated);
+      }
+    }
+
+    if (!accumulated.trim() && streamErrorMsg) {
+      throw new ChatApiError(sanitizeClientErrorMessage(streamErrorMsg), 502);
     }
 
     return accumulated;
@@ -621,7 +655,7 @@ async function readResponseText(
   onRawPartial?: (accumulated: string) => void
 ): Promise<string> {
   throwIfAborted(signal);
-  const contentType = res.headers.get('content-type') || '';
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('text/event-stream')) {
     return readSseStream(res, onStreamChunk, signal, onRawPartial);
   }
@@ -1596,9 +1630,18 @@ async function callServerChatProxySingle(
       callbacks?.onStatus?.(`⚡ Building via Kilo AI Gateway (${label})...`);
     }
 
+    let notifiedStreamingWrite = false;
+    const handleStreamChunkWithPhase = (partial: string) => {
+      if (!notifiedStreamingWrite && purpose !== 'plan' && partial.trim().length > 0) {
+        notifiedStreamingWrite = true;
+        callbacks?.onStepPhase?.('write', 'Streaming generated code...');
+      }
+      callbacks?.onStreamChunk?.(partial);
+    };
+
     const text = await readResponseText(
       res,
-      callbacks?.onStreamChunk,
+      handleStreamChunkWithPhase,
       timeoutController.signal
     );
 
@@ -1656,7 +1699,7 @@ async function callServerChatProxy(
   const signal = callbacks?.signal;
   throwIfAborted(signal);
 
-  const maxTokens = options?.maxTokens ?? 16384;
+  const maxTokens = options?.maxTokens ?? 16000;
   const timeoutMs = options?.timeoutMs ?? 240000;
   const modeHint = options?.modeHint ?? 'build';
   const purpose: ChatPurpose =

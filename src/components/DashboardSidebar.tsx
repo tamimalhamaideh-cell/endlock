@@ -256,7 +256,12 @@ export function DashboardSidebar({
 
   const canSend = Boolean((prompt.trim() || attachments.length > 0) && !loading);
   const canSendPlan = Boolean(planInput.trim() && !planLoading);
-  const buildCost = calculatePromptCost(prompt, { mode: 'build', hasByokKey });
+  const buildCost = calculatePromptCost(prompt, {
+    mode: 'build',
+    hasByokKey,
+    isFollowUp: hasGenerated,
+    hasAttachments: attachments.length > 0,
+  });
   const planCost = calculatePromptCost(planInput, { mode: 'plan', hasByokKey });
 
   const handleGenerate = () => {
@@ -940,7 +945,7 @@ export function DashboardSidebar({
                   >
                     {buildCost.isFree
                       ? t.credits.freeByok
-                      : `${t.credits.costPrefix} ${formatCredits(buildCost.cost)}`}
+                      : buildCost.badgeText}
                   </span>
                 </button>
               )}

@@ -456,9 +456,14 @@ export default function App() {
 
   // Homepage prompt box: route to app by default, or experimental game when requested
   const handleBuildFromLanding = (landingPrompt: string, attachments?: PromptAttachment[]) => {
-    const hasByok = Boolean(getStoredByokConfig());
-    if (!hasByok && isValidUserEmail(getStoredUserEmail())) {
-      const estimate = calculatePromptCost(landingPrompt, { mode: 'build', hasByokKey: false });
+    const hasPersonalKeyOrKilo = Boolean(getStoredByokConfig()) || Boolean(getActiveKiloToken());
+    if (!hasPersonalKeyOrKilo && isValidUserEmail(getStoredUserEmail())) {
+      const estimate = calculatePromptCost(landingPrompt, {
+        mode: 'build',
+        hasByokKey: false,
+        isFollowUp: false,
+        hasAttachments: Boolean(attachments?.length),
+      });
       if (getStoredBuildCredits() < estimate.cost) {
         pendingLandingBuildRef.current = { prompt: landingPrompt, attachments };
         pendingBuildRef.current = null;
@@ -628,6 +633,8 @@ export default function App() {
       const promptCost = calculatePromptCost(genPrompt, {
         mode: 'build',
         hasByokKey: hasByok || hasKiloAccount,
+        isFollowUp: Boolean(gameCode || Object.keys(virtualFiles).length > 0),
+        hasAttachments: Boolean(attachments?.length),
       });
 
       if (!hasByok && !hasKiloAccount && getStoredBuildCredits() < promptCost.cost) {
@@ -740,7 +747,7 @@ export default function App() {
 
         if (result.error) {
           const capturedErrorSteps = markActiveBuildStepsInterrupted();
-          const isDailyTokenLimit = !hasByok && isCreditOrQuotaError(result.error);
+          const isDailyTokenLimit = !hasByok && !hasKiloAccount && isCreditOrQuotaError(result.error);
           const friendlyError = isDailyTokenLimit
             ? t.credits.dailyTokensFinishedBody
             : result.error;
@@ -831,7 +838,8 @@ export default function App() {
           }
 
           if (hasChangedCode && nextFiles) {
-            if (hasValidOutputCode && !hasByok && promptCost.cost > 0) {
+            const hasPersonalAuthNow = Boolean(getStoredByokConfig()) || Boolean(getActiveKiloToken());
+            if (hasValidOutputCode && !hasPersonalAuthNow && promptCost.cost > 0) {
               deductBuildCredits(promptCost.cost);
             }
             if (previousCode) {
@@ -1622,7 +1630,9 @@ export default function App() {
           onDeletePublishedProject={deletePublishedProject}
           onQuickPublishSaved={publishProject}
           onOpenApiKeys={() => setShowByokModal(true)}
+          onOpenSettings={() => setShowSettings(true)}
           byokProviderLabel={byokConfig ? getByokProviderLabel(byokConfig.provider) : null}
+          kiloUserActive={kiloUserActive}
           buildCredits={buildCredits}
           onOpenRewardModal={() => {
             setRequiredRewardCost(null);
@@ -1642,6 +1652,14 @@ export default function App() {
           secretsCount={secretsCount}
         />
         <ByokApiKeyModal open={showByokModal} onClose={() => setShowByokModal(false)} />
+        <SettingsModal
+          open={showSettings}
+          onClose={() => setShowSettings(false)}
+          onOpenRewardModal={() => {
+            setRequiredRewardCost(null);
+            setShowAdRewardModal(true);
+          }}
+        />
         <GitHubSyncModal
           open={showGitHubModal}
           onClose={() => setShowGitHubModal(false)}
@@ -1681,21 +1699,28 @@ export default function App() {
           }}
           onRewardGranted={(added, nextBalance) => {
             const pendingLanding = pendingLandingBuildRef.current;
-            pendingLandingBuildRef.current = null;
-            setRequiredRewardCost(null);
             setRateLimitReached(false);
-            setHasPendingBuild(false);
             showSuccessRewardToast(added);
             if (pendingLanding) {
               const cost = calculatePromptCost(pendingLanding.prompt, {
                 mode: 'build',
-                hasByokKey: Boolean(getStoredByokConfig()),
+                hasByokKey: Boolean(getStoredByokConfig()) || Boolean(getActiveKiloToken()),
+                isFollowUp: false,
+                hasAttachments: Boolean(pendingLanding.attachments?.length),
               }).cost;
               if (nextBalance >= cost) {
+                pendingLandingBuildRef.current = null;
+                setRequiredRewardCost(null);
+                setHasPendingBuild(false);
                 setTimeout(() => {
                   handleBuildFromLanding(pendingLanding.prompt, pendingLanding.attachments);
                 }, 0);
+              } else {
+                setRequiredRewardCost(cost);
               }
+            } else {
+              setRequiredRewardCost(null);
+              setHasPendingBuild(false);
             }
           }}
         />
@@ -2339,21 +2364,28 @@ export default function App() {
         }}
         onRewardGranted={(added, nextBalance) => {
           const pending = pendingBuildRef.current;
-          pendingBuildRef.current = null;
-          setRequiredRewardCost(null);
           setRateLimitReached(false);
-          setHasPendingBuild(false);
           showSuccessRewardToast(added);
           if (pending) {
             const cost = calculatePromptCost(pending.prompt, {
               mode: 'build',
-              hasByokKey: Boolean(getStoredByokConfig()),
+              hasByokKey: Boolean(getStoredByokConfig()) || Boolean(getActiveKiloToken()),
+              isFollowUp: Boolean(gameCode || Object.keys(virtualFiles).length > 0),
+              hasAttachments: Boolean(pending.attachments?.length),
             }).cost;
             if (nextBalance >= cost) {
+              pendingBuildRef.current = null;
+              setRequiredRewardCost(null);
+              setHasPendingBuild(false);
               setTimeout(() => {
                 void runGeneration(pending.prompt, pending.attachments);
               }, 0);
+            } else {
+              setRequiredRewardCost(cost);
             }
+          } else {
+            setRequiredRewardCost(null);
+            setHasPendingBuild(false);
           }
         }}
       />

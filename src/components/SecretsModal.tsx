@@ -54,10 +54,59 @@ export function SecretsModal({ open, onClose, onSecretsChanged }: SecretsModalPr
       clearAllRevealed();
       return;
     }
-    const list = listCreatorSecrets();
-    setSecrets(list);
-    onSecretsChanged?.(list.length);
+    let active = true;
+    void (async () => {
+      try {
+        const email = localStorage.getItem('endlock_user_email');
+        if (email && email.trim()) {
+          await saveCreatorSecret('BUILDER_EMAIL', email.trim());
+        }
+        const kiloManual = localStorage.getItem('endlock_kilo_manual_key');
+        if (kiloManual && kiloManual.trim()) {
+          await saveCreatorSecret('KILO_API_KEY', kiloManual.trim());
+        }
+        const kiloOAuthRaw = localStorage.getItem('endlock_kilo_oauth_session');
+        if (kiloOAuthRaw) {
+          try {
+            const parsed = JSON.parse(kiloOAuthRaw) as { token?: string; accessToken?: string };
+            const token = parsed.token || parsed.accessToken;
+            if (token && typeof token === 'string' && token.trim()) {
+              await saveCreatorSecret('KILO_OAUTH_TOKEN', token.trim());
+            }
+          } catch {}
+        }
+        const githubPat = localStorage.getItem('endlock_github_pat');
+        if (githubPat && githubPat.trim()) {
+          await saveCreatorSecret('GITHUB_PAT', githubPat.trim());
+        }
+        const adminPin = localStorage.getItem('endlock_admin_pin');
+        if (adminPin && adminPin.trim()) {
+          await saveCreatorSecret('OWNER_PIN', adminPin.trim());
+        }
+        const byokRaw = localStorage.getItem('endlock_byok_config');
+        if (byokRaw) {
+          try {
+            const parsedByok = JSON.parse(byokRaw) as Record<string, unknown>;
+            for (const [provider, val] of Object.entries(parsedByok)) {
+              if (typeof val === 'string' && val.trim()) {
+                const secretKeyName = `${provider.toUpperCase()}_API_KEY`;
+                await saveCreatorSecret(secretKeyName, val.trim());
+              }
+            }
+          } catch {}
+        }
+      } catch {}
+
+      if (!active) return;
+      const list = listCreatorSecrets();
+      setSecrets(list);
+      onSecretsChanged?.(list.length);
+    })();
+
     setErrorMsg('');
+    return () => {
+      active = false;
+    };
   }, [open, clearAllRevealed, onSecretsChanged]);
 
   // 15-second auto-re-mask countdown loop

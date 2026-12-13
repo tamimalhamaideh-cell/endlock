@@ -40,12 +40,17 @@ export function AdRewardModal({
   );
   const onRewardGrantedRef = useRef(onRewardGranted);
   const onCloseRef = useRef(onClose);
+  const requiredCostRef = useRef(requiredCost);
   onRewardGrantedRef.current = onRewardGranted;
   onCloseRef.current = onClose;
+  requiredCostRef.current = requiredCost;
+
+  const [lastRefillNotice, setLastRefillNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) {
       setCountdown(null);
+      setLastRefillNotice(null);
       return;
     }
     setCountdown(null);
@@ -65,8 +70,17 @@ export function AdRewardModal({
     if (countdown <= 0) {
       const nextBalance = addBuildCredits(REWARDED_AD_CREDITS);
       setCountdown(null);
+      const needed = requiredCostRef.current;
       onRewardGrantedRef.current?.(REWARDED_AD_CREDITS, nextBalance);
-      onCloseRef.current();
+      if (typeof needed === 'number' && nextBalance < needed) {
+        const remainingNeeded = Math.max(0, needed - nextBalance);
+        const refillsLeft = Math.ceil(remainingNeeded / REWARDED_AD_CREDITS);
+        setLastRefillNotice(
+          `+${formatCredits(REWARDED_AD_CREDITS)} added! Balance is now ${formatCredits(nextBalance)} / ${formatCredits(needed)} — complete ${refillsLeft} more refill (+${formatCredits(REWARDED_AD_CREDITS)}) to unlock this build (leftover stays saved!).`
+        );
+      } else {
+        onCloseRef.current();
+      }
       return;
     }
     const timer = window.setTimeout(() => {
@@ -89,12 +103,21 @@ export function AdRewardModal({
     typeof requiredCost === 'number' && requiredCost > currentCredits
       ? Math.max(0, requiredCost - currentCredits)
       : null;
+  const refillsRequired =
+    shortfall !== null && shortfall > 0 ? Math.ceil(shortfall / REWARDED_AD_CREDITS) : 0;
+  const projectedBalanceAfterRefills =
+    currentCredits + refillsRequired * REWARDED_AD_CREDITS;
+  const projectedLeftover =
+    typeof requiredCost === 'number' && refillsRequired > 0
+      ? Math.max(0, projectedBalanceAfterRefills - requiredCost)
+      : 0;
   const showOutOfTokensNotice = Boolean(
     rateLimitReached || currentCredits <= 0 || shortfall !== null
   );
 
   const handleStartReward = () => {
     if (isWatching) return;
+    setLastRefillNotice(null);
     setCountdown(REWARD_COUNTDOWN_SECONDS);
   };
 
@@ -146,6 +169,13 @@ export function AdRewardModal({
           </div>
         </div>
 
+        {/* Multi-Refill Rollover Notice when another refill is needed */}
+        {lastRefillNotice && (
+          <div className="mb-3 rounded-xl border border-emerald-300 bg-emerald-50/90 px-3.5 py-2.5 text-[11.5px] font-semibold leading-relaxed text-emerald-900">
+            {lastRefillNotice}
+          </div>
+        )}
+
         {/* Out-of-tokens / Rate-limit Friendly Notice + Live Midnight Countdown + Direct Keys CTA */}
         {showOutOfTokensNotice ? (
           <div className="mb-4 rounded-xl border border-amber-200/90 bg-gradient-to-br from-amber-50/90 to-indigo-50/70 p-3.5">
@@ -153,7 +183,9 @@ export function AdRewardModal({
               {t.credits.dailyTokensFinishedTitle}
             </p>
             <p className="mt-1 text-[11.5px] leading-relaxed text-slate-600">
-              {t.credits.dailyTokensFinishedBody}
+              {shortfall !== null && refillsRequired > 1
+                ? `Complete ${refillsRequired} refills (+${rewardStr} each = ${formatCredits(projectedBalanceAfterRefills)} total) to run this ${formatCredits(requiredCost ?? 0)}-credit build.${projectedLeftover > 0 ? ` Leftover ${formatCredits(projectedLeftover)} credit(s) stay saved in your balance.` : ''}`
+                : t.credits.dailyTokensFinishedBody}
             </p>
             <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-amber-200/70 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold tabular-nums text-amber-800">
               <Clock size={13} className="shrink-0 text-amber-600" />

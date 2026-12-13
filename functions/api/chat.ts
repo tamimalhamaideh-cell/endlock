@@ -227,7 +227,43 @@ const FALLBACK_FAST_MODELS = [
   'qwen/qwen3-coder:free',
   'mistralai/devstral-small:free',
   'google/gemma-4-26b-a4b-it:free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'google/gemma-3-27b-it:free',
 ];
+
+const FIRST_TOKEN_TIMEOUT_MS = 18000;
+const MODELS_FETCH_TIMEOUT_MS = 4000;
+
+function createLinkedTimeoutSignal(
+  parentSignal: AbortSignal | undefined,
+  timeoutMs: number
+): { signal: AbortSignal; cleanup: () => void; didTimeout: () => boolean } {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
 
 function scoreFastModel(id: string): number {
   const lower = id.toLowerCase();
@@ -236,6 +272,8 @@ function scoreFastModel(id: string): number {
   if (lower === 'qwen/qwen3-coder:free') score += 70;
   if (lower === 'mistralai/devstral-small:free') score += 65;
   if (lower === 'google/gemma-4-26b-a4b-it:free') score += 60;
+  if (lower === 'meta-llama/llama-3.3-70b-instruct:free') score += 55;
+  if (lower === 'google/gemma-3-27b-it:free') score += 50;
   if (/coder|devstral|qwen/.test(lower)) score += 45;
   if (/lightning|flash/.test(lower)) score += 35;
   if (/gemma|llama/.test(lower)) score += 30;
@@ -250,10 +288,11 @@ async function getPrioritizedFastModels(signal: AbortSignal): Promise<string[]> 
     return cachedModelsList;
   }
 
+  const timeoutHandle = createLinkedTimeoutSignal(signal, MODELS_FETCH_TIMEOUT_MS);
   try {
     const res = await fetch(KILO_MODELS_URL, {
       method: 'GET',
-      signal,
+      signal: timeoutHandle.signal,
     });
     if (!res.ok) {
       return FALLBACK_FAST_MODELS;
@@ -295,7 +334,13 @@ async function getPrioritizedFastModels(signal: AbortSignal): Promise<string[]> 
       if (!selected.includes(item.id)) {
         selected.push(item.id);
       }
-      if (selected.length >= 4) break;
+      if (selected.length >= 6) break;
+    }
+    for (const fallbackId of FALLBACK_FAST_MODELS) {
+      if (!selected.includes(fallbackId)) {
+        selected.push(fallbackId);
+      }
+      if (selected.length >= 6) break;
     }
 
     cachedModelsList = selected;
@@ -303,29 +348,302 @@ async function getPrioritizedFastModels(signal: AbortSignal): Promise<string[]> 
     return selected;
   } catch {
     return FALLBACK_FAST_MODELS;
+  } finally {
+    timeoutHandle.cleanup();
   }
 }
 
-function extractJsonAssistantContent(rawText: string): string {
+interface ParsedSseFrameResult {
+  content: string;
+  done: boolean;
+  errorMessage?: string;
+}
+
+function parseKiloChunkPayload(rawPayload: string): ParsedSseFrameResult {
+  const payload = rawPayload.trim();
+  if (!payload) return { content: '', done: false };
+  if (payload === '[DONE]') return { content: '', done: true };
+
   try {
-    const parsed = JSON.parse(rawText.trim()) as {
+    const parsed = JSON.parse(payload) as {
+      error?: unknown;
       choices?: Array<{
+        delta?: { content?: unknown; text?: unknown };
         message?: { content?: unknown };
         text?: unknown;
       }>;
       content?: unknown;
       text?: unknown;
+      response?: unknown;
+      output?: unknown;
     };
-    const c0 = parsed.choices?.[0];
-    const msgContent = c0?.message?.content;
-    if (typeof msgContent === 'string' && msgContent.trim()) return msgContent.trim();
-    if (typeof c0?.text === 'string' && c0.text.trim()) return c0.text.trim();
-    if (typeof parsed.content === 'string' && parsed.content.trim()) return parsed.content.trim();
-    if (typeof parsed.text === 'string' && parsed.text.trim()) return parsed.text.trim();
+
+    if (parsed && typeof parsed === 'object' && parsed.error) {
+      const errObj = parsed.error as { message?: unknown } | string;
+      const errMsg =
+        typeof errObj === 'string'
+          ? errObj
+          : errObj && typeof errObj === 'object' && typeof errObj.message === 'string'
+            ? errObj.message
+            : 'AI gateway returned a stream error.';
+      return { content: '', done: false, errorMessage: errMsg };
+    }
+
+    const c0 = parsed?.choices?.[0];
+    const pieces = [
+      c0?.delta?.content,
+      c0?.delta?.text,
+      c0?.message?.content,
+      c0?.text,
+      parsed?.content,
+      parsed?.text,
+      parsed?.response,
+      parsed?.output,
+    ];
+    for (const piece of pieces) {
+      if (typeof piece === 'string' && piece.length > 0) {
+        return { content: piece, done: false };
+      }
+    }
   } catch {
-    // ignore JSON error
+    // ignore partial or keepalive JSON
   }
-  return '';
+  return { content: '', done: false };
+}
+
+function extractJsonAssistantContent(rawText: string): { content: string; errorMessage?: string } {
+  const trimmed = rawText.trim();
+  if (!trimmed) return { content: '' };
+
+  if (trimmed.startsWith('data:')) {
+    let combined = '';
+    for (const line of trimmed.split('\n')) {
+      const t = line.trim();
+      if (!t.startsWith('data:')) continue;
+      const parsed = parseKiloChunkPayload(t.slice(5));
+      if (parsed.errorMessage && !combined) {
+        return { content: '', errorMessage: parsed.errorMessage };
+      }
+      if (parsed.content) combined += parsed.content;
+    }
+    return { content: combined };
+  }
+
+  const parsed = parseKiloChunkPayload(trimmed);
+  return {
+    content: parsed.content.trim(),
+    errorMessage: parsed.errorMessage,
+  };
+}
+
+function formatOpenAiSseChunk(content: string): Uint8Array {
+  return new TextEncoder().encode(
+    `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`
+  );
+}
+
+async function openVerifiedSseStream(
+  upstreamRes: Response,
+  parentSignal: AbortSignal
+): Promise<
+  | { ok: true; stream: ReadableStream<Uint8Array> }
+  | { ok: false; status: number; errorMessage: string }
+> {
+  if (!upstreamRes.body) {
+    return { ok: false, status: 502, errorMessage: 'Upstream returned no stream body.' };
+  }
+
+  const reader = upstreamRes.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let rawAll = '';
+  const queuedTokens: string[] = [];
+  let seenErrorMessage = '';
+  let upstreamDone = false;
+
+  const firstTokenTimeout = createLinkedTimeoutSignal(parentSignal, FIRST_TOKEN_TIMEOUT_MS);
+
+  const raceReadWithFirstTokenTimeout = () =>
+    new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+      if (firstTokenTimeout.signal.aborted) {
+        reject(new Error('first-token-timeout'));
+        return;
+      }
+      const onAbort = () => reject(new Error('first-token-timeout'));
+      firstTokenTimeout.signal.addEventListener('abort', onAbort, { once: true });
+      reader.read().then(
+        result => {
+          firstTokenTimeout.signal.removeEventListener('abort', onAbort);
+          resolve(result);
+        },
+        err => {
+          firstTokenTimeout.signal.removeEventListener('abort', onAbort);
+          reject(err);
+        }
+      );
+    });
+
+  const consumeLines = (lines: string[]) => {
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith(':')) continue;
+      if (trimmed.startsWith('data:')) {
+        const parsed = parseKiloChunkPayload(trimmed.slice(5));
+        if (parsed.errorMessage) seenErrorMessage = parsed.errorMessage;
+        if (parsed.content) queuedTokens.push(parsed.content);
+        if (parsed.done) upstreamDone = true;
+      } else if (trimmed.startsWith('{')) {
+        const parsed = parseKiloChunkPayload(trimmed);
+        if (parsed.errorMessage) seenErrorMessage = parsed.errorMessage;
+        if (parsed.content) queuedTokens.push(parsed.content);
+      }
+    }
+  };
+
+  try {
+    while (queuedTokens.length === 0 && !upstreamDone) {
+      const { done, value } = await raceReadWithFirstTokenTimeout();
+      if (done) {
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          consumeLines(buffer.split('\n'));
+          buffer = '';
+        }
+        if (queuedTokens.length === 0 && rawAll.trim()) {
+          const fallback = extractJsonAssistantContent(rawAll);
+          if (fallback.errorMessage) seenErrorMessage = fallback.errorMessage;
+          if (fallback.content) queuedTokens.push(fallback.content);
+        }
+        upstreamDone = true;
+        break;
+      }
+
+      const decoded = decoder.decode(value, { stream: true });
+      rawAll += decoded;
+      buffer += decoded;
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      consumeLines(lines);
+
+      if (seenErrorMessage && queuedTokens.length === 0) {
+        await reader.cancel().catch(() => {});
+        return {
+          ok: false,
+          status: 502,
+          errorMessage: sanitizeUpstreamError(502, seenErrorMessage),
+        };
+      }
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    if (parentSignal.aborted) {
+      throw err;
+    }
+    if (seenErrorMessage) {
+      return { ok: false, status: 502, errorMessage: sanitizeUpstreamError(502, seenErrorMessage) };
+    }
+    return {
+      ok: false,
+      status: firstTokenTimeout.didTimeout() ? 504 : 502,
+      errorMessage: 'The AI model stalled before returning code. Retrying another fast model.',
+    };
+  } finally {
+    firstTokenTimeout.cleanup();
+  }
+
+  if (queuedTokens.length === 0) {
+    await reader.cancel().catch(() => {});
+    return {
+      ok: false,
+      status: 502,
+      errorMessage: seenErrorMessage
+        ? sanitizeUpstreamError(502, seenErrorMessage)
+        : 'The AI model returned an empty response. Please try again.',
+    };
+  }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        for (const token of queuedTokens) {
+          controller.enqueue(formatOpenAiSseChunk(token));
+        }
+        if (upstreamDone) {
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+          return;
+        }
+
+        while (true) {
+          if (parentSignal.aborted) {
+            await reader.cancel().catch(() => {});
+            controller.close();
+            return;
+          }
+          const { done, value } = await reader.read();
+          if (done) {
+            buffer += decoder.decode();
+            if (buffer.trim()) {
+              for (const line of buffer.split('\n')) {
+                const t = line.trim();
+                if (!t || t.startsWith(':')) continue;
+                const parsed = t.startsWith('data:')
+                  ? parseKiloChunkPayload(t.slice(5))
+                  : t.startsWith('{')
+                    ? parseKiloChunkPayload(t)
+                    : { content: '', done: false };
+                if (parsed.content) {
+                  controller.enqueue(formatOpenAiSseChunk(parsed.content));
+                }
+              }
+            }
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            controller.close();
+            return;
+          }
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            const t = line.trim();
+            if (!t || t.startsWith(':')) continue;
+            if (t.startsWith('data:')) {
+              const parsed = parseKiloChunkPayload(t.slice(5));
+              if (parsed.content) {
+                controller.enqueue(formatOpenAiSseChunk(parsed.content));
+              }
+              if (parsed.done) {
+                controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+                controller.close();
+                await reader.cancel().catch(() => {});
+                return;
+              }
+            } else if (t.startsWith('{')) {
+              const parsed = parseKiloChunkPayload(t);
+              if (parsed.content) {
+                controller.enqueue(formatOpenAiSseChunk(parsed.content));
+              }
+            }
+          }
+        }
+      } catch {
+        await reader.cancel().catch(() => {});
+        try {
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+        } catch {
+          // already closed
+        }
+      }
+    },
+    cancel() {
+      reader.cancel().catch(() => {});
+    },
+  });
+
+  return { ok: true, stream };
 }
 
 async function handleApiRequest(request: Request): Promise<Response> {
@@ -451,9 +769,15 @@ async function handleApiRequest(request: Request): Promise<Response> {
         continue;
       }
 
-      // Stream live SSE directly from gateway -> Cloudflare -> Browser
+      // Verify at least one real non-empty assistant content token before committing HTTP 200 SSE
       if (upstreamRes.body && !contentType.includes('application/json')) {
-        return new Response(upstreamRes.body, {
+        const verified = await openVerifiedSseStream(upstreamRes, request.signal);
+        if (!verified.ok) {
+          lastErrorStatus = verified.status;
+          lastSafeErrorMessage = verified.errorMessage;
+          continue;
+        }
+        return new Response(verified.stream, {
           status: 200,
           headers: {
             'Content-Type': 'text/event-stream; charset=utf-8',
@@ -469,12 +793,15 @@ async function handleApiRequest(request: Request): Promise<Response> {
 
       // Non-streaming JSON fallback if upstream returned application/json
       const rawJson = await upstreamRes.text();
-      const content = extractJsonAssistantContent(rawJson);
-      if (!content) {
+      const extracted = extractJsonAssistantContent(rawJson);
+      if (!extracted.content) {
         lastErrorStatus = 502;
-        lastSafeErrorMessage = 'The AI model returned an empty response. Please try again.';
+        lastSafeErrorMessage = extracted.errorMessage
+          ? sanitizeUpstreamError(502, extracted.errorMessage)
+          : 'The AI model returned an empty response. Please try again.';
         continue;
       }
+      const content = extracted.content;
 
       return jsonResponse(
         200,
@@ -998,23 +1325,14 @@ async function sha256Hex(input: string): Promise<string> {
 }
 
 async function readClaimedPinRecord(
-  env: Env,
-  origin: string
+  env: Env
 ): Promise<{ salt: string; hash: string } | null> {
+  if (!env.ENDLOCK_KV) return null;
   let rawText: string | null = null;
   try {
-    if (env.ENDLOCK_KV) {
-      rawText = await env.ENDLOCK_KV.get(ADMIN_PIN_HASH_KEY, 'text');
-    } else {
-      const edgeCache = getEdgeCache();
-      if (edgeCache) {
-        const cacheUrl = new URL(`/__endlock_feedback/${ADMIN_PIN_HASH_KEY}`, origin);
-        const cached = await edgeCache.match(new Request(cacheUrl.toString(), { method: 'GET' }));
-        if (cached) rawText = await cached.text();
-      }
-    }
+    rawText = await env.ENDLOCK_KV.get(ADMIN_PIN_HASH_KEY, 'text');
   } catch {
-    // fallback below
+    return memoryClaimedPinRecord;
   }
   if (rawText) {
     try {
@@ -1028,53 +1346,45 @@ async function readClaimedPinRecord(
       // ignore parse errors
     }
   }
-  return memoryClaimedPinRecord;
+  return null;
 }
 
 async function writeClaimedPinRecord(
   env: Env,
-  origin: string,
   record: { salt: string; hash: string }
-): Promise<void> {
-  memoryClaimedPinRecord = record;
-  const serialized = JSON.stringify(record);
+): Promise<boolean> {
+  if (!env.ENDLOCK_KV) return false;
   try {
-    if (env.ENDLOCK_KV) {
-      await env.ENDLOCK_KV.put(ADMIN_PIN_HASH_KEY, serialized);
-      return;
-    }
-    const edgeCache = getEdgeCache();
-    if (edgeCache) {
-      const cacheUrl = new URL(`/__endlock_feedback/${ADMIN_PIN_HASH_KEY}`, origin);
-      await edgeCache.put(
-        new Request(cacheUrl.toString(), { method: 'GET' }),
-        new Response(serialized, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': 'public, max-age=31536000',
-          },
-        })
-      );
-    }
+    await env.ENDLOCK_KV.put(ADMIN_PIN_HASH_KEY, JSON.stringify(record));
+    memoryClaimedPinRecord = record;
+    return true;
   } catch {
-    // memory fallback already updated
+    return false;
   }
 }
 
 async function verifyOwnerPinServer(
   candidatePin: unknown,
   env: Env,
-  origin: string,
   clientKey: string
-): Promise<{ ok: boolean; setupRequired?: boolean; rateLimited?: boolean; retryAfterSec?: number }> {
+): Promise<{
+  ok: boolean;
+  setupRequired?: boolean;
+  lockedNoSecret?: boolean;
+  rateLimited?: boolean;
+  retryAfterSec?: number;
+}> {
   const rateCheck = checkPinRateLimit(clientKey);
   if (rateCheck.limited) {
     return { ok: false, rateLimited: true, retryAfterSec: rateCheck.retryAfterSec };
   }
 
   const configuredPin = (env.ADMIN_PIN || '').trim();
-  const claimedRecord = configuredPin ? null : await readClaimedPinRecord(env, origin);
+  if (!configuredPin && !env.ENDLOCK_KV) {
+    return { ok: false, lockedNoSecret: true };
+  }
+
+  const claimedRecord = configuredPin ? null : await readClaimedPinRecord(env);
 
   if (!configuredPin && !claimedRecord) {
     return { ok: false, setupRequired: true };
@@ -1183,7 +1493,7 @@ async function handleFeedbackRequest(request: Request, env: Env, url: URL): Prom
   const clientKey = getClientRateLimitKey(request);
 
   if (method === 'GET') {
-    const auth = await verifyOwnerPinServer(headerPin, env, url.origin, clientKey);
+    const auth = await verifyOwnerPinServer(headerPin, env, clientKey);
     if (!auth.ok) {
       if (auth.rateLimited) {
         return jsonResponse(
@@ -1195,13 +1505,24 @@ async function handleFeedbackRequest(request: Request, env: Env, url: URL): Prom
           }
         );
       }
+      if (auth.lockedNoSecret) {
+        return jsonResponse(
+          403,
+          {
+            ok: false,
+            lockedNoSecret: true,
+            error: 'Owner Inbox is locked. Configure ADMIN_PIN in Cloudflare Worker secrets to access.',
+          },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
       return jsonResponse(
         401,
         {
           ok: false,
           ...(auth.setupRequired ? { setupRequired: true } : {}),
           error: auth.setupRequired
-            ? 'Owner PIN is not set yet. Create an Owner PIN to claim this inbox or set ADMIN_PIN in environment secrets.'
+            ? 'Owner PIN is not set yet. Claim your Owner PIN once or configure ADMIN_PIN in Worker secrets.'
             : 'Invalid owner PIN.',
         },
         { 'Cache-Control': 'no-store' }
@@ -1212,7 +1533,7 @@ async function handleFeedbackRequest(request: Request, env: Env, url: URL): Prom
   }
 
   if (method === 'DELETE') {
-    const auth = await verifyOwnerPinServer(headerPin, env, url.origin, clientKey);
+    const auth = await verifyOwnerPinServer(headerPin, env, clientKey);
     if (!auth.ok) {
       if (auth.rateLimited) {
         return jsonResponse(
@@ -1224,14 +1545,23 @@ async function handleFeedbackRequest(request: Request, env: Env, url: URL): Prom
           }
         );
       }
+      if (auth.lockedNoSecret) {
+        return jsonResponse(
+          403,
+          {
+            ok: false,
+            lockedNoSecret: true,
+            error: 'Owner Inbox is locked. Configure ADMIN_PIN in Cloudflare Worker secrets to access.',
+          },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
       return jsonResponse(
         401,
         {
           ok: false,
           ...(auth.setupRequired ? { setupRequired: true } : {}),
-          error: auth.setupRequired
-            ? 'Owner PIN is not set yet.'
-            : 'Invalid owner PIN.',
+          error: auth.setupRequired ? 'Owner PIN is not set yet.' : 'Invalid owner PIN.',
         },
         { 'Cache-Control': 'no-store' }
       );
@@ -1263,11 +1593,29 @@ async function handleFeedbackRequest(request: Request, env: Env, url: URL): Prom
     const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : '';
     if (action === 'setup-pin') {
       const configuredPin = (env.ADMIN_PIN || '').trim();
-      const existingClaim = configuredPin ? null : await readClaimedPinRecord(env, url.origin);
-      if (configuredPin || existingClaim) {
+      if (configuredPin) {
         return jsonResponse(
           403,
           { ok: false, error: 'Owner PIN is already configured.' },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      if (!env.ENDLOCK_KV) {
+        return jsonResponse(
+          403,
+          {
+            ok: false,
+            lockedNoSecret: true,
+            error: 'Owner Inbox is locked. Configure ADMIN_PIN in Cloudflare Worker secrets to access.',
+          },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      const existingClaim = await readClaimedPinRecord(env);
+      if (existingClaim) {
+        return jsonResponse(
+          403,
+          { ok: false, error: 'Owner PIN is already claimed and locked.' },
           { 'Cache-Control': 'no-store' }
         );
       }
@@ -1282,14 +1630,21 @@ async function handleFeedbackRequest(request: Request, env: Env, url: URL): Prom
       const saltBytes = crypto.getRandomValues(new Uint8Array(16));
       const salt = toHex(saltBytes);
       const hash = await sha256Hex(`${salt}:${newPin}`);
-      await writeClaimedPinRecord(env, url.origin, { salt, hash });
+      const stored = await writeClaimedPinRecord(env, { salt, hash });
+      if (!stored) {
+        return jsonResponse(
+          500,
+          { ok: false, error: 'Could not save Owner PIN globally. Configure ADMIN_PIN in Worker secrets.' },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
       const items = await readFeedbackInbox(env, url.origin);
       return jsonResponse(200, { ok: true, items }, { 'Cache-Control': 'no-store' });
     }
 
     if (action === 'resolve' || action === 'delete' || action === 'clear-resolved') {
       const suppliedPin = (typeof body.pin === 'string' ? body.pin : '') || headerPin;
-      const auth = await verifyOwnerPinServer(suppliedPin, env, url.origin, clientKey);
+      const auth = await verifyOwnerPinServer(suppliedPin, env, clientKey);
       if (!auth.ok) {
         if (auth.rateLimited) {
           return jsonResponse(
@@ -1299,6 +1654,17 @@ async function handleFeedbackRequest(request: Request, env: Env, url: URL): Prom
               'Cache-Control': 'no-store',
               'Retry-After': String(auth.retryAfterSec ?? 900),
             }
+          );
+        }
+        if (auth.lockedNoSecret) {
+          return jsonResponse(
+            403,
+            {
+              ok: false,
+              lockedNoSecret: true,
+              error: 'Owner Inbox is locked. Configure ADMIN_PIN in Cloudflare Worker secrets to access.',
+            },
+            { 'Cache-Control': 'no-store' }
           );
         }
         return jsonResponse(

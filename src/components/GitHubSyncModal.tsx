@@ -3,6 +3,8 @@ import {
   AlertCircle,
   CheckCircle2,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileCode2,
   GitBranch,
   Globe,
@@ -215,6 +217,7 @@ export function GitHubSyncModal({
   const [commitMessage, setCommitMessage] = useState('Update project files from Endlock AI Studio');
   const [isPrivate, setIsPrivate] = useState(false);
   const [tokenInput, setTokenInput] = useState('');
+  const [showTokenInput, setShowTokenInput] = useState(false);
   const [rememberToken, setRememberToken] = useState(false);
   const [verifyingToken, setVerifyingToken] = useState(false);
   const [verifiedAccount, setVerifiedAccount] = useState<VerifiedGitHubAccount | null>(null);
@@ -653,7 +656,7 @@ export function GitHubSyncModal({
                 <div className="relative flex-1">
                   <input
                     id="gh-pat-input"
-                    type="password"
+                    type={showTokenInput ? 'text' : 'password'}
                     value={tokenInput}
                     onChange={e => {
                       setTokenInput(e.target.value);
@@ -664,15 +667,17 @@ export function GitHubSyncModal({
                     placeholder="ghp_... or github_pat_..."
                     autoComplete="off"
                     spellCheck={false}
-                    className={`w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] py-2 pl-3 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15 ${
-                      maskedPat ? 'pr-32' : 'pr-3'
-                    }`}
+                    className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] py-2 pl-3 pr-16 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
                   />
-                  {maskedPat && (
-                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700">
-                      {maskedPat}
-                    </span>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowTokenInput(v => !v)}
+                    title={showTokenInput ? 'Hide token' : 'Show token'}
+                    aria-label={showTokenInput ? 'Hide token' : 'Show token'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    {showTokenInput ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
                 </div>
                 <button
                   type="button"
