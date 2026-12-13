@@ -8,24 +8,33 @@ import {
   Download,
   RotateCcw,
   AlertCircle,
-  Wrench,
   ChevronDown,
   FileArchive,
   FileCode2,
+  Link2,
+  Check,
 } from 'lucide-react';
 import type { CreationType, VirtualFiles } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
 import {
   containsDiffMarkers,
   isCompleteHtmlDocument,
+  preFlightSanitizeHtml,
   repairGameError,
 } from '@/services/aiService';
 import { buildProjectZipBlob } from '@/utils/projectExport';
+import { buildLiveAppShareUrl, copyTextToClipboard } from '@/utils/shareLink';
+import {
+  buildEndlockDbBootstrapScript,
+  injectEndlockDbIntoHtml,
+  sanitizeEndlockAppId,
+} from '@/utils/endlockDbScript';
 import { ENGINE_HELPERS_SOURCE } from '@/utils/engineHelpersTemplate';
 import {
   bundleVirtualFiles,
   ensureDefaultExportInApp,
   ensureReactHookImports,
+  isReactVirtualProject,
   normalizeVirtualPath,
   repairTruncatedTsx,
   sanitizeHtmlPreview,
@@ -44,6 +53,7 @@ interface PreviewFrameProps {
   onRetry: () => void;
   hasError: boolean;
   prompt?: string;
+  projectId?: string | null;
   onFilesRepaired?: (files: VirtualFiles, bundledCode: string) => void;
   onAutoHealLog?: (event: { phase: 'detect' | 'fixed' | 'failed'; message: string; files?: string[] }) => void;
 }
@@ -59,8 +69,7 @@ function slugify(text: string): string {
 }
 
 function hasCodeFiles(files?: VirtualFiles): boolean {
-  if (!files) return false;
-  return Object.keys(files).some(k => /\.(tsx?|jsx?)$/i.test(k));
+  return isReactVirtualProject(files);
 }
 
 // Bootstrap injected into pure HTML srcDoc iframes: reports runtime, console, and empty-#root mount errors
@@ -100,19 +109,22 @@ const ERROR_HOOK = `<script>(function(){
   });
 })();</script>`;
 
-function injectErrorHook(code: string): string {
-  const sanitized = sanitizeHtmlPreview(code);
-  if (sanitized.includes('__gameError')) return sanitized;
-  if (/<head[^>]*>/i.test(sanitized)) {
-    return sanitized.replace(/<head[^>]*>/i, (m) => `${m}${ERROR_HOOK}`);
+function injectErrorHook(code: string, appId: string): string {
+  const sanitized = preFlightSanitizeHtml(code);
+  const withDb = injectEndlockDbIntoHtml(sanitized, appId);
+  if (withDb.includes('__gameError')) return withDb;
+  if (/<head[^>]*>/i.test(withDb)) {
+    return withDb.replace(/<head[^>]*>/i, (m) => `${m}${ERROR_HOOK}`);
   }
-  return ERROR_HOOK + sanitized;
+  return ERROR_HOOK + withDb;
 }
 
 function buildImportMapPreviewHtml(
   rawFiles: VirtualFiles,
-  creationType: CreationType
+  creationType: CreationType,
+  appId: string
 ): string {
+  const dbScriptTag = buildEndlockDbBootstrapScript(appId);
   const cleanFiles = sanitizeVirtualFiles(rawFiles, creationType);
   const preparedFiles: VirtualFiles = {};
   const cssChunks: string[] = [];
@@ -162,6 +174,7 @@ function buildImportMapPreviewHtml(
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Endlock Preview</title>
+    ${dbScriptTag}
     <script>
       (function () {
         var reported = 0;
@@ -234,15 +247,6 @@ function buildImportMapPreviewHtml(
           try {
             window.parent.postMessage({ __previewReady: true }, '*');
           } catch (e) {}
-          var rootEl = document.getElementById('root');
-          if (rootEl && !window.__ENDLOCK_MOUNTED__) {
-            rootEl.innerHTML =
-              '<div style="font-family:system-ui,-apple-system,sans-serif;max-width:560px;margin:40px auto;padding:20px 24px;border-radius:16px;border:1px solid #fecaca;background:#fef2f2;color:#991b1b;box-shadow:0 4px 20px rgba(0,0,0,0.06);">' +
-              '<div style="font-weight:700;font-size:14px;margin-bottom:6px;">Preview Runtime Error — Auto-healing...</div>' +
-              '<pre style="white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.5;margin:0;color:#b91c1c;">' +
-              String(msg).replace(/</g, '&lt;').replace(/>/g, '&gt;') +
-              '</pre></div>';
-          }
         }
 
         function resolveRelativeFile(fromFile, spec) {
@@ -418,12 +422,7 @@ function buildImportMapPreviewHtml(
               "  }",
               "  render() {",
               "    if (this.state.errorMessage) {",
-              "      return React.createElement('div', { style: { fontFamily: 'system-ui, sans-serif', padding: '24px' } },",
-              "        React.createElement('div', { style: { maxWidth: '520px', margin: '32px auto', padding: '20px', borderRadius: '16px', border: '1px solid #fecaca', background: '#fef2f2', color: '#991b1b' } },",
-              "          React.createElement('div', { style: { fontWeight: 700, fontSize: '14px', marginBottom: '6px' } }, 'Preview Error — Auto-healing...'),",
-              "          React.createElement('pre', { style: { margin: 0, fontSize: '12px', whiteSpace: 'pre-wrap' } }, this.state.errorMessage)",
-              "        )",
-              "      );",
+              "      return null;",
               "    }",
               "    return this.props.children;",
               "  }",
@@ -476,6 +475,7 @@ export function PreviewFrame({
   onRetry,
   hasError,
   prompt,
+  projectId,
   onFilesRepaired,
   onAutoHealLog,
 }: PreviewFrameProps) {
@@ -483,14 +483,19 @@ export function PreviewFrame({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
   const isGame = creationType === 'game';
+  const resolvedAppId = useMemo(
+    () => sanitizeEndlockAppId(projectId, prompt || (isGame ? 'endlock-game' : 'endlock-app')),
+    [projectId, prompt, isGame]
+  );
   const [autoFixing, setAutoFixing] = useState(false);
-  const [autoFixNote, setAutoFixNote] = useState('');
   const [fixedCode, setFixedCode] = useState<string | null>(null);
   const [fixedFiles, setFixedFiles] = useState<VirtualFiles | null>(null);
   const [isIframeRendering, setIsIframeRendering] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [exportingZip, setExportingZip] = useState(false);
+  const [copiedLiveLink, setCopiedLiveLink] = useState(false);
   const fixAttemptsRef = useRef(0);
+  const revealTimerRef = useRef<number | null>(null);
   const codeRef = useRef('');
   const filesRef = useRef<VirtualFiles | undefined>(undefined);
   const onFilesRepairedRef = useRef(onFilesRepaired);
@@ -505,11 +510,15 @@ export function PreviewFrame({
       if (!hasCodeFiles(files) && files['index.html'] && !isCompleteHtmlDocument(files['index.html'])) {
         return undefined;
       }
-      return sanitizeVirtualFiles(files, creationType);
+      const nextSanitized = sanitizeVirtualFiles(files, creationType);
+      if (nextSanitized['index.html']) {
+        nextSanitized['index.html'] = preFlightSanitizeHtml(nextSanitized['index.html']);
+      }
+      return nextSanitized;
     }
     if (code && code.trim()) {
       if (!isCompleteHtmlDocument(code)) return undefined;
-      return sanitizeVirtualFiles({ 'index.html': code }, creationType);
+      return sanitizeVirtualFiles({ 'index.html': preFlightSanitizeHtml(code) }, creationType);
     }
     return undefined;
   }, [files, code, creationType]);
@@ -519,30 +528,30 @@ export function PreviewFrame({
   const bundledSource = useMemo(() => {
     if (sanitizedIncomingFiles && Object.keys(sanitizedIncomingFiles).length > 0) {
       return hasCodeFiles(sanitizedIncomingFiles)
-        ? buildImportMapPreviewHtml(sanitizedIncomingFiles, creationType)
-        : bundleVirtualFiles(sanitizedIncomingFiles, creationType);
+        ? buildImportMapPreviewHtml(sanitizedIncomingFiles, creationType, resolvedAppId)
+        : preFlightSanitizeHtml(bundleVirtualFiles(sanitizedIncomingFiles, creationType));
     }
     if (code && isCompleteHtmlDocument(code)) {
-      return sanitizeHtmlPreview(code);
+      return preFlightSanitizeHtml(code);
     }
     return '';
-  }, [sanitizedIncomingFiles, code, creationType]);
+  }, [sanitizedIncomingFiles, code, creationType, resolvedAppId]);
 
   const displayedCode = useMemo(() => {
     if (fixedCode && (!fixedFiles || !hasCodeFiles(fixedFiles))) {
       if (!isCompleteHtmlDocument(fixedCode)) return bundledSource;
-      return sanitizeHtmlPreview(fixedCode);
+      return preFlightSanitizeHtml(fixedCode);
     }
     if (fixedFiles && Object.keys(fixedFiles).length > 0) {
       if (Object.values(fixedFiles).some(v => containsDiffMarkers(v))) {
         return bundledSource;
       }
       return hasCodeFiles(fixedFiles)
-        ? buildImportMapPreviewHtml(fixedFiles, creationType)
-        : bundleVirtualFiles(fixedFiles, creationType);
+        ? buildImportMapPreviewHtml(fixedFiles, creationType, resolvedAppId)
+        : preFlightSanitizeHtml(bundleVirtualFiles(fixedFiles, creationType));
     }
     return bundledSource;
-  }, [fixedCode, fixedFiles, bundledSource, creationType]);
+  }, [fixedCode, fixedFiles, bundledSource, creationType, resolvedAppId]);
 
   const srcDocHtml = useMemo(() => {
     if (!displayedCode || containsDiffMarkers(displayedCode)) return '';
@@ -550,8 +559,26 @@ export function PreviewFrame({
       return displayedCode;
     }
     if (!isCompleteHtmlDocument(displayedCode)) return '';
-    return injectErrorHook(displayedCode);
-  }, [displayedCode, activeFiles]);
+    return injectErrorHook(displayedCode, resolvedAppId);
+  }, [displayedCode, activeFiles, resolvedAppId]);
+
+  const clearRevealTimer = useCallback(() => {
+    if (revealTimerRef.current !== null) {
+      window.clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleReveal = useCallback(
+    (delayMs = 180) => {
+      clearRevealTimer();
+      revealTimerRef.current = window.setTimeout(() => {
+        revealTimerRef.current = null;
+        setIsIframeRendering(false);
+      }, delayMs);
+    },
+    [clearRevealTimer]
+  );
 
   useEffect(() => {
     codeRef.current = bundledSource;
@@ -559,10 +586,10 @@ export function PreviewFrame({
     setFixedCode(null);
     setFixedFiles(null);
     fixAttemptsRef.current = 0;
-    setAutoFixNote('');
   }, [bundledSource, sanitizedIncomingFiles]);
 
   useEffect(() => {
+    clearRevealTimer();
     if (!srcDocHtml || loading || hasError) {
       setIsIframeRendering(false);
       return;
@@ -570,16 +597,19 @@ export function PreviewFrame({
     setIsIframeRendering(true);
     const safetyTimer = window.setTimeout(() => {
       setIsIframeRendering(false);
-    }, 1500);
-    return () => window.clearTimeout(safetyTimer);
-  }, [srcDocHtml, loading, hasError]);
+    }, 1800);
+    return () => {
+      clearRevealTimer();
+      window.clearTimeout(safetyTimer);
+    };
+  }, [srcDocHtml, loading, hasError, clearRevealTimer]);
 
   const handleIframeLoad = useCallback(() => {
-    setIsIframeRendering(false);
+    scheduleReveal(180);
     if (iframeRef.current) {
       iframeRef.current.focus();
     }
-  }, []);
+  }, [scheduleReveal]);
 
   const handleRuntimeError = useCallback(
     async (rawMessage: unknown) => {
@@ -589,11 +619,9 @@ export function PreviewFrame({
       const currentFiles = filesRef.current;
       if (!src && (!currentFiles || Object.keys(currentFiles).length === 0)) return;
 
+      clearRevealTimer();
       fixAttemptsRef.current += 1;
       setAutoFixing(true);
-      setAutoFixNote(
-        `Detected an error — auto-fixing (attempt ${fixAttemptsRef.current} of 2)...`
-      );
       onAutoHealLogRef.current?.({
         phase: 'detect',
         message: `Auto-heal attempt ${fixAttemptsRef.current}/2: ${safeMessage.slice(0, 180)}`,
@@ -609,10 +637,13 @@ export function PreviewFrame({
 
       if (result.files) {
         const cleanRepaired = sanitizeVirtualFiles(result.files, creationType);
+        if (cleanRepaired['index.html']) {
+          cleanRepaired['index.html'] = preFlightSanitizeHtml(cleanRepaired['index.html']);
+        }
         const repairedHasDiff = Object.values(cleanRepaired).some(v => containsDiffMarkers(v));
         const nextBundle = hasCodeFiles(cleanRepaired)
-          ? buildImportMapPreviewHtml(cleanRepaired, creationType)
-          : result.code || bundleVirtualFiles(cleanRepaired, creationType);
+          ? buildImportMapPreviewHtml(cleanRepaired, creationType, resolvedAppId)
+          : preFlightSanitizeHtml(result.code || bundleVirtualFiles(cleanRepaired, creationType));
         const isHtmlResultValid =
           hasCodeFiles(cleanRepaired) || isCompleteHtmlDocument(nextBundle);
         if (!repairedHasDiff && isHtmlResultValid) {
@@ -620,6 +651,7 @@ export function PreviewFrame({
             fp => cleanRepaired[fp] !== currentFiles?.[fp]
           );
           const healedFiles = changedFiles.length > 0 ? changedFiles : Object.keys(cleanRepaired);
+          setIsIframeRendering(true);
           setFixedFiles(cleanRepaired);
           setFixedCode(nextBundle);
           filesRef.current = cleanRepaired;
@@ -630,19 +662,17 @@ export function PreviewFrame({
             message: `Auto-healed preview error (${healedFiles.length} file${healedFiles.length === 1 ? '' : 's'} patched).`,
             files: healedFiles,
           });
-          setAutoFixNote('Fixed! Your project was patched automatically.');
-          setTimeout(() => setAutoFixNote(''), 5000);
         } else {
           onAutoHealLogRef.current?.({
             phase: 'failed',
             message: 'Auto-heal returned incomplete output; kept existing preview.',
           });
-          setAutoFixNote('');
         }
       } else if (result.code && isCompleteHtmlDocument(result.code)) {
-        const cleanHtml = sanitizeHtmlPreview(result.code);
+        const cleanHtml = preFlightSanitizeHtml(sanitizeHtmlPreview(result.code));
         if (isCompleteHtmlDocument(cleanHtml)) {
           const nextFiles: VirtualFiles = { 'index.html': cleanHtml };
+          setIsIframeRendering(true);
           setFixedCode(cleanHtml);
           codeRef.current = cleanHtml;
           onFilesRepairedRef.current?.(nextFiles, cleanHtml);
@@ -651,25 +681,21 @@ export function PreviewFrame({
             message: 'Auto-healed preview runtime error in index.html.',
             files: ['index.html'],
           });
-          setAutoFixNote('Fixed! Your project was patched automatically.');
-          setTimeout(() => setAutoFixNote(''), 5000);
         } else {
           onAutoHealLogRef.current?.({
             phase: 'failed',
             message: 'Auto-heal returned incomplete HTML; kept existing preview.',
           });
-          setAutoFixNote('');
         }
       } else {
         onAutoHealLogRef.current?.({
           phase: 'failed',
           message: result.error || 'Auto-heal could not resolve the preview error automatically.',
         });
-        setAutoFixNote('');
       }
       setAutoFixing(false);
     },
-    [autoFixing, creationType]
+    [autoFixing, creationType, clearRevealTimer, resolvedAppId]
   );
 
   useEffect(() => {
@@ -677,16 +703,16 @@ export function PreviewFrame({
       if (!e.data || typeof e.data !== 'object') return;
       const payload = e.data as { __previewReady?: boolean; __gameError?: boolean; message?: unknown };
       if (payload.__previewReady) {
-        setIsIframeRendering(false);
+        scheduleReveal(150);
       }
       if (payload.__gameError) {
-        setIsIframeRendering(false);
+        clearRevealTimer();
         handleRuntimeError(payload.message ?? 'Unknown runtime error');
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [handleRuntimeError]);
+  }, [handleRuntimeError, scheduleReveal, clearRevealTimer]);
 
   useEffect(() => {
     if (!showExportMenu) return;
@@ -743,6 +769,27 @@ export function PreviewFrame({
     }
   };
 
+  const handleCopyLiveLink = async () => {
+    if (!displayedCode && (!activeFiles || Object.keys(activeFiles).length === 0)) return;
+    try {
+      const shareUrl = await buildLiveAppShareUrl({
+        appId: resolvedAppId,
+        title: prompt || (isGame ? 'Endlock Game' : 'Endlock App'),
+        creationType,
+        prompt,
+        code: displayedCode,
+        files: activeFiles,
+      });
+      const ok = await copyTextToClipboard(shareUrl);
+      if (ok) {
+        setCopiedLiveLink(true);
+        setTimeout(() => setCopiedLiveLink(false), 2500);
+      }
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
   const hasRenderableProject = Boolean(srcDocHtml);
 
   return (
@@ -771,20 +818,6 @@ export function PreviewFrame({
           </span>
         </div>
       </div>
-
-      {/* Auto-fix banner */}
-      {(autoFixing || autoFixNote) && (
-        <div
-          className={`flex items-center gap-2 border-b px-4 py-2 text-xs ${
-            autoFixing
-              ? 'border-amber-200 bg-amber-50 text-amber-700'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-700'
-          }`}
-        >
-          <Wrench size={13} className={autoFixing ? 'animate-pulse' : ''} />
-          {autoFixNote}
-        </div>
-      )}
 
       {/* Preview area */}
       <div className="relative flex-1 overflow-hidden bg-[#f8fafc]">
@@ -832,20 +865,22 @@ export function PreviewFrame({
           </div>
         ) : srcDocHtml ? (
           <div className="relative h-full w-full">
-            {isIframeRendering && (
-              <div className="pointer-events-none absolute inset-x-0 top-4 z-20 flex justify-center">
-                <div className="inline-flex items-center gap-2 rounded-xl border border-indigo-200/80 bg-white/95 px-3.5 py-1.5 text-xs font-semibold text-slate-700 shadow-md shadow-slate-900/5 backdrop-blur-sm">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-amber-400" />
-                  <span>⚡ Rendering live preview...</span>
+            {(isIframeRendering || autoFixing) && (
+              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3.5 bg-slate-50/95 backdrop-blur-xs">
+                <div className="relative flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-indigo-50 to-cyan-50 ring-1 ring-indigo-200 shadow-sm">
+                  <Loader2 size={28} className="animate-spin text-indigo-600" />
                 </div>
+                <p className="text-sm font-semibold text-slate-700">
+                  Optimizing Preview...
+                </p>
               </div>
             )}
             <iframe
               ref={iframeRef}
               title={isGame ? t.preview.liveGamePreview : t.preview.liveAppPreview}
-              className={`h-full min-h-[500px] w-full border-0 outline-none ${
+              className={`h-full min-h-[500px] w-full border-0 outline-none transition-opacity duration-200 ${
                 isGame ? 'bg-[#0f172a]' : 'bg-[#f8fafc]'
-              }`}
+              } ${isIframeRendering || autoFixing ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
               tabIndex={0}
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-pointer-lock"
               srcDoc={srcDocHtml}
@@ -928,7 +963,7 @@ export function PreviewFrame({
                         Project Source (.zip)
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        package.json, index.html &amp; all src/ files
+                        index.html, styles.css &amp; app.js / project files
                       </div>
                     </div>
                   </button>
@@ -951,6 +986,18 @@ export function PreviewFrame({
                 </div>
               )}
             </div>
+            <button
+              type="button"
+              onClick={handleCopyLiveLink}
+              className={`flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-all ${
+                copiedLiveLink
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                  : 'border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:border-indigo-300 hover:bg-indigo-100/70'
+              }`}
+            >
+              {copiedLiveLink ? <Check size={15} /> : <Link2 size={15} />}
+              <span>{copiedLiveLink ? 'Copied!' : 'Copy Live App Link'}</span>
+            </button>
             <button
               onClick={onPublish}
               className="group flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-500/25 transition-all hover:scale-[1.03] hover:shadow-lg hover:shadow-indigo-500/30"

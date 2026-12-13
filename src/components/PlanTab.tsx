@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
-import { Lightbulb, Loader2, Send, Sparkles, RotateCcw } from 'lucide-react';
+import { Lightbulb, Loader2, Send, Sparkles, RotateCcw, Info } from 'lucide-react';
 import type { CreationType, PlanMessage } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
-import { generatePlan, getStoredByokConfig, getStoredUserEmail } from '@/services/aiService';
+import { generatePlan, getStoredByokConfig, getStoredUserEmail, isGameBuildPrompt } from '@/services/aiService';
+import { getActiveKiloToken } from '@/services/kiloAuth';
 import { PlanMessageBody } from '@/components/PlanPromptActions';
 
 interface PlanTabProps {
@@ -40,9 +41,15 @@ export function PlanTab({
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const isGame = creationType === 'game';
-  const starters = isGame
-    ? [t.plan.starterGame1, t.plan.starterGame2, t.plan.starterGame3]
-    : [t.plan.starterApp1, t.plan.starterApp2, t.plan.starterApp3];
+  const starters = [
+    t.plan.starterApp1,
+    t.plan.starterApp2,
+    t.plan.starterApp3,
+    t.plan.starterGame4,
+  ];
+  const lastUserText = [...messages].reverse().find(m => m.role === 'user')?.text || '';
+  const showGameNotice =
+    isGame || isGameBuildPrompt(input) || isGameBuildPrompt(lastUserText);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -54,7 +61,7 @@ export function PlanTab({
     const prompt = (text || input).trim();
     if (!prompt || loading) return;
 
-    if (!getStoredByokConfig() && !getStoredUserEmail()) {
+    if (!getStoredByokConfig() && !getActiveKiloToken() && !getStoredUserEmail()) {
       onRequireEmail?.();
       return;
     }
@@ -208,6 +215,12 @@ export function PlanTab({
 
       {/* Input */}
       <div className="border-t border-slate-200/80 bg-white p-4">
+        {showGameNotice && (
+          <div className="mb-3 flex items-start gap-2 rounded-xl border border-amber-200/90 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
+            <Info size={14} className="mt-0.5 shrink-0 text-amber-600" />
+            <span>{t.sidebar.experimentalGameNotice}</span>
+          </div>
+        )}
         <div className="flex items-center gap-2">
           <input
             value={input}

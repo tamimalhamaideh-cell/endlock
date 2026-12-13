@@ -7,6 +7,12 @@ import {
   Mail,
   Check,
   Trash2,
+  LogIn,
+  LogOut,
+  KeyRound,
+  ExternalLink,
+  Loader2,
+  ShieldCheck,
 } from 'lucide-react';
 import { useLanguage, LANGUAGES } from '@/i18n/LanguageContext';
 import {
@@ -14,9 +20,20 @@ import {
   getStoredByokConfig,
   getStoredUserEmail,
   isValidUserEmail,
+  maskApiKey,
   maskUserEmail,
   setStoredUserEmail,
 } from '@/services/aiService';
+import {
+  clearStoredManualKiloKey,
+  getKiloAuthState,
+  getStoredManualKiloKey,
+  setStoredManualKiloKey,
+  signInWithKiloOAuth,
+  signOutKiloOAuth,
+  subscribeKiloAuthUpdates,
+  type KiloAuthState,
+} from '@/services/kiloAuth';
 import {
   WELCOME_BUILD_CREDITS,
   formatCredits,
@@ -38,6 +55,19 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   const [buildCredits, setBuildCredits] = useState(() => getStoredBuildCredits());
   const [hasByok, setHasByok] = useState(() => Boolean(getStoredByokConfig()));
 
+  const [kiloAuth, setKiloAuth] = useState<KiloAuthState>(() => getKiloAuthState());
+  const [kiloOAuthLoading, setKiloOAuthLoading] = useState(false);
+  const [kiloAuthError, setKiloAuthError] = useState('');
+  const [kiloKeyInput, setKiloKeyInput] = useState('');
+  const [kiloKeySavedNotice, setKiloKeySavedNotice] = useState(false);
+
+  useEffect(() => {
+    const unsub = subscribeKiloAuthUpdates(() => {
+      setKiloAuth(getKiloAuthState());
+    });
+    return unsub;
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     setSavedEmail(getStoredUserEmail());
@@ -46,11 +76,21 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     setEmailError('');
     setBuildCredits(getStoredBuildCredits());
     setHasByok(Boolean(getStoredByokConfig()));
+    setKiloAuth(getKiloAuthState());
+    setKiloAuthError('');
+    setKiloKeyInput('');
+    setKiloKeySavedNotice(false);
   }, [open]);
 
   if (!open) return null;
 
-  const maskedSavedEmail = savedEmail ? maskUserEmail(savedEmail) : '';
+  const maskEmailDisplay = (raw: string) => (raw ? maskUserEmail(raw) : '');
+  const maskedSavedEmail = maskEmailDisplay(savedEmail);
+  const maskedKiloAccountLabel = kiloAuth.accountLabel?.includes('@')
+    ? maskEmailDisplay(kiloAuth.accountLabel) || 'Kilo Account'
+    : kiloAuth.accountLabel;
+  const storedManualKiloKey = getStoredManualKiloKey();
+  const maskedManualKiloKey = storedManualKiloKey ? maskApiKey(storedManualKiloKey) : '';
 
   const handleSaveEmail = async () => {
     const normalized = emailInput.trim().toLowerCase();
@@ -74,9 +114,56 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     setEmailError('');
   };
 
+  const handleKiloOAuthSignIn = async () => {
+    setKiloAuthError('');
+    setKiloOAuthLoading(true);
+    try {
+      const next = await signInWithKiloOAuth();
+      setKiloAuth(next);
+    } catch (err) {
+      setKiloAuthError(
+        err instanceof Error ? err.message : 'Could not complete Kilo sign-in. Please try again.'
+      );
+    } finally {
+      setKiloOAuthLoading(false);
+    }
+  };
+
+  const handleKiloSignOut = async () => {
+    setKiloAuthError('');
+    await signOutKiloOAuth();
+    setKiloAuth(getKiloAuthState());
+  };
+
+  const handleSaveManualKiloKey = () => {
+    const trimmed = kiloKeyInput.trim();
+    if (!trimmed) {
+      setKiloAuthError('Paste your Kilo API key from app.kilo.ai first.');
+      return;
+    }
+    setKiloAuthError('');
+    try {
+      setStoredManualKiloKey(trimmed);
+      setKiloKeyInput('');
+      setKiloAuth(getKiloAuthState());
+      setKiloKeySavedNotice(true);
+      setTimeout(() => setKiloKeySavedNotice(false), 2000);
+    } catch (err) {
+      setKiloAuthError(err instanceof Error ? err.message : 'Could not save Kilo API key.');
+    }
+  };
+
+  const handleClearManualKiloKey = () => {
+    clearStoredManualKiloKey();
+    setKiloKeyInput('');
+    setKiloAuthError('');
+    setKiloKeySavedNotice(false);
+    setKiloAuth(getKiloAuthState());
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm">
-      <div className="relative w-full max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl shadow-indigo-500/10 sm:p-7">
+      <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl shadow-indigo-500/10 sm:p-7">
         <button
           onClick={onClose}
           className="absolute end-4 top-4 rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
@@ -96,34 +183,146 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
           </div>
         </div>
 
-        {/* Kilo AI Gateway Status Card */}
-        <div className="mb-4 flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
-          <InfinityIcon size={18} className="mt-0.5 shrink-0 text-emerald-600" />
-          <div className="flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-bold text-emerald-800">
-                {t.settings.kiloActive}
+        {/* Kilo AI Gateway + OAuth 2.1 Card */}
+        <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
+          <div className="flex items-start gap-3">
+            <InfinityIcon size={18} className="mt-0.5 shrink-0 text-emerald-600" />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-emerald-900">
+                  {kiloAuth.mode === 'oauth'
+                    ? 'Kilo Account Connected (OAuth 2.1)'
+                    : kiloAuth.mode === 'apikey'
+                      ? 'Personal Kilo API Key Active'
+                      : t.settings.kiloActive}
+                </p>
+                {hasByok ? (
+                  <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200">
+                    {t.credits.byokFreeUnlimited}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenRewardModal?.();
+                    }}
+                    className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold tabular-nums text-emerald-700 ring-1 ring-emerald-200 transition-colors hover:bg-emerald-100"
+                  >
+                    {formatCredits(buildCredits)} {t.credits.freeBuildsLabel} • +3.0
+                  </button>
+                )}
+              </div>
+
+              <p className="mt-1 text-[11px] leading-relaxed text-emerald-800/90">
+                {kiloAuth.mode === 'oauth'
+                  ? `Builds run using your own Kilo account (${maskedKiloAccountLabel || 'Connected'}) with scope kilo-gateway:inference.`
+                  : kiloAuth.mode === 'apikey'
+                    ? `Builds pass your personal Kilo API key (${kiloAuth.maskedKey}) directly to Kilo AI Gateway.`
+                    : t.emailGate.perksNote.replace('{amount}', formatCredits(WELCOME_BUILD_CREDITS))}
               </p>
-              {hasByok ? (
-                <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200">
-                  {t.credits.byokFreeUnlimited}
-                </span>
-              ) : (
+            </div>
+          </div>
+
+          {/* Primary OAuth 2.1 Continue with Kilo CTA */}
+          <div className="mt-3 space-y-2.5 border-t border-emerald-200/70 pt-3">
+            {kiloAuth.mode === 'oauth' ? (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <ShieldCheck size={14} className="shrink-0 text-emerald-600" />
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-slate-800">
+                      {maskedKiloAccountLabel || 'Kilo OAuth 2.1'}
+                    </p>
+                    <p className="text-[10px] text-emerald-700">
+                      Token {kiloAuth.maskedKey} • {kiloAuth.scope}
+                    </p>
+                  </div>
+                </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenRewardModal?.();
-                  }}
-                  className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold tabular-nums text-emerald-700 ring-1 ring-emerald-200 transition-colors hover:bg-emerald-100"
+                  onClick={handleKiloSignOut}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600"
                 >
-                  {formatCredits(buildCredits)} {t.credits.freeBuildsLabel} • +3.0
+                  <LogOut size={12} />
+                  <span>Sign Out</span>
                 </button>
-              )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleKiloOAuthSignIn}
+                disabled={kiloOAuthLoading}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.99] disabled:opacity-60"
+              >
+                {kiloOAuthLoading ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <LogIn size={14} />
+                )}
+                <span>{kiloOAuthLoading ? 'Opening Kilo Sign-In…' : 'Continue with Kilo'}</span>
+              </button>
+            )}
+
+            {/* Secondary manual Kilo API key fallback */}
+            <div className="rounded-lg border border-emerald-200/80 bg-white/90 p-2.5">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="settings-kilo-api-key"
+                  className="flex items-center gap-1 text-[11px] font-semibold text-slate-700"
+                >
+                  <KeyRound size={11} className="text-indigo-600" />
+                  <span>Or paste Kilo API key from app.kilo.ai</span>
+                </label>
+                <a
+                  href="https://app.kilo.ai"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline"
+                >
+                  <span>app.kilo.ai</span>
+                  <ExternalLink size={10} />
+                </a>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="settings-kilo-api-key"
+                  type="password"
+                  value={kiloKeyInput}
+                  onChange={e => {
+                    setKiloKeyInput(e.target.value);
+                    setKiloKeySavedNotice(false);
+                    if (kiloAuthError) setKiloAuthError('');
+                  }}
+                  placeholder={maskedManualKiloKey || 'Paste Kilo API key (optional)…'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="flex-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveManualKiloKey}
+                  className="flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-indigo-700"
+                >
+                  {kiloKeySavedNotice ? <Check size={12} /> : null}
+                  <span>{kiloKeySavedNotice ? t.settings.saved : t.settings.save}</span>
+                </button>
+                {(kiloKeyInput || storedManualKiloKey) && (
+                  <button
+                    type="button"
+                    onClick={handleClearManualKiloKey}
+                    title="Clear Kilo API key"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-slate-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
             </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-emerald-700/90">
-              {t.emailGate.perksNote.replace('{amount}', formatCredits(WELCOME_BUILD_CREDITS))}
-            </p>
+
+            {kiloAuthError && (
+              <p className="text-[11px] font-medium leading-snug text-red-600">{kiloAuthError}</p>
+            )}
           </div>
         </div>
 

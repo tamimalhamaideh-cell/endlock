@@ -3,6 +3,7 @@ import type { CreationType, VirtualFiles } from '@/types';
 import { ENGINE_HELPERS_SOURCE } from '@/utils/engineHelpersTemplate';
 import {
   bundleVirtualFiles,
+  isReactVirtualProject,
   normalizeVirtualPath,
   sanitizeHtmlPreview,
   sanitizeVirtualFiles,
@@ -59,22 +60,52 @@ export async function buildProjectZipBlob(
     .map(([rawPath, content]) => [normalizeVirtualPath(rawPath), content] as const)
     .filter(([p]) => Boolean(p));
 
-  const codeEntries = entries.filter(([p]) => /\.(tsx?|jsx?)$/i.test(p));
+  const isReactProj = isReactVirtualProject(cleanFiles);
 
-  // Pure single-file HTML project
-  if (codeEntries.length === 0) {
-    const htmlContent =
-      entries.find(([p]) => /^index\.html?$/i.test(p))?.[1] ||
-      sanitizeHtmlPreview(bundledHtml) ||
-      '<!DOCTYPE html><html><body></body></html>';
+  // Vanilla HTML or Multi-file (index.html + styles.css + app.js)
+  if (!isReactProj) {
+    const rawIndexHtml = entries.find(([p]) => /^index\.html?$/i.test(p))?.[1];
     const cssEntries = entries.filter(([p]) => /\.css$/i.test(p));
-    const standalone =
-      bundledHtml && bundledHtml.trim() ? sanitizeHtmlPreview(bundledHtml) : htmlContent;
+    const jsEntries = entries.filter(([p]) => /\.js$/i.test(p));
+    const hasModularAssets = cssEntries.length > 0 || jsEntries.length > 0;
 
-    zip.file('index.html', standalone);
-    for (const [path, content] of cssEntries) {
-      zip.file(`src/${path.replace(/^src\//i, '')}`, stripStyleTagsFromCss(content));
+    if (hasModularAssets) {
+      let htmlOut =
+        rawIndexHtml ||
+        sanitizeHtmlPreview(bundledHtml) ||
+        '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" /></head><body></body></html>';
+
+      for (const [path, content] of cssEntries) {
+        const outPath = path.replace(/^src\//i, '');
+        zip.file(outPath, stripStyleTagsFromCss(content));
+        if (!new RegExp(`href\\s*=\\s*["'](?:\\./)?${outPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'i').test(htmlOut)) {
+          const linkTag = `<link rel="stylesheet" href="./${outPath}" />`;
+          htmlOut = /<\/head>/i.test(htmlOut)
+            ? htmlOut.replace(/<\/head>/i, `  ${linkTag}\n  </head>`)
+            : `${linkTag}\n${htmlOut}`;
+        }
+      }
+
+      for (const [path, content] of jsEntries) {
+        const outPath = path.replace(/^src\//i, '');
+        zip.file(outPath, content);
+        if (!new RegExp(`src\\s*=\\s*["'](?:\\./)?${outPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'i').test(htmlOut)) {
+          const scriptTag = `<script src="./${outPath}" defer></script>`;
+          htmlOut = /<\/body>/i.test(htmlOut)
+            ? htmlOut.replace(/<\/body>/i, `  ${scriptTag}\n  </body>`)
+            : `${htmlOut}\n${scriptTag}`;
+        }
+      }
+
+      zip.file('index.html', htmlOut);
+    } else {
+      const standalone =
+        bundledHtml && bundledHtml.trim()
+          ? sanitizeHtmlPreview(bundledHtml)
+          : rawIndexHtml || '<!DOCTYPE html><html><body></body></html>';
+      zip.file('index.html', standalone);
     }
+
     zip.file(
       'package.json',
       JSON.stringify(

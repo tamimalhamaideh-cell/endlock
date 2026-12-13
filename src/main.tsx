@@ -11,3 +11,11 @@ createRoot(document.getElementById('root')!).render(
     </LanguageProvider>
   </StrictMode>
 );
+
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      // Service worker registration skipped in unsupported/sandboxed contexts
+    });
+  });
+}

@@ -23,6 +23,7 @@ import {
   User,
   Plus,
 } from 'lucide-react';
+import { buildLiveAppShareUrl, copyTextToClipboard } from '@/utils/shareLink';
 import {
   AVATAR_PRESETS,
   countProjectComments,
@@ -467,11 +468,14 @@ export function ChannelView({
 
   const handleShareGame = async (project: PublishedProject) => {
     onShareProject(project.id);
-    const shareText = `Play "${project.title}" by ${project.creator} on ${channelProfile.name}'s Endlock Channel — ${window.location.href}`;
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareText);
-      }
+      const shareUrl = await buildLiveAppShareUrl({
+        title: project.title,
+        creationType: project.creationType,
+        prompt: project.desc,
+        code: project.code,
+      });
+      await copyTextToClipboard(shareUrl);
     } catch {
       // Clipboard may be restricted in sandboxed iframe; share counter still updates
     }

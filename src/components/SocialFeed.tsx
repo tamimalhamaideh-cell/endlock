@@ -2,6 +2,7 @@ import { useState, useRef } from 'react';
 import { Gamepad2, Layers, TrendingUp, Heart, Eye, Download, X, Send, MessageCircle, User, ThumbsUp, ThumbsDown, Share2, Check } from 'lucide-react';
 import type { CreationType, ProjectVote, PublishedProject } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { buildLiveAppShareUrl, copyTextToClipboard } from '@/utils/shareLink';
 
 interface SocialFeedProps {
   creationType: CreationType;
@@ -291,11 +292,13 @@ export function SocialFeed({
   const handleShare = async (project: PublishedProject) => {
     onShareProject?.(project.id);
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(
-          `Play "${project.title}" by ${project.creator} on Endlock AI — ${window.location.href}`
-        );
-      }
+      const liveUrl = await buildLiveAppShareUrl({
+        title: project.title,
+        creationType: project.creationType,
+        prompt: project.desc,
+        code: project.code,
+      });
+      await copyTextToClipboard(liveUrl);
     } catch {
       // ignore clipboard errors
     }

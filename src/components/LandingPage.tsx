@@ -17,14 +17,23 @@ import {
   MicOff,
   FileCode2,
   Tv,
+  Layers,
+  Info,
+  MessageSquarePlus,
+  Lock,
 } from 'lucide-react';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { isGameBuildPrompt } from '@/services/aiService';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { PROMPT_ATTACHMENT_ACCEPT, readPromptFiles } from '@/utils/promptMedia';
 import { ChannelView } from '@/components/ChannelView';
 import { PlayArcadeView } from '@/components/PlayArcadeView';
 import { BannerAdSlot } from '@/components/AdRewardModal';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
+import { PWAInstallButton } from '@/components/PWAInstallButton';
+import { ShareDropdown } from '@/components/ShareDropdown';
+import { getFeedbackUiLabels } from '@/components/FeedbackModal';
+import { enhanceUserPrompt } from '@/utils/promptEnhancer';
 import { FEATURED_ARCADE_SAMPLES } from '@/data/arcadeSamples';
 import {
   WELCOME_BUILD_CREDITS,
@@ -94,6 +103,11 @@ interface LandingPageProps {
   byokProviderLabel?: string | null;
   buildCredits?: number;
   onOpenRewardModal?: () => void;
+  onOpenFeedback?: () => void;
+  onOpenOwnerInbox?: () => void;
+  onOpenGitHub?: () => void;
+  onOpenSecrets?: () => void;
+  secretsCount?: number;
 }
 
 type HomeTab = 'new' | 'projects' | 'channel' | 'play';
@@ -160,6 +174,11 @@ export function LandingPage({
   byokProviderLabel,
   buildCredits = WELCOME_BUILD_CREDITS,
   onOpenRewardModal,
+  onOpenFeedback,
+  onOpenOwnerInbox,
+  onOpenGitHub,
+  onOpenSecrets,
+  secretsCount = 0,
 }: LandingPageProps) {
   const [activeTab, setActiveTab] = useState<HomeTab>('new');
   const [prompt, setPrompt] = useState('');
@@ -173,7 +192,7 @@ export function LandingPage({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachInputRef = useRef<HTMLInputElement>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
 
   const {
     isRecording,
@@ -384,7 +403,7 @@ export function LandingPage({
                 activeTab === 'play' ? 'bg-violet-500/15 text-violet-700' : 'bg-slate-100 text-slate-500'
               }`}
             >
-              <Gamepad2 size={14} />
+              <Layers size={14} />
             </span>
             <span className="flex-1">{t.sidebar.tabPlay}</span>
             <span
@@ -399,9 +418,28 @@ export function LandingPage({
           </button>
         </nav>
 
-        {/* Sidebar Bottom Note */}
-        <div className="hidden border-t border-slate-200/80 px-5 py-3.5 md:block">
-          <p className="text-[11px] font-medium text-slate-400">
+        {/* Sidebar Bottom Note & Feedback */}
+        <div className="hidden space-y-2.5 border-t border-slate-200/80 px-4 py-3.5 md:block">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenFeedback}
+              className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-slate-50/80 px-2.5 py-2 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700"
+            >
+              <MessageSquarePlus size={12} className="shrink-0 text-indigo-600" />
+              <span className="truncate">{getFeedbackUiLabels(language).buttonLabel}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenOwnerInbox}
+              title={`${getFeedbackUiLabels(language).ownerLockLabel} (Ctrl+Shift+A)`}
+              aria-label={getFeedbackUiLabels(language).ownerLockLabel}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 bg-white text-slate-400 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-700"
+            >
+              <Lock size={12} />
+            </button>
+          </div>
+          <p className="px-1 text-[11px] font-medium text-slate-400">
             {t.landing.zeroKeysNote}
           </p>
         </div>
@@ -428,6 +466,7 @@ export function LandingPage({
         />
 
         <div className="relative z-20 flex flex-wrap items-center justify-end gap-2 px-6 pt-4 sm:px-10">
+          <PWAInstallButton />
           <LanguageSwitcher variant="header" className="hidden md:block" />
           {!byokProviderLabel && onOpenRewardModal && (
             <button
@@ -465,6 +504,14 @@ export function LandingPage({
                 </span>
               )}
             </button>
+          )}
+          {onOpenGitHub && onOpenSecrets && (
+            <ShareDropdown
+              onOpenGitHub={onOpenGitHub}
+              onOpenSecrets={onOpenSecrets}
+              hasBuiltApp={false}
+              secretsCount={secretsCount}
+            />
           )}
         </div>
 
@@ -641,6 +688,22 @@ export function LandingPage({
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
+                          onClick={() =>
+                            setPrompt(prev =>
+                              enhanceUserPrompt(prev, {
+                                creationType: isGameBuildPrompt(prev) ? 'game' : 'app',
+                              })
+                            )
+                          }
+                          disabled={!prompt.trim()}
+                          title="Transform a short idea into a structured, high-craft UI/UX prompt"
+                          className="flex items-center gap-1 rounded-full border border-violet-200/90 bg-violet-50/85 px-3 py-1.5 text-xs font-bold text-violet-700 shadow-2xs transition-all hover:border-violet-300 hover:bg-violet-100 hover:text-violet-900 active:scale-[0.97] disabled:opacity-40"
+                        >
+                          <span aria-hidden="true">✨</span>
+                          <span>Enhance</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={toggleLanguage}
                           title="Switch voice recognition language (English / Arabic)"
                           className="rounded-full border border-sky-200/90 bg-sky-50/80 px-2.5 py-1.5 text-[11px] font-bold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97]"
@@ -668,6 +731,13 @@ export function LandingPage({
                     <p className="mt-2 text-xs font-medium text-amber-600">
                       {attachError || voiceError}
                     </p>
+                  )}
+
+                  {isGameBuildPrompt(prompt) && (
+                    <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-amber-200/90 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
+                      <Info size={15} className="mt-0.5 shrink-0 text-amber-600" />
+                      <span>{t.sidebar.experimentalGameNotice}</span>
+                    </div>
                   )}
 
                   <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -714,6 +784,55 @@ export function LandingPage({
                     <p className="mt-3 text-xs font-medium text-red-600">{importError}</p>
                   )}
                 </div>
+              </div>
+
+              {/* App-First Quick Starter Templates */}
+              <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                {[
+                  {
+                    title: t.plan.starterApp1Title,
+                    promptText: t.plan.starterApp1,
+                    isExperimental: false,
+                  },
+                  {
+                    title: t.plan.starterApp2Title,
+                    promptText: t.plan.starterApp2,
+                    isExperimental: false,
+                  },
+                  {
+                    title: t.plan.starterApp3Title,
+                    promptText: t.plan.starterApp3,
+                    isExperimental: false,
+                  },
+                  {
+                    title: t.plan.starterGame4Title,
+                    promptText: t.plan.starterGame4,
+                    isExperimental: true,
+                  },
+                ].map(item => (
+                  <button
+                    key={item.title}
+                    type="button"
+                    onClick={() => setPrompt(item.promptText)}
+                    className={`flex flex-col items-start gap-1 rounded-xl border px-3.5 py-2.5 text-start transition-all hover:-translate-y-0.5 hover:shadow-sm active:translate-y-0 ${
+                      item.isExperimental
+                        ? 'border-amber-200/90 bg-amber-50/60 hover:border-amber-300 hover:bg-amber-50'
+                        : 'border-slate-200/90 bg-white/90 hover:border-indigo-300 hover:bg-indigo-50/40'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                      {item.isExperimental ? (
+                        <Gamepad2 size={13} className="shrink-0 text-amber-600" />
+                      ) : (
+                        <Smartphone size={13} className="shrink-0 text-indigo-600" />
+                      )}
+                      <span className="truncate">{item.title}</span>
+                    </span>
+                    <span className="line-clamp-2 text-[11px] leading-snug text-slate-500">
+                      {item.promptText}
+                    </span>
+                  </button>
+                ))}
               </div>
             </div>
           ) : (

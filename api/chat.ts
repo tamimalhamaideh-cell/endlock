@@ -17,6 +17,12 @@ const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
 const SLOW_REASONING_OR_UNSUITABLE_REGEX =
   /(?:thinking|reason|qwq|toolcall|lyria|(?:^|[/:_-])(?:r1|o1|o3)(?:$|[/:_-]))/i;
 
+const PLAN_MODE_GUARDRAIL =
+  'STRICT TONE & LENGTH RULE: Keep every response warm, respectful, and polite in ALL languages—NEVER use profanity, swearing, vulgar slang, or rude words. During Plan Mode brainstorming, reply concisely in under 150 words (1 warm sentence + 2-3 crisp ideas + 1 short question).';
+
+const RESPECTFUL_TONE_GUARDRAIL =
+  'STRICT RESPECTFUL TONE RULE: Keep all text, labels, and copy completely clean, respectful, and polite in every language—never include profanity, swearing, or rude words.';
+
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 interface IncomingChatMessage {
@@ -134,28 +140,30 @@ function isValidMessagesArray(raw: unknown): raw is IncomingChatMessage[] {
   });
 }
 
+function flattenMessageContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map(part => {
+        if (part && typeof part === 'object' && 'type' in part) {
+          const p = part as { type?: unknown; text?: unknown };
+          if (p.type === 'text' && typeof p.text === 'string') return p.text;
+        }
+        return '[Attached reference image]';
+      })
+      .join('\n');
+  }
+  return '';
+}
+
 function flattenMultimodalMessages(messages: IncomingChatMessage[]): Array<{
   role: 'system' | 'user' | 'assistant';
   content: string;
 }> {
-  return messages.map(m => {
-    if (typeof m.content === 'string') {
-      return { role: m.role, content: m.content };
-    }
-    if (Array.isArray(m.content)) {
-      const text = m.content
-        .map(part => {
-          if (part && typeof part === 'object' && 'type' in part) {
-            const p = part as { type?: unknown; text?: unknown };
-            if (p.type === 'text' && typeof p.text === 'string') return p.text;
-          }
-          return '[Attached reference image]';
-        })
-        .join('\n');
-      return { role: m.role, content: text };
-    }
-    return { role: m.role, content: '' };
-  });
+  return messages.map(m => ({
+    role: m.role,
+    content: flattenMessageContent(m.content),
+  }));
 }
 
 function hasImageContent(messages: IncomingChatMessage[]): boolean {
@@ -171,11 +179,28 @@ function hasImageContent(messages: IncomingChatMessage[]): boolean {
   );
 }
 
+function withGuardrailSystemMessage(
+  messages: IncomingChatMessage[],
+  isPlanMode: boolean
+): IncomingChatMessage[] {
+  const guardrail = isPlanMode ? PLAN_MODE_GUARDRAIL : RESPECTFUL_TONE_GUARDRAIL;
+  const next = [...messages];
+  const sysIdx = next.findIndex(m => m.role === 'system');
+  if (sysIdx !== -1 && typeof next[sysIdx].content === 'string') {
+    next[sysIdx] = {
+      ...next[sysIdx],
+      content: `${next[sysIdx].content}\n\n${guardrail}`,
+    };
+    return next;
+  }
+  return [{ role: 'system', content: guardrail }, ...next];
+}
+
 const FALLBACK_FAST_MODELS = [
+  FALLBACK_AUTO_MODEL,
   'qwen/qwen3-coder:free',
   'mistralai/devstral-small:free',
   'google/gemma-4-26b-a4b-it:free',
-  FALLBACK_AUTO_MODEL,
 ];
 
 function scoreFastModel(id: string): number {
@@ -239,16 +264,12 @@ async function getPrioritizedFastModels(signal: AbortSignal): Promise<string[]> 
     }
 
     ranked.sort((a, b) => b.score - a.score);
-    const selected: string[] = [];
+    const selected: string[] = [FALLBACK_AUTO_MODEL];
     for (const item of ranked) {
       if (!selected.includes(item.id)) {
         selected.push(item.id);
       }
       if (selected.length >= 4) break;
-    }
-
-    if (!selected.includes(FALLBACK_AUTO_MODEL)) {
-      selected.push(FALLBACK_AUTO_MODEL);
     }
 
     cachedModelsList = selected;
@@ -324,14 +345,19 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
     return;
   }
 
-  const messages = body.messages;
+  const rawMessages = body.messages;
   const mode = typeof body.mode === 'string' ? body.mode.toLowerCase() : '';
-  const defaultMaxTokens = mode === 'plan' ? 4096 : DEFAULT_BUILD_MAX_TOKENS;
+  const purpose = typeof body.purpose === 'string' ? body.purpose.toLowerCase() : '';
+  const isPlanMode = mode === 'plan' || purpose === 'plan' || purpose === 'brainstorm';
+  const defaultMaxTokens = isPlanMode ? 650 : DEFAULT_BUILD_MAX_TOKENS;
   const rawMaxTokens =
     typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
       ? Math.floor(body.max_tokens)
       : defaultMaxTokens;
-  const maxTokens = Math.max(128, Math.min(32768, rawMaxTokens));
+  const maxTokens = isPlanMode
+    ? Math.min(650, Math.max(128, rawMaxTokens))
+    : Math.max(128, Math.min(DEFAULT_BUILD_MAX_TOKENS, rawMaxTokens));
+  const finalMessages = withGuardrailSystemMessage(rawMessages, isPlanMode);
 
   const abortController = new AbortController();
   const onClientClose = () => {
@@ -344,6 +370,7 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
 
   try {
     const candidateModels = await getPrioritizedFastModels(abortController.signal);
+    const pipelineHeader = isPlanMode ? 'plan-fast' : 'single-pass-fast';
 
     for (const model of candidateModels) {
       if (abortController.signal.aborted) break;
@@ -367,7 +394,7 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
           }),
         });
 
-      let upstreamRes = await sendUpstream(messages, true);
+      let upstreamRes = await sendUpstream(finalMessages, true);
 
       if (upstreamRes.status === 400 || upstreamRes.status === 422) {
         const errBody = await upstreamRes.text().catch(() => '');
@@ -377,7 +404,7 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
           continue;
         }
         upstreamRes = await sendUpstream(
-          hasImageContent(messages) ? flattenMultimodalMessages(messages) : messages,
+          hasImageContent(finalMessages) ? flattenMultimodalMessages(finalMessages) : finalMessages,
           false
         );
       }
@@ -403,6 +430,7 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
         res.setHeader('Cache-Control', 'no-cache, no-transform');
         res.setHeader('X-Accel-Buffering', 'no');
         res.setHeader('X-Kilo-Model', model);
+        res.setHeader('X-Endlock-Pipeline', pipelineHeader);
 
         const reader = upstreamRes.body.getReader();
         try {
@@ -431,6 +459,7 @@ export default async function handler(req: ReqLike, res: ResLike): Promise<void>
       }
 
       res.setHeader('X-Kilo-Model', model);
+      res.setHeader('X-Endlock-Pipeline', pipelineHeader);
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       sendJson(res, 200, {
         id: `chatcmpl-${Date.now()}`,

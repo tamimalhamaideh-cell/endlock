@@ -27,7 +27,7 @@ const PROVIDER_OPTIONS: ProviderOption[] = [
   {
     id: 'gemini',
     name: 'Google Gemini',
-    modelSummary: 'gemini-4-hydrogen (automatic fallback to gemini-2.5-flash)',
+    modelSummary: 'gemini-2.5-flash (direct Pro coding model)',
     placeholder: 'AIza...',
     helperText: 'Free key from Google AI Studio. Calls Gemini directly from your browser.',
   },
@@ -41,9 +41,10 @@ const PROVIDER_OPTIONS: ProviderOption[] = [
   {
     id: 'openrouter',
     name: 'OpenRouter',
-    modelSummary: 'qwen/qwen3-coder:free',
+    modelSummary: 'openrouter/free + auto :free rotation',
     placeholder: 'sk-or-...',
-    helperText: 'Free Qwen3 Coder access via openrouter.ai.',
+    helperText:
+      'Tries openrouter/free first, then dynamically rotates across all live :free models via openrouter.ai.',
   },
 ];
 

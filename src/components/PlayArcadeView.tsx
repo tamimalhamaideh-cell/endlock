@@ -17,6 +17,7 @@ import {
   Plus,
   Pencil,
   Trash2,
+  Layers,
 } from 'lucide-react';
 import { PreviewFrame } from '@/components/PreviewFrame';
 import { EditPublishedGameModal } from '@/components/EditPublishedGameModal';
@@ -24,6 +25,7 @@ import { FEATURED_ARCADE_SAMPLES } from '@/data/arcadeSamples';
 import { countProjectComments } from '@/hooks/useCreatorChannel';
 import { useLanguage } from '@/i18n/LanguageContext';
 import type { Comment, CommentReply, ProjectVote, PublishedProject } from '@/types';
+import { buildLiveAppShareUrl, copyTextToClipboard } from '@/utils/shareLink';
 
 const SAMPLE_STATS_KEY = 'endlock_arcade_sample_stats';
 const SAMPLE_VOTES_KEY = 'endlock_arcade_sample_votes';
@@ -393,22 +395,20 @@ export function PlayArcadeView({
       onShareProject(project.id);
     }
 
-    const shareUrl =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}${window.location.pathname}#play-${encodeURIComponent(project.id)}`
-        : `#play-${project.id}`;
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setToastMessage(`${t.arcade.linkCopiedToast} "${project.title}"`);
-    } catch {
-      setToastMessage(`${t.arcade.linkCopiedToast} "${project.title}"`);
-    }
+    const shareUrl = await buildLiveAppShareUrl({
+      title: project.title,
+      creationType: project.creationType,
+      prompt: project.desc,
+      code: project.code,
+    });
+    await copyTextToClipboard(shareUrl);
+    setToastMessage(`${t.arcade.linkCopiedToast} "${project.title}"`);
   };
 
   const handleSubmitComment = (project: PublishedProject) => {
     const trimmed = commentText.trim();
     if (!trimmed) return;
-    const authorName = (defaultAuthor || '').trim() || 'Arcade Player';
+    const authorName = (defaultAuthor || '').trim() || 'Creator';
 
     if (isSampleGame(project)) {
       const id = `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -483,7 +483,7 @@ export function PlayArcadeView({
   const handleSubmitReply = (project: PublishedProject, parentCommentId: string) => {
     const trimmed = replyText.trim();
     if (!trimmed) return;
-    const authorName = (defaultAuthor || '').trim() || 'Arcade Player';
+    const authorName = (defaultAuthor || '').trim() || 'Creator';
 
     if (isSampleGame(project)) {
       const id = `r-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -603,7 +603,7 @@ export function PlayArcadeView({
       const currentName = (defaultAuthor || '').trim();
       return (
         entry.author === currentName ||
-        entry.author === 'Arcade Player' ||
+        entry.author === 'Creator' ||
         entry.author === 'You'
       );
     }
@@ -644,7 +644,7 @@ export function PlayArcadeView({
           <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex items-start gap-4">
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 via-violet-600 to-cyan-500 text-white shadow-md shadow-indigo-500/20">
-                <Gamepad2 size={22} />
+                <Layers size={22} />
               </div>
               <div>
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -736,8 +736,8 @@ export function PlayArcadeView({
                 {(
                   [
                     { id: 'all', label: hasCommunityGames ? t.arcade.filterUploaded : t.arcade.filterAll },
-                    { id: 'game', label: t.arcade.filterGames },
                     { id: 'app', label: t.arcade.filterApps },
+                    { id: 'game', label: t.arcade.filterGames },
                     ...(hasCommunityGames ? [{ id: 'featured' as const, label: t.arcade.filterFeatured }] : []),
                   ] as { id: FilterMode; label: string }[]
                 ).map(item => (
@@ -774,7 +774,7 @@ export function PlayArcadeView({
         {filteredCatalog.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center shadow-2xs">
             <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-500">
-              <Gamepad2 size={24} />
+              <Layers size={24} />
             </div>
             <p className="text-sm font-bold text-slate-800">{t.arcade.noMatches}</p>
             <p className="mt-1 max-w-md text-xs text-slate-500">

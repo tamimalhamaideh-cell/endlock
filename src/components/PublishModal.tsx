@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
-import { X, Rocket, Loader2, Upload, Camera, Trash2, Image as ImageIcon } from 'lucide-react';
-import type { CreationType } from '@/types';
+import { X, Rocket, Loader2, Upload, Camera, Trash2, Image as ImageIcon, Link2, Check } from 'lucide-react';
+import type { CreationType, VirtualFiles } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { autoCapturePreviewCover, resizeCoverImage } from '@/utils/coverImage';
+import { buildLiveAppShareUrl, copyTextToClipboard } from '@/utils/shareLink';
+import { sanitizeEndlockAppId } from '@/utils/endlockDbScript';
 
 interface PublishModalProps {
   open: boolean;
@@ -18,6 +20,8 @@ interface PublishModalProps {
   defaultTitle?: string;
   defaultDesc?: string;
   previewCode?: string;
+  virtualFiles?: VirtualFiles;
+  projectId?: string | null;
 }
 
 export function PublishModal({
@@ -29,6 +33,8 @@ export function PublishModal({
   defaultTitle = '',
   defaultDesc = '',
   previewCode = '',
+  virtualFiles,
+  projectId,
 }: PublishModalProps) {
   const { t } = useLanguage();
   const [title, setTitle] = useState(defaultTitle);
@@ -37,6 +43,8 @@ export function PublishModal({
   const [coverImage, setCoverImage] = useState<string>('');
   const [coverError, setCoverError] = useState('');
   const [publishing, setPublishing] = useState(false);
+  const [copyingLink, setCopyingLink] = useState(false);
+  const [copiedLiveLink, setCopiedLiveLink] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isGame = creationType === 'game';
 
@@ -79,6 +87,31 @@ export function PublishModal({
       setCoverImage(captured);
     } else {
       setCoverError('Could not capture a thumbnail preview.');
+    }
+  };
+
+  const handleCopyLiveLink = async () => {
+    if (copyingLink || (!previewCode && (!virtualFiles || Object.keys(virtualFiles).length === 0))) {
+      return;
+    }
+    setCopyingLink(true);
+    try {
+      const shareTitle = title.trim() || defaultTitle || defaultDesc || 'Endlock Live App';
+      const shareUrl = await buildLiveAppShareUrl({
+        appId: sanitizeEndlockAppId(projectId, shareTitle),
+        title: shareTitle,
+        creationType,
+        prompt: desc.trim() || defaultDesc,
+        code: previewCode,
+        files: virtualFiles,
+      });
+      const ok = await copyTextToClipboard(shareUrl);
+      if (ok) {
+        setCopiedLiveLink(true);
+        setTimeout(() => setCopiedLiveLink(false), 2500);
+      }
+    } finally {
+      setCopyingLink(false);
     }
   };
 
@@ -262,24 +295,46 @@ export function PublishModal({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleSubmit}
-          disabled={!title.trim() || !creator.trim() || publishing}
-          className="group mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 px-6 py-3.5 text-sm font-semibold text-white shadow-md shadow-emerald-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-105 hover:shadow-lg hover:shadow-emerald-500/35 active:translate-y-0 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0 disabled:hover:brightness-100"
-        >
-          {publishing ? (
-            <>
-              <Loader2 size={17} className="animate-spin" />
-              {t.publish.publishing}
-            </>
-          ) : (
-            <>
-              <Rocket size={17} className="transition-transform group-hover:translate-x-0.5" />
-              {t.publish.publishNow}
-            </>
-          )}
-        </button>
+        <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
+          <button
+            type="button"
+            onClick={handleCopyLiveLink}
+            disabled={copyingLink || (!previewCode && (!virtualFiles || Object.keys(virtualFiles).length === 0))}
+            className={`flex items-center justify-center gap-2 rounded-2xl border px-4 py-3.5 text-xs font-semibold transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-40 ${
+              copiedLiveLink
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700'
+            }`}
+          >
+            {copyingLink ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : copiedLiveLink ? (
+              <Check size={15} />
+            ) : (
+              <Link2 size={15} />
+            )}
+            <span>{copiedLiveLink ? 'Live Link Copied!' : 'Copy Live App Link'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSubmit}
+            disabled={!title.trim() || !creator.trim() || publishing}
+            className="group flex flex-1 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 px-6 py-3.5 text-sm font-semibold text-white shadow-md shadow-emerald-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-105 hover:shadow-lg hover:shadow-emerald-500/35 active:translate-y-0 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0 disabled:hover:brightness-100"
+          >
+            {publishing ? (
+              <>
+                <Loader2 size={17} className="animate-spin" />
+                {t.publish.publishing}
+              </>
+            ) : (
+              <>
+                <Rocket size={17} className="transition-transform group-hover:translate-x-0.5" />
+                {t.publish.publishNow}
+              </>
+            )}
+          </button>
+        </div>
       </div>
     </div>
   );

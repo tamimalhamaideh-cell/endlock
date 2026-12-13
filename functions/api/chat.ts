@@ -16,7 +16,15 @@ const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
 const SLOW_REASONING_OR_UNSUITABLE_REGEX =
   /(?:thinking|reason|qwq|toolcall|lyria|(?:^|[/:_-])(?:r1|o1|o3)(?:$|[/:_-]))/i;
 
+const PLAN_MODE_GUARDRAIL =
+  'STRICT TONE & CO-FOUNDER RULE: Keep every response warm, honest, respectful, and polite in ALL languages—NEVER use profanity, swearing, vulgar slang, or rude words. During Plan Mode brainstorming, talk naturally like a real human co-founder chatting with a friend (never a stiff formula), share genuine opinionated advice, and ONLY output [PROMPT_BOX]...[/PROMPT_BOX] once the user agrees on the direction.';
+
+const RESPECTFUL_TONE_GUARDRAIL =
+  'STRICT RESPECTFUL TONE RULE: Keep all text, labels, and copy completely clean, respectful, and polite in every language—never include profanity, swearing, or rude words.';
+
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
+const KILO_PROTECTED_RESOURCE_URL = 'https://api.kilo.ai/.well-known/oauth-protected-resource';
+const KILO_DEFAULT_AUTH_SERVER = 'https://uts.kiloapps.io';
 
 interface IncomingChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -42,16 +50,43 @@ interface KiloModelEntry {
   } | null;
 }
 
+export interface KVNamespaceLike {
+  get: (key: string, type?: 'text') => Promise<string | null>;
+  put: (key: string, value: string) => Promise<void>;
+}
+
 export interface Env {
   ASSETS: {
     fetch: (request: Request) => Promise<Response>;
   };
+  ENDLOCK_KV?: KVNamespaceLike;
+  ADMIN_PIN?: string;
 }
+
+const MAX_DB_VALUE_BYTES = 256 * 1024;
+const MAX_MEMORY_DB_ENTRIES = 500;
+const DB_IDENTIFIER_REGEX = /^[a-zA-Z0-9._:-]{1,128}$/;
+const memoryDbFallback = new Map<string, string>();
+
+interface FeedbackInboxEntry {
+  id: string;
+  type: 'bug' | 'feature' | 'other';
+  message: string;
+  email?: string;
+  language?: string;
+  page?: string;
+  createdAt: string;
+  resolved: boolean;
+}
+
+const FEEDBACK_STORAGE_KEY = 'endlock_feedback_inbox_v1';
+const MAX_FEEDBACK_ENTRIES = 200;
+let memoryFeedbackFallback: FeedbackInboxEntry[] = [];
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, x-user-email',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-email, x-admin-pin',
   'Access-Control-Max-Age': '86400',
 };
 
@@ -131,28 +166,30 @@ function isValidMessagesArray(raw: unknown): raw is IncomingChatMessage[] {
   });
 }
 
+function flattenMessageContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map(part => {
+        if (part && typeof part === 'object' && 'type' in part) {
+          const p = part as { type?: unknown; text?: unknown };
+          if (p.type === 'text' && typeof p.text === 'string') return p.text;
+        }
+        return '[Attached reference image]';
+      })
+      .join('\n');
+  }
+  return '';
+}
+
 function flattenMultimodalMessages(messages: IncomingChatMessage[]): Array<{
   role: 'system' | 'user' | 'assistant';
   content: string;
 }> {
-  return messages.map(m => {
-    if (typeof m.content === 'string') {
-      return { role: m.role, content: m.content };
-    }
-    if (Array.isArray(m.content)) {
-      const text = m.content
-        .map(part => {
-          if (part && typeof part === 'object' && 'type' in part) {
-            const p = part as { type?: unknown; text?: unknown };
-            if (p.type === 'text' && typeof p.text === 'string') return p.text;
-          }
-          return '[Attached reference image]';
-        })
-        .join('\n');
-      return { role: m.role, content: text };
-    }
-    return { role: m.role, content: '' };
-  });
+  return messages.map(m => ({
+    role: m.role,
+    content: flattenMessageContent(m.content),
+  }));
 }
 
 function hasImageContent(messages: IncomingChatMessage[]): boolean {
@@ -168,11 +205,28 @@ function hasImageContent(messages: IncomingChatMessage[]): boolean {
   );
 }
 
+function withGuardrailSystemMessage(
+  messages: IncomingChatMessage[],
+  isPlanMode: boolean
+): IncomingChatMessage[] {
+  const guardrail = isPlanMode ? PLAN_MODE_GUARDRAIL : RESPECTFUL_TONE_GUARDRAIL;
+  const next = [...messages];
+  const sysIdx = next.findIndex(m => m.role === 'system');
+  if (sysIdx !== -1 && typeof next[sysIdx].content === 'string') {
+    next[sysIdx] = {
+      ...next[sysIdx],
+      content: `${next[sysIdx].content}\n\n${guardrail}`,
+    };
+    return next;
+  }
+  return [{ role: 'system', content: guardrail }, ...next];
+}
+
 const FALLBACK_FAST_MODELS = [
+  FALLBACK_AUTO_MODEL,
   'qwen/qwen3-coder:free',
   'mistralai/devstral-small:free',
   'google/gemma-4-26b-a4b-it:free',
-  FALLBACK_AUTO_MODEL,
 ];
 
 function scoreFastModel(id: string): number {
@@ -236,16 +290,12 @@ async function getPrioritizedFastModels(signal: AbortSignal): Promise<string[]> 
     }
 
     ranked.sort((a, b) => b.score - a.score);
-    const selected: string[] = [];
+    const selected: string[] = [FALLBACK_AUTO_MODEL];
     for (const item of ranked) {
       if (!selected.includes(item.id)) {
         selected.push(item.id);
       }
       if (selected.length >= 4) break;
-    }
-
-    if (!selected.includes(FALLBACK_AUTO_MODEL)) {
-      selected.push(FALLBACK_AUTO_MODEL);
     }
 
     cachedModelsList = selected;
@@ -317,20 +367,38 @@ async function handleApiRequest(request: Request): Promise<Response> {
     });
   }
 
-  const messages = body.messages;
+  const rawMessages = body.messages;
   const mode = typeof body.mode === 'string' ? body.mode.toLowerCase() : '';
-  const defaultMaxTokens = mode === 'plan' ? 4096 : DEFAULT_BUILD_MAX_TOKENS;
+  const purpose = typeof body.purpose === 'string' ? body.purpose.toLowerCase() : '';
+  const isPlanMode = mode === 'plan' || purpose === 'plan' || purpose === 'brainstorm';
+  const defaultMaxTokens = isPlanMode ? 650 : DEFAULT_BUILD_MAX_TOKENS;
   const rawMaxTokens =
     typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
       ? Math.floor(body.max_tokens)
       : defaultMaxTokens;
-  const maxTokens = Math.max(128, Math.min(32768, rawMaxTokens));
+  const maxTokens = isPlanMode
+    ? Math.min(650, Math.max(128, rawMaxTokens))
+    : Math.max(128, Math.min(DEFAULT_BUILD_MAX_TOKENS, rawMaxTokens));
+  const finalMessages = withGuardrailSystemMessage(rawMessages, isPlanMode);
+
+  const incomingAuthHeader = (request.headers.get('authorization') || '').trim();
+  const bearerMatch = incomingAuthHeader.match(/^Bearer\s+(.+)$/i);
+  const candidateToken = bearerMatch ? bearerMatch[1].trim() : '';
+  const hasUserKiloToken = Boolean(
+    candidateToken &&
+      candidateToken.toLowerCase() !== 'anonymous' &&
+      candidateToken.toLowerCase() !== 'null' &&
+      candidateToken.toLowerCase() !== 'undefined'
+  );
+  const upstreamBearerToken = hasUserKiloToken ? candidateToken : 'anonymous';
+  const authModeHeader = hasUserKiloToken ? 'user' : 'anonymous';
 
   let lastErrorStatus = 502;
   let lastSafeErrorMessage = sanitizeUpstreamError(502);
 
   try {
     const candidateModels = await getPrioritizedFastModels(request.signal);
+    const pipelineHeader = isPlanMode ? 'plan-fast' : 'single-pass-fast';
 
     for (const model of candidateModels) {
       if (request.signal.aborted) break;
@@ -341,7 +409,7 @@ async function handleApiRequest(request: Request): Promise<Response> {
           signal: request.signal,
           headers: {
             'Content-Type': 'application/json',
-            Authorization: 'Bearer anonymous',
+            Authorization: `Bearer ${upstreamBearerToken}`,
             'HTTP-Referer': 'https://workers.dev',
             'X-Title': 'Endlock AI',
           },
@@ -354,18 +422,17 @@ async function handleApiRequest(request: Request): Promise<Response> {
           }),
         });
 
-      let upstreamRes = await sendUpstream(messages, true);
+      let upstreamRes = await sendUpstream(finalMessages, true);
 
       if (upstreamRes.status === 400 || upstreamRes.status === 422) {
         const errBody = await upstreamRes.text().catch(() => '');
-        // Skip models that force mandatory reasoning or require tool arrays
         if (/reasoning is mandatory|requires a non-empty 'tools' array/i.test(errBody)) {
           lastErrorStatus = upstreamRes.status;
           lastSafeErrorMessage = sanitizeUpstreamError(upstreamRes.status, errBody);
           continue;
         }
         upstreamRes = await sendUpstream(
-          hasImageContent(messages) ? flattenMultimodalMessages(messages) : messages,
+          hasImageContent(finalMessages) ? flattenMultimodalMessages(finalMessages) : finalMessages,
           false
         );
       }
@@ -392,6 +459,8 @@ async function handleApiRequest(request: Request): Promise<Response> {
             'Content-Type': 'text/event-stream; charset=utf-8',
             'Cache-Control': 'no-cache, no-transform',
             'X-Kilo-Model': model,
+            'X-Kilo-Auth-Mode': authModeHeader,
+            'X-Endlock-Pipeline': pipelineHeader,
             ...SECURITY_HEADERS,
             ...CORS_HEADERS,
           },
@@ -427,6 +496,8 @@ async function handleApiRequest(request: Request): Promise<Response> {
         },
         {
           'X-Kilo-Model': model,
+          'X-Kilo-Auth-Mode': authModeHeader,
+          'X-Endlock-Pipeline': pipelineHeader,
           'Cache-Control': 'no-cache, no-transform',
         }
       );
@@ -451,6 +522,847 @@ async function handleApiRequest(request: Request): Promise<Response> {
   }
 }
 
+function sanitizeDbIdentifier(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('..') || !DB_IDENTIFIER_REGEX.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+function getEdgeCache(): Cache | null {
+  try {
+    const cacheStorage = caches as unknown as { default?: Cache };
+    return cacheStorage?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeMemoryDbEntry(storageKey: string, serializedRecord: string): void {
+  if (!memoryDbFallback.has(storageKey) && memoryDbFallback.size >= MAX_MEMORY_DB_ENTRIES) {
+    const oldestKey = memoryDbFallback.keys().next().value;
+    if (oldestKey !== undefined) {
+      memoryDbFallback.delete(oldestKey);
+    }
+  }
+  memoryDbFallback.set(storageKey, serializedRecord);
+}
+
+async function handleDbRequest(request: Request, env: Env, url: URL): Promise<Response> {
+  const method = request.method.toUpperCase();
+
+  if (method === 'GET') {
+    const appId = sanitizeDbIdentifier(url.searchParams.get('appId'));
+    const key = sanitizeDbIdentifier(url.searchParams.get('key'));
+    if (!appId || !key) {
+      return jsonResponse(
+        400,
+        { ok: false, error: 'Valid appId and key query parameters are required.' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    const storageKey = `endlock_db:${appId}:${key}`;
+    let rawRecord: string | null = null;
+
+    try {
+      if (env.ENDLOCK_KV) {
+        rawRecord = await env.ENDLOCK_KV.get(storageKey, 'text');
+      } else {
+        const edgeCache = getEdgeCache();
+        if (edgeCache) {
+          const cacheUrl = new URL(`/__endlock_db/${encodeURIComponent(storageKey)}`, url.origin);
+          const cached = await edgeCache.match(new Request(cacheUrl.toString(), { method: 'GET' }));
+          if (cached) {
+            rawRecord = await cached.text();
+          }
+        }
+        if (rawRecord === null) {
+          rawRecord = memoryDbFallback.get(storageKey) ?? null;
+        }
+      }
+    } catch {
+      rawRecord = memoryDbFallback.get(storageKey) ?? null;
+    }
+
+    if (!rawRecord) {
+      return jsonResponse(
+        200,
+        { ok: true, appId, key, found: false, value: null },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    try {
+      const parsed = JSON.parse(rawRecord) as { value?: unknown; updatedAt?: unknown };
+      if (parsed && typeof parsed === 'object' && 'value' in parsed) {
+        return jsonResponse(
+          200,
+          {
+            ok: true,
+            appId,
+            key,
+            found: true,
+            value: parsed.value ?? null,
+            updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : null,
+          },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      return jsonResponse(
+        200,
+        { ok: true, appId, key, found: true, value: parsed },
+        { 'Cache-Control': 'no-store' }
+      );
+    } catch {
+      return jsonResponse(
+        200,
+        { ok: true, appId, key, found: false, value: null },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+  }
+
+  if (method === 'POST') {
+    let body: { appId?: unknown; key?: unknown; value?: unknown };
+    try {
+      const contentLengthHeader = request.headers.get('content-length');
+      if (contentLengthHeader) {
+        const len = Number.parseInt(contentLengthHeader, 10);
+        if (Number.isFinite(len) && len > MAX_DB_VALUE_BYTES) {
+          return jsonResponse(
+            413,
+            { ok: false, error: 'Database value exceeds maximum size limit.' },
+            { 'Cache-Control': 'no-store' }
+          );
+        }
+      }
+      const rawText = (await request.text()).trim();
+      if (rawText.length > MAX_DB_VALUE_BYTES) {
+        return jsonResponse(
+          413,
+          { ok: false, error: 'Database value exceeds maximum size limit.' },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      const parsed = rawText ? (JSON.parse(rawText) as unknown) : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return jsonResponse(
+          400,
+          { ok: false, error: 'Invalid JSON request body.' },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      body = parsed as { appId?: unknown; key?: unknown; value?: unknown };
+    } catch {
+      return jsonResponse(
+        400,
+        { ok: false, error: 'Invalid JSON request body.' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    const appId = sanitizeDbIdentifier(body.appId ?? url.searchParams.get('appId'));
+    const key = sanitizeDbIdentifier(body.key ?? url.searchParams.get('key'));
+    if (!appId || !key) {
+      return jsonResponse(
+        400,
+        { ok: false, error: 'Valid appId and key fields are required.' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    if (!('value' in body) || body.value === undefined) {
+      return jsonResponse(
+        400,
+        { ok: false, error: 'Request body must include a JSON-serializable value field.' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    let serializedRecord: string;
+    try {
+      serializedRecord = JSON.stringify({
+        value: body.value,
+        updatedAt: Date.now(),
+      });
+    } catch {
+      return jsonResponse(
+        400,
+        { ok: false, error: 'Value must be JSON-serializable.' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    if (serializedRecord.length > MAX_DB_VALUE_BYTES) {
+      return jsonResponse(
+        413,
+        { ok: false, error: 'Database value exceeds maximum size limit.' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    const storageKey = `endlock_db:${appId}:${key}`;
+    writeMemoryDbEntry(storageKey, serializedRecord);
+
+    try {
+      if (env.ENDLOCK_KV) {
+        await env.ENDLOCK_KV.put(storageKey, serializedRecord);
+        return jsonResponse(
+          200,
+          { ok: true, appId, key, stored: true, backend: 'kv' },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
+      const edgeCache = getEdgeCache();
+      if (edgeCache) {
+        const cacheUrl = new URL(`/__endlock_db/${encodeURIComponent(storageKey)}`, url.origin);
+        await edgeCache.put(
+          new Request(cacheUrl.toString(), { method: 'GET' }),
+          new Response(serializedRecord, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'public, max-age=31536000',
+            },
+          })
+        );
+        return jsonResponse(
+          200,
+          { ok: true, appId, key, stored: true, backend: 'cache' },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
+      return jsonResponse(
+        200,
+        { ok: true, appId, key, stored: true, backend: 'memory' },
+        { 'Cache-Control': 'no-store' }
+      );
+    } catch {
+      return jsonResponse(
+        500,
+        { ok: false, error: 'Failed to store database value. Please try again.' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+  }
+
+  return jsonResponse(
+    405,
+    { ok: false, error: 'Method not allowed' },
+    { Allow: 'GET, POST, OPTIONS', 'Cache-Control': 'no-store' }
+  );
+}
+
+function resolvePublicOrigin(request: Request, url: URL): string {
+  const host = (request.headers.get('x-forwarded-host') || request.headers.get('host') || url.host).trim();
+  const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
+  const proto = isLocal
+    ? url.protocol.replace(':', '') || 'http'
+    : 'https';
+  return `${proto}://${host}`;
+}
+
+function handleKiloClientMetadata(request: Request, url: URL): Response {
+  const origin = resolvePublicOrigin(request, url);
+  const clientId = `${origin}/api/kilo/client-metadata.json`;
+  return jsonResponse(
+    200,
+    {
+      client_id: clientId,
+      client_name: 'Endlock AI Studio',
+      client_uri: origin,
+      redirect_uris: [`${origin}/auth-callback.html`],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
+      scope: 'kilo-gateway:inference',
+    },
+    { 'Cache-Control': 'public, max-age=300' }
+  );
+}
+
+async function fetchDiscoveredKiloOAuthMetadata(signal?: AbortSignal): Promise<{
+  resource: string;
+  issuer: string;
+  authorization_endpoint: string;
+  token_endpoint: string;
+  revocation_endpoint: string;
+  scopes_supported: string[];
+}> {
+  let authServer = KILO_DEFAULT_AUTH_SERVER;
+  let resource = 'https://app.kilo.ai';
+  let scopesSupported = ['kilo-gateway:inference'];
+
+  try {
+    const res = await fetch(KILO_PROTECTED_RESOURCE_URL, { method: 'GET', signal });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        resource?: string;
+        authorization_servers?: string[];
+        scopes_supported?: string[];
+      };
+      if (typeof data.resource === 'string' && data.resource.startsWith('https://')) {
+        resource = data.resource;
+      }
+      if (Array.isArray(data.authorization_servers) && data.authorization_servers[0]?.startsWith('https://')) {
+        authServer = data.authorization_servers[0].replace(/\/+$/, '');
+      }
+      if (Array.isArray(data.scopes_supported) && data.scopes_supported.length > 0) {
+        scopesSupported = data.scopes_supported.filter(s => typeof s === 'string');
+      }
+    }
+  } catch {
+    // fallback to default Kilo authorization server
+  }
+
+  try {
+    const authRes = await fetch(`${authServer}/.well-known/oauth-authorization-server`, {
+      method: 'GET',
+      signal,
+    });
+    if (authRes.ok) {
+      const meta = (await authRes.json()) as {
+        issuer?: string;
+        authorization_endpoint?: string;
+        token_endpoint?: string;
+        revocation_endpoint?: string;
+      };
+      return {
+        resource,
+        issuer: meta.issuer || authServer,
+        authorization_endpoint: meta.authorization_endpoint || `${authServer}/authorize`,
+        token_endpoint: meta.token_endpoint || `${authServer}/token`,
+        revocation_endpoint: meta.revocation_endpoint || `${authServer}/revoke`,
+        scopes_supported: scopesSupported,
+      };
+    }
+  } catch {
+    // fallback to defaults below
+  }
+
+  return {
+    resource,
+    issuer: authServer,
+    authorization_endpoint: `${authServer}/authorize`,
+    token_endpoint: `${authServer}/token`,
+    revocation_endpoint: `${authServer}/revoke`,
+    scopes_supported: scopesSupported,
+  };
+}
+
+async function handleKiloOAuthMetadata(request: Request): Promise<Response> {
+  const meta = await fetchDiscoveredKiloOAuthMetadata(request.signal);
+  return jsonResponse(200, meta, { 'Cache-Control': 'no-store' });
+}
+
+async function handleKiloTokenProxy(request: Request): Promise<Response> {
+  if (request.method.toUpperCase() !== 'POST') {
+    return jsonResponse(405, { error: 'Method not allowed' }, { Allow: 'POST, OPTIONS' });
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    const raw = (await request.text()).trim();
+    body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    return jsonResponse(400, { error: 'Invalid JSON request body.' });
+  }
+
+  const grantType =
+    typeof body.grant_type === 'string' ? body.grant_type.trim() : 'authorization_code';
+  const clientId = typeof body.client_id === 'string' ? body.client_id.trim() : '';
+  if (!clientId) {
+    return jsonResponse(400, { error: 'Missing client_id.' });
+  }
+
+  const meta = await fetchDiscoveredKiloOAuthMetadata(request.signal);
+  const allowedOrigin = new URL(meta.issuer).origin;
+  const targetEndpoint =
+    typeof body.token_endpoint === 'string' && body.token_endpoint.startsWith(`${allowedOrigin}/`)
+      ? body.token_endpoint
+      : meta.token_endpoint;
+
+  const form = new URLSearchParams();
+  form.set('grant_type', grantType);
+  form.set('client_id', clientId);
+
+  if (grantType === 'refresh_token') {
+    const refreshToken = typeof body.refresh_token === 'string' ? body.refresh_token.trim() : '';
+    if (!refreshToken) {
+      return jsonResponse(400, { error: 'Missing refresh_token.' });
+    }
+    form.set('refresh_token', refreshToken);
+  } else {
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const codeVerifier = typeof body.code_verifier === 'string' ? body.code_verifier.trim() : '';
+    const redirectUri = typeof body.redirect_uri === 'string' ? body.redirect_uri.trim() : '';
+    if (!code || !codeVerifier || !redirectUri) {
+      return jsonResponse(400, { error: 'Missing code, code_verifier, or redirect_uri.' });
+    }
+    form.set('code', code);
+    form.set('code_verifier', codeVerifier);
+    form.set('redirect_uri', redirectUri);
+  }
+
+  try {
+    const upstreamRes = await fetch(targetEndpoint, {
+      method: 'POST',
+      signal: request.signal,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: form.toString(),
+    });
+    const rawText = await upstreamRes.text();
+    let parsed: unknown = {};
+    try {
+      parsed = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      parsed = { error: 'invalid_response', error_description: rawText.slice(0, 200) };
+    }
+    return jsonResponse(upstreamRes.status, parsed, { 'Cache-Control': 'no-store' });
+  } catch {
+    return jsonResponse(502, { error: 'Failed to reach Kilo OAuth token endpoint.' });
+  }
+}
+
+const ADMIN_PIN_HASH_KEY = 'endlock_admin_pin_hash_v1';
+const PIN_RATE_LIMIT_MAX_ATTEMPTS = 5;
+const PIN_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const pinFailureBuckets = new Map<string, { count: number; resetAt: number }>();
+let memoryClaimedPinRecord: { salt: string; hash: string } | null = null;
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
+  }
+  return diff === 0;
+}
+
+function getClientRateLimitKey(request: Request): string {
+  const cfIp = (request.headers.get('cf-connecting-ip') || '').trim();
+  if (cfIp) return cfIp;
+  const xff = (request.headers.get('x-forwarded-for') || '').split(',')[0].trim();
+  return xff || 'unknown-client';
+}
+
+function checkPinRateLimit(clientKey: string): { limited: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const bucket = pinFailureBuckets.get(clientKey);
+  if (!bucket) return { limited: false, retryAfterSec: 0 };
+  if (now >= bucket.resetAt) {
+    pinFailureBuckets.delete(clientKey);
+    return { limited: false, retryAfterSec: 0 };
+  }
+  if (bucket.count >= PIN_RATE_LIMIT_MAX_ATTEMPTS) {
+    return {
+      limited: true,
+      retryAfterSec: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
+    };
+  }
+  return { limited: false, retryAfterSec: 0 };
+}
+
+function recordPinFailure(clientKey: string): void {
+  const now = Date.now();
+  const existing = pinFailureBuckets.get(clientKey);
+  if (!existing || now >= existing.resetAt) {
+    pinFailureBuckets.set(clientKey, { count: 1, resetAt: now + PIN_RATE_LIMIT_WINDOW_MS });
+    return;
+  }
+  existing.count += 1;
+}
+
+function clearPinFailures(clientKey: string): void {
+  pinFailureBuckets.delete(clientKey);
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const data = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return toHex(new Uint8Array(digest));
+}
+
+async function readClaimedPinRecord(
+  env: Env,
+  origin: string
+): Promise<{ salt: string; hash: string } | null> {
+  let rawText: string | null = null;
+  try {
+    if (env.ENDLOCK_KV) {
+      rawText = await env.ENDLOCK_KV.get(ADMIN_PIN_HASH_KEY, 'text');
+    } else {
+      const edgeCache = getEdgeCache();
+      if (edgeCache) {
+        const cacheUrl = new URL(`/__endlock_feedback/${ADMIN_PIN_HASH_KEY}`, origin);
+        const cached = await edgeCache.match(new Request(cacheUrl.toString(), { method: 'GET' }));
+        if (cached) rawText = await cached.text();
+      }
+    }
+  } catch {
+    // fallback below
+  }
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText) as { salt?: unknown; hash?: unknown };
+      if (typeof parsed.salt === 'string' && typeof parsed.hash === 'string') {
+        const rec = { salt: parsed.salt, hash: parsed.hash };
+        memoryClaimedPinRecord = rec;
+        return rec;
+      }
+    } catch {
+      // ignore parse errors
+    }
+  }
+  return memoryClaimedPinRecord;
+}
+
+async function writeClaimedPinRecord(
+  env: Env,
+  origin: string,
+  record: { salt: string; hash: string }
+): Promise<void> {
+  memoryClaimedPinRecord = record;
+  const serialized = JSON.stringify(record);
+  try {
+    if (env.ENDLOCK_KV) {
+      await env.ENDLOCK_KV.put(ADMIN_PIN_HASH_KEY, serialized);
+      return;
+    }
+    const edgeCache = getEdgeCache();
+    if (edgeCache) {
+      const cacheUrl = new URL(`/__endlock_feedback/${ADMIN_PIN_HASH_KEY}`, origin);
+      await edgeCache.put(
+        new Request(cacheUrl.toString(), { method: 'GET' }),
+        new Response(serialized, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'public, max-age=31536000',
+          },
+        })
+      );
+    }
+  } catch {
+    // memory fallback already updated
+  }
+}
+
+async function verifyOwnerPinServer(
+  candidatePin: unknown,
+  env: Env,
+  origin: string,
+  clientKey: string
+): Promise<{ ok: boolean; setupRequired?: boolean; rateLimited?: boolean; retryAfterSec?: number }> {
+  const rateCheck = checkPinRateLimit(clientKey);
+  if (rateCheck.limited) {
+    return { ok: false, rateLimited: true, retryAfterSec: rateCheck.retryAfterSec };
+  }
+
+  const configuredPin = (env.ADMIN_PIN || '').trim();
+  const claimedRecord = configuredPin ? null : await readClaimedPinRecord(env, origin);
+
+  if (!configuredPin && !claimedRecord) {
+    return { ok: false, setupRequired: true };
+  }
+
+  if (typeof candidatePin !== 'string' || !candidatePin.trim()) {
+    recordPinFailure(clientKey);
+    return { ok: false };
+  }
+
+  const trimmed = candidatePin.trim();
+  let matched = false;
+  if (configuredPin) {
+    matched = constantTimeEquals(trimmed, configuredPin);
+  } else if (claimedRecord) {
+    const candidateHash = await sha256Hex(`${claimedRecord.salt}:${trimmed}`);
+    matched = constantTimeEquals(candidateHash, claimedRecord.hash);
+  }
+
+  if (!matched) {
+    recordPinFailure(clientKey);
+    return { ok: false };
+  }
+
+  clearPinFailures(clientKey);
+  return { ok: true };
+}
+
+async function readFeedbackInbox(env: Env, origin: string): Promise<FeedbackInboxEntry[]> {
+  let rawText: string | null = null;
+  try {
+    if (env.ENDLOCK_KV) {
+      rawText = await env.ENDLOCK_KV.get(FEEDBACK_STORAGE_KEY, 'text');
+    } else {
+      const edgeCache = getEdgeCache();
+      if (edgeCache) {
+        const cacheUrl = new URL(`/__endlock_feedback/${FEEDBACK_STORAGE_KEY}`, origin);
+        const cached = await edgeCache.match(new Request(cacheUrl.toString(), { method: 'GET' }));
+        if (cached) rawText = await cached.text();
+      }
+    }
+  } catch {
+    // fallback to memory array below
+  }
+
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText) as unknown;
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed
+          .filter(
+            (item): item is FeedbackInboxEntry =>
+              Boolean(item) &&
+              typeof item === 'object' &&
+              typeof (item as FeedbackInboxEntry).id === 'string' &&
+              typeof (item as FeedbackInboxEntry).message === 'string'
+          )
+          .slice(0, MAX_FEEDBACK_ENTRIES);
+        memoryFeedbackFallback = cleaned;
+        return cleaned;
+      }
+    } catch {
+      // ignore parse errors
+    }
+  }
+
+  return memoryFeedbackFallback;
+}
+
+async function writeFeedbackInbox(
+  env: Env,
+  origin: string,
+  items: FeedbackInboxEntry[]
+): Promise<void> {
+  const capped = items.slice(0, MAX_FEEDBACK_ENTRIES);
+  memoryFeedbackFallback = capped;
+  const serialized = JSON.stringify(capped);
+
+  try {
+    if (env.ENDLOCK_KV) {
+      await env.ENDLOCK_KV.put(FEEDBACK_STORAGE_KEY, serialized);
+      return;
+    }
+    const edgeCache = getEdgeCache();
+    if (edgeCache) {
+      const cacheUrl = new URL(`/__endlock_feedback/${FEEDBACK_STORAGE_KEY}`, origin);
+      await edgeCache.put(
+        new Request(cacheUrl.toString(), { method: 'GET' }),
+        new Response(serialized, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'public, max-age=31536000',
+          },
+        })
+      );
+    }
+  } catch {
+    // memory fallback already updated
+  }
+}
+
+async function handleFeedbackRequest(request: Request, env: Env, url: URL): Promise<Response> {
+  const method = request.method.toUpperCase();
+  const headerPin = request.headers.get('x-admin-pin') || '';
+  const clientKey = getClientRateLimitKey(request);
+
+  if (method === 'GET') {
+    const auth = await verifyOwnerPinServer(headerPin, env, url.origin, clientKey);
+    if (!auth.ok) {
+      if (auth.rateLimited) {
+        return jsonResponse(
+          429,
+          { ok: false, error: 'Too many failed PIN attempts. Please try again later.' },
+          {
+            'Cache-Control': 'no-store',
+            'Retry-After': String(auth.retryAfterSec ?? 900),
+          }
+        );
+      }
+      return jsonResponse(
+        401,
+        {
+          ok: false,
+          ...(auth.setupRequired ? { setupRequired: true } : {}),
+          error: auth.setupRequired
+            ? 'Owner PIN is not set yet. Create an Owner PIN to claim this inbox or set ADMIN_PIN in environment secrets.'
+            : 'Invalid owner PIN.',
+        },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+    const items = await readFeedbackInbox(env, url.origin);
+    return jsonResponse(200, { ok: true, items }, { 'Cache-Control': 'no-store' });
+  }
+
+  if (method === 'DELETE') {
+    const auth = await verifyOwnerPinServer(headerPin, env, url.origin, clientKey);
+    if (!auth.ok) {
+      if (auth.rateLimited) {
+        return jsonResponse(
+          429,
+          { ok: false, error: 'Too many failed PIN attempts. Please try again later.' },
+          {
+            'Cache-Control': 'no-store',
+            'Retry-After': String(auth.retryAfterSec ?? 900),
+          }
+        );
+      }
+      return jsonResponse(
+        401,
+        {
+          ok: false,
+          ...(auth.setupRequired ? { setupRequired: true } : {}),
+          error: auth.setupRequired
+            ? 'Owner PIN is not set yet.'
+            : 'Invalid owner PIN.',
+        },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+    const targetId = (url.searchParams.get('id') || '').trim();
+    const current = await readFeedbackInbox(env, url.origin);
+    const next =
+      targetId === 'resolved'
+        ? current.filter(item => !item.resolved)
+        : targetId
+          ? current.filter(item => item.id !== targetId)
+          : [];
+    await writeFeedbackInbox(env, url.origin, next);
+    return jsonResponse(200, { ok: true, items: next }, { 'Cache-Control': 'no-store' });
+  }
+
+  if (method === 'POST') {
+    let body: Record<string, unknown>;
+    try {
+      const rawText = (await request.text()).trim();
+      if (rawText.length > 16384) {
+        return jsonResponse(413, { ok: false, error: 'Feedback payload too large.' });
+      }
+      body = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+    } catch {
+      return jsonResponse(400, { ok: false, error: 'Invalid JSON request body.' });
+    }
+
+    const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : '';
+    if (action === 'setup-pin') {
+      const configuredPin = (env.ADMIN_PIN || '').trim();
+      const existingClaim = configuredPin ? null : await readClaimedPinRecord(env, url.origin);
+      if (configuredPin || existingClaim) {
+        return jsonResponse(
+          403,
+          { ok: false, error: 'Owner PIN is already configured.' },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      const newPin = typeof body.pin === 'string' ? body.pin.trim() : '';
+      if (newPin.length < 4 || newPin.length > 64) {
+        return jsonResponse(
+          400,
+          { ok: false, error: 'Owner PIN must be between 4 and 64 characters.' },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+      const salt = toHex(saltBytes);
+      const hash = await sha256Hex(`${salt}:${newPin}`);
+      await writeClaimedPinRecord(env, url.origin, { salt, hash });
+      const items = await readFeedbackInbox(env, url.origin);
+      return jsonResponse(200, { ok: true, items }, { 'Cache-Control': 'no-store' });
+    }
+
+    if (action === 'resolve' || action === 'delete' || action === 'clear-resolved') {
+      const suppliedPin = (typeof body.pin === 'string' ? body.pin : '') || headerPin;
+      const auth = await verifyOwnerPinServer(suppliedPin, env, url.origin, clientKey);
+      if (!auth.ok) {
+        if (auth.rateLimited) {
+          return jsonResponse(
+            429,
+            { ok: false, error: 'Too many failed PIN attempts. Please try again later.' },
+            {
+              'Cache-Control': 'no-store',
+              'Retry-After': String(auth.retryAfterSec ?? 900),
+            }
+          );
+        }
+        return jsonResponse(
+          401,
+          { ok: false, error: 'Invalid owner PIN.' },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      const targetId = typeof body.id === 'string' ? body.id.trim() : '';
+      const current = await readFeedbackInbox(env, url.origin);
+      let next = current;
+      if (action === 'clear-resolved') {
+        next = current.filter(item => !item.resolved);
+      } else if (action === 'delete' && targetId) {
+        next = current.filter(item => item.id !== targetId);
+      } else if (action === 'resolve' && targetId) {
+        next = current.map(item =>
+          item.id === targetId ? { ...item, resolved: !item.resolved } : item
+        );
+      }
+      await writeFeedbackInbox(env, url.origin, next);
+      return jsonResponse(200, { ok: true, items: next }, { 'Cache-Control': 'no-store' });
+    }
+
+    const rawType = typeof body.type === 'string' ? body.type.trim().toLowerCase() : 'bug';
+    const type: FeedbackInboxEntry['type'] =
+      rawType === 'feature' ? 'feature' : rawType === 'other' ? 'other' : 'bug';
+    const message = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
+    if (message.length < 3) {
+      return jsonResponse(
+        400,
+        { ok: false, error: 'Please enter at least a few characters.' },
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+
+    const email = typeof body.email === 'string' ? body.email.trim().slice(0, 120) : undefined;
+    const language =
+      typeof body.language === 'string' ? body.language.trim().slice(0, 16) : undefined;
+    const page = typeof body.page === 'string' ? body.page.trim().slice(0, 80) : undefined;
+
+    const entry: FeedbackInboxEntry = {
+      id: `fb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      type,
+      message,
+      ...(email ? { email } : {}),
+      ...(language ? { language } : {}),
+      ...(page ? { page } : {}),
+      createdAt: new Date().toISOString(),
+      resolved: false,
+    };
+
+    const current = await readFeedbackInbox(env, url.origin);
+    await writeFeedbackInbox(env, url.origin, [entry, ...current]);
+    return jsonResponse(201, { ok: true, id: entry.id }, { 'Cache-Control': 'no-store' });
+  }
+
+  return jsonResponse(
+    405,
+    { ok: false, error: 'Method not allowed' },
+    { Allow: 'GET, POST, DELETE, OPTIONS', 'Cache-Control': 'no-store' }
+  );
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method.toUpperCase() === 'OPTIONS') {
@@ -464,6 +1376,21 @@ export default {
     }
 
     const url = new URL(request.url);
+    if (url.pathname === '/api/db' || url.pathname === '/api/db/') {
+      return handleDbRequest(request, env, url);
+    }
+    if (url.pathname === '/api/feedback' || url.pathname === '/api/feedback/') {
+      return handleFeedbackRequest(request, env, url);
+    }
+    if (url.pathname === '/api/kilo/client-metadata.json') {
+      return handleKiloClientMetadata(request, url);
+    }
+    if (url.pathname === '/api/kilo/oauth-metadata') {
+      return handleKiloOAuthMetadata(request);
+    }
+    if (url.pathname === '/api/kilo/token') {
+      return handleKiloTokenProxy(request);
+    }
     if (url.pathname.startsWith('/api/')) {
       return handleApiRequest(request);
     }

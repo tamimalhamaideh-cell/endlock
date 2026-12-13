@@ -8,6 +8,7 @@ export function normalizeVirtualPath(path: string): string {
 export function stripDelimiterArtifacts(text: string): string {
   return text
     .replace(/^[ \t]*<{2,}\s*(?:END(?:_FILE|_REPLY)?|\/FILE|\/REPLY|REPLY|FILE:[^\r\n>]*)\s*>{2,}[ \t]*\r?\n?/gim, '')
+    .replace(/^[ \t]*={3,}\s*(?:END(?:_FILE|_REPLY)?|\/FILE|\/REPLY|REPLY|FILE:[^\r\n=]*)\s*={3,}[ \t]*\r?\n?/gim, '')
     .replace(/<{2,}\s*>{2,}/g, '')
     .trim();
 }
@@ -125,21 +126,21 @@ export function parseAiVirtualOutput(raw: string): ParsedAiVirtualOutput {
   working = working.replace(delRegex, '\n');
 
   // 3. Parse delimited file blocks supporting:
-  //    - <<<FILE: path>>> ... <<<END_FILE>>>
-  //    - <<<FILE: path>>> ... <<<END>>>
+  //    - ===FILE: path=== ... ===END_FILE=== (or until next ===FILE:=== / EOF)
+  //    - <<<FILE: path>>> ... <<<END_FILE>>> / <<<END>>>
   //    - <<FILE: path>> ... <<END>> / <<END_FILE>>
   //    - <<path.tsx>> ... <<END>>
   //    - Even unclosed blocks terminated by next file header or EOF
   const headerRegex =
-    /(?:^|\n)[ \t]*<{2,}\s*(?:FILE:\s*)?([^\r\n<>]+?)\s*>{2,}[ \t]*(?:\r?\n|$)/gi;
+    /(?:^|\n)[ \t]*(?:<{2,}\s*(?:FILE:\s*)?([^\r\n<>]+?)\s*>{2,}|={3,}\s*FILE:\s*([^\r\n=]+?)\s*={3,})[ \t]*(?:\r?\n|$)/gi;
   const headers: Array<{ path: string; headerStart: number; bodyStart: number }> = [];
   let hMatch: RegExpExecArray | null;
   while ((hMatch = headerRegex.exec(working)) !== null) {
-    const candidate = hMatch[1].trim();
+    const candidate = (hMatch[1] || hMatch[2] || '').trim();
     const upper = candidate.toUpperCase();
-    if (RESERVED_TAG_NAMES.has(upper) || upper.startsWith('/')) continue;
+    if (!candidate || RESERVED_TAG_NAMES.has(upper) || upper.startsWith('/')) continue;
     // Must look like a filename/path or explicitly prefixed with FILE:
-    const isExplicitFile = /<{2,}\s*FILE:/i.test(hMatch[0]);
+    const isExplicitFile = /<{2,}\s*FILE:|={3,}\s*FILE:/i.test(hMatch[0]);
     if (!isExplicitFile && !/\.[a-zA-Z0-9]{1,8}$/.test(candidate)) continue;
     const normalized = normalizeVirtualPath(candidate);
     if (!normalized) continue;
@@ -164,7 +165,7 @@ export function parseAiVirtualOutput(raw: string): ParsedAiVirtualOutput {
 
       // Trim explicit closing delimiter inside this segment and keep any trailing prose
       const endMarkerMatch = segment.match(
-        /\r?\n?[ \t]*<{2,}\s*(?:END_?FILE|END|\/FILE)\s*>{2,}[ \t]*(?:\r?\n|$)/i
+        /\r?\n?[ \t]*(?:<{2,}\s*(?:END_?FILE|END|\/FILE)\s*>{2,}|={3,}\s*(?:END_?FILE|END|\/FILE)\s*={3,})[ \t]*(?:\r?\n|$)/i
       );
       if (endMarkerMatch && endMarkerMatch.index !== undefined) {
         const afterEnd = stripDelimiterArtifacts(
@@ -176,7 +177,14 @@ export function parseAiVirtualOutput(raw: string): ParsedAiVirtualOutput {
 
       let body = segment.trim();
       const fenceMatch = body.match(/^```(?:[a-zA-Z0-9_-]+)?\s*\n([\s\S]*?)```$/);
-      if (fenceMatch) body = fenceMatch[1].trim();
+      if (fenceMatch) {
+        body = fenceMatch[1].trim();
+      } else {
+        body = body
+          .replace(/^```(?:[a-zA-Z0-9_-]+)?[ \t]*\r?\n/, '')
+          .replace(/\r?\n```[ \t]*$/, '')
+          .trim();
+      }
       body = stripDelimiterArtifacts(body);
 
       if (/\.css$/i.test(current.path)) {
@@ -726,16 +734,37 @@ export function repairTruncatedTsx(code: string): string {
   return ensureDefaultExportInApp(repaired);
 }
 
+export function isReactVirtualProject(files?: VirtualFiles): boolean {
+  if (!files) return false;
+  const keys = Object.keys(files).map(normalizeVirtualPath).filter(Boolean);
+  if (keys.length === 0) return false;
+  if (keys.some(k => /\.(tsx|jsx)$/i.test(k))) return true;
+  if (keys.some(k => /\.ts$/i.test(k) && !/^(?:src\/)?engineHelpers\.ts$/i.test(k))) return true;
+  const hasHtmlEntry = keys.some(k => /^index\.html?$/i.test(k));
+  const jsFiles = keys.filter(k => /\.js$/i.test(k));
+  if (jsFiles.some(k => /\bfrom\s+['"]react['"]|\bReact\.createElement\b/.test(files[k] || ''))) {
+    return true;
+  }
+  return !hasHtmlEntry && jsFiles.length > 0;
+}
+
+export function isVanillaHtmlProject(files?: VirtualFiles): boolean {
+  if (!files) return false;
+  const keys = Object.keys(files).map(normalizeVirtualPath).filter(Boolean);
+  return keys.some(k => /^index\.html?$/i.test(k)) && !isReactVirtualProject(files);
+}
+
 export function sanitizeVirtualFiles(files: VirtualFiles, creationType: CreationType = 'app'): VirtualFiles {
   let working: VirtualFiles = { ...files };
 
-  // Rescue projects where an earlier raw response containing <<FILE: ...>> / <<<FILE: ...>>> / ```tsx
+  // Rescue projects where an earlier raw response containing <<FILE: ...>> / ===FILE: ...=== / ```tsx
   // got stuffed into index.html!
   const rawHtml = working['index.html'];
   if (
     rawHtml &&
     Object.keys(working).length === 1 &&
     (/<{2,}\s*(?:FILE:|[a-zA-Z0-9_./-]+\.(?:tsx?|jsx?|css))\s*>{2,}/i.test(rawHtml) ||
+      /={3,}\s*FILE:\s*[^\r\n=]+\s*={3,}/i.test(rawHtml) ||
       /```(?:tsx|jsx|typescript|css)\s*\n/i.test(rawHtml))
   ) {
     const rescued = parseAiVirtualOutput(rawHtml);
@@ -755,13 +784,13 @@ export function sanitizeVirtualFiles(files: VirtualFiles, creationType: Creation
   const keys = Object.keys(normalized);
   if (keys.length === 0) return {};
 
-  const hasCodeFiles = keys.some(k => /\.(tsx?|jsx?)$/i.test(k));
+  const isReactProj = isReactVirtualProject(normalized);
   const extraCssChunks: string[] = [];
 
   for (const key of keys) {
     if (/\.css$/i.test(key)) {
       normalized[key] = stripStyleTagsFromCss(normalized[key]);
-    } else if (/\.(tsx?|jsx?)$/i.test(key)) {
+    } else if (isReactProj && /\.(tsx?|jsx?)$/i.test(key)) {
       let cleanedCode = stripDelimiterArtifacts(normalized[key]);
       const { cleanTsx, extractedCss } = extractLeadingStrayCssFromTsx(cleanedCode);
       cleanedCode = cleanTsx;
@@ -780,10 +809,15 @@ export function sanitizeVirtualFiles(files: VirtualFiles, creationType: Creation
         cleanedCode = ensureDefaultExportInApp(cleanedCode);
       }
       normalized[key] = cleanedCode;
+    } else if (!isReactProj && /\.js$/i.test(key)) {
+      normalized[key] = stripDelimiterArtifacts(normalized[key])
+        .replace(/^\s*```(?:javascript|js)?\s*\n?/i, '')
+        .replace(/\n?```\s*$/i, '')
+        .trim();
     }
   }
 
-  if (hasCodeFiles) {
+  if (isReactProj) {
     // Extract any <style>...</style> from redundant index.html into styles.css and remove index.html
     const htmlKey = keys.find(k => /^index\.html?$/i.test(k));
     if (htmlKey) {
@@ -811,7 +845,7 @@ export function sanitizeVirtualFiles(files: VirtualFiles, creationType: Creation
     }
   }
 
-  if (hasCodeFiles && creationType === 'app') {
+  if (isReactProj && creationType === 'app') {
     const cssKey = Object.keys(normalized).find(k => /^(src\/)?styles\.css$/i.test(k));
     if (cssKey && normalized[cssKey]) {
       normalized[cssKey] = stripStyleTagsFromCss(normalized[cssKey]);
@@ -823,12 +857,15 @@ export function sanitizeVirtualFiles(files: VirtualFiles, creationType: Creation
 
 function getFileTier(path: string): number {
   const lower = path.toLowerCase();
-  if (/\.css$/i.test(lower)) return 0;
-  if (/(^|\/)(types|constants|config)\b/.test(lower)) return 1;
-  if (/(^|\/)(utils|lib|helpers|hooks|services|data|store)\//.test(lower)) return 2;
-  if (/(^|\/)(components|views|pages|scenes|ui)\//.test(lower)) return 3;
-  if (/^(src\/)?(app|main|index)\.(tsx?|jsx?)$/i.test(lower)) return 5;
-  return 4;
+  if (/^index\.html?$/i.test(lower)) return 0;
+  if (/\.css$/i.test(lower)) return 1;
+  if (/^app\.js$/i.test(lower)) return 2;
+  if (/\.js$/i.test(lower)) return 3;
+  if (/(^|\/)(types|constants|config)\b/.test(lower)) return 4;
+  if (/(^|\/)(utils|lib|helpers|hooks|services|data|store)\//.test(lower)) return 5;
+  if (/(^|\/)(components|views|pages|scenes|ui)\//.test(lower)) return 6;
+  if (/^(src\/)?(app|main|index)\.(tsx?|jsx?)$/i.test(lower)) return 8;
+  return 7;
 }
 
 export function sortVirtualPaths(paths: string[]): string[] {
@@ -1008,21 +1045,57 @@ export function bundleVirtualFiles(files: VirtualFiles, creationType: CreationTy
   const keys = Object.keys(normalized);
   if (keys.length === 0) return '';
 
+  const isReactProj = isReactVirtualProject(normalized);
   const codeFiles = sortVirtualPaths(keys.filter(k => /\.(tsx?|jsx?)$/i.test(k)));
   const htmlKey = keys.find(k => /^index\.html?$/i.test(k));
 
-  // Pure HTML project (imported .html or single-file HTML fallback)
-  if (htmlKey && codeFiles.length === 0) {
+  // Pure HTML or multi-file Vanilla HTML + CSS + JS project
+  if (htmlKey && !isReactProj) {
     let html = sanitizeHtmlPreview(normalized[htmlKey]);
-    const cssText = keys
-      .filter(k => /\.css$/i.test(k))
+    const cssText = sortVirtualPaths(keys.filter(k => /\.css$/i.test(k)))
       .map(k => stripStyleTagsFromCss(normalized[k]))
       .filter(Boolean)
-      .join('\n\n');
-    if (cssText.trim() && !html.includes(cssText.trim())) {
-      const styleTag = `<style>\n${cssText}\n</style>`;
-      html = html.includes('</head>') ? html.replace('</head>', `${styleTag}\n</head>`) : `${styleTag}\n${html}`;
+      .join('\n\n')
+      .replace(/<\/style/gi, '<\\/style');
+    if (cssText.trim()) {
+      html = html.replace(
+        /<link\b[^>]*rel\s*=\s*["']stylesheet["'][^>]*href\s*=\s*["'](?!https?:\/\/|\/\/|data:|blob:)[^"']+\.css["'][^>]*>\s*/gi,
+        ''
+      );
+      if (!html.includes(cssText.trim())) {
+        const styleTag = `<style>\n${cssText}\n</style>`;
+        if (/<\/head>/i.test(html)) {
+          html = html.replace(/<\/head>/i, `${styleTag}\n</head>`);
+        } else if (/<body[^>]*>/i.test(html)) {
+          html = html.replace(/<body[^>]*>/i, m => `${styleTag}\n${m}`);
+        } else {
+          html = `${styleTag}\n${html}`;
+        }
+      }
     }
+
+    const jsText = sortVirtualPaths(keys.filter(k => /\.js$/i.test(k)))
+      .map(k => normalized[k].trim())
+      .filter(Boolean)
+      .join('\n\n')
+      .replace(/<\/script/gi, '<\\/script');
+    if (jsText.trim()) {
+      html = html.replace(
+        /<script\b[^>]*src\s*=\s*["'](?!https?:\/\/|\/\/|data:|blob:)[^"']+\.js["'][^>]*>\s*<\/script>\s*/gi,
+        ''
+      );
+      if (!html.includes(jsText.trim())) {
+        const scriptTag = `<script>\n${jsText}\n</script>`;
+        if (/<\/body>/i.test(html)) {
+          html = html.replace(/<\/body>/i, `${scriptTag}\n</body>`);
+        } else if (/<\/html>/i.test(html)) {
+          html = html.replace(/<\/html>/i, `${scriptTag}\n</html>`);
+        } else {
+          html = `${html}\n${scriptTag}`;
+        }
+      }
+    }
+
     return html;
   }
 
@@ -1095,16 +1168,7 @@ ${combinedSections.join('\n\n')}
   };
   PreviewErrorBoundary.prototype.render = function() {
     if (this.state.errorMessage) {
-      return ReactLib.createElement(
-        'div',
-        { style: { fontFamily: 'system-ui, sans-serif', padding: '24px', background: '#f8fafc', minHeight: '100vh', color: '#0f172a' } },
-        ReactLib.createElement(
-          'div',
-          { style: { maxWidth: '520px', margin: '32px auto', padding: '20px', borderRadius: '16px', border: '1px solid #fecaca', background: '#fef2f2', color: '#991b1b' } },
-          ReactLib.createElement('div', { style: { fontWeight: 700, fontSize: '14px', marginBottom: '6px' } }, 'Preview Error — Auto-healing...'),
-          ReactLib.createElement('pre', { style: { margin: 0, fontSize: '12px', whiteSpace: 'pre-wrap' } }, this.state.errorMessage)
-        )
-      );
+      return null;
     }
     return this.props.children;
   };
@@ -1223,15 +1287,6 @@ ${combinedSections.join('\n\n')}
           try {
             window.parent.postMessage({ __previewReady: true }, '*');
           } catch (e) {}
-          var rootEl = document.getElementById('root');
-          if (rootEl && !window.__ENDLOCK_MOUNTED__) {
-            rootEl.innerHTML =
-              '<div style="font-family:system-ui,-apple-system,sans-serif;max-width:560px;margin:40px auto;padding:20px 24px;border-radius:16px;border:1px solid #fecaca;background:#fef2f2;color:#991b1b;box-shadow:0 4px 20px rgba(0,0,0,0.06);">' +
-              '<div style="font-weight:700;font-size:14px;margin-bottom:6px;">Preview Runtime Error — Auto-healing...</div>' +
-              '<pre style="white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.5;margin:0;color:#b91c1c;">' +
-              String(msg).replace(/</g, '&lt;').replace(/>/g, '&gt;') +
-              '</pre></div>';
-          }
         }
 
         // Self-contained lightweight Lucide SVG icon proxy (zero external npm requests)

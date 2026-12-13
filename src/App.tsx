@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Copy, Check, Undo2, FileCode2, FolderOpen, Mail, Sparkles, Infinity as InfinityIcon, KeyRound } from 'lucide-react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Copy, Check, Undo2, FileCode2, FolderOpen, Mail, Sparkles, Infinity as InfinityIcon, KeyRound, Zap, Download, Rocket } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
 import { PreviewFrame } from '@/components/PreviewFrame';
@@ -14,7 +14,14 @@ import { WelcomeModal } from '@/components/WelcomeModal';
 import { EmailUnlockModal } from '@/components/EmailUnlockModal';
 import { ByokApiKeyModal } from '@/components/ByokApiKeyModal';
 import { AdRewardModal, BannerAdSlot } from '@/components/AdRewardModal';
+import { FeedbackModal } from '@/components/FeedbackModal';
+import { GitHubSyncModal } from '@/components/GitHubSyncModal';
+import { SecretsModal } from '@/components/SecretsModal';
+import { ShareDropdown } from '@/components/ShareDropdown';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
+import { PWAInstallButton, OfflineIndicator } from '@/components/PWAInstallButton';
+import { enhanceUserPrompt, QUICK_POLISH_CHIPS } from '@/utils/promptEnhancer';
+import { getCreatorSecretKeyNames } from '@/utils/creatorSecrets';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { useProjects } from '@/hooks/useProjects';
 import { useCreatorChannel } from '@/hooks/useCreatorChannel';
@@ -25,12 +32,14 @@ import {
   getStoredByokConfig,
   getStoredUserEmail,
   isCreditOrQuotaError,
+  isGameBuildPrompt,
   isValidUserEmail,
   maskUserEmail,
   subscribeQuotaUpdates,
   type BuildActivityInput,
   type ByokConfig,
 } from '@/services/aiService';
+import { getActiveKiloToken, subscribeKiloAuthUpdates } from '@/services/kiloAuth';
 import {
   calculatePromptCost,
   checkAndApplyDailyCreditReset,
@@ -45,6 +54,15 @@ import {
   sanitizeVirtualFiles,
   sortVirtualPaths,
 } from '@/utils/virtualBundler';
+import {
+  buildLiveAppShareUrl,
+  clearShareParamsFromUrl,
+  copyTextToClipboard,
+  parseSharedProjectFromLocation,
+  type SharedAppData,
+} from '@/utils/shareLink';
+import { sanitizeEndlockAppId } from '@/utils/endlockDbScript';
+import { buildProjectZipBlob } from '@/utils/projectExport';
 import type {
   BuildActivityEntry,
   BuildChecklistStep,
@@ -140,8 +158,17 @@ export default function App() {
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [workspaceView, setWorkspaceView] = useState<'preview' | 'code'>('preview');
+  const [previewDevice, setPreviewDevice] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [reloadKey, setReloadKey] = useState(0);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLiveLink, setCopiedLiveLink] = useState(false);
+  const [exportingToolbarZip, setExportingToolbarZip] = useState(false);
+  const [sharedLiveApp, setSharedLiveApp] = useState<SharedAppData | null>(null);
+  const [resolvingSharedApp, setResolvingSharedApp] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.has('share') || params.has('app');
+  });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [streamingCode, setStreamingCode] = useState('');
   const [aiStatus, setAiStatus] = useState('');
@@ -151,6 +178,12 @@ export default function App() {
   const [showEmailModal, setShowEmailModal] = useState(false);
   const [showByokModal, setShowByokModal] = useState(false);
   const [showAdRewardModal, setShowAdRewardModal] = useState(false);
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
+  const [feedbackInitialTab, setFeedbackInitialTab] = useState<'submit' | 'inbox'>('submit');
+  const [showGitHubModal, setShowGitHubModal] = useState(false);
+  const [showSecretsModal, setShowSecretsModal] = useState(false);
+  const [secretsCount, setSecretsCount] = useState<number>(() => getCreatorSecretKeyNames().length);
+  const [kiloUserActive, setKiloUserActive] = useState<boolean>(() => Boolean(getActiveKiloToken()));
   const [rateLimitReached, setRateLimitReached] = useState(false);
   const [isTokenErrorBanner, setIsTokenErrorBanner] = useState(false);
   const [requiredRewardCost, setRequiredRewardCost] = useState<number | null>(null);
@@ -220,6 +253,9 @@ export default function App() {
     };
     refreshFromStore();
     const unsubQuota = subscribeQuotaUpdates(refreshFromStore);
+    const unsubKiloAuth = subscribeKiloAuthUpdates(() => {
+      setKiloUserActive(Boolean(getActiveKiloToken()));
+    });
     const unsubCredits = subscribeBuildCreditUpdates(() => {
       setBuildCredits(getStoredBuildCredits());
     });
@@ -227,15 +263,41 @@ export default function App() {
       checkAndApplyDailyCreditReset();
       setBuildCredits(getStoredBuildCredits());
     };
+    const handleOwnerInboxShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setFeedbackInitialTab('inbox');
+        setShowFeedbackModal(true);
+      }
+    };
     window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('keydown', handleOwnerInboxShortcut);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     const dailyCheckInterval = window.setInterval(handleVisibilityOrFocus, 60 * 1000);
     return () => {
       unsubQuota();
+      unsubKiloAuth();
       unsubCredits();
       window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('keydown', handleOwnerInboxShortcut);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.clearInterval(dailyCheckInterval);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    parseSharedProjectFromLocation()
+      .then(data => {
+        if (!active) return;
+        if (data) setSharedLiveApp(data);
+        setResolvingSharedApp(false);
+      })
+      .catch(() => {
+        if (active) setResolvingSharedApp(false);
+      });
+    return () => {
+      active = false;
     };
   }, []);
 
@@ -392,7 +454,7 @@ export default function App() {
     }, 300);
   };
 
-  // Homepage prompt box: build a game straight from the typed description (and optional attachments)
+  // Homepage prompt box: route to app by default, or experimental game when requested
   const handleBuildFromLanding = (landingPrompt: string, attachments?: PromptAttachment[]) => {
     const hasByok = Boolean(getStoredByokConfig());
     if (!hasByok && isValidUserEmail(getStoredUserEmail())) {
@@ -409,7 +471,7 @@ export default function App() {
     }
     setPrompt(landingPrompt);
     pendingAutoStartRef.current = { prompt: landingPrompt, attachments };
-    handleSelectCreation('game');
+    handleSelectCreation(isGameBuildPrompt(landingPrompt) ? 'game' : 'app');
   };
 
   // Homepage '+ New Project': open a fresh blank studio session
@@ -417,8 +479,8 @@ export default function App() {
     cancelActivePlan();
     setTransitioning(true);
     setTimeout(() => {
-      setCreationType('game');
-      localStorage.setItem(CREATION_KEY, 'game');
+      setCreationType('app');
+      localStorage.setItem(CREATION_KEY, 'app');
       setGameCode('');
       setVirtualFiles({});
       setSelectedFilePath('');
@@ -450,19 +512,24 @@ export default function App() {
   const handleImportHtmlFromLanding = (title: string, htmlCode: string) => {
     cancelActivePlan();
     const cleanHtml = sanitizeHtmlPreview(htmlCode);
+    const detectedType: CreationType = isGameBuildPrompt(
+      `${title}\n${cleanHtml.slice(0, 2000)}`
+    )
+      ? 'game'
+      : 'app';
     const initialFiles: VirtualFiles = { 'index.html': cleanHtml };
     const initialMsgs: ChatMessage[] = [
       {
         id: genId(),
         role: 'assistant',
-        text: `Imported "${title}" into the live preview on the right! Try playing it or tell me what features, visuals, or tweaks you'd like to add next.`,
+        text: `Imported "${title}" into the live preview on the right! Try interacting with it or tell me what features, visuals, or tweaks you'd like to add next.`,
         createdAt: Date.now(),
       },
     ];
     setTransitioning(true);
     setTimeout(async () => {
-      setCreationType('game');
-      localStorage.setItem(CREATION_KEY, 'game');
+      setCreationType(detectedType);
+      localStorage.setItem(CREATION_KEY, detectedType);
       setGameCode(cleanHtml);
       setVirtualFiles(initialFiles);
       setSelectedFilePath('index.html');
@@ -490,7 +557,7 @@ export default function App() {
         title,
         code: cleanHtml,
         files: initialFiles,
-        creationType: 'game',
+        creationType: detectedType,
         messages: initialMsgs,
         buildMessages: initialMsgs,
         planMessages: [],
@@ -548,8 +615,9 @@ export default function App() {
       if (!creationType || generationAbortRef.current) return;
 
       const hasByok = Boolean(getStoredByokConfig());
+      const hasKiloAccount = Boolean(getActiveKiloToken());
 
-      if (!hasByok && !isValidUserEmail(getStoredUserEmail())) {
+      if (!hasByok && !hasKiloAccount && !isValidUserEmail(getStoredUserEmail())) {
         pendingBuildRef.current = { prompt: genPrompt, attachments };
         pendingLandingBuildRef.current = null;
         setHasPendingBuild(true);
@@ -559,10 +627,10 @@ export default function App() {
 
       const promptCost = calculatePromptCost(genPrompt, {
         mode: 'build',
-        hasByokKey: hasByok,
+        hasByokKey: hasByok || hasKiloAccount,
       });
 
-      if (!hasByok && getStoredBuildCredits() < promptCost.cost) {
+      if (!hasByok && !hasKiloAccount && getStoredBuildCredits() < promptCost.cost) {
         pendingBuildRef.current = { prompt: genPrompt, attachments };
         pendingLandingBuildRef.current = null;
         setHasPendingBuild(true);
@@ -770,11 +838,18 @@ export default function App() {
               setCodeHistory(prev => [...prev, previousCode]);
               setFilesHistory(prev => [...prev, previousFiles]);
             }
+            const finalCreationType = result.effectiveType ?? creationType;
+            if (finalCreationType !== creationType) {
+              setCreationType(finalCreationType);
+              localStorage.setItem(CREATION_KEY, finalCreationType);
+            }
             setGameCode(result.code);
             setVirtualFiles(nextFiles);
             setSelectedFilePath(prev =>
               prev && nextFiles[prev]
                 ? prev
+                : nextFiles['index.html']
+                ? 'index.html'
                 : nextFiles['App.tsx']
                 ? 'App.tsx'
                 : sortVirtualPaths(Object.keys(nextFiles))[0] || ''
@@ -786,7 +861,7 @@ export default function App() {
               prompt: genPrompt,
               code: result.code,
               files: nextFiles,
-              creationType,
+              creationType: finalCreationType,
               existingId: currentProjectId ?? undefined,
               messages: nextMessages,
               buildMessages: nextMessages,
@@ -909,6 +984,15 @@ export default function App() {
     [runGeneration]
   );
 
+  const handleEnhancePrompt = useCallback(() => {
+    setPrompt(prev =>
+      enhanceUserPrompt(prev, {
+        isExistingProject: hasGenerated,
+        creationType,
+      })
+    );
+  }, [hasGenerated, creationType]);
+
   // Ref so the landing-page handler can trigger generation reliably after creationType settles
   const handleGenerateRef = useRef(handleGenerate);
   useEffect(() => { handleGenerateRef.current = handleGenerate; }, [handleGenerate]);
@@ -987,6 +1071,35 @@ export default function App() {
     setSelectedFilePath(filePath);
   }, []);
 
+  const handleToolbarExportZip = useCallback(async () => {
+    if (!gameCode || exportingToolbarZip) return;
+    setExportingToolbarZip(true);
+    try {
+      const slug =
+        (lastPrompt || prompt || 'endlock-project')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48) || 'endlock-project';
+      const zipBlob = await buildProjectZipBlob(
+        virtualFiles,
+        gameCode,
+        creationType || 'app',
+        slug
+      );
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${slug}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } finally {
+      setExportingToolbarZip(false);
+    }
+  }, [gameCode, exportingToolbarZip, lastPrompt, prompt, virtualFiles, creationType]);
+
   const handlePublish = (input: {
     title: string;
     creator: string;
@@ -1015,7 +1128,7 @@ export default function App() {
       const trimmed = planPrompt.trim();
       if (!trimmed || !creationType || planAbortRef.current) return;
 
-      if (!getStoredByokConfig() && !isValidUserEmail(getStoredUserEmail())) {
+      if (!getStoredByokConfig() && !getActiveKiloToken() && !isValidUserEmail(getStoredUserEmail())) {
         pendingPlanRef.current = trimmed;
         pendingBuildRef.current = null;
         setHasPendingBuild(false);
@@ -1196,7 +1309,9 @@ export default function App() {
     setGameCode(cleanBundledCode);
     setVirtualFiles(loadedFiles);
     setSelectedFilePath(
-      loadedFiles['App.tsx']
+      loadedFiles['index.html']
+        ? 'index.html'
+        : loadedFiles['App.tsx']
         ? 'App.tsx'
         : sortVirtualPaths(Object.keys(loadedFiles))[0] || ''
     );
@@ -1374,11 +1489,108 @@ export default function App() {
     }
   };
 
+  const handleCopyLiveAppLink = useCallback(async () => {
+    if (!creationType || (!gameCode && Object.keys(virtualFiles).length === 0)) return;
+    try {
+      const appId = sanitizeEndlockAppId(currentProjectId, lastPrompt || prompt);
+      const shareUrl = await buildLiveAppShareUrl({
+        appId,
+        title: lastPrompt || prompt || 'Endlock Live App',
+        creationType,
+        prompt: lastPrompt || prompt,
+        code: gameCode,
+        files: Object.keys(virtualFiles).length > 0 ? virtualFiles : undefined,
+      });
+      const ok = await copyTextToClipboard(shareUrl);
+      if (ok) {
+        setCopiedLiveLink(true);
+        setTimeout(() => setCopiedLiveLink(false), 2500);
+      }
+    } catch {
+      // clipboard unavailable
+    }
+  }, [creationType, currentProjectId, gameCode, virtualFiles, lastPrompt, prompt]);
+
+  const handleRemixSharedApp = useCallback(() => {
+    if (!sharedLiveApp) return;
+    const filesToLoad =
+      sharedLiveApp.files && Object.keys(sharedLiveApp.files).length > 0
+        ? sanitizeVirtualFiles(sharedLiveApp.files, sharedLiveApp.creationType)
+        : { 'index.html': sharedLiveApp.code };
+    setCreationType(sharedLiveApp.creationType);
+    localStorage.setItem(CREATION_KEY, sharedLiveApp.creationType);
+    setGameCode(sharedLiveApp.code);
+    setVirtualFiles(filesToLoad);
+    setSelectedFilePath(
+      filesToLoad['index.html']
+        ? 'index.html'
+        : filesToLoad['App.tsx']
+        ? 'App.tsx'
+        : sortVirtualPaths(Object.keys(filesToLoad))[0] || ''
+    );
+    setHasGenerated(true);
+    setLastPrompt(sharedLiveApp.prompt || sharedLiveApp.title);
+    setPrompt('');
+    setCurrentProjectId(null);
+    currentProjectIdRef.current = null;
+    setError('');
+    setCodeHistory([]);
+    setFilesHistory([]);
+    updateChat([
+      {
+        id: genId(),
+        role: 'assistant',
+        text: `Loaded shared project "${sharedLiveApp.title}" into the builder! Describe any changes or upgrades you'd like to make next.`,
+        createdAt: Date.now(),
+      },
+    ]);
+    updatePlan([]);
+    setSidebarMode('build');
+    setActiveTab('build');
+    setWorkspaceView('preview');
+    setReloadKey(k => k + 1);
+    setSharedLiveApp(null);
+    clearShareParamsFromUrl();
+  }, [sharedLiveApp, updateChat, updatePlan]);
+
   useEffect(() => {
     const onChange = () => setIsFullscreen(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
+
+  if (resolvingSharedApp) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-slate-950 text-white">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-9 w-9 animate-spin rounded-full border-2 border-indigo-400 border-t-transparent" />
+          <p className="text-xs font-medium text-slate-300">Loading Live App...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Distraction-free Full-Screen Live App Mode (?share=... or ?app=...)
+  if (sharedLiveApp) {
+    return (
+      <div className="relative h-screen w-screen overflow-hidden bg-slate-950">
+        <iframe
+          title={sharedLiveApp.title || 'Endlock Live App'}
+          srcDoc={sharedLiveApp.code}
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-pointer-lock"
+          className="h-full w-full border-0 outline-none"
+        />
+        <button
+          type="button"
+          onClick={handleRemixSharedApp}
+          className="fixed bottom-4 right-4 z-50 inline-flex items-center gap-2 rounded-full border border-white/20 bg-slate-900/90 px-4 py-2 text-xs font-semibold text-white shadow-2xl backdrop-blur-md transition-all duration-200 hover:-translate-y-0.5 hover:border-indigo-400/60 hover:bg-slate-900"
+        >
+          <Zap size={13} className="text-amber-400" fill="currentColor" />
+          <span>Built with Endlock AI — Remix Free</span>
+        </button>
+      </div>
+    );
+  }
 
   // Landing page
   if (!creationType) {
@@ -1417,8 +1629,38 @@ export default function App() {
             setRateLimitReached(false);
             setShowAdRewardModal(true);
           }}
+          onOpenFeedback={() => {
+            setFeedbackInitialTab('submit');
+            setShowFeedbackModal(true);
+          }}
+          onOpenOwnerInbox={() => {
+            setFeedbackInitialTab('inbox');
+            setShowFeedbackModal(true);
+          }}
+          onOpenGitHub={() => setShowGitHubModal(true)}
+          onOpenSecrets={() => setShowSecretsModal(true)}
+          secretsCount={secretsCount}
         />
         <ByokApiKeyModal open={showByokModal} onClose={() => setShowByokModal(false)} />
+        <GitHubSyncModal
+          open={showGitHubModal}
+          onClose={() => setShowGitHubModal(false)}
+          virtualFiles={virtualFiles}
+          bundledHtml={gameCode}
+          projectTitle={lastPrompt || 'endlock-project'}
+          creationType={creationType ?? 'app'}
+        />
+        <SecretsModal
+          open={showSecretsModal}
+          onClose={() => setShowSecretsModal(false)}
+          onSecretsChanged={setSecretsCount}
+        />
+        <FeedbackModal
+          open={showFeedbackModal}
+          initialTab={feedbackInitialTab}
+          onClose={() => setShowFeedbackModal(false)}
+          currentPage="landing"
+        />
         <AdRewardModal
           open={showAdRewardModal}
           currentCredits={buildCredits}
@@ -1458,6 +1700,7 @@ export default function App() {
           }}
         />
         <WelcomeModal open={showWelcome} />
+        <OfflineIndicator />
         {rewardToast && (
           <div
             role="status"
@@ -1511,10 +1754,19 @@ export default function App() {
             onSelectCodeFile={handleSelectCodeFile}
             projectScopeKey={currentProjectId || 'new'}
             buildCredits={buildCredits}
-            hasByokKey={Boolean(byokConfig)}
+            hasByokKey={Boolean(byokConfig) || kiloUserActive}
             onOpenRewardModal={() => {
               setRequiredRewardCost(null);
               setShowAdRewardModal(true);
+            }}
+            onEnhancePrompt={handleEnhancePrompt}
+            onOpenFeedback={() => {
+              setFeedbackInitialTab('submit');
+              setShowFeedbackModal(true);
+            }}
+            onOpenOwnerInbox={() => {
+              setFeedbackInitialTab('inbox');
+              setShowFeedbackModal(true);
             }}
           />
         </aside>
@@ -1551,11 +1803,25 @@ export default function App() {
 
             {/* Free Builds Pill */}
             {byokConfig ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
-                <InfinityIcon size={12} className="text-emerald-600" />
-                <span className="hidden sm:inline">{t.credits.byokFreeUnlimited}</span>
-                <span className="sm:hidden">{t.credits.byokFreeShort}</span>
-              </span>
+              <div className="inline-flex items-center gap-1.5">
+                <span
+                  title={`Routing directly to ${
+                    byokConfig.provider === 'gemini'
+                      ? 'gemini-2.5-flash'
+                      : byokConfig.provider === 'openrouter'
+                      ? 'openrouter/free (auto :free rotation)'
+                      : 'llama-3.3-70b-versatile'
+                  }`}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-gradient-to-r from-amber-50 to-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 shadow-2xs"
+                >
+                  <Zap size={12} className="text-amber-500" fill="currentColor" />
+                  <span>Pro BYOK Active</span>
+                </span>
+                <span className="hidden items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 2xl:inline-flex">
+                  <InfinityIcon size={12} className="text-emerald-600" />
+                  <span>{t.credits.byokFreeUnlimited}</span>
+                </span>
+              </div>
             ) : (
               <button
                 type="button"
@@ -1600,7 +1866,35 @@ export default function App() {
               );
             })()}
 
-            <div className="ms-auto flex items-center gap-1.5">
+            <div className="ms-auto flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleToolbarExportZip}
+                disabled={!gameCode || exportingToolbarZip}
+                title="Export project source files as a ZIP package"
+                className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0"
+              >
+                <Download size={12} />
+                <span>{exportingToolbarZip ? 'Exporting…' : 'Export ZIP'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPublish(true)}
+                disabled={!gameCode}
+                title="Publish project to the Endlock Showcase"
+                className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs shadow-indigo-500/20 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0"
+              >
+                <Rocket size={12} />
+                <span>Publish</span>
+              </button>
+              <ShareDropdown
+                onOpenGitHub={() => setShowGitHubModal(true)}
+                onOpenSecrets={() => setShowSecretsModal(true)}
+                onCopyLiveLink={handleCopyLiveAppLink}
+                hasBuiltApp={Boolean(gameCode)}
+                copiedLiveLink={copiedLiveLink}
+                secretsCount={secretsCount}
+              />
               <button
                 onClick={handleRunPreview}
                 disabled={!gameCode}
@@ -1636,6 +1930,7 @@ export default function App() {
                 {isFullscreen ? <Minimize size={12} /> : <Maximize size={12} />}
                 <span className="hidden lg:inline">{isFullscreen ? t.toolbar.exitFullscreen : t.toolbar.fullscreen}</span>
               </button>
+              <PWAInstallButton compact />
               <LanguageSwitcher variant="header" />
               <button
                 type="button"
@@ -1700,21 +1995,111 @@ export default function App() {
           <div className="relative flex-1 overflow-hidden">
             {activeTab === 'build' && (
               <>
-                <div className={workspaceView === 'preview' ? 'absolute inset-0' : 'hidden'}>
-                  <PreviewFrame
-                    key={reloadKey}
-                    code={gameCode}
-                    files={virtualFiles}
-                    loading={loading}
-                    hasGenerated={hasGenerated}
-                    creationType={creationType}
-                    onPublish={() => setShowPublish(true)}
-                    onRetry={handleRetry}
-                    hasError={!!error}
-                    prompt={prompt || lastPrompt}
-                    onFilesRepaired={handleFilesRepaired}
-                    onAutoHealLog={handleAutoHealLog}
-                  />
+                <div
+                  className={
+                    workspaceView === 'preview'
+                      ? 'absolute inset-0 flex flex-col overflow-hidden bg-[#F1F5F9]'
+                      : 'hidden'
+                  }
+                >
+                  {/* Responsive Device Viewport Switcher above Live Preview */}
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/85 px-3 py-1.5 backdrop-blur-sm">
+                    <span className="hidden text-[11px] font-semibold text-slate-400 sm:inline">
+                      Viewport
+                    </span>
+                    <div
+                      className="mx-auto flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-100/80 p-0.5 sm:mx-0"
+                      role="group"
+                      aria-label="Preview viewport size"
+                    >
+                      {[
+                        { id: 'desktop' as const, label: '💻 Desktop', size: '100%' },
+                        { id: 'tablet' as const, label: '📱 Tablet', size: '768px' },
+                        { id: 'mobile' as const, label: '📲 Mobile', size: '390px' },
+                      ].map(device => {
+                        const active = previewDevice === device.id;
+                        return (
+                          <button
+                            key={device.id}
+                            type="button"
+                            onClick={() => setPreviewDevice(device.id)}
+                            aria-pressed={active}
+                            title={`Switch preview width to ${device.size}`}
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 ${
+                              active
+                                ? 'bg-white text-indigo-700 shadow-xs ring-1 ring-indigo-300/60'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            <span>{device.label}</span>
+                            <span className="hidden text-[10px] font-medium tabular-nums text-slate-400 md:inline">
+                              {device.size}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span className="hidden text-[10.5px] font-semibold tabular-nums text-slate-400 sm:inline">
+                      {previewDevice === 'desktop'
+                        ? 'Full Width'
+                        : previewDevice === 'tablet'
+                        ? '768 × Auto'
+                        : '390 × Auto'}
+                    </span>
+                  </div>
+
+                  {/* Preview Canvas Container with smooth width transition */}
+                  <div
+                    className={`relative flex-1 overflow-auto ${
+                      previewDevice === 'desktop' ? 'p-0' : 'flex justify-center bg-slate-200/70 p-3 sm:p-5'
+                    }`}
+                  >
+                    <div
+                      className={`h-full transition-all duration-300 ease-out ${
+                        previewDevice === 'desktop'
+                          ? 'w-full'
+                          : previewDevice === 'tablet'
+                          ? 'w-[768px] max-w-full overflow-hidden rounded-2xl border border-slate-300/90 bg-white shadow-2xl shadow-slate-900/10'
+                          : 'w-[390px] max-w-full overflow-hidden rounded-[26px] border-4 border-slate-800/90 bg-white shadow-2xl shadow-slate-900/20'
+                      }`}
+                    >
+                      <PreviewFrame
+                        key={reloadKey}
+                        code={gameCode}
+                        files={virtualFiles}
+                        loading={loading}
+                        hasGenerated={hasGenerated}
+                        creationType={creationType}
+                        onPublish={() => setShowPublish(true)}
+                        onRetry={handleRetry}
+                        hasError={!!error}
+                        prompt={prompt || lastPrompt}
+                        projectId={currentProjectId}
+                        onFilesRepaired={handleFilesRepaired}
+                        onAutoHealLog={handleAutoHealLog}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 4 1-Click Quick-Polish Action Chips below Live Preview */}
+                  {hasGenerated && Boolean(gameCode) && !error && (
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-slate-200/80 bg-white/95 px-3 py-2 backdrop-blur-sm">
+                      <span className="me-1 text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                        Quick Polish
+                      </span>
+                      {QUICK_POLISH_CHIPS.map(chip => (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => handleGenerate(chip.prompt)}
+                          disabled={loading}
+                          className="inline-flex items-center gap-1 rounded-full border border-indigo-200/80 bg-indigo-50/70 px-3 py-1 text-[11px] font-semibold text-indigo-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-100 hover:text-indigo-900 active:translate-y-0 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-45"
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 {workspaceView === 'code' && (
                   <div className="absolute inset-0 flex bg-white">
@@ -1757,16 +2142,48 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Selected File Viewer */}
+                    {/* Selected File Viewer with File-Tab Switcher */}
                     <div className="flex min-w-0 flex-1 flex-col bg-white">
-                      <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5">
-                        <span className="truncate text-xs font-semibold text-slate-600">
-                          {activeFileKey || 'No code generated yet'}
-                        </span>
+                      <div className="flex items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
+                        <div
+                          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+                          role="tablist"
+                          aria-label="Project source file tabs"
+                        >
+                          {orderedFilePaths.length === 0 ? (
+                            <span className="px-2 py-1 text-xs font-semibold text-slate-500">
+                              No code generated yet
+                            </span>
+                          ) : (
+                            orderedFilePaths.map(filePath => {
+                              const active = filePath === activeFileKey;
+                              return (
+                                <button
+                                  key={filePath}
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={active}
+                                  onClick={() => setSelectedFilePath(filePath)}
+                                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                                    active
+                                      ? 'bg-white text-indigo-700 shadow-xs ring-1 ring-indigo-200'
+                                      : 'text-slate-500 hover:bg-white/70 hover:text-slate-900'
+                                  }`}
+                                >
+                                  <FileCode2
+                                    size={12}
+                                    className={active ? 'text-indigo-600' : 'text-slate-400'}
+                                  />
+                                  <span>{filePath}</span>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
                         <button
                           onClick={handleCopyCode}
                           disabled={!activeFileContent}
-                          className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold shadow-2xs transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0 ${
+                          className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold shadow-2xs transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0 ${
                             copiedCode
                               ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
                               : 'border-sky-200/90 bg-sky-50/80 text-sky-700 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900'
@@ -1958,8 +2375,30 @@ export default function App() {
         defaultCreator={channelProfile.name}
         defaultDesc={lastPrompt || prompt}
         previewCode={gameCode}
+        virtualFiles={virtualFiles}
+        projectId={currentProjectId}
+      />
+      <GitHubSyncModal
+        open={showGitHubModal}
+        onClose={() => setShowGitHubModal(false)}
+        virtualFiles={virtualFiles}
+        bundledHtml={gameCode}
+        projectTitle={lastPrompt || 'endlock-project'}
+        creationType={creationType}
+      />
+      <SecretsModal
+        open={showSecretsModal}
+        onClose={() => setShowSecretsModal(false)}
+        onSecretsChanged={setSecretsCount}
+      />
+      <FeedbackModal
+        open={showFeedbackModal}
+        initialTab={feedbackInitialTab}
+        onClose={() => setShowFeedbackModal(false)}
+        currentPage={activeTab}
       />
       <WelcomeModal open={showWelcome} />
+      <OfflineIndicator />
       {rewardToast && (
         <div
           role="status"

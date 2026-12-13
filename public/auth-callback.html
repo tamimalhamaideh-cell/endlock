@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kilo Sign-In Callback</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #f8fafc;
+        color: #0f172a;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        padding: 24px;
+      }
+      .card {
+        max-width: 380px;
+        width: 100%;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 24px;
+        box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.08);
+        text-align: center;
+      }
+      .title {
+        font-size: 15px;
+        font-weight: 700;
+        margin: 0 0 8px;
+      }
+      .msg {
+        font-size: 13px;
+        line-height: 1.5;
+        color: #475569;
+        margin: 0;
+      }
+      .err {
+        color: #dc2626;
+        font-weight: 500;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1 class="title">Endlock AI × Kilo</h1>
+      <p id="status" class="msg">Completing your Kilo sign-in…</p>
+    </div>
+    <script>
+      (function () {
+        var statusEl = document.getElementById('status');
+        var params = new URLSearchParams(window.location.search);
+        var code = params.get('code');
+        var state = params.get('state');
+        var error = params.get('error');
+        var errorDescription = params.get('error_description');
+
+        if (!window.opener || window.opener.closed) {
+          if (statusEl) {
+            statusEl.textContent =
+              errorDescription ||
+              error ||
+              'Authorization completed, but the opener window is no longer available. Please close this tab and try again.';
+            statusEl.className = 'msg err';
+          }
+          return;
+        }
+
+        if (error) {
+          var message = errorDescription || error || 'Kilo authorization was declined.';
+          window.opener.postMessage(
+            { type: 'OAUTH_AUTH_ERROR', error: message, state: state || '' },
+            window.location.origin
+          );
+          if (statusEl) {
+            statusEl.textContent = message;
+            statusEl.className = 'msg err';
+          }
+          setTimeout(function () {
+            window.close();
+          }, 250);
+          return;
+        }
+
+        if (!code || !state) {
+          var missingMsg = 'Missing authorization code or state from Kilo.';
+          window.opener.postMessage(
+            { type: 'OAUTH_AUTH_ERROR', error: missingMsg },
+            window.location.origin
+          );
+          if (statusEl) {
+            statusEl.textContent = missingMsg;
+            statusEl.className = 'msg err';
+          }
+          setTimeout(function () {
+            window.close();
+          }, 250);
+          return;
+        }
+
+        window.opener.postMessage(
+          { type: 'OAUTH_PKCE_CODE', code: code, state: state },
+          window.location.origin
+        );
+        if (statusEl) {
+          statusEl.textContent = 'Signed in! Returning you to Endlock AI…';
+        }
+        setTimeout(function () {
+          window.close();
+        }, 150);
+      })();
+    </script>
+  </body>
+</html>

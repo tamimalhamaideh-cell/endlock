@@ -1,12 +1,14 @@
-import { FolderClock, Sparkles, Settings, Gamepad2, Smartphone, ArrowLeft, Check, AlertCircle, Loader, FilePlus, Infinity as InfinityIcon, Send, Square, Plus, X, Mic, MicOff, FileCode2, Zap, Wrench, FileText, Tv, RotateCcw } from 'lucide-react';
+import { FolderClock, Sparkles, Settings, Layers, Info, ArrowLeft, Check, AlertCircle, Loader, FilePlus, Infinity as InfinityIcon, Send, Square, Plus, X, Mic, MicOff, FileCode2, Zap, Wrench, FileText, Tv, RotateCcw, MessageSquarePlus, Lock } from 'lucide-react';
 import type { CreationType, TabId, ChatMessage, PlanMessage, PromptAttachment, BuildActivityEntry, BuildChecklistStep } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { isGameBuildPrompt } from '@/services/aiService';
 import { useState, useRef, useEffect } from 'react';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { PROMPT_ATTACHMENT_ACCEPT, readPromptFiles } from '@/utils/promptMedia';
 import { LiveProgressCard } from '@/components/LiveProgressCard';
 import { PlanMessageBody } from '@/components/PlanPromptActions';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
+import { getFeedbackUiLabels } from '@/components/FeedbackModal';
 import {
   WELCOME_BUILD_CREDITS,
   calculatePromptCost,
@@ -49,6 +51,9 @@ interface Props {
   buildCredits?: number;
   hasByokKey?: boolean;
   onOpenRewardModal?: () => void;
+  onEnhancePrompt?: () => void;
+  onOpenFeedback?: () => void;
+  onOpenOwnerInbox?: () => void;
 }
 
 function ActivityLogList({
@@ -176,8 +181,12 @@ export function DashboardSidebar({
   buildCredits = WELCOME_BUILD_CREDITS,
   hasByokKey = false,
   onOpenRewardModal,
+  onEnhancePrompt,
+  onOpenFeedback,
+  onOpenOwnerInbox,
 }: Props) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const feedbackCopy = getFeedbackUiLabels(language);
   const [planInput, setPlanInput] = useState('');
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [attachError, setAttachError] = useState('');
@@ -273,13 +282,19 @@ export function DashboardSidebar({
     onSendPlan(text);
   };
 
-  const starters = isGame
-    ? [
-        t.sidebar.quickStarter1,
-        t.sidebar.quickStarter2,
-        t.sidebar.quickStarter3,
-      ]
-    : [t.plan.starterApp1, t.plan.starterApp2, t.plan.starterApp3];
+  const starters = [
+    t.plan.starterApp1,
+    t.plan.starterApp2,
+    t.plan.starterApp3,
+    t.plan.starterGame4,
+  ];
+
+  const lastPlanUserText = [...planMessages].reverse().find(m => m.role === 'user')?.text || '';
+  const lastBuildUserText = [...chatMessages].reverse().find(m => m.role === 'user')?.text || '';
+  const showPlanGameNotice =
+    isGame || isGameBuildPrompt(planInput) || isGameBuildPrompt(lastPlanUserText);
+  const showBuildGameNotice =
+    isGame || isGameBuildPrompt(prompt) || isGameBuildPrompt(lastBuildUserText);
 
   const hasPlanError =
     planMessages.length > 0 && Boolean(planMessages[planMessages.length - 1]?.isError);
@@ -287,8 +302,8 @@ export function DashboardSidebar({
   const tabs: { id: TabId; label: string; icon: typeof FolderClock; badge?: number }[] = [
     { id: 'projects', label: t.sidebar.tabProjects, icon: FolderClock, badge: projectCount || undefined },
     { id: 'channel', label: t.sidebar.tabChannel, icon: Tv, badge: publishedCount || undefined },
-    { id: 'play', label: t.sidebar.tabPlay, icon: Gamepad2, badge: publishedCount || undefined },
-    { id: 'feed', label: isGame ? t.sidebar.tabArcadeFeed : t.sidebar.tabAppStoreFeed, icon: isGame ? Gamepad2 : Smartphone },
+    { id: 'play', label: t.sidebar.tabPlay, icon: Layers, badge: publishedCount || undefined },
+    { id: 'feed', label: isGame ? t.sidebar.tabArcadeFeed : t.sidebar.tabAppStoreFeed, icon: Layers },
   ];
 
   return (
@@ -507,6 +522,12 @@ export function DashboardSidebar({
 
           {/* Plan Composer */}
           <div className="shrink-0 border-t border-[#E2E8F0] bg-white p-3.5">
+            {showPlanGameNotice && (
+              <div className="mb-2.5 flex items-start gap-2 rounded-xl border border-amber-200/90 bg-amber-50/90 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
+                <Info size={13} className="mt-0.5 shrink-0 text-amber-600" />
+                <span>{t.sidebar.experimentalGameNotice}</span>
+              </div>
+            )}
             <div className="rounded-xl bg-gradient-to-r from-amber-200/70 via-orange-200/60 to-indigo-200/70 p-[1.5px] shadow-sm">
               <div className="rounded-[calc(0.75rem-1.5px)] bg-white">
                 <textarea
@@ -704,6 +725,12 @@ export function DashboardSidebar({
 
           {/* Bottom Chat Composer */}
           <div className="shrink-0 border-t border-[#E2E8F0] bg-white p-3.5">
+            {showBuildGameNotice && (
+              <div className="mb-2.5 flex items-start gap-2 rounded-xl border border-amber-200/90 bg-amber-50/90 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
+                <Info size={13} className="mt-0.5 shrink-0 text-amber-600" />
+                <span>{t.sidebar.experimentalGameNotice}</span>
+              </div>
+            )}
             {(hasGenerated || saveStatus !== 'idle') && (
               <div className="mb-2 flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-[11px]">
@@ -859,6 +886,19 @@ export function DashboardSidebar({
                 {isRecording ? <MicOff size={14} /> : <Mic size={14} />}
               </button>
 
+              {onEnhancePrompt && (
+                <button
+                  type="button"
+                  onClick={onEnhancePrompt}
+                  disabled={!prompt.trim() || loading}
+                  title="Expand your short idea into a rich, structured UI/UX prompt"
+                  className="flex h-9 shrink-0 items-center justify-center gap-1 rounded-full border border-violet-200/90 bg-violet-50/85 px-2.5 text-[11px] font-bold text-violet-700 shadow-2xs transition-all hover:border-violet-300 hover:bg-violet-100 hover:text-violet-900 active:scale-[0.96] disabled:opacity-40"
+                >
+                  <span aria-hidden="true">✨</span>
+                  <span>Enhance</span>
+                </button>
+              )}
+
               {loading ? (
                 <button
                   type="button"
@@ -910,15 +950,36 @@ export function DashboardSidebar({
       )}
 
       {/* Footer */}
-      <div className="flex items-center justify-between border-t border-[#E2E8F0] px-4 py-3">
-        <LanguageSwitcher variant="sidebar" />
-        <button
-          onClick={onOpenSettings}
-          className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/70 px-3 py-1.5 text-[11px] font-semibold text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.97]"
-        >
-          <Settings size={12} />
-          <span>{t.sidebar.settings}</span>
-        </button>
+      <div className="space-y-2 border-t border-[#E2E8F0] px-4 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onOpenFeedback}
+            className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-slate-50/80 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700"
+          >
+            <MessageSquarePlus size={12} className="shrink-0 text-indigo-600" />
+            <span className="truncate">{feedbackCopy.buttonLabel}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenOwnerInbox}
+            title={`${feedbackCopy.ownerLockLabel} (Ctrl+Shift+A)`}
+            aria-label={feedbackCopy.ownerLockLabel}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-slate-400 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-700"
+          >
+            <Lock size={11} />
+          </button>
+        </div>
+        <div className="flex items-center justify-between">
+          <LanguageSwitcher variant="sidebar" />
+          <button
+            onClick={onOpenSettings}
+            className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/70 px-3 py-1.5 text-[11px] font-semibold text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.97]"
+          >
+            <Settings size={12} />
+            <span>{t.sidebar.settings}</span>
+          </button>
+        </div>
       </div>
     </div>
   );
