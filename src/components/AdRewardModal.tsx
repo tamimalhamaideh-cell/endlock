@@ -152,6 +152,8 @@ export function AdRewardModal({
             <h2 id="endlock-reward-modal-title" className="text-base font-bold text-slate-900">
               {rateLimitReached
                 ? t.credits.dailyTokensFinishedTitle
+                : currentCredits <= 0 || shortfall !== null
+                ? 'Watch an ad to refill tokens'
                 : t.credits.getMoreTitle.replace('{amount}', rewardStr)}
             </h2>
             <p className="text-xs text-slate-500">
@@ -180,12 +182,16 @@ export function AdRewardModal({
         {showOutOfTokensNotice ? (
           <div className="mb-4 rounded-xl border border-amber-200/90 bg-gradient-to-br from-amber-50/90 to-indigo-50/70 p-3.5">
             <p className="text-xs font-bold text-slate-900">
-              {t.credits.dailyTokensFinishedTitle}
+              {rateLimitReached
+                ? t.credits.dailyTokensFinishedTitle
+                : 'Watch an ad to refill tokens'}
             </p>
             <p className="mt-1 text-[11.5px] leading-relaxed text-slate-600">
-              {shortfall !== null && refillsRequired > 1
-                ? `Complete ${refillsRequired} refills (+${rewardStr} each = ${formatCredits(projectedBalanceAfterRefills)} total) to run this ${formatCredits(requiredCost ?? 0)}-credit build.${projectedLeftover > 0 ? ` Leftover ${formatCredits(projectedLeftover)} credit(s) stay saved in your balance.` : ''}`
-                : t.credits.dailyTokensFinishedBody}
+              {rateLimitReached
+                ? t.credits.dailyTokensFinishedBody
+                : shortfall !== null && refillsRequired > 1
+                ? `Watch an ad to refill tokens — complete ${refillsRequired} refills (+${rewardStr} each = ${formatCredits(projectedBalanceAfterRefills)} total) to run this ${formatCredits(requiredCost ?? 0)}-credit build.${projectedLeftover > 0 ? ` Leftover ${formatCredits(projectedLeftover)} credit(s) stay saved in your balance.` : ''}`
+                : `Your local build credits ran out. Watch an ad to refill tokens (+${rewardStr} instant builds) or add an API key in the Keys section.`}
             </p>
             <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-amber-200/70 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold tabular-nums text-amber-800">
               <Clock size={13} className="shrink-0 text-amber-600" />

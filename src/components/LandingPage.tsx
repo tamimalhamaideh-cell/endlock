@@ -22,6 +22,7 @@ import {
   MessageSquarePlus,
   Lock,
   Settings,
+  Zap,
 } from 'lucide-react';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { isGameBuildPrompt } from '@/services/aiService';
@@ -199,6 +200,7 @@ export function LandingPage({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachInputRef = useRef<HTMLInputElement>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
+  const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const { t, language } = useLanguage();
 
   const {
@@ -494,15 +496,28 @@ export function LandingPage({
             <button
               type="button"
               onClick={onOpenSettings}
-              title="Continue with Kilo & Builder Email Settings"
+              title={
+                kiloUserActive
+                  ? 'Connected to Kilo AI (Unlimited builds active)'
+                  : 'Connect your real Kilo AI account or paste your personal Kilo key for unlimited builds'
+              }
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-2xs backdrop-blur-sm transition-all ${
                 kiloUserActive
                   ? 'border-emerald-300 bg-emerald-50/90 text-emerald-800 hover:border-emerald-400 hover:bg-emerald-100/80'
-                  : 'border-slate-200/90 bg-white/85 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700'
+                  : 'border-amber-300/90 bg-gradient-to-r from-amber-50 to-orange-50 text-amber-900 hover:border-amber-400 hover:from-amber-100'
               }`}
             >
-              <Settings size={12} />
-              <span>{kiloUserActive ? 'Kilo Connected' : t.sidebar.settings}</span>
+              {kiloUserActive ? (
+                <>
+                  <span className="text-emerald-600 font-bold">✅</span>
+                  <span>Kilo Connected (Unlimited)</span>
+                </>
+              ) : (
+                <>
+                  <Zap size={12} className="text-amber-600" fill="currentColor" />
+                  <span>⚡ Connect Kilo</span>
+                </>
+              )}
             </button>
           )}
           {onOpenApiKeys && (
@@ -665,6 +680,7 @@ export function LandingPage({
                     )}
 
                     <textarea
+                      ref={promptTextareaRef}
                       value={prompt}
                       onChange={e => setPrompt(e.target.value)}
                       onKeyDown={e => {
@@ -817,41 +833,69 @@ export function LandingPage({
                 </div>
               </div>
 
-              {/* App-First Quick Starter Templates */}
-              <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              {/* 6 One-Click Starter Templates */}
+              <div
+                data-tour="starter-templates"
+                className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
+              >
                 {[
                   {
-                    title: t.plan.starterApp1Title,
-                    promptText: t.plan.starterApp1,
+                    title: '🚀 SaaS Analytics Dashboard',
+                    desc: 'KPI metric cards, interactive revenue charts, customer table, search filters & DataHelper persistence.',
+                    promptText:
+                      'Build a modern SaaS Analytics Dashboard web app with KPI cards (MRR, Active Users, Churn, Conversion), interactive revenue & traffic charts, filterable customer activity table, dark/light toggle, and persistent notes/goals saved with window.DataHelper.',
                     isExperimental: false,
                   },
                   {
-                    title: t.plan.starterApp2Title,
-                    promptText: t.plan.starterApp2,
+                    title: '🤖 AI Study Assistant',
+                    desc: 'Smart tutor, flashcard generator & quiz mode powered by window.EndlockAI.ask() and DataHelper.',
+                    promptText:
+                      'Build an AI Study Assistant web app where students paste notes or enter a topic to generate plain-language summaries, interactive flashcards, and multiple-choice quizzes using window.EndlockAI.ask(prompt), with saved study decks in window.DataHelper.',
                     isExperimental: false,
                   },
                   {
-                    title: t.plan.starterApp3Title,
-                    promptText: t.plan.starterApp3,
-                    isExperimental: false,
-                  },
-                  {
-                    title: t.plan.starterGame4Title,
-                    promptText: t.plan.starterGame4,
+                    title: '🏎️ 3D Low-Poly Car Racer',
+                    desc: 'Three.js arcade track racer with drift trails, boost pads, lap timer & Tweak Physics sliders.',
+                    promptText:
+                      'Build a 3D Low-Poly Car Racer game with Three.js featuring a procedural neon circuit track, boost pads, drift smoke trails, lap timer, Web Audio engine & boost SFX, tunable window.GAME_CONFIG physics (speed, turnSpeed, boostPower), and a top-lap leaderboard saved with window.DataHelper.',
                     isExperimental: true,
+                  },
+                  {
+                    title: '⚔️ 2-Player WebRTC Tank Battle',
+                    desc: 'Real-time 2-player online arena duel via window.PeerHelper 4-digit room codes & obstacles.',
+                    promptText:
+                      'Build a 2-Player Online Tank Battle arena game using window.PeerHelper for 4-digit Host/Join room codes (plus single-player bot fallback), destructible arena walls, ricocheting projectiles, screen shake via JuiceHelper, and particle explosions.',
+                    isExperimental: true,
+                  },
+                  {
+                    title: '🛍️ Modern Store + Stripe',
+                    desc: 'Curated storefront with category filters, cart drawer, MediaHelper images & Stripe checkout.',
+                    promptText:
+                      'Build a Modern E-Commerce Storefront with product category filters, search, product cards using window.MediaHelper.image() with crisp fallbacks, slide-out shopping cart drawer, persisted cart/orders in window.DataHelper, and a Checkout button integrated with window.APP_SECRETS.STRIPE_PAYMENT_LINK.',
+                    isExperimental: false,
+                  },
+                  {
+                    title: '✅ Auth & Leaderboard App',
+                    desc: 'Instant sign-up/login flow with user profiles, live score board & optional Supabase sync.',
+                    promptText:
+                      'Build a sleek Auth & Leaderboard community challenge app with user sign-up/login using window.DataHelper.setUser()/getUser(), interactive daily challenge scorer, live ranked leaderboard via window.DataHelper.getAll()/save() (auto-upgrading to Supabase when configured), and Lucide icons.',
+                    isExperimental: false,
                   },
                 ].map(item => (
                   <button
                     key={item.title}
                     type="button"
-                    onClick={() => setPrompt(item.promptText)}
+                    onClick={() => {
+                      setPrompt(item.promptText);
+                      promptTextareaRef.current?.focus();
+                    }}
                     className={`flex flex-col items-start gap-1 rounded-xl border px-3.5 py-2.5 text-start transition-all hover:-translate-y-0.5 hover:shadow-sm active:translate-y-0 ${
                       item.isExperimental
                         ? 'border-amber-200/90 bg-amber-50/60 hover:border-amber-300 hover:bg-amber-50'
                         : 'border-slate-200/90 bg-white/90 hover:border-indigo-300 hover:bg-indigo-50/40'
                     }`}
                   >
-                    <span className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                    <span className="flex w-full items-center gap-1.5 text-xs font-bold text-slate-800">
                       {item.isExperimental ? (
                         <Gamepad2 size={13} className="shrink-0 text-amber-600" />
                       ) : (
@@ -860,7 +904,7 @@ export function LandingPage({
                       <span className="truncate">{item.title}</span>
                     </span>
                     <span className="line-clamp-2 text-[11px] leading-snug text-slate-500">
-                      {item.promptText}
+                      {item.desc}
                     </span>
                   </button>
                 ))}

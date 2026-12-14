@@ -247,6 +247,54 @@ export function deleteCreatorSecret(id: string): CreatorSecretMetadata[] {
   return next.map(r => ({ id: r.id, keyName: r.keyName, updatedAt: r.updatedAt }));
 }
 
+export const ALLOWED_RUNTIME_SECRET_KEYS = [
+  'SUPABASE_URL',
+  'SUPABASE_ANON_KEY',
+  'STRIPE_PAYMENT_LINK',
+] as const;
+
+export async function readCreatorRuntimeSecrets(
+  allowlist: readonly string[] = ALLOWED_RUNTIME_SECRET_KEYS
+): Promise<Record<string, string>> {
+  const result: Record<string, string> = {};
+  if (typeof window === 'undefined') return result;
+
+  const allowedSet = new Set(allowlist.map(k => k.trim().toUpperCase()).filter(Boolean));
+  if (allowedSet.size === 0) return result;
+
+  const matchingRecords = readEncryptedRecords().filter(r =>
+    allowedSet.has(r.keyName.trim().toUpperCase())
+  );
+  if (matchingRecords.length === 0) return result;
+
+  let aesKey: CryptoKey;
+  try {
+    aesKey = await getOrCreateCreatorAesKey();
+  } catch {
+    return result;
+  }
+
+  for (const record of matchingRecords) {
+    try {
+      const iv = base64ToBytes(record.iv);
+      const cipherBytes = base64ToBytes(record.ciphertext);
+      const plainBuffer = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: iv as Uint8Array<ArrayBuffer> },
+        aesKey,
+        cipherBytes as Uint8Array<ArrayBuffer>
+      );
+      const val = new TextDecoder().decode(plainBuffer).trim();
+      if (val) {
+        result[record.keyName.trim().toUpperCase()] = val;
+      }
+    } catch {
+      // Skip any record created in a different browser keystore
+    }
+  }
+
+  return result;
+}
+
 export function buildSafeEnvExampleContent(keyNames: string[]): string {
   const cleanKeys = keyNames.filter(k => isValidSecretKeyName(k));
   if (cleanKeys.length === 0) return '';
@@ -256,3 +304,4 @@ export function buildSafeEnvExampleContent(keyNames: string[]): string {
     '',
   ].join('\n');
 }
+

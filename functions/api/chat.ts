@@ -223,12 +223,13 @@ function withGuardrailSystemMessage(
 }
 
 const FALLBACK_FAST_MODELS = [
-  FALLBACK_AUTO_MODEL,
-  'qwen/qwen3-coder:free',
+  'meta/muse-ember-1.1:free',
+  'nvidia/nemotron-3.5-super-vl:free',
   'mistralai/devstral-small:free',
+  'qwen/qwen3-coder:free',
   'google/gemma-4-26b-a4b-it:free',
   'meta-llama/llama-3.3-70b-instruct:free',
-  'google/gemma-3-27b-it:free',
+  FALLBACK_AUTO_MODEL,
 ];
 
 const FIRST_TOKEN_TIMEOUT_MS = 18000;
@@ -269,8 +270,10 @@ function scoreFastModel(id: string): number {
   const lower = id.toLowerCase();
   let score = 0;
   if (lower.endsWith(':free')) score += 50;
-  if (lower === 'qwen/qwen3-coder:free') score += 70;
-  if (lower === 'mistralai/devstral-small:free') score += 65;
+  if (lower === 'meta/muse-ember-1.1:free') score += 150;
+  if (lower === 'nvidia/nemotron-3.5-super-vl:free') score += 140;
+  if (lower === 'mistralai/devstral-small:free') score += 70;
+  if (lower === 'qwen/qwen3-coder:free') score += 65;
   if (lower === 'google/gemma-4-26b-a4b-it:free') score += 60;
   if (lower === 'meta-llama/llama-3.3-70b-instruct:free') score += 55;
   if (lower === 'google/gemma-3-27b-it:free') score += 50;
@@ -329,7 +332,11 @@ async function getPrioritizedFastModels(signal: AbortSignal): Promise<string[]> 
     }
 
     ranked.sort((a, b) => b.score - a.score);
-    const selected: string[] = [FALLBACK_AUTO_MODEL];
+    // Prioritize meta/muse-ember-1.1:free and nvidia/nemotron-3.5-super-vl:free FIRST
+    const selected: string[] = [
+      'meta/muse-ember-1.1:free',
+      'nvidia/nemotron-3.5-super-vl:free',
+    ];
     for (const item of ranked) {
       if (!selected.includes(item.id)) {
         selected.push(item.id);
@@ -340,7 +347,11 @@ async function getPrioritizedFastModels(signal: AbortSignal): Promise<string[]> 
       if (!selected.includes(fallbackId)) {
         selected.push(fallbackId);
       }
-      if (selected.length >= 6) break;
+      if (selected.length >= 7) break;
+    }
+    // Only fall back to kilo-auto/free if fast models fail
+    if (!selected.includes(FALLBACK_AUTO_MODEL)) {
+      selected.push(FALLBACK_AUTO_MODEL);
     }
 
     cachedModelsList = selected;
@@ -751,7 +762,7 @@ async function handleApiRequest(request: Request): Promise<Response> {
             messages: msgPayload,
             max_tokens: maxTokens,
             stream: true,
-            ...(includeReasoningNone ? { reasoning: { effort: 'none' } } : {}),
+            ...(includeReasoningNone ? { reasoning: { enabled: false, effort: 'none' } } : {}),
           }),
         });
 

@@ -7,6 +7,7 @@ export function normalizeVirtualPath(path: string): string {
 
 export function stripDelimiterArtifacts(text: string): string {
   return text
+    .replace(/<blueprint\b[^>]*>[\s\S]*?<\/blueprint>\s*/gi, '')
     .replace(/^[ \t]*<{2,}\s*(?:END(?:_FILE|_REPLY)?|\/FILE|\/REPLY|REPLY|FILE:[^\r\n>]*)\s*>{2,}[ \t]*\r?\n?/gim, '')
     .replace(/^[ \t]*={3,}\s*(?:END(?:_FILE|_REPLY)?|\/FILE|\/REPLY|REPLY|FILE:[^\r\n=]*)\s*={3,}[ \t]*\r?\n?/gim, '')
     .replace(/<{2,}\s*>{2,}/g, '')
@@ -840,8 +841,13 @@ export function sanitizeVirtualFiles(files: VirtualFiles, creationType: Creation
     }
   } else {
     const htmlKey = keys.find(k => /^index\.html?$/i.test(k));
+    const vanillaJsKeys = keys.filter(k => /\.js$/i.test(k));
     if (htmlKey) {
-      normalized[htmlKey] = sanitizeHtmlPreview(normalized[htmlKey]);
+      let cleanedHtml = sanitizeHtmlPreview(normalized[htmlKey]);
+      if (vanillaJsKeys.length > 0) {
+        cleanedHtml = ensureScriptOrderInHtml(cleanedHtml, vanillaJsKeys);
+      }
+      normalized[htmlKey] = cleanedHtml;
     }
   }
 
@@ -855,17 +861,99 @@ export function sanitizeVirtualFiles(files: VirtualFiles, creationType: Creation
   return normalized;
 }
 
+function getVanillaJsDependencyRank(path: string): number {
+  const lower = normalizeVirtualPath(path).toLowerCase();
+  if (/(^|\/)(constants|config|palette|theme|tokens|types)\.js$/i.test(lower)) return 10;
+  if (/(^|\/)(state|store|storage|db|data|models)\.js$/i.test(lower)) return 20;
+  if (/(^|\/)(utils|helpers|math|audio|sfx|sound|assets|services|api)\.js$/i.test(lower)) return 30;
+  if (/(^|\/)(components|ui|views|panels|modals|hud|renderer)\.js$/i.test(lower)) return 40;
+  if (/(^|\/)(entities|world|levels|physics|engine|game)\.js$/i.test(lower)) return 50;
+  if (/^(src\/|js\/)?(app|main|index|bootstrap|init)\.js$/i.test(lower)) return 90;
+  return 60;
+}
+
+export function orderScriptDependencies(paths: string[]): string[] {
+  return [...paths].sort((a, b) => {
+    const rankDiff = getVanillaJsDependencyRank(a) - getVanillaJsDependencyRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    return a.localeCompare(b);
+  });
+}
+
+export function ensureScriptOrderInHtml(html: string, jsFiles: string[]): string {
+  if (!html || jsFiles.length === 0) return html;
+  const orderedJs = orderScriptDependencies(
+    Array.from(new Set(jsFiles.map(normalizeVirtualPath).filter(f => /\.js$/i.test(f))))
+  );
+  if (orderedJs.length === 0) return html;
+
+  const localScriptTags: Array<{ full: string; path: string; isModule: boolean }> = [];
+  const scriptRegex =
+    /<script\b([^>]*)\bsrc\s*=\s*["']((?!https?:\/\/|\/\/|data:|blob:)[^"']+\.js)["']([^>]*)>\s*<\/script>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = scriptRegex.exec(html)) !== null) {
+    const attrs = `${m[1] || ''} ${m[3] || ''}`;
+    const norm = normalizeVirtualPath(m[2]);
+    localScriptTags.push({
+      full: m[0],
+      path: norm,
+      isModule: /\btype\s*=\s*["']module["']/i.test(attrs),
+    });
+  }
+
+  const orderedSet = new Set(orderedJs);
+  const existingPaths = new Set(localScriptTags.map(t => t.path));
+  const usesModule = localScriptTags.some(t => t.isModule);
+
+  const alreadyOrderedAndComplete =
+    orderedJs.every(p => existingPaths.has(p)) &&
+    (() => {
+      const presentInHtml = localScriptTags.map(t => t.path).filter(p => orderedSet.has(p));
+      if (presentInHtml.length !== orderedJs.length) return false;
+      for (let i = 0; i < orderedJs.length; i++) {
+        if (presentInHtml[i] !== orderedJs[i]) return false;
+      }
+      return true;
+    })();
+
+  if (alreadyOrderedAndComplete) {
+    return html;
+  }
+
+  const strippedHtml = html.replace(
+    /[ \t]*<script\b[^>]*\bsrc\s*=\s*["'](?!https?:\/\/|\/\/|data:|blob:)[^"']+\.js["'][^>]*>\s*<\/script>[ \t]*\r?\n?/gi,
+    ''
+  );
+  const scriptTagsBlock = orderedJs
+    .map(filePath =>
+      usesModule
+        ? `  <script type="module" src="${filePath}"></script>`
+        : `  <script src="${filePath}" defer></script>`
+    )
+    .join('\n');
+
+  if (/<\/body>/i.test(strippedHtml)) {
+    return strippedHtml.replace(/<\/body>/i, `${scriptTagsBlock}\n</body>`);
+  }
+  if (/<\/html>/i.test(strippedHtml)) {
+    return strippedHtml.replace(/<\/html>/i, `${scriptTagsBlock}\n</html>`);
+  }
+  return `${strippedHtml}\n${scriptTagsBlock}`;
+}
+
 function getFileTier(path: string): number {
   const lower = path.toLowerCase();
   if (/^index\.html?$/i.test(lower)) return 0;
   if (/\.css$/i.test(lower)) return 1;
-  if (/^app\.js$/i.test(lower)) return 2;
-  if (/\.js$/i.test(lower)) return 3;
-  if (/(^|\/)(types|constants|config)\b/.test(lower)) return 4;
-  if (/(^|\/)(utils|lib|helpers|hooks|services|data|store)\//.test(lower)) return 5;
-  if (/(^|\/)(components|views|pages|scenes|ui)\//.test(lower)) return 6;
-  if (/^(src\/)?(app|main|index)\.(tsx?|jsx?)$/i.test(lower)) return 8;
-  return 7;
+  if (/\.js$/i.test(lower)) {
+    // Keep all .js tiers ordered cleanly from foundation (state) -> components -> app.js
+    return 10 + Math.floor(getVanillaJsDependencyRank(lower) / 10);
+  }
+  if (/(^|\/)(types|constants|config)\b/.test(lower)) return 24;
+  if (/(^|\/)(utils|lib|helpers|hooks|services|data|store)\//.test(lower)) return 25;
+  if (/(^|\/)(components|views|pages|scenes|ui)\//.test(lower)) return 26;
+  if (/^(src\/)?(app|main|index)\.(tsx?|jsx?)$/i.test(lower)) return 28;
+  return 27;
 }
 
 export function sortVirtualPaths(paths: string[]): string[] {
@@ -1074,18 +1162,43 @@ export function bundleVirtualFiles(files: VirtualFiles, creationType: CreationTy
       }
     }
 
-    const jsText = sortVirtualPaths(keys.filter(k => /\.js$/i.test(k)))
+    const orderedJsFiles = orderScriptDependencies(keys.filter(k => /\.js$/i.test(k)));
+    if (orderedJsFiles.length > 0) {
+      html = ensureScriptOrderInHtml(html, orderedJsFiles);
+    }
+
+    let jsText = orderedJsFiles
       .map(k => normalized[k].trim())
       .filter(Boolean)
       .join('\n\n')
       .replace(/<\/script/gi, '<\\/script');
     if (jsText.trim()) {
+      const hadModuleScriptTag =
+        /<script\b[^>]*type\s*=\s*["']module["'][^>]*src\s*=\s*["'](?!https?:\/\/|\/\/|data:|blob:)[^"']+\.js["'][^>]*>/i.test(
+          html
+        );
+      const usesEsModuleSyntax =
+        hadModuleScriptTag ||
+        /(?:^|\n)\s*(?:import\s+(?:[\s\S]*?\s+from\s+)?['"][^'"]+['"]|export\s+(?:default|const|let|var|function|class|\{))/.test(
+          jsText
+        );
+      if (usesEsModuleSyntax) {
+        jsText = jsText.replace(
+          /((?:^|\n)[ \t]*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"])([^./'"][^'"]*['"])/g,
+          (fullMatch, prefix: string, rest: string) => {
+            if (/^(?:https?:\/\/|\/\/|data:|blob:)/i.test(rest)) return fullMatch;
+            return `${prefix}https://esm.sh/${rest}`;
+          }
+        );
+      }
       html = html.replace(
         /<script\b[^>]*src\s*=\s*["'](?!https?:\/\/|\/\/|data:|blob:)[^"']+\.js["'][^>]*>\s*<\/script>\s*/gi,
         ''
       );
       if (!html.includes(jsText.trim())) {
-        const scriptTag = `<script>\n${jsText}\n</script>`;
+        const scriptTag = usesEsModuleSyntax
+          ? `<script type="module">\n${jsText}\n</script>`
+          : `<script>\n${jsText}\n</script>`;
         if (/<\/body>/i.test(html)) {
           html = html.replace(/<\/body>/i, `${scriptTag}\n</body>`);
         } else if (/<\/html>/i.test(html)) {

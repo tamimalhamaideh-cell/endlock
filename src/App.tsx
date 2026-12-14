@@ -1,8 +1,9 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Copy, Check, Undo2, FileCode2, FolderOpen, Mail, Sparkles, Infinity as InfinityIcon, KeyRound, Zap, Download, Rocket } from 'lucide-react';
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Mail, Sparkles, Infinity as InfinityIcon, KeyRound, Zap, Download, Rocket, History, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
 import { PreviewFrame } from '@/components/PreviewFrame';
+import { CodeEditor } from '@/components/CodeEditor';
 import { PlanTab } from '@/components/PlanTab';
 import { SocialFeed } from '@/components/SocialFeed';
 import { ProjectsTab } from '@/components/ProjectsTab';
@@ -18,9 +19,13 @@ import { FeedbackModal } from '@/components/FeedbackModal';
 import { GitHubSyncModal } from '@/components/GitHubSyncModal';
 import { SecretsModal } from '@/components/SecretsModal';
 import { ShareDropdown } from '@/components/ShareDropdown';
+import { BuildHealthModal } from '@/components/BuildHealthModal';
+import { GhostTourOverlay } from '@/components/GhostTourOverlay';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { PWAInstallButton, OfflineIndicator } from '@/components/PWAInstallButton';
 import { enhanceUserPrompt, QUICK_POLISH_CHIPS } from '@/utils/promptEnhancer';
+import { autoFixBuildHealthIssues, scanBuildHealth, type BuildHealthReport } from '@/utils/buildHealthScanner';
+import type { BrandVibeId } from '@/utils/brandVibes';
 import { getCreatorSecretKeyNames } from '@/utils/creatorSecrets';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { useProjects } from '@/hooks/useProjects';
@@ -70,6 +75,7 @@ import type {
   ChatMessage,
   CreationType,
   PlanMessage,
+  ProjectVersionSnapshot,
   PromptAttachment,
   SavedProject,
   TabId,
@@ -102,9 +108,47 @@ function createInitialBuildSteps(now = Date.now()): BuildChecklistStep[] {
 }
 
 const CREATION_KEY = 'endlock_creation_type';
+const VERSION_HISTORY_KEY = 'endlock_version_history_v1';
+const MAX_VERSION_SNAPSHOTS = 15;
 
 function genId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function readAllVersionHistories(): Record<string, ProjectVersionSnapshot[]> {
+  try {
+    const raw = localStorage.getItem(VERSION_HISTORY_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, ProjectVersionSnapshot[]>;
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+  return {};
+}
+
+function writeAllVersionHistories(map: Record<string, ProjectVersionSnapshot[]>): void {
+  try {
+    localStorage.setItem(VERSION_HISTORY_KEY, JSON.stringify(map));
+  } catch {
+    // Trim oldest entries across projects if localStorage quota is tight
+    try {
+      const trimmed: Record<string, ProjectVersionSnapshot[]> = {};
+      for (const [k, list] of Object.entries(map)) {
+        trimmed[k] = list.slice(-5);
+      }
+      localStorage.setItem(VERSION_HISTORY_KEY, JSON.stringify(trimmed));
+    } catch {
+      // ignore storage failure
+    }
+  }
+}
+
+function getScopedVersionHistory(scopeKey: string): ProjectVersionSnapshot[] {
+  const all = readAllVersionHistories();
+  return Array.isArray(all[scopeKey]) ? all[scopeKey] : [];
 }
 
 export default function App() {
@@ -167,7 +211,11 @@ export default function App() {
   const [resolvingSharedApp, setResolvingSharedApp] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
-    return params.has('share') || params.has('app');
+    return (
+      params.has('share') ||
+      params.has('app') ||
+      window.location.hash.includes('code=')
+    );
   });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [streamingCode, setStreamingCode] = useState('');
@@ -188,6 +236,10 @@ export default function App() {
   const [isTokenErrorBanner, setIsTokenErrorBanner] = useState(false);
   const [requiredRewardCost, setRequiredRewardCost] = useState<number | null>(null);
   const [hasPendingBuild, setHasPendingBuild] = useState(false);
+  const [activeVibe, setActiveVibe] = useState<BrandVibeId | null>(null);
+  const [selectedEditTarget, setSelectedEditTarget] = useState<string>('');
+  const [showBuildHealthModal, setShowBuildHealthModal] = useState(false);
+  const [buildHealthFixSummary, setBuildHealthFixSummary] = useState<string[]>([]);
   const [rewardToast, setRewardToast] = useState<string | null>(null);
   const rewardToastTimerRef = useRef<number | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -214,6 +266,10 @@ export default function App() {
   // Version history: every successful edit pushes the previous snapshot here
   const [codeHistory, setCodeHistory] = useState<string[]>([]);
   const [filesHistory, setFilesHistory] = useState<VirtualFiles[]>([]);
+  const [versionHistory, setVersionHistory] = useState<ProjectVersionSnapshot[]>([]);
+  const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
+  const [livePlanBullets, setLivePlanBullets] = useState<string[]>([]);
+  const [nextStepSuggestions, setNextStepSuggestions] = useState<string[]>([]);
   // Last prompts sent for follow-up edit context
   const recentPromptsRef = useRef<string[]>([]);
 
@@ -326,7 +382,44 @@ export default function App() {
     activeBuildStepsRef.current = [];
     buildStartedAtRef.current = 0;
     setActiveBuildSteps([]);
+    setLivePlanBullets([]);
   }, []);
+
+  const recordVersionSnapshot = useCallback(
+    (
+      scopeKey: string,
+      snapshotInput: { prompt: string; code: string; files?: VirtualFiles },
+      migrateFromKey?: string
+    ) => {
+      const all = readAllVersionHistories();
+      const baseList =
+        migrateFromKey && migrateFromKey !== scopeKey && Array.isArray(all[migrateFromKey])
+          ? [...all[migrateFromKey]]
+          : Array.isArray(all[scopeKey])
+          ? [...all[scopeKey]]
+          : [];
+      if (migrateFromKey && migrateFromKey !== scopeKey) {
+        delete all[migrateFromKey];
+      }
+      const prevVersion = baseList.length > 0 ? baseList[baseList.length - 1].version : 0;
+      const nextSnap: ProjectVersionSnapshot = {
+        id: genId(),
+        version: prevVersion + 1,
+        prompt: snapshotInput.prompt.slice(0, 240),
+        code: snapshotInput.code,
+        ...(snapshotInput.files && Object.keys(snapshotInput.files).length > 0
+          ? { files: snapshotInput.files }
+          : {}),
+        timestamp: Date.now(),
+      };
+      const updatedList = [...baseList, nextSnap].slice(-MAX_VERSION_SNAPSHOTS);
+      all[scopeKey] = updatedList;
+      writeAllVersionHistories(all);
+      setVersionHistory(updatedList);
+      setActiveVersionId(nextSnap.id);
+    },
+    []
+  );
 
   const resetBuildSteps = useCallback(() => {
     const now = Date.now();
@@ -444,6 +537,8 @@ export default function App() {
       setError('');
       setCodeHistory([]);
       setFilesHistory([]);
+      setVersionHistory([]);
+      setActiveVersionId(null);
       updateChat([]);
       updatePlan([]);
       lastPlanPromptRef.current = '';
@@ -498,6 +593,8 @@ export default function App() {
       setSaveStatus('idle');
       setCodeHistory([]);
       setFilesHistory([]);
+      setVersionHistory([]);
+      setActiveVersionId(null);
       setStreamingCode('');
       setAiStatus('');
       clearActivities();
@@ -603,6 +700,11 @@ export default function App() {
       setSaveStatus('idle');
       setCodeHistory([]);
       setFilesHistory([]);
+      setVersionHistory([]);
+      setActiveVersionId(null);
+      setNextStepSuggestions([]);
+      setSelectedEditTarget('');
+      setActiveVibe(null);
       setStreamingCode('');
       setAiStatus('');
       clearActivities();
@@ -680,6 +782,15 @@ export default function App() {
           return;
         }
 
+        const targetActiveFilePath =
+          selectedFilePath && previousFiles[selectedFilePath]
+            ? selectedFilePath
+            : previousFiles['index.html']
+            ? 'index.html'
+            : previousFiles['App.tsx']
+            ? 'App.tsx'
+            : sortVirtualPaths(Object.keys(previousFiles))[0] || '';
+
         const result = await generateCode(
           genPrompt,
           creationType,
@@ -706,10 +817,20 @@ export default function App() {
                 setStreamingCode(chunk);
               }
             },
+            onPlanChecklist: bullets => {
+              if (!controller.signal.aborted && seq === generationSeqRef.current) {
+                setLivePlanBullets(bullets);
+              }
+            },
             signal: controller.signal,
           },
           Object.keys(previousFiles).length > 0 ? previousFiles : undefined,
-          attachments
+          attachments,
+          {
+            activeFilePath: targetActiveFilePath || undefined,
+            selectedTarget: selectedEditTarget || undefined,
+            activeVibe,
+          }
         );
 
         if (controller.signal.aborted || seq !== generationSeqRef.current) {
@@ -837,6 +958,12 @@ export default function App() {
             updateChat(nextMessages);
           }
 
+          if (Array.isArray(result.suggestions) && result.suggestions.length > 0) {
+            setNextStepSuggestions(result.suggestions.slice(0, 3));
+          } else if (hasChangedCode) {
+            setNextStepSuggestions([]);
+          }
+
           if (hasChangedCode && nextFiles) {
             const hasPersonalAuthNow = Boolean(getStoredByokConfig()) || Boolean(getActiveKiloToken());
             if (hasValidOutputCode && !hasPersonalAuthNow && promptCost.cost > 0) {
@@ -853,6 +980,7 @@ export default function App() {
             }
             setGameCode(result.code);
             setVirtualFiles(nextFiles);
+            setSelectedEditTarget('');
             setSelectedFilePath(prev =>
               prev && nextFiles[prev]
                 ? prev
@@ -865,6 +993,7 @@ export default function App() {
             setHasGenerated(true);
             // Auto-save multi-file codebase + bundled code + full chat to localStorage/DB
             setSaveStatus('saving');
+            const prevScope = currentProjectId ?? 'new';
             const saved = await saveProject({
               prompt: genPrompt,
               code: result.code,
@@ -875,6 +1004,16 @@ export default function App() {
               buildMessages: nextMessages,
               planMessages: planMessagesRef.current,
             });
+            const finalScope = saved ? saved.id : prevScope;
+            recordVersionSnapshot(
+              finalScope,
+              {
+                prompt: genPrompt,
+                code: result.code,
+                files: nextFiles,
+              },
+              prevScope
+            );
             if (saved) {
               setCurrentProjectId(saved.id);
               currentProjectIdRef.current = saved.id;
@@ -936,9 +1075,13 @@ export default function App() {
       advanceBuildStep,
       markActiveBuildStepsInterrupted,
       pushActivity,
+      recordVersionSnapshot,
       currentProjectId,
       gameCode,
       virtualFiles,
+      selectedFilePath,
+      selectedEditTarget,
+      activeVibe,
       t,
     ]
   );
@@ -1001,6 +1144,18 @@ export default function App() {
     );
   }, [hasGenerated, creationType]);
 
+  const handleSelect3DMesh = useCallback((meshName: string) => {
+    const cleanName = meshName.trim();
+    if (!cleanName) return;
+    setSelectedEditTarget(cleanName);
+    setSidebarMode('build');
+    setActiveTab('build');
+    setPrompt(prev => {
+      const stripped = prev.replace(/^\[Selected:\s*[^\]]+\]\s*/i, '');
+      return `[Selected: ${cleanName}] ${stripped}`;
+    });
+  }, []);
+
   // Ref so the landing-page handler can trigger generation reliably after creationType settles
   const handleGenerateRef = useRef(handleGenerate);
   useEffect(() => { handleGenerateRef.current = handleGenerate; }, [handleGenerate]);
@@ -1023,6 +1178,12 @@ export default function App() {
     async (repairedFiles: VirtualFiles, bundledCode: string) => {
       setVirtualFiles(repairedFiles);
       if (bundledCode) setGameCode(bundledCode);
+      const repairScope = currentProjectId ?? 'new';
+      recordVersionSnapshot(repairScope, {
+        prompt: 'Auto-heal runtime patch',
+        code: bundledCode || gameCode,
+        files: repairedFiles,
+      });
       if (currentProjectId && creationType) {
         await saveProject({
           prompt: lastPrompt || prompt || 'Auto-repaired project',
@@ -1034,7 +1195,7 @@ export default function App() {
         });
       }
     },
-    [currentProjectId, creationType, lastPrompt, prompt, saveProject]
+    [currentProjectId, creationType, lastPrompt, prompt, saveProject, recordVersionSnapshot, gameCode]
   );
 
   const handleAutoHealLog = useCallback(
@@ -1055,7 +1216,7 @@ export default function App() {
         role: 'assistant',
         text:
           event.phase === 'detect'
-            ? 'Detected a preview error — running automatic self-heal patch...'
+            ? 'Detected a preview error — running automatic self-heal patch (up to 2 attempts)...'
             : event.phase === 'fixed'
             ? 'Applied automatic self-heal patch and refreshed the live preview.'
             : event.message,
@@ -1107,6 +1268,56 @@ export default function App() {
       setExportingToolbarZip(false);
     }
   }, [gameCode, exportingToolbarZip, lastPrompt, prompt, virtualFiles, creationType]);
+
+  const buildHealthReport = useMemo<BuildHealthReport | null>(() => {
+    if (!gameCode && Object.keys(virtualFiles).length === 0) return null;
+    return scanBuildHealth(
+      gameCode,
+      Object.keys(virtualFiles).length > 0 ? virtualFiles : undefined
+    );
+  }, [gameCode, virtualFiles]);
+
+  const handleFixAllBuildIssues = useCallback(() => {
+    if (!creationType || (!gameCode && Object.keys(virtualFiles).length === 0)) return;
+    if (gameCode) {
+      setCodeHistory(prev => [...prev, gameCode]);
+      setFilesHistory(prev => [...prev, virtualFiles]);
+    }
+    const fixed = autoFixBuildHealthIssues(gameCode, virtualFiles, creationType);
+    const nextFiles =
+      Object.keys(fixed.files).length > 0 ? fixed.files : { 'index.html': fixed.code };
+    setGameCode(fixed.code);
+    setVirtualFiles(nextFiles);
+    setBuildHealthFixSummary(
+      fixed.summary.length > 0 ? fixed.summary : ['Verified build structure and script order.']
+    );
+    setReloadKey(k => k + 1);
+    const scope = currentProjectId ?? 'new';
+    recordVersionSnapshot(scope, {
+      prompt: 'Pre-publish Check Build auto-fix',
+      code: fixed.code,
+      files: nextFiles,
+    });
+    if (currentProjectId) {
+      saveProject({
+        prompt: lastPrompt || prompt || 'Pre-publish health fix',
+        code: fixed.code,
+        files: nextFiles,
+        creationType,
+        existingId: currentProjectId,
+        messages: chatMessagesRef.current,
+      });
+    }
+  }, [
+    creationType,
+    gameCode,
+    virtualFiles,
+    currentProjectId,
+    lastPrompt,
+    prompt,
+    recordVersionSnapshot,
+    saveProject,
+  ]);
 
   const handlePublish = (input: {
     title: string;
@@ -1332,6 +1543,26 @@ export default function App() {
     setSaveStatus('idle');
     setCodeHistory([]);
     setFilesHistory([]);
+    const restoredVersions = getScopedVersionHistory(project.id);
+    if (restoredVersions.length > 0) {
+      setVersionHistory(restoredVersions);
+      setActiveVersionId(restoredVersions[restoredVersions.length - 1].id);
+    } else if (cleanBundledCode) {
+      const initialSnap: ProjectVersionSnapshot = {
+        id: genId(),
+        version: 1,
+        prompt: project.prompt || project.title,
+        code: cleanBundledCode,
+        files: loadedFiles,
+        timestamp: Date.now(),
+      };
+      setVersionHistory([initialSnap]);
+      setActiveVersionId(initialSnap.id);
+    } else {
+      setVersionHistory([]);
+      setActiveVersionId(null);
+    }
+    setNextStepSuggestions([]);
 
     const savedBuildMessages = project.buildMessages ?? project.messages;
     const restoredChat: ChatMessage[] =
@@ -1376,6 +1607,9 @@ export default function App() {
       setLastPrompt('');
       setCodeHistory([]);
       setFilesHistory([]);
+      setVersionHistory([]);
+      setActiveVersionId(null);
+      setNextStepSuggestions([]);
       updateChat([]);
       updatePlan([]);
       lastPlanPromptRef.current = '';
@@ -1409,6 +1643,11 @@ export default function App() {
     setSaveStatus('idle');
     setCodeHistory([]);
     setFilesHistory([]);
+    setVersionHistory([]);
+    setActiveVersionId(null);
+    setNextStepSuggestions([]);
+    setSelectedEditTarget('');
+    setActiveVibe(null);
     updateChat([]);
     updatePlan([]);
     lastPlanPromptRef.current = '';
@@ -1424,6 +1663,45 @@ export default function App() {
       return () => clearTimeout(timer);
     }
   }, [saveStatus]);
+
+  const handleRestoreVersion = useCallback(
+    (snapshot: ProjectVersionSnapshot) => {
+      if (loading || !snapshot) return;
+      if (gameCode) {
+        setCodeHistory(prev => [...prev, gameCode]);
+        setFilesHistory(prev => [...prev, virtualFiles]);
+      }
+      const nextFiles =
+        snapshot.files && Object.keys(snapshot.files).length > 0
+          ? snapshot.files
+          : { 'index.html': snapshot.code };
+      setGameCode(snapshot.code);
+      setVirtualFiles(nextFiles);
+      setActiveVersionId(snapshot.id);
+      setSelectedFilePath(prev =>
+        prev && nextFiles[prev]
+          ? prev
+          : nextFiles['index.html']
+          ? 'index.html'
+          : nextFiles['App.tsx']
+          ? 'App.tsx'
+          : sortVirtualPaths(Object.keys(nextFiles))[0] || ''
+      );
+      setReloadKey(k => k + 1);
+      setError('');
+      if (currentProjectId && creationType) {
+        saveProject({
+          prompt: snapshot.prompt || lastPrompt || prompt || 'Restored version',
+          code: snapshot.code,
+          files: nextFiles,
+          creationType,
+          existingId: currentProjectId,
+          messages: chatMessagesRef.current,
+        });
+      }
+    },
+    [loading, gameCode, virtualFiles, currentProjectId, creationType, lastPrompt, prompt, saveProject]
+  );
 
   const handleUndoEdit = () => {
     if (codeHistory.length === 0) return;
@@ -1544,6 +1822,7 @@ export default function App() {
     setError('');
     setCodeHistory([]);
     setFilesHistory([]);
+    setNextStepSuggestions([]);
     updateChat([
       {
         id: genId(),
@@ -1725,6 +2004,7 @@ export default function App() {
           }}
         />
         <WelcomeModal open={showWelcome} />
+        <GhostTourOverlay active={!showWelcome && !resolvingSharedApp && !sharedLiveApp} />
         <OfflineIndicator />
         {rewardToast && (
           <div
@@ -1776,6 +2056,7 @@ export default function App() {
             onSendPlanPromptToBuilder={handleSendPlanPromptToBuilder}
             activeActivities={activeActivities}
             activeBuildSteps={activeBuildSteps}
+            livePlanBullets={livePlanBullets}
             onSelectCodeFile={handleSelectCodeFile}
             projectScopeKey={currentProjectId || 'new'}
             buildCredits={buildCredits}
@@ -1793,6 +2074,7 @@ export default function App() {
               setFeedbackInitialTab('inbox');
               setShowFeedbackModal(true);
             }}
+            nextStepSuggestions={nextStepSuggestions}
           />
         </aside>
 
@@ -1911,6 +2193,58 @@ export default function App() {
               >
                 <Rocket size={12} />
                 <span>Publish</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSettings(true)}
+                title={
+                  kiloUserActive
+                    ? 'Connected to Kilo AI (Unlimited builds active)'
+                    : 'Connect your real Kilo AI account or paste your personal Kilo key for unlimited builds'
+                }
+                className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold shadow-2xs transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.97] ${
+                  kiloUserActive
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-400 hover:bg-emerald-100'
+                    : 'border-amber-300/80 bg-gradient-to-r from-amber-50 to-orange-50 text-amber-900 hover:border-amber-400 hover:from-amber-100 hover:to-orange-100'
+                }`}
+              >
+                {kiloUserActive ? (
+                  <>
+                    <span className="text-emerald-600 font-bold">✅</span>
+                    <span>Kilo Connected (Unlimited)</span>
+                  </>
+                ) : (
+                  <>
+                    <Zap size={13} className="text-amber-600" fill="currentColor" />
+                    <span>⚡ Connect Kilo</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBuildHealthFixSummary([]);
+                  setShowBuildHealthModal(true);
+                }}
+                disabled={!gameCode}
+                title="Run pre-publish Check Build health scanner"
+                className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold shadow-2xs transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0 ${
+                  buildHealthReport && !buildHealthReport.allClear
+                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:border-amber-400 hover:bg-amber-100'
+                    : 'border-emerald-200 bg-emerald-50/85 text-emerald-800 hover:border-emerald-300 hover:bg-emerald-100'
+                }`}
+              >
+                {buildHealthReport && !buildHealthReport.allClear ? (
+                  <ShieldAlert size={12} className="text-amber-600" />
+                ) : (
+                  <ShieldCheck size={12} className="text-emerald-600" />
+                )}
+                <span>🛡️ Check Build</span>
+                {buildHealthReport && buildHealthReport.totalIssues > 0 && (
+                  <span className="rounded-full bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-white">
+                    {buildHealthReport.totalIssues}
+                  </span>
+                )}
               </button>
               <ShareDropdown
                 onOpenGitHub={() => setShowGitHubModal(true)}
@@ -2102,9 +2436,53 @@ export default function App() {
                         projectId={currentProjectId}
                         onFilesRepaired={handleFilesRepaired}
                         onAutoHealLog={handleAutoHealLog}
+                        onOptimizePrompt={(optPrompt) => handleGenerate(optPrompt)}
+                        onSelect3DMesh={handleSelect3DMesh}
+                        activeVibe={activeVibe}
+                        onVibeChange={setActiveVibe}
                       />
                     </div>
                   </div>
+
+                  {/* Instant Version History / Time-Travel Undo Bar */}
+                  {hasGenerated && versionHistory.length > 0 && (
+                    <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-slate-200/80 bg-slate-50/90 px-3 py-1.5 backdrop-blur-sm">
+                      <span className="me-1 inline-flex shrink-0 items-center gap-1 text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
+                        <History size={11} className="text-indigo-600" />
+                        <span>History</span>
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {versionHistory.map((snap, idx) => {
+                          const isCurrent =
+                            snap.id === activeVersionId ||
+                            (!activeVersionId && idx === versionHistory.length - 1);
+                          return (
+                            <div key={snap.id} className="flex items-center gap-1">
+                              {idx > 0 && (
+                                <span className="text-[10px] font-bold text-slate-300">→</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleRestoreVersion(snap)}
+                                disabled={loading || isCurrent}
+                                title={`v${snap.version}: ${snap.prompt || 'Snapshot'} (click to restore)`}
+                                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-all ${
+                                  isCurrent
+                                    ? 'border-indigo-300 bg-indigo-600 text-white shadow-2xs'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50'
+                                }`}
+                              >
+                                <span>v{snap.version}</span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <span className="ms-auto hidden shrink-0 text-[10px] text-slate-400 md:inline">
+                        Click any version to restore
+                      </span>
+                    </div>
+                  )}
 
                   {/* 4 1-Click Quick-Polish Action Chips below Live Preview */}
                   {hasGenerated && Boolean(gameCode) && !error && (
@@ -2127,105 +2505,19 @@ export default function App() {
                   )}
                 </div>
                 {workspaceView === 'code' && (
-                  <div className="absolute inset-0 flex bg-white">
-                    {/* Virtual Files Tree */}
-                    <div className="flex w-56 shrink-0 flex-col border-r border-[#E2E8F0] bg-[#F8FAFC]">
-                      <div className="flex items-center justify-between border-b border-[#E2E8F0] px-3 py-2.5">
-                        <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                          <FolderOpen size={12} className="text-indigo-600" />
-                          {t.toolbar.files}
-                        </span>
-                        <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-500 ring-1 ring-[#E2E8F0]">
-                          {orderedFilePaths.length}
-                        </span>
-                      </div>
-                      <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
-                        {orderedFilePaths.length === 0 ? (
-                          <p className="px-2 py-3 text-[11px] text-slate-400">No files generated yet</p>
-                        ) : (
-                          orderedFilePaths.map(filePath => {
-                            const active = filePath === activeFileKey;
-                            return (
-                              <button
-                                key={filePath}
-                                onClick={() => setSelectedFilePath(filePath)}
-                                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-xs transition-colors ${
-                                  active
-                                    ? 'bg-indigo-50 font-semibold text-indigo-700 ring-1 ring-indigo-200'
-                                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
-                                }`}
-                              >
-                                <FileCode2
-                                  size={13}
-                                  className={`shrink-0 ${active ? 'text-indigo-600' : 'text-slate-400'}`}
-                                />
-                                <span className="truncate">{filePath}</span>
-                              </button>
-                            );
-                          })
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Selected File Viewer with File-Tab Switcher */}
-                    <div className="flex min-w-0 flex-1 flex-col bg-white">
-                      <div className="flex items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
-                        <div
-                          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
-                          role="tablist"
-                          aria-label="Project source file tabs"
-                        >
-                          {orderedFilePaths.length === 0 ? (
-                            <span className="px-2 py-1 text-xs font-semibold text-slate-500">
-                              No code generated yet
-                            </span>
-                          ) : (
-                            orderedFilePaths.map(filePath => {
-                              const active = filePath === activeFileKey;
-                              return (
-                                <button
-                                  key={filePath}
-                                  type="button"
-                                  role="tab"
-                                  aria-selected={active}
-                                  onClick={() => setSelectedFilePath(filePath)}
-                                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
-                                    active
-                                      ? 'bg-white text-indigo-700 shadow-xs ring-1 ring-indigo-200'
-                                      : 'text-slate-500 hover:bg-white/70 hover:text-slate-900'
-                                  }`}
-                                >
-                                  <FileCode2
-                                    size={12}
-                                    className={active ? 'text-indigo-600' : 'text-slate-400'}
-                                  />
-                                  <span>{filePath}</span>
-                                </button>
-                              );
-                            })
-                          )}
-                        </div>
-                        <button
-                          onClick={handleCopyCode}
-                          disabled={!activeFileContent}
-                          className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold shadow-2xs transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0 ${
-                            copiedCode
-                              ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                              : 'border-sky-200/90 bg-sky-50/80 text-sky-700 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900'
-                          }`}
-                        >
-                          {copiedCode ? <Check size={12} /> : <Copy size={12} />}
-                          {copiedCode ? t.toolbar.copied : t.toolbar.copy}
-                        </button>
-                      </div>
-                      <pre className="flex-1 overflow-auto bg-white p-4 text-[11px] leading-relaxed text-slate-700">
-                        <code>
-                          {activeFileContent ||
-                            '// Describe any app, website, tool, or game in the chat panel to generate multi-file project code here'}
-                        </code>
-                      </pre>
-                    </div>
-                  </div>
+                  <CodeEditor
+                    files={displayFiles}
+                    selectedFilePath={activeFileKey}
+                    onSelectFilePath={setSelectedFilePath}
+                    language={language}
+                    copiedCode={copiedCode}
+                    onCopyCode={handleCopyCode}
+                    labels={{
+                      files: t.toolbar.files,
+                      copy: t.toolbar.copy,
+                      copied: t.toolbar.copied,
+                    }}
+                  />
                 )}
               </>
             )}
@@ -2429,7 +2721,15 @@ export default function App() {
         onClose={() => setShowFeedbackModal(false)}
         currentPage={activeTab}
       />
+      <BuildHealthModal
+        open={showBuildHealthModal}
+        onClose={() => setShowBuildHealthModal(false)}
+        report={buildHealthReport}
+        onFixAll={handleFixAllBuildIssues}
+        fixSummary={buildHealthFixSummary}
+      />
       <WelcomeModal open={showWelcome} />
+      <GhostTourOverlay active={!showWelcome && !resolvingSharedApp && !sharedLiveApp} />
       <OfflineIndicator />
       {rewardToast && (
         <div

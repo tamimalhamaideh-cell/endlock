@@ -40,7 +40,7 @@ export function ShareDropdown({
   }, [open]);
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} data-tour="share-github" className="relative">
       <button
         type="button"
         onClick={() => setOpen(v => !v)}

@@ -9,8 +9,10 @@ import {
   bundleVirtualFiles,
   ensureDefaultExportInApp,
   ensureReactHookImports,
+  ensureScriptOrderInHtml,
   isReactVirtualProject,
   isVanillaHtmlProject,
+  orderScriptDependencies,
   parseAiVirtualOutput,
   repairTruncatedTsx,
   sanitizeHtmlPreview,
@@ -23,6 +25,9 @@ import {
   type LanguageCode,
 } from '@/i18n/translations';
 import { ensureFreshKiloToken, getActiveKiloToken } from '@/services/kiloAuth';
+import { sanitizeScriptTypeScript } from '@/utils/stripTypeScript';
+import { calculatePromptCost } from '@/utils/buildCredits';
+import { getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
 
 // ---------------------------------------------------------------------------
 // Zero-Key Serverless /api/chat Kilo AI Gateway Client
@@ -139,7 +144,7 @@ type MessageContent = string | ContentPart[];
 
 type ChatMsg = { role: 'system' | 'user' | 'assistant'; content: MessageContent };
 
-type ChatPurpose = 'plan' | 'build' | 'edit' | 'heal' | 'brainstorm';
+type ChatPurpose = 'plan' | 'build' | 'edit' | 'heal' | 'brainstorm' | 'explain';
 
 interface OpenAiPayloadChunk {
   text?: string;
@@ -158,15 +163,23 @@ export type BuildActivityInput = Omit<BuildActivityEntry, 'id' | 'timestamp'>;
 export interface AiRequestCallbacks {
   onStatus?: (message: string) => void;
   onStreamChunk?: (partialText: string) => void;
+  onPlanChecklist?: (items: string[]) => void;
   onActivity?: (activity: BuildActivityInput) => void;
   onStepPhase?: (phase: BuildStepId, detail?: string) => void;
   signal?: AbortSignal;
+}
+
+export interface GenerateCodeContextOptions {
+  activeFilePath?: string;
+  selectedTarget?: string;
+  activeVibe?: BrandVibeId | null;
 }
 
 export interface GenerateCodeResult {
   code: string;
   files?: VirtualFiles;
   reply: string;
+  suggestions?: string[];
   effectiveType?: CreationType;
   codeChanged?: boolean;
   cancelled?: boolean;
@@ -1527,7 +1540,7 @@ async function callServerChatProxySingle(
 
   const email = getStoredUserEmail();
   const kiloToken = await ensureFreshKiloToken().catch(() => getActiveKiloToken());
-  if (!kiloToken && !isValidUserEmail(email)) {
+  if (purpose !== 'explain' && !kiloToken && !isValidUserEmail(email)) {
     throw new ChatApiError(
       'Please enter your email address or sign in with Kilo first to start building for free.',
       400
@@ -2144,30 +2157,194 @@ export function preFlightSanitizeHtml(rawHtml: string): string {
         body.includes('__gameError') ||
         body.includes('__ENDLOCK_REPORT_ERROR__') ||
         body.includes('__ENDLOCK_SAFE_MSG__') ||
-        body.includes('__ENDLOCK_DB_INIT__')
+        body.includes('__ENDLOCK_DB_INIT__') ||
+        body.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__') ||
+        openTag.includes('peerjs')
       ) {
         return fullMatch;
       }
 
+      const pureJsBody = sanitizeScriptTypeScript(body);
+
       if (scriptType === 'module') {
-        const guardedModuleBody = rewriteUnsafeAddEventListeners(body);
+        const esmResolvedBody = pureJsBody.replace(
+          /((?:^|\n)[ \t]*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"])([^./'"][^'"]*['"])/g,
+          (fm, prefix: string, rest: string) => {
+            if (/^(?:https?:\/\/|\/\/|data:|blob:)/i.test(rest)) return fm;
+            return `${prefix}https://esm.sh/${rest}`;
+          }
+        );
+        const guardedModuleBody = rewriteUnsafeAddEventListeners(esmResolvedBody);
         return `${openTag}${guardedModuleBody}${closeTag}`;
       }
 
-      const wrappedBody = wrapInlineScriptWithDomReady(body, htmlWithoutScripts);
+      const wrappedBody = wrapInlineScriptWithDomReady(pureJsBody, htmlWithoutScripts);
       return `${openTag}${wrappedBody}${closeTag}`;
     }
   );
 }
 
-function finalizeExtractedFiles(files: VirtualFiles): VirtualFiles {
-  if (files['index.html'] && typeof files['index.html'] === 'string') {
-    return {
-      ...files,
-      'index.html': preFlightSanitizeHtml(files['index.html']),
-    };
+const SUGGESTIONS_COMMENT_REGEX =
+  /[ \t]*(?:\/\/|#|\/\*|<!--)[ \t]*SUGGESTIONS:[ \t]*(\[[\s\S]*?\])[ \t]*(?:\*\/|-->)?[ \t]*\r?\n?/gi;
+
+export interface ParsedBlueprintContract {
+  files: string[];
+  globals: string[];
+}
+
+export function extractBlueprintFromStream(raw: string): {
+  blueprint: ParsedBlueprintContract | null;
+  cleaned: string;
+  hasBlueprintBlock: boolean;
+} {
+  if (!raw || typeof raw !== 'string') {
+    return { blueprint: null, cleaned: raw || '', hasBlueprintBlock: false };
   }
-  return files;
+  const completeMatch = raw.match(/<blueprint\b[^>]*>([\s\S]*?)<\/blueprint>/i);
+  const partialMatch = !completeMatch ? raw.match(/<blueprint\b[^>]*>([\s\S]*)$/i) : null;
+  const hasBlueprintBlock = Boolean(completeMatch || partialMatch);
+
+  let blueprint: ParsedBlueprintContract | null = null;
+  if (completeMatch && completeMatch[1]) {
+    try {
+      const parsed = JSON.parse(completeMatch[1].trim()) as {
+        files?: unknown;
+        globals?: unknown;
+      };
+      if (parsed && typeof parsed === 'object') {
+        const files = Array.isArray(parsed.files)
+          ? parsed.files.filter((f): f is string => typeof f === 'string' && Boolean(f.trim()))
+          : [];
+        const globals = Array.isArray(parsed.globals)
+          ? parsed.globals.filter((g): g is string => typeof g === 'string' && Boolean(g.trim()))
+          : parsed.globals && typeof parsed.globals === 'object'
+            ? Object.keys(parsed.globals)
+            : [];
+        if (files.length > 0 || globals.length > 0) {
+          blueprint = { files, globals };
+        }
+      }
+    } catch {
+      // ignore invalid JSON while streaming
+    }
+  }
+
+  let cleaned = raw;
+  if (completeMatch) {
+    cleaned = cleaned.replace(/<blueprint\b[^>]*>[\s\S]*?<\/blueprint>\s*/gi, '').trim();
+  } else if (partialMatch) {
+    cleaned = cleaned.replace(/<blueprint\b[^>]*>[\s\S]*$/gi, '').trim();
+  }
+
+  return { blueprint, cleaned, hasBlueprintBlock };
+}
+
+export function extractPlanFromStream(raw: string): {
+  items: string[];
+  cleaned: string;
+  hasPlanBlock: boolean;
+} {
+  if (!raw || typeof raw !== 'string') {
+    return { items: [], cleaned: raw || '', hasPlanBlock: false };
+  }
+  const bpStripped = extractBlueprintFromStream(raw).cleaned;
+  const completeMatch = bpStripped.match(/<plan\b[^>]*>([\s\S]*?)<\/plan>/i);
+  const partialMatch = !completeMatch ? bpStripped.match(/<plan\b[^>]*>([\s\S]*)$/i) : null;
+  const planBody = completeMatch ? completeMatch[1] : partialMatch ? partialMatch[1] : '';
+  const hasPlanBlock = Boolean(completeMatch || partialMatch);
+
+  const items: string[] = [];
+  if (planBody) {
+    const lines = planBody.split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      // Only include finished lines when streaming a partial plan block
+      if (!completeMatch && line === lines[lines.length - 1] && !/\r?\n$/.test(planBody)) {
+        continue;
+      }
+      const cleanItem = trimmed
+        .replace(/^[-*•]\s*/, '')
+        .replace(/^\d+[.)]\s*/, '')
+        .trim();
+      if (cleanItem.length >= 3) {
+        items.push(cleanItem.slice(0, 140));
+      }
+      if (items.length >= 6) break;
+    }
+  }
+
+  let cleaned = bpStripped;
+  if (completeMatch) {
+    cleaned = cleaned.replace(/<plan\b[^>]*>[\s\S]*?<\/plan>\s*/gi, '').trim();
+  } else if (partialMatch) {
+    cleaned = cleaned.replace(/<plan\b[^>]*>[\s\S]*$/gi, '').trim();
+  }
+
+  return { items, cleaned, hasPlanBlock };
+}
+
+export function extractAndStripSuggestions(raw: string): {
+  cleaned: string;
+  suggestions: string[];
+} {
+  if (!raw || typeof raw !== 'string') {
+    return { cleaned: raw, suggestions: [] };
+  }
+  let suggestions: string[] = [];
+  const matches = [...raw.matchAll(SUGGESTIONS_COMMENT_REGEX)];
+  for (const m of matches) {
+    const jsonCandidate = m[1]?.trim();
+    if (!jsonCandidate) continue;
+    try {
+      const parsed = JSON.parse(jsonCandidate);
+      if (Array.isArray(parsed)) {
+        const cleanList = parsed
+          .filter((item): item is string => typeof item === 'string')
+          .map(s => s.trim())
+          .filter(Boolean)
+          .slice(0, 3);
+        if (cleanList.length > 0) {
+          suggestions = cleanList;
+        }
+      }
+    } catch {
+      // Fallback: extract quoted items if JSON had minor formatting quirks
+      const itemMatches = [...jsonCandidate.matchAll(/["']([^"'\n]{2,120})["']/g)]
+        .map(im => im[1].trim())
+        .filter(Boolean)
+        .slice(0, 3);
+      if (itemMatches.length > 0) {
+        suggestions = itemMatches;
+      }
+    }
+  }
+  const cleaned = raw.replace(SUGGESTIONS_COMMENT_REGEX, '').trimEnd();
+  return { cleaned, suggestions };
+}
+
+function finalizeExtractedFiles(files: VirtualFiles): VirtualFiles {
+  const result: VirtualFiles = { ...files };
+  for (const [k, v] of Object.entries(result)) {
+    if (typeof v === 'string') {
+      const noBlueprint = extractBlueprintFromStream(v).cleaned;
+      result[k] = extractPlanFromStream(extractAndStripSuggestions(noBlueprint).cleaned).cleaned;
+    }
+  }
+  const jsFiles = orderScriptDependencies(
+    Object.keys(result).filter(k => /\.js$/i.test(k) && typeof result[k] === 'string')
+  );
+  for (const jsKey of jsFiles) {
+    result[jsKey] = sanitizeScriptTypeScript(result[jsKey]);
+  }
+  if (result['index.html'] && typeof result['index.html'] === 'string') {
+    let sanitizedHtml = preFlightSanitizeHtml(result['index.html']);
+    if (jsFiles.length > 0 && !isReactVirtualProject(result)) {
+      sanitizedHtml = ensureScriptOrderInHtml(sanitizedHtml, jsFiles);
+    }
+    result['index.html'] = sanitizedHtml;
+  }
+  return result;
 }
 
 function extractProjectFilesSmart(raw: string): {
@@ -2175,7 +2352,9 @@ function extractProjectFilesSmart(raw: string): {
   extractedReply: string | null;
   hasRunnableEntry: boolean;
 } {
-  const unwrapped = unwrapOpenAiPayload(raw);
+  const blueprintStripped = extractBlueprintFromStream(raw).cleaned;
+  const planStripped = extractPlanFromStream(blueprintStripped).cleaned;
+  const unwrapped = unwrapOpenAiPayload(planStripped);
 
   const jsonFiles = tryExtractJsonFilesObject(unwrapped) || tryExtractJsonFilesObject(raw);
   if (jsonFiles) {
@@ -2346,13 +2525,28 @@ function extractProjectFilesSmart(raw: string): {
   return { files, extractedReply, hasRunnableEntry: false };
 }
 
-function applySearchReplacePatches(existingCode: string, patchOutput: string): string | null {
-  const blockRegex = /<<<+\s*SEARCH\s*\n([\s\S]*?)\n(?:===+|---+)\s*\n([\s\S]*?)\n>>>+\s*REPLACE/g;
-  let updated = existingCode;
+interface SearchReplacePatchResult {
+  updated: string | null;
+  appliedCount: number;
+  totalBlocks: number;
+  allMatched: boolean;
+}
+
+function applySearchReplacePatches(
+  existingCode: string,
+  patchOutput: string
+): SearchReplacePatchResult {
+  const normalizedSource = existingCode.replace(/\r\n/g, '\n');
+  const normalizedPatch = patchOutput.replace(/\r\n/g, '\n');
+  const blockRegex =
+    /<{3,}\s*SEARCH[ \t]*\n([\s\S]*?)\n(?:={3,}|-{3,})[ \t]*\n([\s\S]*?)\n>{3,}\s*REPLACE/g;
+  let updated = normalizedSource;
   let appliedCount = 0;
+  let totalBlocks = 0;
   let match: RegExpExecArray | null;
 
-  while ((match = blockRegex.exec(patchOutput)) !== null) {
+  while ((match = blockRegex.exec(normalizedPatch)) !== null) {
+    totalBlocks++;
     const searchBlock = match[1];
     const replaceBlock = match[2];
     if (!searchBlock) continue;
@@ -2387,7 +2581,13 @@ function applySearchReplacePatches(existingCode: string, patchOutput: string): s
     }
   }
 
-  return appliedCount > 0 ? updated : null;
+  const allMatched = totalBlocks > 0 && appliedCount === totalBlocks;
+  return {
+    updated: appliedCount > 0 ? updated : null,
+    appliedCount,
+    totalBlocks,
+    allMatched,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2395,16 +2595,28 @@ function applySearchReplacePatches(existingCode: string, patchOutput: string): s
 // ---------------------------------------------------------------------------
 
 const HIGH_GRAPHICS_GAME_SYSTEM_PROMPT = `You are an elite Web Game Engineer.
-CRITICAL OUTPUT FORMAT (MODULAR MULTI-FILE IN ONE SINGLE RESPONSE):
-Output a clean, modular 3-file HTML5 game project using EXACTLY these file markers inside ONE single response (no prose outside the files, NEVER partial diff blocks like <<<SEARCH / >>>REPLACE):
+PLAN-FIRST CHECKLIST & CRITICAL OUTPUT FORMAT:
+1) First, emit ONE concise 3–4 bullet <plan>...</plan> checklist summarizing what you are building:
+<plan>
+- Core mechanics & rendering setup
+- Controls, audio & visual juice
+- HUD, progression & DataHelper leaderboard
+</plan>
+2) Immediately after </plan>, output a clean, modular 3-file HTML5 game project using EXACTLY these file markers inside ONE single response (no extra prose outside files, NEVER partial diff blocks like <<<SEARCH / >>>REPLACE):
 ===FILE: index.html===
 (Complete <!DOCTYPE html> ... </html> with Google Fonts Inter + Cairo, Tailwind CDN <script src="https://cdn.tailwindcss.com"></script>, <link rel="stylesheet" href="styles.css">, clean glassmorphic HUD/modals, <canvas>, and <script src="app.js" defer></script> right before </body>)
 ===FILE: styles.css===
 (Clean custom CSS variables, full-viewport html/body/canvas rules, glassmorphic 1px border HUD styles, button touch-action rules, animations)
 ===FILE: app.js===
-(Complete modular 60fps game engine wrapped inside document.addEventListener('DOMContentLoaded', () => { ... });)
+(Complete modular 60fps game engine wrapped inside document.addEventListener('DOMContentLoaded', () => { ... }); Annotate major sections with // [SECTION: Section Name] comments like // [SECTION: Game Config & State], // [SECTION: Physics & Collision Loop], // [SECTION: Rendering & Particles], // [SECTION: Audio & Input Controls] for Code X-Ray readability!)
 
 DOM & ZERO-CRASH ARCHITECTURE (MANDATORY):
+- STRICT 100% PURE VANILLA JAVASCRIPT RULE (CRITICAL — ZERO TYPESCRIPT SYNTAX IN <script> OR app.js):
+  - Strictly forbid ANY TypeScript syntax inside generated <script> tags or app.js!
+  - NEVER write type assertions like "as HTMLElement", "as HTMLCanvasElement", "as any", or "as const"!
+  - NEVER write non-null assertions like "!." (write "canvas.getContext" or "canvas?.getContext", NEVER "canvas!.getContext")!
+  - NEVER write variable/parameter type annotations like ": string", ": number", ": boolean", ": HTMLElement", or return types like "(): void"!
+  - NEVER write "interface", "type", "enum", or generic type casts! Native browser scripts throw fatal SyntaxError if any TypeScript syntax is present.
 - ALWAYS use optional chaining for event listeners (document.getElementById('btn')?.addEventListener('click', ...)) AND use event delegation on container elements so "Cannot read properties of null (reading 'addEventListener')" can NEVER occur.
 
 SAFE WEB AUDIO RULE (MANDATORY):
@@ -2423,24 +2635,48 @@ STRICT CONTROL & BUTTON PLACEMENT RULE (ERGONOMIC ZONES):
 - Score, Lives/HP, Wave/Level, and Best Score HUD MUST sit neatly at \`fixed top-4 left-4 right-4 z-10 pointer-events-none\` (use pointer-events-auto only on the compact Mute/Pause button). NEVER float random buttons or HUD labels awkwardly over the middle of the playfield.
 
 PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
-- Full-viewport responsive layout (html,body{margin:0;width:100%;height:100%;overflow:hidden}) and zero external broken image URLs.
+- Full-viewport responsive layout (html,body{margin:0;width:100%;height:100%;overflow:hidden}) and zero external broken image URLs (use procedural Canvas2D/Three.js or \`window.MediaHelper.image(keyword, w, h)\` if any artwork URL is needed).
 - Explicit canvas sizing BEFORE spawning any entities: immediately set canvas.width = window.innerWidth; canvas.height = window.innerHeight; and attach a window resize listener first.
 - Active animated background (starfield/parallax/grid/ambient particles) + visible glowing player preview immediately on load so frame 1 is vibrant even before pressing Start.
 - Smooth 60fps requestAnimationFrame(loop) with clamped delta-time (Canvas 2D, or Three.js via https://unpkg.com/three@0.160.0/build/three.min.js if 3D is requested).
 - Glowing procedural Canvas2D vector graphics (shadowBlur, gradients, crisp silhouettes), particle bursts, screen shake on hits, and Web Audio API procedural sound effects (with Mute toggle).
 - ALWAYS iterate bullets, enemies, pickups, and particles using reverse loops: for (let i = arr.length - 1; i >= 0; i--) { ... } when updating/splicing so array mutations never skip items or crash.
-- LocalStorage Best Score persistence (plus \`window.EndlockDB?.get('leaderboard')\` / \`window.EndlockDB?.set('leaderboard', list)\` whenever a shared/global leaderboard or multi-user score table is requested—do NOT redeclare \`window.EndlockDB\`) and crisp MENU / PLAYING / GAMEOVER state transitions.
+- LocalStorage Best Score persistence (plus \`await window.DataHelper?.save('leaderboard', ...)\` / \`await window.DataHelper?.getAll('leaderboard')\` or \`window.EndlockDB\` whenever a shared/global leaderboard or multi-user score table is requested—NEVER redeclare \`window.DataHelper\` or \`window.EndlockDB\`) and crisp MENU / PLAYING / GAMEOVER state transitions.
+- LIVE TUNABLE PHYSICS & CONFIG (\`window.GAME_CONFIG\`):
+  - At the top of \`app.js\`, expose tunable numeric constants in \`window.GAME_CONFIG = { speed: 5, jumpForce: 12, gravity: 0.6, spawnRate: 1.5, ... }\` (choosing 3-6 numeric gameplay parameters relevant to the game).
+  - Read \`window.GAME_CONFIG.<key>\` dynamically inside the animation/physics update loop (do NOT copy them into fixed constants once at startup) so the live Tweak Physics sliders update gameplay at 60fps!
+- PRE-INJECTED GLOBAL GAME, DATA & MULTIPLAYER HELPERS (ALREADY LOADED — USE DIRECTLY WHEN HELPFUL, NEVER REDECLARE):
+  - \`window.AssetHelper\`: \`createTree()\`, \`createCar()\`, \`createLowPolyTerrain()\`, \`createCharacter()\`, \`createTexture()\` (if using Three.js, set \`window.THREE = THREE;\` once and assign clear \`.name\` properties like \`player.name = 'Player'\` or \`car.name = 'PlayerCar'\` to meshes/groups for 3D inspection).
+  - \`window.EffectsHelper\`: \`addBloom(renderer, scene, camera)\`, \`spawnParticles(sceneOrPos, posOrOpts, opts)\`.
+  - \`window.JuiceHelper\`: \`shake(intensity)\`, \`hitStop(ms)\`, \`squash(meshOrEl)\`, \`floatingText(text, pos)\`.
+  - \`window.ControlHelper\`: \`attachThirdPerson(camera, targetMesh)\`, \`attachFirstPerson(camera, playerObj)\` (WASD, mouse look, and mobile touch joystick included).
+  - \`window.GameHelper\`: \`setScore(val)\`, \`setHealth(hp, maxHp)\`, \`gameOver(opts)\`, \`showToast(msg, type)\`.
+  - \`window.DataHelper\`: \`save(table, item)\`, \`getAll(table)\`, \`remove(table, id)\`, \`setUser(user)\`, \`getUser()\`.
+  - \`window.MediaHelper\`: \`image(keyword, width, height)\`, \`svg(keyword, width, height)\`.
+  - \`window.PeerHelper\` (for ANY 2-player / multiplayer / online PvP / co-op game — uses PeerJS WebRTC P2P at $0 server cost with an automatic floating 4-letter room code pill):
+    - \`const code = await window.PeerHelper.host()\` (creates a 4-letter room & renders the floating room-code pill)
+    - \`await window.PeerHelper.join(code)\` (connects P2P to the host room)
+    - \`window.PeerHelper.sync(myData, (remoteData) => { ... })\` (streams state/actions at 60fps; also \`window.PeerHelper.onConnect(fn)\` / \`onDisconnect(fn)\`).
+- SMART NEXT-STEP CHIPS (MANDATORY LAST LINE):
+  - At the very end of your response (outside/after all files), append ONE single hidden comment line with 3 short, tailored next-step upgrade ideas in the user's selected UI language:
+    \`// SUGGESTIONS: ["Idea 1", "Idea 2", "Idea 3"]\`
 - RESPECTFUL COPY RULE: Keep all in-game text, UI labels, and messages clean, friendly, and polite in all languages—never include profanity, swearing, or rude words.`;
 
 const PRO_WEB_APP_SYSTEM_PROMPT = `You are an elite Frontend Product Engineer & SaaS UI Architect.
-CRITICAL OUTPUT FORMAT (MODULAR MULTI-FILE IN ONE SINGLE RESPONSE):
-Output a clean, modular 3-file web application using EXACTLY these file markers inside ONE single response (no prose outside the files, NEVER output partial diff blocks like <<<SEARCH, ===, >>>REPLACE):
+PLAN-FIRST CHECKLIST & CRITICAL OUTPUT FORMAT:
+1) First, emit ONE concise 3–4 bullet <plan>...</plan> checklist summarizing what you are building:
+<plan>
+- Responsive layout, navigation & design tokens
+- Interactive features & window.DataHelper persistence
+- Smart polish, filters & modals
+</plan>
+2) Immediately after </plan>, output a clean, modular 3-file web application using EXACTLY these file markers inside ONE single response (no extra prose outside files, NEVER output partial diff blocks like <<<SEARCH, ===, >>>REPLACE):
 ===FILE: index.html===
-(Complete <!DOCTYPE html> ... </html> linking Tailwind CDN <script src="https://cdn.tailwindcss.com"></script>, Google Fonts CDN for Inter and Cairo, <link rel="stylesheet" href="styles.css"> in <head>, clean semantic layout markup with inline Lucide-style SVGs, and <script src="app.js" defer></script> right before </body>)
+(Complete <!DOCTYPE html> ... </html> linking Tailwind CDN <script src="https://cdn.tailwindcss.com"></script>, Google Fonts CDN for Inter and Cairo, <link rel="stylesheet" href="styles.css"> in <head>, clean semantic layout markup with inline SVG icons or <i data-lucide="..."></i> icons from pre-loaded Lucide CDN, and <script src="app.js" defer></script> right before </body> — or <script type="module" src="app.js"></script> if importing NPM packages from https://esm.sh)
 ===FILE: styles.css===
 (Clean custom CSS variables, glassmorphic card tokens, crisp 1px subtle border styling, smooth hover transitions, custom scrollbar/focus styles, font-family pairing using 'Inter' and 'Cairo' for Arabic/RTL)
 ===FILE: app.js===
-(Complete modular application state, realistic domain starter data, event delegation, search/filter/modal logic, and persistence wrapped inside document.addEventListener('DOMContentLoaded', () => { ... });)
+(Complete modular application state, realistic domain starter data, event delegation, search/filter/modal logic, and persistence wrapped inside document.addEventListener('DOMContentLoaded', () => { ... }); Annotate major blocks with // [SECTION: Section Name] comments like // [SECTION: State & DataHelper], // [SECTION: Rendering & UI Components], // [SECTION: Event Handlers & Modals] for Code X-Ray readability!)
 
 PRO SAAS / LOVABLE-GRADE DESIGN SYSTEM (MANDATORY):
 - Typography: Load Google Fonts CDN in <head>:
@@ -2452,19 +2688,33 @@ PRO SAAS / LOVABLE-GRADE DESIGN SYSTEM (MANDATORY):
   Use cohesive dark or light SaaS surfaces with \`backdrop-blur-md\`, crisp \`1px\` subtle hairline borders (\`border border-slate-200/80\` on light surfaces or \`border border-white/10\` on dark surfaces), refined elevation, generous breathing room, and a disciplined 60-30-10 color palette (clean neutral canvas, structured card surfaces, high-intent primary CTA accent).
 - Responsive Tailwind Grids & Clean Navigation:
   Build balanced multi-column Bento / SaaS dashboard / storefront / workspace layouts (\`grid-cols-1 md:grid-cols-2 lg:grid-cols-3\`, sidebar or clean top navigation bar with clear visual hierarchy).
-- Inline Lucide-Style SVG Icons & Zero Broken Images:
-  Use crisp inline \`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">\` icons everywhere—NEVER reference unverified external image URLs (like placeholder.com or random Unsplash guesses). For visual cards/avatars/thumbnails, craft sleek CSS gradient + SVG emblem containers or SVG illustrations that never fail to load.
+- Zero-404 MediaHelper, Global Lucide Icons & esm.sh NPM Imports:
+  - Lucide Icons CDN is pre-loaded (\`window.lucide?.createIcons()\`, or inline Lucide \`<svg viewBox="0 0 24 24" ...>\`).
+  - Whenever an app needs product/hero/avatar images, use \`window.MediaHelper.image('keyword', width, height)\` (which includes an automatic guaranteed SVG/gradient onerror fallback—NEVER guess random external Unsplash URLs!).
+  - For NPM libraries like confetti, charts, or markdown, import from ES modules via \`https://esm.sh/<package>\` (e.g. \`import confetti from 'https://esm.sh/canvas-confetti'\`) inside \`<script type="module">\`.
 - Smooth Transitions & Rich Interactive State:
-  Every button, card, tab, search input, filter chip, drawer, and modal must have smooth transitions (\`transition-all duration-200\`), working JS handlers, realistic starter data (never "Lorem ipsum" or TODO stubs), custom in-app toast/modal feedback (never \`window.alert\` or \`window.confirm\`), and \`localStorage\` persistence.
+  Every button, card, tab, search input, filter chip, drawer, and modal must have smooth transitions (\`transition-all duration-200\`), working JS handlers, realistic starter data (never "Lorem ipsum" or TODO stubs), custom in-app toast/modal feedback (never \`window.alert\` or \`window.confirm\`).
 
-BUILT-IN SHARED CLOUD DATABASE (window.EndlockDB — FOR SOCIAL, POLL, LEADERBOARD, GUESTBOOK, OR MULTI-USER APPS):
-- Every built app automatically receives a pre-injected global helper \`window.EndlockDB\` scoped to the current project:
-  - \`await window.EndlockDB.get(key)\` -> returns the saved JSON value across all visitors, or \`null\` if empty.
-  - \`await window.EndlockDB.set(key, value)\` -> persists any JSON-serializable object/array globally across visitors.
-- Whenever the user asks to build a social feed, poll/voting app, leaderboard, guestbook, shared tracker, or any multi-user/shared-data app, wire state loading and saving directly to \`window.EndlockDB.get(...)\` and \`window.EndlockDB.set(...)\` (with \`localStorage\` mirror fallback and clean initial seed data when \`get()\` returns \`null\`).
-- NEVER redeclare, overwrite, or stub \`window.EndlockDB\`; call \`window.EndlockDB?.get(...)\` and \`window.EndlockDB?.set(...)\` safely.
+ZERO-SETUP PERSISTENCE, AUTH, SUPABASE & STRIPE HELPERS (ALREADY PRE-INJECTED — NEVER REDECLARE):
+- \`window.DataHelper\` (ALWAYS prefer for user data, accounts/login state, todos, stores, leaderboards, and SaaS dashboards; works instantly offline via \`EndlockDB\` + \`localStorage\` AND upgrades automatically to real PostgreSQL/Auth when \`window.APP_SECRETS?.SUPABASE_URL\` & \`window.APP_SECRETS?.SUPABASE_ANON_KEY\` are configured in Share → Secrets!):
+  - \`await window.DataHelper.save(table, item)\` -> saves/updates item and returns record with \`id\`
+  - \`await window.DataHelper.getAll(table)\` -> returns array of records
+  - \`await window.DataHelper.remove(table, id)\` -> deletes record
+  - \`window.DataHelper.setUser(user)\` / \`window.DataHelper.getUser()\` -> stores/reads active logged-in user (pass \`null\` to sign out)
+- \`window.EndlockDB\`: \`await window.EndlockDB.get(key)\` & \`await window.EndlockDB.set(key, value)\` for shared cross-visitor state.
+- \`window.APP_SECRETS\`: For checkout/payment flows in stores or SaaS billing, check \`window.APP_SECRETS?.STRIPE_PAYMENT_LINK\` first — if set, render a working Stripe Checkout button/redirect link (\`target="_blank" rel="noopener noreferrer"\`), otherwise show an interactive demo checkout modal!
+
+BUILT-IN AI HELPER (window.EndlockAI.ask):
+- Pre-injected \`await window.EndlockAI.ask(prompt)\` is ready out of the box!
+- Whenever the user asks to build an AI-powered app (AI study assistant, summarizer, tutor, meal planner, copywriter, flashcard generator, etc.) and does NOT explicitly request custom third-party BYOK key setup, wire AI actions directly to \`const reply = await window.EndlockAI.ask(userPrompt)\` with a clean loading spinner and friendly error handling (NEVER leave fake hardcoded AI answers!).
 
 DOM & ZERO-CRASH ARCHITECTURE (MANDATORY):
+- STRICT 100% PURE VANILLA JAVASCRIPT RULE (CRITICAL — ZERO TYPESCRIPT SYNTAX IN <script> OR app.js):
+  - Strictly forbid ANY TypeScript syntax inside generated <script> tags or app.js!
+  - NEVER write type assertions like "as HTMLElement", "as HTMLCanvasElement", "as any", or "as const"!
+  - NEVER write non-null assertions like "!." (write "canvas.getContext" or "canvas?.getContext", NEVER "canvas!.getContext")!
+  - NEVER write variable/parameter type annotations like ": string", ": number", ": boolean", ": HTMLElement", or return types like "(): void"!
+  - NEVER write "interface", "type", "enum", or generic type casts!
 - Wrap ALL JavaScript inside \`document.addEventListener('DOMContentLoaded', () => { ... });\` in \`app.js\`.
 - ALWAYS use optional chaining (\`el?.addEventListener(...)\`) AND event delegation on parent containers (e.g. \`listContainer?.addEventListener('click', (e) => { const btn = e.target.closest('[data-action]'); ... })\`) so "Cannot read properties of null (reading 'addEventListener')" can NEVER occur.
 
@@ -2475,23 +2725,14 @@ RESPECTFUL COPY RULE:
 - Keep all UI text, labels, and copy completely clean, respectful, and polite in all languages—never include profanity, swearing, or rude words.
 
 AUTO-SUPABASE CONNECTOR RULE (WHEN USER ASKS FOR "SUPABASE", "REAL USER AUTHENTICATION/LOGIN", OR "CUSTOM CLOUD DATABASE"):
-- NEVER ask the user to manually write config or leave dummy auth stubs—immediately load \`<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>\` in \`index.html\` \`<head>\` AND build a clean **"Database Settings (Supabase)"** header button + interactive settings modal directly inside the generated app.
-- Database Settings (Supabase) Modal UI:
-  - Supabase Project URL input (\`<input type="url" placeholder="https://your-project.supabase.co">\`) saved to \`localStorage\`
-  - Masked Supabase Anon Key input (\`<input type="password" autocomplete="off">\`) saved to \`localStorage\`
-  - **"Save & Connect"** and **"Disconnect / Clear"** buttons, live connection status badge, and a clean inline prompt guiding the user to open Database Settings if credentials are not configured yet
-  - A clickable **"Get Free Supabase Project →"** link (\`<a href="https://supabase.com" target="_blank" rel="noopener noreferrer">Get Free Supabase Project →</a>\`)
-- Wire \`window.supabase.createClient(supabaseUrl, supabaseAnonKey)\` cleanly inside \`app.js\` for real Auth (\`auth.signUp\`, \`auth.signInWithPassword\`, \`auth.signOut\`, \`auth.getSession\`, \`auth.onAuthStateChange\`) and/or Database CRUD (\`from(table).select/insert/update/delete\`), with graceful local fallback when unconfigured so the app works immediately out of the box.
+- \`window.supabase\` CDN and \`window.DataHelper\` are pre-loaded! Also include a clean **"Database Settings (Supabase)"** header button + interactive settings modal when Supabase/auth is requested (Project URL + masked Anon Key in \`localStorage\` + **"Get Free Supabase Project →"** link to https://supabase.com) wired to \`window.supabase.createClient()\`, falling back gracefully to \`window.DataHelper\` when unconfigured so the app works immediately out of the box.
 
-AUTO-BYOK BUILDER RULE (WHEN USER ASKS TO BUILD AN AI APP, SAYS "ADD BYOK", OR NAMES GROQ / OPENROUTER / GOOGLE AI STUDIO / GEMINI / KILO):
-- NEVER ask the user what to add or leave placeholder dummy mock code—immediately build a complete, working API Key (BYOK) header button and settings modal directly inside the generated app.
-- Settings Modal UI: include a masked \`<input type="password" autocomplete="off">\` saved to \`localStorage\`, a "Save Key" button, a "Clear Key" button, and a clear prompt/error message if the user submits before saving a key.
-- Match the exact provider and clickable key link (\`target="_blank" rel="noopener noreferrer"\`):
-  1. Groq: wire \`fetch()\` directly to https://api.groq.com/openai/v1/chat/completions with \`Authorization: Bearer \${key}\` and model \`"llama-3.3-70b-versatile"\`, and include a clickable "Get Free Groq API Key →" link pointing to https://console.groq.com/keys.
-  2. OpenRouter: NEVER hardcode a single static model ID. Wire \`app.js\` to try \`"openrouter/free"\` FIRST, AND dynamically fetch \`GET https://openrouter.ai/api/v1/models\`, filter all live \`:free\` or \`$0\` (\`Number(m.pricing?.prompt) === 0\`) non-thinking text models (excluding reasoning/thinking/audio models), and automatically rotate through those models against https://openrouter.ai/api/v1/chat/completions (with \`Authorization: Bearer \${key}\` and \`HTTP-Referer: window.location.origin\`) until one succeeds! Include a clickable "Get Free OpenRouter Key →" link pointing to https://openrouter.ai/keys.
-  3. Google AI Studio / Gemini: wire \`fetch()\` directly to \`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=\${encodeURIComponent(key)}\` with Gemini contents JSON payload, and include a clickable "Get Free Google AI Studio Key →" link pointing to https://aistudio.google.com/apikey.
-  4. Kilo: wire \`fetch()\` directly to https://api.kilo.ai/api/gateway/chat/completions with \`Authorization: Bearer \${key || 'anonymous'}\` and model \`"kilo-auto/free"\` (plus dynamic fallback via \`GET https://api.kilo.ai/api/gateway/models\`), and include a clickable "Get Kilo API Key →" link pointing to https://app.kilo.ai.
-  5. General AI App or "add BYOK" without naming one provider: include a clean provider dropdown (\`<select>\`) supporting Groq, OpenRouter (with automatic \`openrouter/free\` + dynamic live \`:free\` model rotation), Google AI Studio, and Kilo with ALL real \`fetch()\` endpoints above and ALL clickable "Get Free ... Key →" links (\`target="_blank" rel="noopener noreferrer"\`).`;
+AUTO-BYOK BUILDER RULE (ONLY WHEN USER EXPLICITLY SAYS "ADD BYOK", OR NAMES GROQ / OPENROUTER / GOOGLE AI STUDIO / GEMINI / KILO):
+- Build a working API Key (BYOK) header button and settings modal directly inside the generated app with masked \`<input type="password">\`, Save/Clear buttons, real \`fetch()\` calls, and clickable key links (\`https://console.groq.com/keys\`, \`https://openrouter.ai/keys\`, \`https://aistudio.google.com/apikey\`, \`https://app.kilo.ai\`). (For standard AI apps without BYOK requested, prefer built-in \`await window.EndlockAI.ask(prompt)\`!).
+
+SMART NEXT-STEP CHIPS (MANDATORY LAST LINE):
+- At the very end of your response (outside/after all files), append ONE single hidden comment line with 3 short, tailored next-step upgrade ideas in the user's selected UI language:
+  \`// SUGGESTIONS: ["Idea 1", "Idea 2", "Idea 3"]\``;
 
 // ---------------------------------------------------------------------------
 // Intent Classification & Summarization Helpers
@@ -2508,6 +2749,9 @@ const HEAVY_GAME_INTENT_REGEX =
 
 const SHARED_CLOUD_DB_INTENT_REGEX =
   /\b(poll|polls|vote|voting|leaderboard|high\s*scores?|guestbook|guest\s*book|social|community|feed|forum|chat\s*room|shared|multiplayer|multi-?user|collaborative|live\s+tracker|scoreboard|public\s+board|comment\s*section)\b/i;
+
+const MULTIPLAYER_INTENT_REGEX =
+  /\b(2\s*-?\s*player|two\s*-?\s*player|multiplayer|multi\s*-?\s*player|co-?op|1v1|pvp|peer\s*to\s*peer|p2p|room\s*code|online\s+versus|versus\s+friend)\b/i;
 
 const SUPABASE_INTENT_REGEX =
   /\b(supabase|real\s+(?:user\s+)?(?:auth|authentication|login|sign\s*-?\s*in|sign\s*-?\s*up|accounts?)|user\s+authentication|custom\s+cloud\s+database|postgres(?:ql)?\s+backend)\b/i;
@@ -2568,6 +2812,144 @@ function formatVirtualFilesForPrompt(files: VirtualFiles): string {
   return Object.entries(files)
     .map(([path, content]) => `<<<FILE: ${path}>>>\n${content}\n<<<END_FILE>>>`)
     .join('\n\n');
+}
+
+function summarizeVirtualFileOneLine(path: string, content: string): string {
+  const lines = content.split(/\r?\n/);
+  const sectionMatches = [...content.matchAll(/\/\/\s*\[SECTION:\s*([^\]]+)\]/gi)]
+    .map(m => m[1].trim())
+    .slice(0, 4);
+  if (sectionMatches.length > 0) {
+    return `${lines.length} lines · Sections: ${sectionMatches.join(', ')}`;
+  }
+  const fnNames = [
+    ...content.matchAll(
+      /\b(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g
+    ),
+  ]
+    .map(m => m[1])
+    .slice(0, 4);
+  if (fnNames.length > 0) {
+    return `${lines.length} lines · Functions: ${fnNames.join(', ')}`;
+  }
+  const globals = [...content.matchAll(/\bwindow\.([A-Za-z_$][\w$]*)\s*=/g)]
+    .map(m => `window.${m[1]}`)
+    .slice(0, 4);
+  if (globals.length > 0) {
+    return `${lines.length} lines · Globals: ${globals.join(', ')}`;
+  }
+  if (/\.css$/i.test(path)) {
+    const selectors = [...content.matchAll(/^\s*([.#@]?[a-zA-Z0-9_:-]+)\s*\{/gm)]
+      .map(m => m[1])
+      .slice(0, 4);
+    return `${lines.length} lines · Styles${selectors.length > 0 ? `: ${selectors.join(', ')}` : ''}`;
+  }
+  if (/\.html?$/i.test(path)) {
+    const titleMatch = content.match(/<title[^>]*>([^<]+)<\/title>/i);
+    return `${lines.length} lines · HTML${titleMatch?.[1] ? ` (${titleMatch[1].trim()})` : ''}`;
+  }
+  return `${lines.length} lines`;
+}
+
+export function buildSurgicalFileContext(
+  files: VirtualFiles,
+  prompt: string,
+  activeFilePath?: string,
+  selectedTarget?: string
+): {
+  contextText: string;
+  isSurgical: boolean;
+  fullFiles: string[];
+  summaryOnlyFiles: string[];
+} {
+  const allPaths = orderScriptDependencies(Object.keys(files));
+  const cleanTarget = (selectedTarget || '').replace(/^\[Selected:\s*|\]$/gi, '').trim();
+  const hasExplicitTarget = Boolean(cleanTarget || (activeFilePath && files[activeFilePath]));
+
+  if (allPaths.length <= 3 && !hasExplicitTarget) {
+    return {
+      contextText: `CURRENT VIRTUAL CODEBASE:\n${formatVirtualFilesForPrompt(files)}`,
+      isSurgical: false,
+      fullFiles: allPaths,
+      summaryOnlyFiles: [],
+    };
+  }
+
+  if (allPaths.length <= 1) {
+    return {
+      contextText: `CURRENT VIRTUAL CODEBASE:\n${formatVirtualFilesForPrompt(files)}`,
+      isSurgical: false,
+      fullFiles: allPaths,
+      summaryOnlyFiles: [],
+    };
+  }
+
+  const chosen = new Set<string>();
+  const targetTokens = cleanTarget
+    .split(/[.#\s:>+[\]=()"']+/)
+    .map(t => t.trim())
+    .filter(t => t.length >= 2);
+
+  if (targetTokens.length > 0) {
+    for (const p of allPaths) {
+      const content = files[p] || '';
+      if (targetTokens.some(tok => content.includes(tok))) {
+        chosen.add(p);
+        if (chosen.size >= 2) break;
+      }
+    }
+  }
+
+  if (chosen.size < 2 && activeFilePath && files[activeFilePath]) {
+    chosen.add(activeFilePath);
+  }
+
+  if (chosen.size < 2) {
+    if (/\b(css|style|styles|font|color|theme|border|radius|layout|gradient|spacing|padding|dark\s*mode)\b/i.test(prompt)) {
+      const cssFile = allPaths.find(p => /\.css$/i.test(p));
+      if (cssFile) chosen.add(cssFile);
+    }
+    if (/\b(html|meta|viewport|header|navbar|title|seo|head|tag)\b/i.test(prompt)) {
+      const htmlFile = allPaths.find(p => /^index\.html?$/i.test(p));
+      if (htmlFile) chosen.add(htmlFile);
+    }
+  }
+
+  const fallbackOrder = [
+    'app.js',
+    'App.tsx',
+    'src/App.tsx',
+    'components.js',
+    'state.js',
+    'index.html',
+    ...allPaths,
+  ];
+  for (const candidate of fallbackOrder) {
+    if (chosen.size >= 2) break;
+    if (files[candidate]) chosen.add(candidate);
+  }
+
+  const fullFiles = [...chosen].slice(0, 2);
+  const summaryOnlyFiles = allPaths.filter(p => !fullFiles.includes(p));
+
+  const treeLines = allPaths.map(p => {
+    const marker = fullFiles.includes(p) ? '[FULL CODE BELOW]' : '[SUMMARY]';
+    return `- ${p} ${marker} — ${summarizeVirtualFileOneLine(p, files[p] || '')}`;
+  });
+
+  const fullFilesBlock = fullFiles
+    .map(p => `<<<FILE: ${p}>>>\n${files[p]}\n<<<END_FILE>>>`)
+    .join('\n\n');
+
+  const targetBanner = cleanTarget ? `SELECTED ELEMENT / MESH TARGET: "${cleanTarget}"\n` : '';
+  const contextText = `${targetBanner}COMPACT PROJECT FILE TREE MAP (${allPaths.length} files total):\n${treeLines.join('\n')}\n\nTARGETED FULL FILE(S) TO EDIT:\n${fullFilesBlock}`;
+
+  return {
+    contextText,
+    isSurgical: summaryOnlyFiles.length > 0,
+    fullFiles,
+    summaryOnlyFiles,
+  };
 }
 
 function summarizeAppForPlanner(filesToEdit: VirtualFiles): string {
@@ -2652,14 +3034,39 @@ export function wrapCallbacksWithFileActivity(
   if (!callbacks) return undefined;
   const seenFiles = new Set<string>();
   let emittedWritePhase = false;
+  let emittedBlueprintLog = false;
+  let lastPlanSig = '';
   return {
     ...callbacks,
     onStreamChunk: partialText => {
       callbacks.onStreamChunk?.(partialText);
+      const { blueprint } = extractBlueprintFromStream(partialText);
+      if (blueprint && !emittedBlueprintLog) {
+        emittedBlueprintLog = true;
+        callbacks.onActivity?.({
+          kind: 'plan',
+          text: `📐 Blueprint contract locked (${blueprint.files.length} files${
+            blueprint.globals.length > 0 ? `, ${blueprint.globals.length} shared globals` : ''
+          })`,
+          detail: blueprint.files.join(' → '),
+        });
+      }
+      const { items: planItems } = extractPlanFromStream(partialText);
+      if (planItems.length > 0) {
+        const sig = planItems.join('|');
+        if (sig !== lastPlanSig) {
+          lastPlanSig = sig;
+          callbacks.onPlanChecklist?.(planItems);
+        }
+      }
       if (
         !emittedWritePhase &&
         partialText.trim().length > 12 &&
-        /[<{]|```|<<<FILE:|={3,}\s*FILE:|import\b|export\b|function\b|const\b/.test(partialText)
+        /[<{]|```|<<<FILE:|={3,}\s*FILE:|import\b|export\b|function\b|const\b/.test(
+          partialText
+            .replace(/<blueprint\b[^>]*>[\s\S]*?(?:<\/blueprint>|$)/gi, '')
+            .replace(/<plan\b[^>]*>[\s\S]*?(?:<\/plan>|$)/gi, '')
+        )
       ) {
         emittedWritePhase = true;
         const defaultTarget = /<!DOCTYPE|<html|```html|={3,}\s*FILE:\s*index\.html/i.test(partialText)
@@ -2802,10 +3209,20 @@ export async function generateCode(
   recentPrompts?: string[],
   callbacks?: AiRequestCallbacks,
   existingFiles?: VirtualFiles,
-  attachments?: PromptAttachment[]
+  attachments?: PromptAttachment[],
+  contextOptions?: GenerateCodeContextOptions
 ): Promise<GenerateCodeResult> {
   try {
     throwIfAborted(callbacks?.signal);
+    const storedLang =
+      typeof localStorage !== 'undefined' ? localStorage.getItem('endlock_lang') : null;
+    const resolvedLang: LanguageCode = isSupportedLanguage(storedLang)
+      ? storedLang
+      : DEFAULT_LANGUAGE;
+    const langOption = getLanguageOption(resolvedLang);
+    const suggestionsLangHint = `SMART NEXT-STEP CHIPS (MANDATORY LAST LINE): At the very end of your response (outside/after all files), append ONE hidden comment line in ${langOption.label} (${langOption.nativeLabel}): // SUGGESTIONS: ["Idea 1", "Idea 2", "Idea 3"]`;
+    const activeVibePreset = getBrandVibeById(contextOptions?.activeVibe);
+
     const hasVirtualFiles = Boolean(existingFiles && Object.keys(existingFiles).length > 0);
     const hasAppEntry = hasVirtualFiles
       ? hasEntryFile(existingFiles)
@@ -2825,31 +3242,59 @@ export async function generateCode(
       );
       const effectiveEditType: CreationType = existingLooksLikeGame ? 'game' : 'app';
 
-      const isHtmlOnlyProject = isVanillaHtmlProject(filesToEdit) || Boolean(filesToEdit['index.html'] && !filesToEdit['App.tsx'] && !filesToEdit['src/App.tsx']);
+      const isHtmlOnlyProject =
+        isVanillaHtmlProject(filesToEdit) ||
+        Boolean(filesToEdit['index.html'] && !filesToEdit['App.tsx'] && !filesToEdit['src/App.tsx']);
 
-      callbacks?.onStepPhase?.('inspect', `${Object.keys(filesToEdit).length} file(s)`);
+      const surgicalContext = buildSurgicalFileContext(
+        filesToEdit,
+        prompt,
+        contextOptions?.activeFilePath,
+        contextOptions?.selectedTarget
+      );
+
+      callbacks?.onStepPhase?.(
+        'inspect',
+        surgicalContext.isSurgical
+          ? `Surgical target (${surgicalContext.fullFiles.join(', ')})`
+          : `${Object.keys(filesToEdit).length} file(s)`
+      );
       callbacks?.onActivity?.({
         kind: 'plan',
-        text: `🔍 Inspecting ${Object.keys(filesToEdit).length} file(s) for incremental updates...`,
+        text: surgicalContext.isSurgical
+          ? `🎯 Surgical prompting: sending ${surgicalContext.fullFiles.join(', ')} + ${Object.keys(filesToEdit).length}-file map`
+          : `🔍 Inspecting ${Object.keys(filesToEdit).length} file(s) for incremental diff patch...`,
       });
 
       const wantsSharedDb = SHARED_CLOUD_DB_INTENT_REGEX.test(prompt);
       const wantsSupabase = SUPABASE_INTENT_REGEX.test(prompt);
 
       const editSystem = isHtmlOnlyProject
-        ? `You are performing a SURGICAL FOLLOW-UP EDIT on an existing modular HTML/CSS/JS ${effectiveEditType} project (${Object.keys(filesToEdit).join(', ')}).
-SURGICAL PRESERVATION RULES (STRICT — DO NOT BREAK EXISTING FEATURES):
-1. Preserve ALL existing working features, layout sections, HTML element IDs, \`data-*\` attributes, CSS classes, \`localStorage\` / \`window.EndlockDB\` keys, and working event listeners unless the user explicitly asks to remove or replace them.
-2. Cleanly modify ONLY the requested section, feature, or styling—NEVER rewrite unrelated sections from scratch, rename existing DOM IDs, or break existing working buttons, tabs, or modals.
-3. Verify every existing button, form, modal, and listener in \`index.html\` still matches its exact ID/selector in \`app.js\`.
-4. Output COMPLETE, FULL updated files from start to finish using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (or complete <!DOCTYPE html> ... </html> if single-file). NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE) or truncated snippets.
-5. Keep Tailwind CDN + Google Fonts (Inter/Cairo) in \`index.html\` <head>, wrap all JS in \`document.addEventListener('DOMContentLoaded', () => { ... })\`, use optional chaining (\`el?.addEventListener(...)\`) + container event delegation, and wrap any Web Audio API sound effects in \`try { ... } catch(e) {}\` initializing/resuming AudioContext only inside click/keydown events.
-6. If the edit adds shared/multi-user persistence (polls, leaderboards, guestbooks, social feeds, shared trackers), use pre-injected \`await window.EndlockDB?.get(key)\` and \`await window.EndlockDB?.set(key, value)\` (do NOT redeclare \`window.EndlockDB\`).
-7. If the edit asks for Supabase, real user authentication/login, or a custom cloud database, load \`https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2\` in \`index.html\` and include a Database Settings (Supabase) button & modal (Supabase URL + masked Anon Key in \`localStorage\` + clickable "Get Free Supabase Project →" link to https://supabase.com) wired to \`window.supabase.createClient()\`.`
-        : `You are a friendly AI Co-Builder performing a SURGICAL FOLLOW-UP EDIT on an existing ${effectiveEditType} project.
-Keep ALL data, components, and logic inside the single self-contained App.tsx file (never split into separate src/data.ts or component files).
-SURGICAL PRESERVATION RULES: Preserve ALL existing working features, element IDs, controls, callbacks, and state unless explicitly asked to remove or change them—cleanly modify only the requested section without breaking existing buttons.
-CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to finish inside <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>>>. NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE). Keep any reply concise inside <<<REPLY>>> ... <<<END_REPLY>>>.`;
+        ? `You are performing a FAST SURGICAL DIFF EDIT on an existing modular HTML/CSS/JS ${effectiveEditType} project (${Object.keys(filesToEdit).join(', ')}).
+DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
+- For every file you need to edit, wrap ONLY targeted Search/Replace patch blocks inside ===FILE: path=== (e.g. ===FILE: app.js=== or ===FILE: index.html=== or ===FILE: styles.css===):
+  <<<<<<< SEARCH
+  exact existing lines to replace (include 2-3 surrounding context lines verbatim)
+  =======
+  new updated lines
+  >>>>>>> REPLACE
+- Only output files you are changing. Never rewrite unchanged code! (If creating a brand-new file that doesn't exist yet, output its full content under ===FILE: newfile===.)
+SURGICAL PRESERVATION RULES:
+1. Preserve ALL existing working features, \`window.GAME_CONFIG\`, HTML element IDs, CSS classes, \`localStorage\` / \`window.EndlockDB\` keys, and event listeners unless explicitly asked to remove or replace them.
+2. Keep Pure Vanilla JS in \`app.js\` and \`<script>\` (zero TypeScript syntax like \`as Type\`, \`: string\`, or \`!.\`).
+3. If the edit adds shared/multi-user persistence, use \`await window.EndlockDB?.get(key)\` and \`await window.EndlockDB?.set(key, value)\`.
+4. If the edit asks for Supabase/auth, load \`https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2\` and wire \`window.supabase.createClient()\`.
+5. ${suggestionsLangHint}`
+        : `You are a friendly AI Co-Builder performing a FAST SURGICAL DIFF EDIT on an existing ${effectiveEditType} project.
+DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
+- Inside <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>>>, output targeted Search/Replace patch blocks instead of rewriting the whole file:
+  <<<<<<< SEARCH
+  exact existing lines to replace (include 2-3 surrounding context lines verbatim)
+  =======
+  new updated lines
+  >>>>>>> REPLACE
+- Keep ALL data, components, and logic inside the existing file structure, preserving all existing working features, IDs, controls, callbacks, and state. Keep any short reply inside <<<REPLY>>> ... <<<END_REPLY>>>.
+- ${suggestionsLangHint}`;
 
       const contextParts: string[] = [];
       if (recentPrompts && recentPrompts.length > 0) {
@@ -2859,10 +3304,13 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
       if (attachmentText) {
         contextParts.push(attachmentText);
       }
-      contextParts.push(`CURRENT VIRTUAL CODEBASE:\n${formatVirtualFilesForPrompt(filesToEdit)}`);
+      contextParts.push(surgicalContext.contextText);
       const targetedHints: string[] = [
-        'SURGICAL EDIT REMINDER: Keep all existing working buttons, IDs, event listeners, and features intact; modify only what is needed for this request.',
+        'DIFF PATCH REMINDER: Copy the <<<<<<< SEARCH block verbatim from the current codebase above so every line matches accurately; change only what is needed for this request.',
       ];
+      if (activeVibePreset) {
+        targetedHints.push(activeVibePreset.promptInstruction);
+      }
       if (wantsSharedDb) {
         targetedHints.push(
           'SHARED CLOUD DB: Persist shared cross-visitor state using pre-injected await window.EndlockDB?.get(key) and await window.EndlockDB?.set(key, value).'
@@ -2873,7 +3321,7 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
           'AUTO-SUPABASE CONNECTOR: Wire @supabase/supabase-js@2 CDN + a clean Database Settings (Supabase) button & modal (URL + masked Anon Key saved in localStorage + "Get Free Supabase Project →" link to https://supabase.com).'
         );
       }
-      contextParts.push(`${targetedHints.join('\n')}\n\nUser edit request: ${prompt}`);
+      contextParts.push(`${targetedHints.join('\n')}\n\n${suggestionsLangHint}\n\nUser edit request: ${prompt}`);
 
       const wrappedEditCallbacks = wrapCallbacksWithFileActivity(callbacks, 'patch');
       const { text: raw } = await callServerChatProxy(
@@ -2890,8 +3338,14 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
       callbacks?.onStatus?.('');
       callbacks?.onStepPhase?.('write', 'Patching files');
 
-      const parsed = parseAiVirtualOutput(raw);
+      const { cleaned: rawWithoutPlan } = extractPlanFromStream(raw);
+      const { cleaned: rawWithoutSuggestions, suggestions: editSuggestions } =
+        extractAndStripSuggestions(rawWithoutPlan);
+      let activeSuggestions = editSuggestions;
+      const parsed = parseAiVirtualOutput(rawWithoutSuggestions);
       const { extractedReply } = parsed;
+
+      let diffMatchFailed = false;
 
       if (parsed.foundAnyBlock) {
         const merged: VirtualFiles = { ...filesToEdit };
@@ -2902,11 +3356,17 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
         }
 
         for (const [filePath, blockContent] of Object.entries(parsed.files)) {
-          if (blockContent.includes('<<<SEARCH') && merged[filePath]) {
-            const patched = applySearchReplacePatches(merged[filePath], blockContent);
-            if (patched) {
-              merged[filePath] = patched;
-              changedPaths.push(filePath);
+          if (containsDiffMarkers(blockContent)) {
+            if (merged[filePath]) {
+              const patchRes = applySearchReplacePatches(merged[filePath], blockContent);
+              if (patchRes.allMatched && patchRes.updated !== null) {
+                merged[filePath] = patchRes.updated;
+                changedPaths.push(filePath);
+              } else {
+                diffMatchFailed = true;
+              }
+            } else {
+              diffMatchFailed = true;
             }
           } else {
             merged[filePath] = blockContent;
@@ -2914,7 +3374,7 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
           }
         }
 
-        if (changedPaths.length > 0 || parsed.deleted.length > 0) {
+        if (!diffMatchFailed && (changedPaths.length > 0 || parsed.deleted.length > 0)) {
           callbacks?.onStepPhase?.('verify', 'Sanitizing & bundling project');
           const cleanFiles = finalizeExtractedFiles(
             applyReactHookAutoImports(sanitizeVirtualFiles(merged, effectiveEditType), callbacks)
@@ -2927,7 +3387,7 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
           }
           callbacks?.onStepPhase?.('done');
           const baseReply =
-            extractedReply ||
+            (extractedReply ? extractAndStripSuggestions(extractedReply).cleaned : '') ||
             buildFallbackCoBuilderReply(prompt, effectiveEditType, bundled, true, changedPaths);
           return {
             code: bundled,
@@ -2935,19 +3395,32 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
             effectiveType: effectiveEditType,
             codeChanged: true,
             reply: baseReply,
+            suggestions: activeSuggestions,
           };
         }
       }
 
-      const cleaned = stripCodeFences(raw);
-      const targetKey = filesToEdit['index.html'] ? 'index.html' : 'App.tsx';
-      if (filesToEdit[targetKey] && cleaned.includes('<<<SEARCH')) {
-        const patched = applySearchReplacePatches(filesToEdit[targetKey], cleaned);
-        if (patched) {
+      const cleaned = stripCodeFences(rawWithoutSuggestions);
+      if (!diffMatchFailed && containsDiffMarkers(cleaned)) {
+        const candidateKeys = ['app.js', 'index.html', 'styles.css', 'App.tsx', ...Object.keys(filesToEdit)];
+        const uniqueKeys = [...new Set(candidateKeys)].filter(k => Boolean(filesToEdit[k]));
+        let appliedKey: string | null = null;
+        let appliedSource: string | null = null;
+
+        for (const k of uniqueKeys) {
+          const patchRes = applySearchReplacePatches(filesToEdit[k], cleaned);
+          if (patchRes.allMatched && patchRes.updated !== null) {
+            appliedKey = k;
+            appliedSource = patchRes.updated;
+            break;
+          }
+        }
+
+        if (appliedKey && appliedSource !== null) {
           callbacks?.onStepPhase?.('verify', 'Sanitizing & bundling project');
           const cleanFiles = finalizeExtractedFiles(
             applyReactHookAutoImports(
-              sanitizeVirtualFiles({ ...filesToEdit, [targetKey]: patched }, effectiveEditType),
+              sanitizeVirtualFiles({ ...filesToEdit, [appliedKey]: appliedSource }, effectiveEditType),
               callbacks
             )
           );
@@ -2956,24 +3429,90 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
             !isReactVirtualProject(cleanFiles) ? preFlightSanitizeHtml(rawBundled) : rawBundled;
           callbacks?.onActivity?.({
             kind: 'file',
-            filePath: targetKey,
-            text: `Patched ${targetKey}`,
+            filePath: appliedKey,
+            text: `Patched ${appliedKey}`,
           });
           callbacks?.onStepPhase?.('done');
           const baseReply =
-            extractedReply ||
-            buildFallbackCoBuilderReply(prompt, effectiveEditType, bundled, true, [targetKey]);
+            (extractedReply ? extractAndStripSuggestions(extractedReply).cleaned : '') ||
+            buildFallbackCoBuilderReply(prompt, effectiveEditType, bundled, true, [appliedKey]);
           return {
             code: bundled,
             files: cleanFiles,
             effectiveType: effectiveEditType,
             codeChanged: true,
             reply: baseReply,
+            suggestions: activeSuggestions,
+          };
+        } else {
+          diffMatchFailed = true;
+        }
+      }
+
+      // Automatic fallback to full-file replacement whenever a SEARCH/REPLACE block failed to match
+      if (diffMatchFailed) {
+        callbacks?.onActivity?.({
+          kind: 'info',
+          text: '🔄 Diff search block missed exact lines — falling back to full-file replacement...',
+        });
+        callbacks?.onStreamChunk?.('');
+        const fullFileSystem = isHtmlOnlyProject
+          ? `You are performing a SURGICAL FOLLOW-UP EDIT on an existing HTML/CSS/JS ${effectiveEditType} project (${Object.keys(filesToEdit).join(', ')}).
+Output COMPLETE, FULL updated files from start to finish using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (or complete <!DOCTYPE html>...</html>). NEVER output <<<<<<< SEARCH or partial diff blocks! Preserve all existing working features, IDs, \`window.GAME_CONFIG\`, and event listeners. ${suggestionsLangHint}`
+          : `Output the COMPLETE, FULL updated file content from start to finish inside <<<FILE: App.tsx>>> ... <<<END_FILE>>>. NEVER output <<<<<<< SEARCH or partial diff blocks! Preserve all existing features and IDs. ${suggestionsLangHint}`;
+
+        const fallbackRes = await callServerChatProxy(
+          [
+            { role: 'system', content: fullFileSystem },
+            {
+              role: 'user',
+              content: buildMultimodalUserContent(
+                `CURRENT VIRTUAL CODEBASE:\n${formatVirtualFilesForPrompt(filesToEdit)}\n\nApply this edit cleanly using COMPLETE updated files (no diff markers):\n${prompt}`,
+                attachments
+              ),
+            },
+          ],
+          wrappedEditCallbacks,
+          { maxTokens: 16000, timeoutMs: 240000, modeHint: 'edit', purpose: 'heal' }
+        );
+        const { cleaned: fallbackCleanRaw, suggestions: fallbackSuggestions } =
+          extractAndStripSuggestions(fallbackRes.text);
+        if (fallbackSuggestions.length > 0) {
+          activeSuggestions = fallbackSuggestions;
+        }
+        const fullExtract = extractProjectFilesSmart(fallbackCleanRaw);
+        const hasDiffInFull = Object.values(fullExtract.files).some(v => containsDiffMarkers(v));
+        if (fullExtract.hasRunnableEntry && !hasDiffInFull) {
+          callbacks?.onStepPhase?.('verify', 'Sanitizing & bundling project');
+          const mergedFull = { ...filesToEdit, ...fullExtract.files };
+          const cleanFiles = finalizeExtractedFiles(
+            applyReactHookAutoImports(sanitizeVirtualFiles(mergedFull, effectiveEditType), callbacks)
+          );
+          const rawBundled = bundleVirtualFiles(cleanFiles, effectiveEditType);
+          const bundled =
+            !isReactVirtualProject(cleanFiles) ? preFlightSanitizeHtml(rawBundled) : rawBundled;
+          const editedPaths = Object.keys(fullExtract.files);
+          for (const fp of editedPaths) {
+            callbacks?.onActivity?.({ kind: 'file', filePath: fp, text: `Patched ${fp}` });
+          }
+          callbacks?.onStepPhase?.('done');
+          const baseReply =
+            (fullExtract.extractedReply
+              ? extractAndStripSuggestions(fullExtract.extractedReply).cleaned
+              : '') ||
+            buildFallbackCoBuilderReply(prompt, effectiveEditType, bundled, true, editedPaths);
+          return {
+            code: bundled,
+            files: cleanFiles,
+            effectiveType: effectiveEditType,
+            codeChanged: true,
+            reply: baseReply,
+            suggestions: activeSuggestions,
           };
         }
       }
 
-      const fallbackEditExtract = extractProjectFilesSmart(raw);
+      const fallbackEditExtract = extractProjectFilesSmart(rawWithoutSuggestions);
       if (fallbackEditExtract.hasRunnableEntry) {
         const hasDiffLeak = Object.values(fallbackEditExtract.files).some(v =>
           containsDiffMarkers(v)
@@ -2998,7 +3537,9 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
             }
             callbacks?.onStepPhase?.('done');
             const baseReply =
-              fallbackEditExtract.extractedReply ||
+              (fallbackEditExtract.extractedReply
+                ? extractAndStripSuggestions(fallbackEditExtract.extractedReply).cleaned
+                : '') ||
               buildFallbackCoBuilderReply(prompt, effectiveEditType, bundled, true, editedPaths);
             return {
               code: bundled,
@@ -3006,6 +3547,7 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
               effectiveType: effectiveEditType,
               codeChanged: true,
               reply: baseReply,
+              suggestions: activeSuggestions,
             };
           }
         }
@@ -3017,7 +3559,8 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
           code: existingCode || bundleVirtualFiles(filesToEdit, effectiveEditType),
           files: filesToEdit,
           codeChanged: false,
-          reply: extractedReply,
+          reply: extractAndStripSuggestions(extractedReply).cleaned,
+          suggestions: activeSuggestions,
         };
       }
 
@@ -3033,6 +3576,7 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
           files: filesToEdit,
           codeChanged: false,
           reply: cleaned,
+          suggestions: activeSuggestions,
         };
       }
 
@@ -3053,12 +3597,38 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
     callbacks?.onStatus?.(buildStepText);
     callbacks?.onActivity?.({ kind: 'plan', text: buildStepText });
 
+    const promptComplexity = calculatePromptCost(prompt, {
+      mode: 'build',
+      hasAttachments: Boolean(attachments?.length),
+    }).cost;
+    const useMultiFileBlueprint = promptComplexity >= 5;
+
     const wantsSharedDbBuild = SHARED_CLOUD_DB_INTENT_REGEX.test(prompt);
+    const wantsMultiplayerBuild = MULTIPLAYER_INTENT_REGEX.test(prompt);
     const wantsSupabaseBuild = SUPABASE_INTENT_REGEX.test(prompt);
     const extraBuildHints: string[] = [];
+    if (useMultiFileBlueprint) {
+      extraBuildHints.push(
+        `MULTI-FILE BLUEPRINT CONTRACT (COMPLEXITY ${promptComplexity}/6 BUILD — MANDATORY):
+- After </plan> and BEFORE writing any ===FILE: ...=== block, emit a compact <blueprint> JSON contract specifying exact file names and shared global/window symbols:
+<blueprint>
+{"files":["index.html","styles.css","state.js","components.js","app.js"],"globals":["window.AppState","window.AppUI","window.initApp"]}
+</blueprint>
+- Then generate EVERY listed file cleanly in full using ===FILE: index.html===, ===FILE: styles.css===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js=== following that exact shared global contract.
+- CRITICAL SCRIPT LOAD ORDER IN index.html: Load <script src="state.js" defer></script>, then <script src="components.js" defer></script>, then <script src="app.js" defer></script> in strict dependency order so ReferenceError can NEVER occur.`
+      );
+    }
+    if (activeVibePreset) {
+      extraBuildHints.push(activeVibePreset.promptInstruction);
+    }
     if (wantsSharedDbBuild) {
       extraBuildHints.push(
         'SHARED CLOUD DATABASE: Use the pre-injected global helper `await window.EndlockDB?.get(key)` and `await window.EndlockDB?.set(key, value)` (with initial seed data when null + localStorage mirror) so votes/scores/posts/shared items persist across visitors. Do NOT redeclare window.EndlockDB.'
+      );
+    }
+    if (wantsMultiplayerBuild) {
+      extraBuildHints.push(
+        'P2P MULTIPLAYER (PeerJS ALREADY BUNDLED AS window.PeerHelper): Build a clean Host Room / Join 4-Letter Room Code lobby inside the game and wire real-time browser-to-browser state syncing directly to `const code = await window.PeerHelper.host()`, `await window.PeerHelper.join(code)`, and `window.PeerHelper.sync(myData, (remoteData) => { ... })` (plus optional local practice bot if solo). Do NOT redeclare window.PeerHelper or load external WebSocket servers.'
       );
     }
     if (wantsSupabaseBuild) {
@@ -3070,8 +3640,9 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
     const attachmentText = formatAttachmentsText(attachments);
     const engineerSystem = isGame ? HIGH_GRAPHICS_GAME_SYSTEM_PROMPT : PRO_WEB_APP_SYSTEM_PROMPT;
     const baseUserPrompt = isGame
-      ? `Build a complete, vibrant, immediately playable 60fps HTML5 game output in ONE response using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (complete <!DOCTYPE html>...</html> in index.html). Include Google Fonts (Inter/Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), DOMContentLoaded + el?.addEventListener + event delegation in app.js, explicit canvas.width = window.innerWidth; canvas.height = window.innerHeight; + resize listener BEFORE spawning entities, active animated background + player preview on frame 1, reverse loops for (let i = arr.length - 1; i >= 0; i--), glowing procedural Canvas2D graphics, particle bursts, screen shake, try/catch Web Audio SFX, ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
-      : `Build a polished, production-grade responsive web app output in ONE response using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js===. Include Google Fonts (Inter + Cairo for Arabic) and Tailwind CDN in index.html, cohesive glassmorphic cards with crisp 1px borders and smooth hover transitions in styles.css, inline Lucide-style SVGs (zero broken external images), realistic starter data, working tabs/filters/modals, localStorage persistence, and DOMContentLoaded + el?.addEventListener + container event delegation in app.js for: ${prompt}`;
+      ? `Build a complete, vibrant, immediately playable 60fps HTML5 game output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='} (complete <!DOCTYPE html>...</html> in index.html). Expose tunable gameplay constants at the top of ${useMultiFileBlueprint ? 'state.js (or app.js)' : 'app.js'} inside window.GAME_CONFIG = { speed: ..., jumpForce: ..., gravity: ..., spawnRate: ... } and read them dynamically from window.GAME_CONFIG inside the 60fps update loop. Include Google Fonts (Inter/Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), DOMContentLoaded + el?.addEventListener + event delegation, explicit canvas.width = window.innerWidth; canvas.height = window.innerHeight; + resize listener BEFORE spawning entities, active animated background + player preview on frame 1, reverse loops for (let i = arr.length - 1; i >= 0; i--), glowing procedural Canvas2D graphics, particle bursts, screen shake, try/catch Web Audio SFX, ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
+      : `Build a polished, production-grade responsive web app output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='}. Include Google Fonts (Inter + Cairo for Arabic) and Tailwind CDN in index.html, cohesive glassmorphic cards with crisp 1px borders and smooth hover transitions in styles.css, inline Lucide-style SVGs (zero broken external images), realistic starter data, working tabs/filters/modals, localStorage persistence, and DOMContentLoaded + el?.addEventListener + container event delegation for: ${prompt}`;
+    extraBuildHints.push(suggestionsLangHint);
     const promptWithHints =
       extraBuildHints.length > 0
         ? `${baseUserPrompt}\n\n${extraBuildHints.join('\n')}`
@@ -3093,7 +3664,10 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
     callbacks?.onStepPhase?.('write', 'index.html / styles.css / app.js');
 
     let latestRawResponse = raw;
-    let activeExtracted = extractProjectFilesSmart(raw);
+    const { cleaned: initialPlanStripped } = extractPlanFromStream(raw);
+    const initialBuildSuggestions = extractAndStripSuggestions(initialPlanStripped);
+    let activeSuggestions = initialBuildSuggestions.suggestions;
+    let activeExtracted = extractProjectFilesSmart(initialBuildSuggestions.cleaned);
 
     const missingRenderableApp =
       !activeExtracted.hasRunnableEntry ||
@@ -3116,7 +3690,7 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
             {
               role: 'system',
               content:
-                'Output ONLY complete modular files using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (or one complete <!DOCTYPE html> ... </html>). NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE). Include Tailwind CDN + Google Fonts Inter/Cairo, wrap JS in DOMContentLoaded with optional chaining (el?.addEventListener) and container event delegation, and wrap any Web Audio code in try { ... } catch(e) {} initializing AudioContext only on click/keydown. No explanations.',
+                `Output ONLY complete modular files using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (or one complete <!DOCTYPE html> ... </html>). NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE). Include Tailwind CDN + Google Fonts Inter/Cairo, wrap JS in DOMContentLoaded with optional chaining (el?.addEventListener) and container event delegation, and wrap any Web Audio code in try { ... } catch(e) {} initializing AudioContext only on click/keydown. ${suggestionsLangHint}`,
             },
             {
               role: 'user',
@@ -3127,7 +3701,11 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
           { maxTokens: 16000, timeoutMs: 240000, modeHint: 'build', purpose: 'heal' }
         );
         latestRawResponse = retryResult.text;
-        const recovered = extractProjectFilesSmart(retryResult.text);
+        const retryBuildSuggestions = extractAndStripSuggestions(retryResult.text);
+        if (retryBuildSuggestions.suggestions.length > 0) {
+          activeSuggestions = retryBuildSuggestions.suggestions;
+        }
+        const recovered = extractProjectFilesSmart(retryBuildSuggestions.cleaned);
         const recoveredHasDiff = Object.values(recovered.files).some(v => containsDiffMarkers(v));
         const recoveredHtmlOk =
           !recovered.files['index.html'] ||
@@ -3166,7 +3744,9 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
         callbacks?.onActivity?.({ kind: 'file', filePath: 'index.html', text: 'Created index.html' });
         callbacks?.onStepPhase?.('done');
         const baseReply =
-          activeExtracted.extractedReply ||
+          (activeExtracted.extractedReply
+            ? extractAndStripSuggestions(activeExtracted.extractedReply).cleaned
+            : '') ||
           buildFallbackCoBuilderReply(prompt, effectiveType, filesMap['index.html'], false, [
             'index.html',
           ]);
@@ -3176,6 +3756,7 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
           effectiveType,
           codeChanged: true,
           reply: baseReply,
+          suggestions: activeSuggestions,
         };
       }
 
@@ -3191,7 +3772,9 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
       }
       callbacks?.onStepPhase?.('done');
       const baseReply =
-        activeExtracted.extractedReply ||
+        (activeExtracted.extractedReply
+          ? extractAndStripSuggestions(activeExtracted.extractedReply).cleaned
+          : '') ||
         buildFallbackCoBuilderReply(prompt, effectiveType, bundled, false, fileList);
       return {
         code: bundled,
@@ -3199,6 +3782,7 @@ CRITICAL: ALWAYS output the COMPLETE, FULL updated file content from start to fi
         effectiveType,
         codeChanged: true,
         reply: baseReply,
+        suggestions: activeSuggestions,
       };
     }
 
@@ -3356,10 +3940,10 @@ CRITICAL: ALWAYS output the COMPLETE, FULL fixed file content from start to fini
           changed = true;
         }
         for (const [filePath, blockContent] of Object.entries(parsed.files)) {
-          if (blockContent.includes('<<<SEARCH') && merged[filePath]) {
-            const patched = applySearchReplacePatches(merged[filePath], blockContent);
-            if (patched && !containsDiffMarkers(patched)) {
-              merged[filePath] = patched;
+          if (containsDiffMarkers(blockContent) && merged[filePath]) {
+            const patchRes = applySearchReplacePatches(merged[filePath], blockContent);
+            if (patchRes.allMatched && patchRes.updated && !containsDiffMarkers(patchRes.updated)) {
+              merged[filePath] = patchRes.updated;
               changed = true;
             }
           } else if (!containsDiffMarkers(blockContent)) {
@@ -3414,10 +3998,10 @@ CRITICAL: ALWAYS output the COMPLETE, FULL fixed file content from start to fini
       { maxTokens: 16384, timeoutMs: 240000, modeHint: 'edit', purpose: 'heal' }
     );
     const cleaned = stripCodeFences(raw);
-    if (cleaned.includes('<<<SEARCH') || containsDiffMarkers(cleaned)) {
-      const patched = applySearchReplacePatches(code, cleaned);
-      if (patched && isCompleteHtmlDocument(patched)) {
-        return { code: preFlightSanitizeHtml(patched) };
+    if (containsDiffMarkers(cleaned)) {
+      const patchRes = applySearchReplacePatches(code, cleaned);
+      if (patchRes.allMatched && patchRes.updated && isCompleteHtmlDocument(patchRes.updated)) {
+        return { code: preFlightSanitizeHtml(patchRes.updated) };
       }
       return { error: 'Auto-repair returned a partial diff instead of a complete HTML file.' };
     }
@@ -3437,3 +4021,51 @@ CRITICAL: ALWAYS output the COMPLETE, FULL fixed file content from start to fini
     return { error: getErrorMessage(err, 'Auto-repair failed.') };
   }
 }
+
+// ---------------------------------------------------------------------------
+// Multilingual Plain-English Code X-Ray Explainer (All 11 Languages)
+// ---------------------------------------------------------------------------
+
+export async function explainCodeBlock(
+  codeBlock: string,
+  sectionName: string,
+  languageCode: LanguageCode | string = DEFAULT_LANGUAGE,
+  fileName = 'app.js'
+): Promise<string> {
+  const resolvedLang: LanguageCode = isSupportedLanguage(languageCode)
+    ? languageCode
+    : DEFAULT_LANGUAGE;
+  const langOption = getLanguageOption(resolvedLang);
+  const snippet = (codeBlock || '').trim().slice(0, 5000);
+  if (!snippet) {
+    throw new Error('No code selected to explain.');
+  }
+
+  const targetSection = sectionName?.trim() || fileName;
+  const systemPrompt = `You are a friendly, clear software mentor explaining code to a non-developer creator ("Code X-Ray").
+Explain what the code section "${targetSection}" inside "${fileName}" does in simple, everyday plain language.
+RULES:
+- Respond STRICTLY in ${langOption.label} (${langOption.nativeLabel}).
+- Keep it concise: 1 short plain-English summary sentence followed by 3–5 clear bullet points describing what users see/can do and how state/buttons behave.
+- Avoid heavy compiler/technical jargon where a plain phrase works better, while accurately naming key UI buttons or stored fields.
+- Never repeat the full source code back.`;
+
+  const { text } = await callServerChatProxy(
+    [
+      { role: 'system', content: systemPrompt },
+      {
+        role: 'user',
+        content: `Explain this "${targetSection}" code block from ${fileName} in ${langOption.label}:\n\n\`\`\`\n${snippet}\n\`\`\``,
+      },
+    ],
+    undefined,
+    { maxTokens: 550, timeoutMs: 25000, modeHint: 'plan', purpose: 'explain' }
+  );
+
+  const cleaned = unwrapOpenAiPayload(text).trim();
+  if (!cleaned || isGatewaySiteHtmlShell(cleaned)) {
+    throw new Error('Could not generate a plain-language explanation right now. Please try again.');
+  }
+  return cleaned;
+}
+

@@ -8,6 +8,7 @@ import {
 } from '@/utils/virtualBundler';
 
 import { injectEndlockDbIntoHtml, sanitizeEndlockAppId } from '@/utils/endlockDbScript';
+import { buildPreviewRuntimeHelpersScript } from '@/utils/gameRuntimeHelpers';
 
 export interface SharedAppData {
   appId: string;
@@ -121,7 +122,7 @@ export async function buildLiveAppShareUrl(input: {
 }): Promise<string> {
   const encoded = await encodeShareParam(input);
   const baseUrl = `${window.location.origin}${window.location.pathname}`;
-  return `${baseUrl}?share=${encoded}`;
+  return `${baseUrl}#code=${encoded}`;
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -151,6 +152,18 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+function injectSharedRuntimeHelpers(html: string): string {
+  if (!html || html.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')) {
+    return html;
+  }
+  // Never pass private creator secrets into public shared bundles
+  const helpersScript = buildPreviewRuntimeHelpersScript({});
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head[^>]*>/i, m => `${m}${helpersScript}`);
+  }
+  return helpersScript + html;
+}
+
 function finalizeSharedOutput(payload: CompactSharePayload): SharedAppData | null {
   const creationType: CreationType = payload.c === 'game' ? 'game' : 'app';
   const title = (payload.t || payload.p || 'Endlock Live App').trim() || 'Endlock Live App';
@@ -160,18 +173,21 @@ function finalizeSharedOutput(payload: CompactSharePayload): SharedAppData | nul
   if (payload.f && Object.keys(payload.f).length > 0) {
     const cleanFiles = sanitizeVirtualFiles(payload.f, creationType);
     const rawBundled = bundleVirtualFiles(cleanFiles, creationType);
-    const code = !isReactVirtualProject(cleanFiles)
+    const withDb = !isReactVirtualProject(cleanFiles)
       ? injectEndlockDbIntoHtml(preFlightSanitizeHtml(rawBundled), appId)
-      : rawBundled;
+      : injectEndlockDbIntoHtml(rawBundled, appId);
+    const code = injectSharedRuntimeHelpers(withDb);
     if (code.trim()) {
       return { appId, title, creationType, prompt, code, files: cleanFiles };
     }
   }
 
   if (payload.h && payload.h.trim()) {
-    const cleanHtml = injectEndlockDbIntoHtml(
-      preFlightSanitizeHtml(sanitizeHtmlPreview(payload.h)),
-      appId
+    const cleanHtml = injectSharedRuntimeHelpers(
+      injectEndlockDbIntoHtml(
+        preFlightSanitizeHtml(sanitizeHtmlPreview(payload.h)),
+        appId
+      )
     );
     return {
       appId,
@@ -229,10 +245,28 @@ function findLocalProjectById(id: string): SharedAppData | null {
   return null;
 }
 
+function extractHashCodeToken(hash: string): string | null {
+  if (!hash) return null;
+  const trimmed = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (!trimmed) return null;
+  if (trimmed.startsWith('code=')) {
+    const val = trimmed.slice(5);
+    try {
+      return decodeURIComponent(val);
+    } catch {
+      return val;
+    }
+  }
+  const hashParams = new URLSearchParams(trimmed);
+  const codeParam = hashParams.get('code');
+  return codeParam ? codeParam.trim() : null;
+}
+
 export async function parseSharedProjectFromLocation(): Promise<SharedAppData | null> {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
-  const rawToken = params.get('share') || params.get('app');
+  const hashToken = extractHashCodeToken(window.location.hash);
+  const rawToken = hashToken || params.get('share') || params.get('app');
   if (!rawToken || !rawToken.trim()) return null;
   const token = rawToken.trim();
 
@@ -259,10 +293,14 @@ export async function parseSharedProjectFromLocation(): Promise<SharedAppData | 
 export function clearShareParamsFromUrl(): void {
   if (typeof window === 'undefined') return;
   const url = new URL(window.location.href);
-  if (!url.searchParams.has('share') && !url.searchParams.has('app')) return;
+  const hasSearchShare = url.searchParams.has('share') || url.searchParams.has('app');
+  const hasHashCode = Boolean(extractHashCodeToken(url.hash));
+  if (!hasSearchShare && !hasHashCode) return;
   url.searchParams.delete('share');
   url.searchParams.delete('app');
   const nextSearch = url.searchParams.toString();
-  const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
+  const nextHash = hasHashCode ? '' : url.hash;
+  const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${nextHash}`;
   window.history.replaceState({}, '', nextUrl);
 }
+

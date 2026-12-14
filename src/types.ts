@@ -117,3 +117,13 @@ export interface ChatMessage {
   buildSteps?: BuildChecklistStep[];
   buildDurationMs?: number;
 }
+
+export interface ProjectVersionSnapshot {
+  id: string;
+  version: number;
+  prompt: string;
+  code: string;
+  files?: VirtualFiles;
+  timestamp: number;
+}
+

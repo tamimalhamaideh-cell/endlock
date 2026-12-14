@@ -47,6 +47,7 @@ interface Props {
   onSendPlanPromptToBuilder: (prompt: string) => void;
   activeActivities?: BuildActivityEntry[];
   activeBuildSteps?: BuildChecklistStep[];
+  livePlanBullets?: string[];
   onSelectCodeFile?: (filePath: string) => void;
   projectScopeKey?: string;
   buildCredits?: number;
@@ -55,6 +56,7 @@ interface Props {
   onEnhancePrompt?: () => void;
   onOpenFeedback?: () => void;
   onOpenOwnerInbox?: () => void;
+  nextStepSuggestions?: string[];
 }
 
 function ActivityLogList({
@@ -177,6 +179,7 @@ export function DashboardSidebar({
   onSendPlanPromptToBuilder,
   activeActivities,
   activeBuildSteps,
+  livePlanBullets,
   onSelectCodeFile,
   projectScopeKey,
   buildCredits = WELCOME_BUILD_CREDITS,
@@ -185,6 +188,7 @@ export function DashboardSidebar({
   onEnhancePrompt,
   onOpenFeedback,
   onOpenOwnerInbox,
+  nextStepSuggestions = [],
 }: Props) {
   const { t, language } = useLanguage();
   const feedbackCopy = getFeedbackUiLabels(language);
@@ -721,6 +725,7 @@ export function DashboardSidebar({
                 steps={activeBuildSteps ?? []}
                 loading
                 code={liveCode}
+                planBullets={livePlanBullets}
                 statusMessage={statusMessage}
                 activities={activeActivities}
                 onSelectCodeFile={onSelectCodeFile}
@@ -768,6 +773,26 @@ export function DashboardSidebar({
                     {t.sidebar.newBtn}
                   </button>
                 )}
+              </div>
+            )}
+
+            {nextStepSuggestions.length > 0 && !loading && (
+              <div className="mb-2 flex flex-wrap items-center gap-1.5" aria-label="Next step suggestions">
+                {nextStepSuggestions.slice(0, 3).map((suggestion, idx) => (
+                  <button
+                    key={`${idx}-${suggestion}`}
+                    type="button"
+                    onClick={() => {
+                      if (loading) return;
+                      if (isRecording) stopRecording();
+                      onGenerate(suggestion);
+                    }}
+                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-indigo-200/90 bg-indigo-50/75 px-2.5 py-1 text-start text-[11px] font-semibold text-indigo-700 shadow-2xs transition-all hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-100 hover:text-indigo-900 active:translate-y-0 active:scale-[0.98]"
+                  >
+                    <Sparkles size={10} className="shrink-0 text-indigo-500" />
+                    <span className="truncate">{suggestion}</span>
+                  </button>
+                ))}
               </div>
             )}
 

@@ -6,16 +6,19 @@ import {
   ChevronUp,
   FileCode2,
   FileText,
+  ListChecks,
   Loader2,
   Wrench,
   Zap,
 } from 'lucide-react';
 import type { BuildActivityEntry, BuildChecklistStep } from '@/types';
+import { extractPlanFromStream } from '@/services/aiService';
 
 interface LiveProgressCardProps {
   steps: BuildChecklistStep[];
   loading?: boolean;
   code?: string;
+  planBullets?: string[];
   statusMessage?: string;
   activities?: BuildActivityEntry[];
   generatedFiles?: string[];
@@ -34,6 +37,7 @@ export function LiveProgressCard({
   steps,
   loading = false,
   code = '',
+  planBullets,
   statusMessage,
   activities = [],
   generatedFiles = [],
@@ -44,6 +48,13 @@ export function LiveProgressCard({
   const [now, setNow] = useState(() => Date.now());
   const [showLiveCode, setShowLiveCode] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+
+  const resolvedPlanBullets =
+    planBullets && planBullets.length > 0
+      ? planBullets
+      : code
+      ? extractPlanFromStream(code).items
+      : [];
 
   useEffect(() => {
     if (!loading) {
@@ -56,7 +67,13 @@ export function LiveProgressCard({
     return () => clearInterval(timer);
   }, [loading]);
 
-  if (!loading && steps.length === 0 && activities.length === 0 && generatedFiles.length === 0) {
+  if (
+    !loading &&
+    steps.length === 0 &&
+    activities.length === 0 &&
+    generatedFiles.length === 0 &&
+    resolvedPlanBullets.length === 0
+  ) {
     return null;
   }
 
@@ -251,6 +268,27 @@ export function LiveProgressCard({
               );
             })}
           </ul>
+
+          {/* Plan-First Streamed Checklist */}
+          {resolvedPlanBullets.length > 0 && (
+            <div className="mt-2.5 rounded-lg border border-indigo-100/90 bg-indigo-50/45 px-2.5 py-2">
+              <div className="mb-1 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-indigo-700">
+                <ListChecks size={11} className="shrink-0 text-indigo-600" />
+                <span>Build Plan</span>
+              </div>
+              <ul className="space-y-1">
+                {resolvedPlanBullets.map((bullet, idx) => (
+                  <li
+                    key={`${idx}-${bullet.slice(0, 24)}`}
+                    className="flex items-start gap-1.5 text-[10.5px] leading-snug text-slate-700"
+                  >
+                    <Check size={10} className="mt-0.5 shrink-0 text-emerald-600" />
+                    <span className="min-w-0 flex-1 break-words">{bullet}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {/* Important Diagnostics (Relay / Hook Auto-Import / Errors) */}
           {importantNotes.length > 0 && (

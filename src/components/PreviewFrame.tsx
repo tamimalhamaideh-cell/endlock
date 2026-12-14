@@ -13,8 +13,17 @@ import {
   FileCode2,
   Link2,
   Check,
+  Sparkles,
+  AlertTriangle,
+  Zap,
+  Play,
+  X,
+  SlidersHorizontal,
+  Crosshair,
+  Palette,
 } from 'lucide-react';
 import type { CreationType, VirtualFiles } from '@/types';
+import { BRAND_VIBES, getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
 import { useLanguage } from '@/i18n/LanguageContext';
 import {
   containsDiffMarkers,
@@ -22,13 +31,16 @@ import {
   preFlightSanitizeHtml,
   repairGameError,
 } from '@/services/aiService';
+import { sanitizeScriptTypeScript } from '@/utils/stripTypeScript';
 import { buildProjectZipBlob } from '@/utils/projectExport';
 import { buildLiveAppShareUrl, copyTextToClipboard } from '@/utils/shareLink';
+import { readCreatorRuntimeSecrets } from '@/utils/creatorSecrets';
 import {
   buildEndlockDbBootstrapScript,
   injectEndlockDbIntoHtml,
   sanitizeEndlockAppId,
 } from '@/utils/endlockDbScript';
+import { buildPreviewRuntimeHelpersScript } from '@/utils/gameRuntimeHelpers';
 import { ENGINE_HELPERS_SOURCE } from '@/utils/engineHelpersTemplate';
 import {
   bundleVirtualFiles,
@@ -56,6 +68,26 @@ interface PreviewFrameProps {
   projectId?: string | null;
   onFilesRepaired?: (files: VirtualFiles, bundledCode: string) => void;
   onAutoHealLog?: (event: { phase: 'detect' | 'fixed' | 'failed'; message: string; files?: string[] }) => void;
+  onOptimizePrompt?: (optimizePrompt: string) => void;
+  onSelect3DMesh?: (meshName: string) => void;
+  activeVibe?: BrandVibeId | null;
+  onVibeChange?: (vibe: BrandVibeId | null) => void;
+}
+
+interface GameConfigEntry {
+  key: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+}
+
+function formatConfigKeyLabel(key: string): string {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, c => c.toUpperCase())
+    .trim();
 }
 
 function slugify(text: string): string {
@@ -72,8 +104,20 @@ function hasCodeFiles(files?: VirtualFiles): boolean {
   return isReactVirtualProject(files);
 }
 
-// Bootstrap injected into pure HTML srcDoc iframes: reports runtime, console, and empty-#root mount errors
-const ERROR_HOOK = `<script>(function(){
+// Bootstrap injected into pure HTML srcDoc iframes: reports runtime, console, and empty-#root mount errors,
+// guarantees full viewport html/body/#root layout, and auto-resizes 0x0 canvases to prevent black screens.
+const ERROR_HOOK = `<style>
+  html, body, #root {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    min-height: 100% !important;
+  }
+  canvas {
+    display: block;
+  }
+</style>
+<script>(function(){
   var sent=0;
   var toSafeMsg=function(val,fb){
     if(val&&typeof val==='object'&&'message' in val&&val.message){return String(val.message);}
@@ -88,7 +132,7 @@ const ERROR_HOOK = `<script>(function(){
     try{parent.postMessage({__gameError:true,message:clean.slice(0,500)},'*');}catch(e){}
   };
   window.onerror=function(m,s,l){report(String(m||'Script error')+(s?' ('+s+':'+l+')':''));};
-  window.addEventListener('unhandledrejection',function(e){report('Unhandled promise rejection: '+toSafeMsg(e&&e.reason,'Unhandled rejection'));});
+  window.onunhandledrejection=function(e){report('Unhandled promise rejection: '+toSafeMsg(e&&e.reason,'Unhandled rejection'));};
   var origErr=console.error;
   console.error=function(){
     try{
@@ -98,9 +142,40 @@ const ERROR_HOOK = `<script>(function(){
     }catch(e){}
     if(origErr)return origErr.apply(console,arguments);
   };
+
+  // Zero-Black-Screen canvas auto-resizer: prevents 0x0 canvas black screens
+  function autoResizeCanvases(){
+    try {
+      var canvases = document.querySelectorAll('canvas');
+      for (var i = 0; i < canvases.length; i++) {
+        var c = canvases[i];
+        var pw = (c.parentElement && c.parentElement.clientWidth) || window.innerWidth || 800;
+        var ph = (c.parentElement && c.parentElement.clientHeight) || window.innerHeight || 600;
+        if (!c.width || c.width === 0 || c.clientWidth === 0) {
+          c.width = pw > 0 ? pw : 800;
+        }
+        if (!c.height || c.height === 0 || c.clientHeight === 0) {
+          c.height = ph > 0 ? ph : 600;
+        }
+        if (c.style && (!c.style.display || c.style.display === 'inline')) {
+          c.style.display = 'block';
+        }
+      }
+    } catch(e) {}
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', autoResizeCanvases);
+  } else {
+    autoResizeCanvases();
+  }
+  window.addEventListener('resize', autoResizeCanvases);
+
   window.addEventListener('load',function(){
+    autoResizeCanvases();
     try{parent.postMessage({__previewReady:true},'*');}catch(e){}
     setTimeout(function(){
+      autoResizeCanvases();
       var root=document.getElementById('root');
       if(root && !root.innerHTML.trim() && document.querySelectorAll('script').length>1){
         report('App failed to mount into #root (empty #root container).');
@@ -109,20 +184,40 @@ const ERROR_HOOK = `<script>(function(){
   });
 })();</script>`;
 
-function injectErrorHook(code: string, appId: string): string {
-  const sanitized = preFlightSanitizeHtml(code);
-  const withDb = injectEndlockDbIntoHtml(sanitized, appId);
-  if (withDb.includes('__gameError')) return withDb;
+function injectErrorHook(
+  code: string,
+  appId: string,
+  appSecrets?: Record<string, string>
+): string {
+  let sanitized = preFlightSanitizeHtml(code);
+  // Sanitize any inline <script> blocks by stripping accidental TypeScript syntax
+  sanitized = sanitized.replace(
+    /(<script\b[^>]*>)([\s\S]*?)(<\/script>)/gi,
+    (m, openTag, body, closeTag) => {
+      if (openTag.includes('peerjs') || body.includes('__gameError') || body.includes('__ENDLOCK_')) {
+        return m;
+      }
+      return `${openTag}${sanitizeScriptTypeScript(body)}${closeTag}`;
+    }
+  );
+  let withDb = injectEndlockDbIntoHtml(sanitized, appId);
+  const helpersScript = withDb.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')
+    ? ''
+    : buildPreviewRuntimeHelpersScript(appSecrets);
+  const errorHook = withDb.includes('__gameError') ? '' : ERROR_HOOK;
+  const headPayload = `${errorHook}${helpersScript}`;
+  if (!headPayload) return withDb;
   if (/<head[^>]*>/i.test(withDb)) {
-    return withDb.replace(/<head[^>]*>/i, (m) => `${m}${ERROR_HOOK}`);
+    return withDb.replace(/<head[^>]*>/i, (m) => `${m}${headPayload}`);
   }
-  return ERROR_HOOK + withDb;
+  return headPayload + withDb;
 }
 
 function buildImportMapPreviewHtml(
   rawFiles: VirtualFiles,
   creationType: CreationType,
-  appId: string
+  appId: string,
+  appSecrets?: Record<string, string>
 ): string {
   const dbScriptTag = buildEndlockDbBootstrapScript(appId);
   const cleanFiles = sanitizeVirtualFiles(rawFiles, creationType);
@@ -149,7 +244,10 @@ function buildImportMapPreviewHtml(
       }
       preparedFiles[cleanPath] = nextCode;
     } else if (/\.(ts|js)$/i.test(cleanPath)) {
-      preparedFiles[cleanPath] = stripIncompleteTrailingLine(content);
+      const stripped = stripIncompleteTrailingLine(content);
+      preparedFiles[cleanPath] = /\.js$/i.test(cleanPath)
+        ? sanitizeScriptTypeScript(stripped)
+        : stripped;
     } else {
       preparedFiles[cleanPath] = content;
     }
@@ -167,6 +265,8 @@ function buildImportMapPreviewHtml(
   const cssContent = cssChunks.join('\n\n').replace(/<\/style/gi, '<\\/style');
   const defaultBg = creationType === 'game' ? '#0f172a' : '#f8fafc';
   const serializedFiles = JSON.stringify(preparedFiles).replace(/</g, '\\u003c');
+  const usesThree = /\bTHREE\b|['"]three['"]/.test(allSource);
+  const runtimeHelpersScript = buildPreviewRuntimeHelpersScript(appSecrets);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -175,6 +275,7 @@ function buildImportMapPreviewHtml(
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Endlock Preview</title>
     ${dbScriptTag}
+    ${runtimeHelpersScript}
     <script>
       (function () {
         var reported = 0;
@@ -196,13 +297,12 @@ function buildImportMapPreviewHtml(
         }
         window.__ENDLOCK_SAFE_MSG__ = toSafeMsg;
         window.__ENDLOCK_REPORT_ERROR__ = emitError;
-        window.addEventListener('error', function (e) {
-          var msg = (e && e.error ? toSafeMsg(e.error, e.message) : (e && e.message)) || 'Script error';
-          emitError(msg + (e && e.filename ? ' (' + e.filename + ':' + e.lineno + ')' : ''));
-        });
-        window.addEventListener('unhandledrejection', function (e) {
+        window.onerror = function (m, s, l) {
+          emitError(String(m || 'Script error') + (s ? ' (' + s + ':' + l + ')' : ''));
+        };
+        window.onunhandledrejection = function (e) {
           emitError('Unhandled promise rejection: ' + toSafeMsg(e && e.reason, 'Unknown rejection'));
-        });
+        };
         var origErr = console.error;
         console.error = function () {
           try {
@@ -220,10 +320,10 @@ function buildImportMapPreviewHtml(
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
     <style>
       html, body, #root {
-        margin: 0;
-        padding: 0;
-        width: 100%;
-        min-height: 100%;
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 100% !important;
+        min-height: 100% !important;
         background: ${defaultBg};
       }
       #game-container, canvas {
@@ -324,7 +424,12 @@ function buildImportMapPreviewHtml(
               'peerjs': 'https://esm.sh/peerjs',
               '@dimforge/rapier3d-compat': 'https://esm.sh/@dimforge/rapier3d-compat',
               'chart.js': 'https://esm.sh/chart.js',
-              'chart.js/auto': 'https://esm.sh/chart.js/auto'
+              'chart.js/auto': 'https://esm.sh/chart.js/auto',
+              '@supabase/supabase-js': 'https://esm.sh/@supabase/supabase-js@2',
+              'marked': 'https://esm.sh/marked',
+              'dayjs': 'https://esm.sh/dayjs',
+              'zod': 'https://esm.sh/zod',
+              'clsx': 'https://esm.sh/clsx'
             };
 
             // Pre-register CSS modules as empty JS Blob modules so import './styles.css' resolves natively
@@ -363,9 +468,19 @@ function buildImportMapPreviewHtml(
                 var resolvePlugin = function () {
                   function rewriteNode(path) {
                     if (!path || !path.node || !path.node.source || typeof path.node.source.value !== 'string') return;
-                    var resolved = resolveRelativeFile(fp, path.node.source.value);
+                    var rawSpec = path.node.source.value;
+                    var resolved = resolveRelativeFile(fp, rawSpec);
                     if (resolved && knownSpecifiers['@virtual/' + resolved]) {
                       path.node.source.value = '@virtual/' + resolved;
+                      return;
+                    }
+                    if (
+                      rawSpec &&
+                      !/^[./]/.test(rawSpec) &&
+                      !/^(https?:|blob:|data:|@virtual\/|@\/)/i.test(rawSpec) &&
+                      !imports[rawSpec]
+                    ) {
+                      imports[rawSpec] = 'https://esm.sh/' + rawSpec;
                     }
                   }
                   return {
@@ -409,6 +524,7 @@ function buildImportMapPreviewHtml(
             var mountTsx = [
               "import React from 'react';",
               "import { createRoot } from 'react-dom/client';",
+              usesThree ? "import * as __ENDLOCK_THREE__ from 'three'; window.THREE = __ENDLOCK_THREE__;" : "",
               "import App from './App.tsx';",
               "class PreviewErrorBoundary extends React.Component {",
               "  constructor(props) { super(props); this.state = { errorMessage: null }; }",
@@ -427,12 +543,24 @@ function buildImportMapPreviewHtml(
               "    return this.props.children;",
               "  }",
               "}",
+              "function __endlockAutoResizeCanvases__() {",
+              "  var canvases = document.querySelectorAll('canvas');",
+              "  for (var i = 0; i < canvases.length; i++) {",
+              "    var c = canvases[i];",
+              "    var pw = (c.parentElement && c.parentElement.clientWidth) || window.innerWidth || 800;",
+              "    var ph = (c.parentElement && c.parentElement.clientHeight) || window.innerHeight || 600;",
+              "    if (!c.width || c.width === 0 || c.clientWidth === 0) c.width = pw > 0 ? pw : 800;",
+              "    if (!c.height || c.height === 0 || c.clientHeight === 0) c.height = ph > 0 ? ph : 600;",
+              "  }",
+              "}",
               "window.__GAME_WIDTH__ = window.innerWidth > 0 ? window.innerWidth : 800;",
               "window.__GAME_HEIGHT__ = window.innerHeight > 0 ? window.innerHeight : 600;",
               "window.__ENDLOCK_MOUNTED__ = true;",
               "createRoot(document.getElementById('root')).render(<PreviewErrorBoundary><App /></PreviewErrorBoundary>);",
+              "window.addEventListener('resize', __endlockAutoResizeCanvases__);",
+              "setTimeout(__endlockAutoResizeCanvases__, 80);",
               "try { window.parent.postMessage({ __previewReady: true }, '*'); } catch (e) {}"
-            ].join('\\n');
+            ].filter(Boolean).join('\\n');
 
             var compiledMountJs = window.Babel.transform(mountTsx, {
               presets: [['react', { runtime: 'automatic' }]],
@@ -478,8 +606,24 @@ export function PreviewFrame({
   projectId,
   onFilesRepaired,
   onAutoHealLog,
+  onOptimizePrompt,
+  onSelect3DMesh,
+  activeVibe: controlledVibe,
+  onVibeChange,
 }: PreviewFrameProps) {
   const { t } = useLanguage();
+  const [internalVibe, setInternalVibe] = useState<BrandVibeId | null>(null);
+  const activeVibe = controlledVibe !== undefined ? controlledVibe : internalVibe;
+  const setActiveVibe = useCallback(
+    (next: BrandVibeId | null) => {
+      if (onVibeChange) {
+        onVibeChange(next);
+      } else {
+        setInternalVibe(next);
+      }
+    },
+    [onVibeChange]
+  );
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
   const isGame = creationType === 'game';
@@ -488,13 +632,33 @@ export function PreviewFrame({
     [projectId, prompt, isGame]
   );
   const [autoFixing, setAutoFixing] = useState(false);
+  const [autoFixFailed, setAutoFixFailed] = useState<string | null>(null);
+  const [lagWarning, setLagWarning] = useState<{
+    fps?: number;
+    bodies?: number;
+    reason?: string;
+  } | null>(null);
   const [fixedCode, setFixedCode] = useState<string | null>(null);
   const [fixedFiles, setFixedFiles] = useState<VirtualFiles | null>(null);
   const [isIframeRendering, setIsIframeRendering] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [exportingZip, setExportingZip] = useState(false);
   const [copiedLiveLink, setCopiedLiveLink] = useState(false);
+  const [gameConfigEntries, setGameConfigEntries] = useState<GameConfigEntry[]>([]);
+  const [showTweakPanel, setShowTweakPanel] = useState(false);
+  const [inspect3D, setInspect3D] = useState(false);
+  const [selectedMeshName, setSelectedMeshName] = useState<string | null>(null);
+  const [selectedHtmlTarget, setSelectedHtmlTarget] = useState<{
+    selector: string;
+    text: string;
+    hasDirectText: boolean;
+    color: string;
+    backgroundColor: string;
+    padding: string;
+  } | null>(null);
+  const [runtimeSecrets, setRuntimeSecrets] = useState<Record<string, string>>({});
   const fixAttemptsRef = useRef(0);
+  const skipNextResetRef = useRef(false);
   const revealTimerRef = useRef<number | null>(null);
   const codeRef = useRef('');
   const filesRef = useRef<VirtualFiles | undefined>(undefined);
@@ -502,6 +666,28 @@ export function PreviewFrame({
   onFilesRepairedRef.current = onFilesRepaired;
   const onAutoHealLogRef = useRef(onAutoHealLog);
   onAutoHealLogRef.current = onAutoHealLog;
+  const onSelect3DMeshRef = useRef(onSelect3DMesh);
+  onSelect3DMeshRef.current = onSelect3DMesh;
+
+  useEffect(() => {
+    let active = true;
+    const refreshRuntimeSecrets = () => {
+      readCreatorRuntimeSecrets()
+        .then(next => {
+          if (!active) return;
+          setRuntimeSecrets(prev =>
+            JSON.stringify(prev) === JSON.stringify(next) ? prev : next
+          );
+        })
+        .catch(() => {});
+    };
+    refreshRuntimeSecrets();
+    window.addEventListener('focus', refreshRuntimeSecrets);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', refreshRuntimeSecrets);
+    };
+  }, [code, files]);
 
   const sanitizedIncomingFiles = useMemo(() => {
     if (files && Object.keys(files).length > 0) {
@@ -528,14 +714,14 @@ export function PreviewFrame({
   const bundledSource = useMemo(() => {
     if (sanitizedIncomingFiles && Object.keys(sanitizedIncomingFiles).length > 0) {
       return hasCodeFiles(sanitizedIncomingFiles)
-        ? buildImportMapPreviewHtml(sanitizedIncomingFiles, creationType, resolvedAppId)
+        ? buildImportMapPreviewHtml(sanitizedIncomingFiles, creationType, resolvedAppId, runtimeSecrets)
         : preFlightSanitizeHtml(bundleVirtualFiles(sanitizedIncomingFiles, creationType));
     }
     if (code && isCompleteHtmlDocument(code)) {
       return preFlightSanitizeHtml(code);
     }
     return '';
-  }, [sanitizedIncomingFiles, code, creationType, resolvedAppId]);
+  }, [sanitizedIncomingFiles, code, creationType, resolvedAppId, runtimeSecrets]);
 
   const displayedCode = useMemo(() => {
     if (fixedCode && (!fixedFiles || !hasCodeFiles(fixedFiles))) {
@@ -547,11 +733,11 @@ export function PreviewFrame({
         return bundledSource;
       }
       return hasCodeFiles(fixedFiles)
-        ? buildImportMapPreviewHtml(fixedFiles, creationType, resolvedAppId)
+        ? buildImportMapPreviewHtml(fixedFiles, creationType, resolvedAppId, runtimeSecrets)
         : preFlightSanitizeHtml(bundleVirtualFiles(fixedFiles, creationType));
     }
     return bundledSource;
-  }, [fixedCode, fixedFiles, bundledSource, creationType, resolvedAppId]);
+  }, [fixedCode, fixedFiles, bundledSource, creationType, resolvedAppId, runtimeSecrets]);
 
   const srcDocHtml = useMemo(() => {
     if (!displayedCode || containsDiffMarkers(displayedCode)) return '';
@@ -559,8 +745,8 @@ export function PreviewFrame({
       return displayedCode;
     }
     if (!isCompleteHtmlDocument(displayedCode)) return '';
-    return injectErrorHook(displayedCode, resolvedAppId);
-  }, [displayedCode, activeFiles, resolvedAppId]);
+    return injectErrorHook(displayedCode, resolvedAppId, runtimeSecrets);
+  }, [displayedCode, activeFiles, resolvedAppId, runtimeSecrets]);
 
   const clearRevealTimer = useCallback(() => {
     if (revealTimerRef.current !== null) {
@@ -583,10 +769,47 @@ export function PreviewFrame({
   useEffect(() => {
     codeRef.current = bundledSource;
     filesRef.current = sanitizedIncomingFiles;
+    setLagWarning(null);
+    if (!bundledSource) {
+      setGameConfigEntries([]);
+      setShowTweakPanel(false);
+      setInspect3D(false);
+      setSelectedMeshName(null);
+      setSelectedHtmlTarget(null);
+    }
+    if (skipNextResetRef.current) {
+      skipNextResetRef.current = false;
+      return;
+    }
     setFixedCode(null);
     setFixedFiles(null);
+    setAutoFixFailed(null);
+    setGameConfigEntries([]);
+    setSelectedMeshName(null);
+    setSelectedHtmlTarget(null);
     fixAttemptsRef.current = 0;
   }, [bundledSource, sanitizedIncomingFiles]);
+
+  useEffect(() => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ __setInspect3D: inspect3D }, '*');
+    } catch {
+      // ignore cross-origin postMessage
+    }
+    if (!inspect3D) {
+      setSelectedMeshName(null);
+      setSelectedHtmlTarget(null);
+    }
+  }, [inspect3D]);
+
+  useEffect(() => {
+    const preset = getBrandVibeById(activeVibe);
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ __setBrandVibe: preset }, '*');
+    } catch {
+      // ignore cross-origin postMessage
+    }
+  }, [activeVibe]);
 
   useEffect(() => {
     clearRevealTimer();
@@ -608,23 +831,39 @@ export function PreviewFrame({
     scheduleReveal(180);
     if (iframeRef.current) {
       iframeRef.current.focus();
+      try {
+        iframeRef.current.contentWindow?.postMessage({ __setInspect3D: inspect3D }, '*');
+        iframeRef.current.contentWindow?.postMessage({ __requestGameConfig: true }, '*');
+        const preset = getBrandVibeById(activeVibe);
+        if (preset) {
+          iframeRef.current.contentWindow?.postMessage({ __setBrandVibe: preset }, '*');
+        }
+      } catch {
+        // ignore cross-origin postMessage
+      }
     }
-  }, [scheduleReveal]);
+  }, [scheduleReveal, inspect3D, activeVibe]);
 
   const handleRuntimeError = useCallback(
     async (rawMessage: unknown) => {
       const safeMessage = String(rawMessage || 'Unknown runtime error').trim();
-      if (!safeMessage || autoFixing || fixAttemptsRef.current >= 2) return;
+      if (!safeMessage || autoFixing) return;
+      if (fixAttemptsRef.current >= 2) {
+        setAutoFixFailed(safeMessage);
+        return;
+      }
       const src = codeRef.current;
       const currentFiles = filesRef.current;
       if (!src && (!currentFiles || Object.keys(currentFiles).length === 0)) return;
 
       clearRevealTimer();
       fixAttemptsRef.current += 1;
+      const attemptNum = fixAttemptsRef.current;
+      setAutoFixFailed(null);
       setAutoFixing(true);
       onAutoHealLogRef.current?.({
         phase: 'detect',
-        message: `Auto-heal attempt ${fixAttemptsRef.current}/2: ${safeMessage.slice(0, 180)}`,
+        message: `Auto-heal attempt ${attemptNum}/2: ${safeMessage.slice(0, 180)}`,
       });
 
       const result = await repairGameError(
@@ -642,7 +881,7 @@ export function PreviewFrame({
         }
         const repairedHasDiff = Object.values(cleanRepaired).some(v => containsDiffMarkers(v));
         const nextBundle = hasCodeFiles(cleanRepaired)
-          ? buildImportMapPreviewHtml(cleanRepaired, creationType, resolvedAppId)
+          ? buildImportMapPreviewHtml(cleanRepaired, creationType, resolvedAppId, runtimeSecrets)
           : preFlightSanitizeHtml(result.code || bundleVirtualFiles(cleanRepaired, creationType));
         const isHtmlResultValid =
           hasCodeFiles(cleanRepaired) || isCompleteHtmlDocument(nextBundle);
@@ -656,6 +895,7 @@ export function PreviewFrame({
           setFixedCode(nextBundle);
           filesRef.current = cleanRepaired;
           codeRef.current = nextBundle;
+          skipNextResetRef.current = true;
           onFilesRepairedRef.current?.(cleanRepaired, nextBundle);
           onAutoHealLogRef.current?.({
             phase: 'fixed',
@@ -663,6 +903,9 @@ export function PreviewFrame({
             files: healedFiles,
           });
         } else {
+          if (attemptNum >= 2) {
+            setAutoFixFailed(safeMessage);
+          }
           onAutoHealLogRef.current?.({
             phase: 'failed',
             message: 'Auto-heal returned incomplete output; kept existing preview.',
@@ -675,6 +918,7 @@ export function PreviewFrame({
           setIsIframeRendering(true);
           setFixedCode(cleanHtml);
           codeRef.current = cleanHtml;
+          skipNextResetRef.current = true;
           onFilesRepairedRef.current?.(nextFiles, cleanHtml);
           onAutoHealLogRef.current?.({
             phase: 'fixed',
@@ -682,12 +926,18 @@ export function PreviewFrame({
             files: ['index.html'],
           });
         } else {
+          if (attemptNum >= 2) {
+            setAutoFixFailed(safeMessage);
+          }
           onAutoHealLogRef.current?.({
             phase: 'failed',
             message: 'Auto-heal returned incomplete HTML; kept existing preview.',
           });
         }
       } else {
+        if (attemptNum >= 2) {
+          setAutoFixFailed(result.error || safeMessage);
+        }
         onAutoHealLogRef.current?.({
           phase: 'failed',
           message: result.error || 'Auto-heal could not resolve the preview error automatically.',
@@ -701,18 +951,139 @@ export function PreviewFrame({
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (!e.data || typeof e.data !== 'object') return;
-      const payload = e.data as { __previewReady?: boolean; __gameError?: boolean; message?: unknown };
+      const payload = e.data as {
+        __previewReady?: boolean;
+        __gameError?: boolean;
+        __lagDetected?: boolean;
+        __gameConfig?: GameConfigEntry[];
+        __meshSelected?: boolean;
+        __elementSelected?: boolean;
+        kind?: '3d' | 'html';
+        selector?: unknown;
+        styles?: {
+          text?: unknown;
+          hasDirectText?: unknown;
+          color?: unknown;
+          backgroundColor?: unknown;
+          padding?: unknown;
+        };
+        name?: unknown;
+        message?: unknown;
+        fps?: number;
+        bodies?: number;
+        reason?: string;
+      };
       if (payload.__previewReady) {
         scheduleReveal(150);
+        try {
+          iframeRef.current?.contentWindow?.postMessage({ __setInspect3D: inspect3D }, '*');
+          iframeRef.current?.contentWindow?.postMessage({ __requestGameConfig: true }, '*');
+          const preset = getBrandVibeById(activeVibe);
+          if (preset) {
+            iframeRef.current?.contentWindow?.postMessage({ __setBrandVibe: preset }, '*');
+          }
+        } catch {
+          // ignore cross-origin postMessage
+        }
       }
       if (payload.__gameError) {
         clearRevealTimer();
         handleRuntimeError(payload.message ?? 'Unknown runtime error');
       }
+      if (payload.__lagDetected) {
+        setLagWarning({
+          fps: typeof payload.fps === 'number' ? payload.fps : undefined,
+          bodies: typeof payload.bodies === 'number' ? payload.bodies : undefined,
+          reason: typeof payload.reason === 'string' ? payload.reason : undefined,
+        });
+      }
+      if (Array.isArray(payload.__gameConfig)) {
+        const cleanEntries = payload.__gameConfig.filter(
+          (item): item is GameConfigEntry =>
+            Boolean(item) &&
+            typeof item.key === 'string' &&
+            typeof item.value === 'number' &&
+            Number.isFinite(item.value) &&
+            typeof item.min === 'number' &&
+            typeof item.max === 'number' &&
+            typeof item.step === 'number'
+        );
+        if (cleanEntries.length > 0) {
+          setGameConfigEntries(cleanEntries);
+        }
+      }
+      if (
+        (payload.__meshSelected || (payload.__elementSelected && payload.kind === '3d')) &&
+        typeof payload.name === 'string' &&
+        payload.name.trim()
+      ) {
+        const meshName = payload.name.trim();
+        setSelectedHtmlTarget(null);
+        setSelectedMeshName(meshName);
+        onSelect3DMeshRef.current?.(meshName);
+      } else if (
+        payload.__elementSelected &&
+        payload.kind === 'html' &&
+        typeof payload.selector === 'string' &&
+        payload.selector.trim()
+      ) {
+        const selector = payload.selector.trim();
+        const st = payload.styles || {};
+        setSelectedMeshName(null);
+        setSelectedHtmlTarget({
+          selector,
+          text: typeof st.text === 'string' ? st.text : '',
+          hasDirectText: Boolean(st.hasDirectText),
+          color: typeof st.color === 'string' && /^#[0-9a-f]{6}$/i.test(st.color) ? st.color : '#0f172a',
+          backgroundColor:
+            typeof st.backgroundColor === 'string' && /^#[0-9a-f]{6}$/i.test(st.backgroundColor)
+              ? st.backgroundColor
+              : '#ffffff',
+          padding: typeof st.padding === 'string' && st.padding.trim() ? st.padding.trim() : '0px',
+        });
+        onSelect3DMeshRef.current?.(selector);
+      }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [handleRuntimeError, scheduleReveal, clearRevealTimer]);
+  }, [handleRuntimeError, scheduleReveal, clearRevealTimer, inspect3D, activeVibe]);
+
+  const handleUpdateSelectedHtmlElement = useCallback(
+    (patch: { text?: string; color?: string; backgroundColor?: string; padding?: string }) => {
+      setSelectedHtmlTarget(prev => (prev ? { ...prev, ...patch } : prev));
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          { __updateSelectedElement: true, ...patch },
+          '*'
+        );
+      } catch {
+        // ignore cross-origin postMessage
+      }
+    },
+    []
+  );
+
+  const handleSliderChange = useCallback((key: string, nextValue: number) => {
+    setGameConfigEntries(prev =>
+      prev.map(entry => (entry.key === key ? { ...entry, value: nextValue } : entry))
+    );
+    try {
+      iframeRef.current?.contentWindow?.postMessage(
+        { __setGameConfig: true, key, value: nextValue },
+        '*'
+      );
+    } catch {
+      // ignore cross-origin postMessage
+    }
+  }, []);
+
+  const handleResetGameConfig = useCallback(() => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ __resetGameConfig: true }, '*');
+    } catch {
+      // ignore cross-origin postMessage
+    }
+  }, []);
 
   useEffect(() => {
     if (!showExportMenu) return;
@@ -747,7 +1118,13 @@ export function PreviewFrame({
     if (!displayedCode) return;
     setShowExportMenu(false);
     const projectSlug = slugify(prompt || (isGame ? 'endlock-game' : 'endlock-app'));
-    const blob = new Blob([displayedCode], { type: 'text/html' });
+    // Build a standalone self-contained HTML file with ALL runtime helpers + EndlockDB,
+    // while strictly scrubbing creator private secrets (window.APP_SECRETS = {}).
+    const standaloneHtml =
+      hasCodeFiles(activeFiles) && activeFiles
+        ? buildImportMapPreviewHtml(activeFiles, creationType, resolvedAppId, {})
+        : injectErrorHook(displayedCode, resolvedAppId, {});
+    const blob = new Blob([standaloneHtml], { type: 'text/html' });
     triggerBlobDownload(blob, `${projectSlug}.html`);
   };
 
@@ -805,9 +1182,39 @@ export function PreviewFrame({
           <Monitor size={14} />
           <span>{t.preview.localhostPreview}</span>
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-2" data-tour="visual-edit">
+          {hasRenderableProject && !loading && gameConfigEntries.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowTweakPanel(prev => !prev)}
+              title="Open real-time sliders for window.GAME_CONFIG"
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-semibold transition-all ${
+                showTweakPanel
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700 shadow-2xs ring-1 ring-indigo-300/60'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-200 hover:bg-indigo-50/50 hover:text-indigo-700'
+              }`}
+            >
+              <SlidersHorizontal size={12} />
+              <span>🎛️ Tweak Physics</span>
+            </button>
+          )}
+          {hasRenderableProject && !loading && (
+            <button
+              type="button"
+              onClick={() => setInspect3D(prev => !prev)}
+              title="Click any HTML element or 3D object in the preview to edit or select it"
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-semibold transition-all ${
+                inspect3D
+                  ? 'border-cyan-400 bg-cyan-50 text-cyan-800 shadow-2xs ring-1 ring-cyan-400/50'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-cyan-200 hover:bg-cyan-50/50 hover:text-cyan-700'
+              }`}
+            >
+              <Crosshair size={12} />
+              <span>🎯 Visual Edit</span>
+            </button>
+          )}
           <span
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium ${
               isGame ? 'bg-cyan-500/10 text-cyan-700' : 'bg-emerald-500/10 text-emerald-600'
             }`}
           >
@@ -817,6 +1224,48 @@ export function PreviewFrame({
             {isGame ? t.preview.liveGamePreview : t.preview.liveAppPreview}
           </span>
         </div>
+      </div>
+
+      {/* 1-Click Brand / Vibe Theme Transformer Bar */}
+      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-200/80 bg-slate-50/85 px-4 py-1.5">
+        <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap pr-1 text-[11px] font-semibold text-slate-600">
+          <Palette size={12} className="text-indigo-600" />
+          <span>🎨 Vibe:</span>
+        </span>
+        {BRAND_VIBES.map(vibe => {
+          const isSelected = activeVibe === vibe.id;
+          return (
+            <button
+              key={vibe.id}
+              type="button"
+              onClick={() => setActiveVibe(isSelected ? null : vibe.id)}
+              title={`Transform CSS tokens, ColorHelper & Three.js lighting to ${vibe.label} (0 AI calls)`}
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 ${
+                isSelected
+                  ? 'border-indigo-400 bg-white text-indigo-800 shadow-2xs ring-1 ring-indigo-400/40'
+                  : 'border-slate-200/90 bg-white/80 text-slate-600 hover:border-slate-300 hover:bg-white hover:text-slate-900'
+              }`}
+            >
+              <span
+                className="inline-flex h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/10"
+                style={{
+                  background: `linear-gradient(135deg, ${vibe.swatchPrimary} 50%, ${vibe.swatchSecondary} 50%)`,
+                }}
+              />
+              <span>{vibe.label}</span>
+            </button>
+          );
+        })}
+        {activeVibe && (
+          <button
+            type="button"
+            onClick={() => setActiveVibe(null)}
+            className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-800"
+          >
+            <X size={11} />
+            <span>Reset</span>
+          </button>
+        )}
       </div>
 
       {/* Preview area */}
@@ -864,28 +1313,314 @@ export function PreviewFrame({
             </button>
           </div>
         ) : srcDocHtml ? (
-          <div className="relative h-full w-full">
-            {(isIframeRendering || autoFixing) && (
-              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3.5 bg-slate-50/95 backdrop-blur-xs">
-                <div className="relative flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-indigo-50 to-cyan-50 ring-1 ring-indigo-200 shadow-sm">
-                  <Loader2 size={28} className="animate-spin text-indigo-600" />
+          <div className="relative flex h-full w-full overflow-hidden">
+            <div className="relative h-full min-w-0 flex-1">
+              {isIframeRendering && !autoFixing && (
+                <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3.5 bg-slate-50/95 backdrop-blur-xs">
+                  <div className="relative flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-indigo-50 to-cyan-50 ring-1 ring-indigo-200 shadow-sm">
+                    <Loader2 size={28} className="animate-spin text-indigo-600" />
+                  </div>
+                  <p className="text-sm font-semibold text-slate-700">
+                    Optimizing Preview...
+                  </p>
                 </div>
-                <p className="text-sm font-semibold text-slate-700">
-                  Optimizing Preview...
-                </p>
-              </div>
+              )}
+              {inspect3D && !autoFixing && (
+                <div className="absolute top-3 left-3 z-30 flex items-center gap-2 rounded-full border border-cyan-300/90 bg-slate-900/90 px-3 py-1.5 text-[11px] font-semibold text-cyan-100 shadow-lg backdrop-blur-md">
+                  <Crosshair size={12} className="text-cyan-400" />
+                  <span>
+                    {selectedHtmlTarget
+                      ? `Selected: ${selectedHtmlTarget.selector}`
+                      : selectedMeshName
+                      ? `Selected 3D: ${selectedMeshName}`
+                      : 'Click any HTML element or 3D object to edit'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setInspect3D(false)}
+                    aria-label="Exit Visual Edit Mode"
+                    className="rounded-full p-0.5 text-cyan-300 hover:bg-white/10 hover:text-white"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              )}
+              {inspect3D && !autoFixing && selectedHtmlTarget && (
+                <div className="absolute bottom-3 right-3 z-30 w-72 rounded-2xl border border-slate-200/95 bg-white/95 p-3.5 shadow-2xl shadow-slate-900/20 backdrop-blur-md">
+                  <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-slate-200/80 pb-2">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-700">
+                        Visual Quick Editor
+                      </div>
+                      <div className="truncate font-mono text-[11px] font-semibold text-slate-800">
+                        {selectedHtmlTarget.selector}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedHtmlTarget(null)}
+                      aria-label="Close element editor"
+                      className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <div className="space-y-2.5 text-[11px]">
+                    {selectedHtmlTarget.hasDirectText && (
+                      <div>
+                        <label className="mb-1 block font-semibold text-slate-600">Text</label>
+                        <input
+                          type="text"
+                          value={selectedHtmlTarget.text}
+                          onChange={e => handleUpdateSelectedHtmlElement({ text: e.target.value })}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-cyan-500 focus:outline-none"
+                        />
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="mb-1 block font-semibold text-slate-600">Text Color</label>
+                        <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1">
+                          <input
+                            type="color"
+                            value={selectedHtmlTarget.color}
+                            onChange={e => handleUpdateSelectedHtmlElement({ color: e.target.value })}
+                            className="h-5 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
+                          />
+                          <span className="font-mono text-[10px] text-slate-600">
+                            {selectedHtmlTarget.color}
+                          </span>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-semibold text-slate-600">Background</label>
+                        <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1">
+                          <input
+                            type="color"
+                            value={selectedHtmlTarget.backgroundColor}
+                            onChange={e =>
+                              handleUpdateSelectedHtmlElement({ backgroundColor: e.target.value })
+                            }
+                            className="h-5 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
+                          />
+                          <span className="font-mono text-[10px] text-slate-600">
+                            {selectedHtmlTarget.backgroundColor}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="mb-1 flex items-center justify-between">
+                        <label className="font-semibold text-slate-600">Padding</label>
+                        <span className="font-mono text-[10px] font-bold tabular-nums text-cyan-700">
+                          {selectedHtmlTarget.padding}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={48}
+                        step={2}
+                        value={Math.min(48, Math.max(0, parseInt(selectedHtmlTarget.padding, 10) || 0))}
+                        onChange={e =>
+                          handleUpdateSelectedHtmlElement({ padding: `${e.target.value}px` })
+                        }
+                        className="h-1.5 w-full cursor-pointer accent-cyan-600"
+                      />
+                    </div>
+                  </div>
+                  <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2 text-[10px] text-slate-400">
+                    <span>Instant live preview edit (0 AI calls)</span>
+                    <button
+                      type="button"
+                      onClick={() => setInspect3D(false)}
+                      className="font-semibold text-cyan-700 hover:text-cyan-900"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              )}
+              {autoFixing && (
+                <div className="pointer-events-none absolute top-3 left-1/2 z-40 -translate-x-1/2">
+                  <div className="inline-flex items-center gap-2 rounded-full border border-indigo-200/90 bg-white/95 px-3.5 py-1.5 text-xs font-semibold text-indigo-700 shadow-lg shadow-indigo-500/15 backdrop-blur-md">
+                    <Sparkles size={13} className="animate-pulse text-indigo-600" />
+                    <span>✨ Auto-fixing runtime issue...</span>
+                    <Loader2 size={12} className="animate-spin text-indigo-500" />
+                  </div>
+                </div>
+              )}
+              {lagWarning && (
+                <div className="absolute top-3 left-3 right-3 z-40 mx-auto max-w-xl">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-300 bg-amber-50/95 px-3.5 py-2.5 text-xs text-amber-950 shadow-lg shadow-amber-900/10 backdrop-blur-md">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <AlertTriangle size={16} className="shrink-0 text-amber-600" />
+                      <div className="min-w-0">
+                        <div className="font-bold">⚠️ Lag / Heavy Loop Detected</div>
+                        <div className="truncate text-[11px] text-amber-800">
+                          {lagWarning.reason ||
+                            `Performance dropped (${lagWarning.fps ?? '?'} FPS, ${lagWarning.bodies ?? 0} bodies). Loop paused safely.`}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {onOptimizePrompt && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const detail = lagWarning.reason || `${lagWarning.fps ?? 0} FPS / ${lagWarning.bodies ?? 0} bodies`;
+                            setLagWarning(null);
+                            onOptimizePrompt(
+                              `Optimize the performance and frame rate of this project (${detail}): reduce active physics bodies/particles, add object pooling or particle caps, avoid per-frame allocations inside requestAnimationFrame, and keep a smooth 60fps loop.`
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-amber-600 to-orange-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-xs transition-all hover:brightness-110"
+                        >
+                          <Zap size={12} />
+                          <span>⚡ Ask AI to Optimize</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLagWarning(null);
+                          try {
+                            iframeRef.current?.contentWindow?.postMessage({ __resumeLoop: true }, '*');
+                          } catch {
+                            // ignore cross-origin postMessage
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 transition-colors hover:bg-amber-100"
+                      >
+                        <Play size={11} />
+                        <span>Resume</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLagWarning(null)}
+                        aria-label="Dismiss lag warning"
+                        className="rounded-md p-1 text-amber-700 hover:bg-amber-200/60"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {autoFixFailed && !autoFixing && (
+                <div className="absolute bottom-3 left-3 right-3 z-40 mx-auto max-w-lg">
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-white/95 px-3 py-2 text-xs text-slate-700 shadow-lg backdrop-blur-md">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <AlertCircle size={15} className="shrink-0 text-red-500" />
+                      <span className="truncate text-[11px] font-medium text-red-700">
+                        {autoFixFailed}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {onOptimizePrompt && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const errText = autoFixFailed;
+                            setAutoFixFailed(null);
+                            onOptimizePrompt(
+                              `Fix this runtime error cleanly without breaking existing functionality: ${errText}`
+                            );
+                          }}
+                          className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                        >
+                          ⚡ Fix with AI
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setAutoFixFailed(null)}
+                        aria-label="Dismiss runtime error"
+                        className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+              <iframe
+                ref={iframeRef}
+                title={isGame ? t.preview.liveGamePreview : t.preview.liveAppPreview}
+                className={`h-full min-h-[500px] w-full border-0 outline-none transition-opacity duration-200 ${
+                  isGame ? 'bg-[#0f172a]' : 'bg-[#f8fafc]'
+                } ${isIframeRendering && !autoFixing ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
+                tabIndex={0}
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-pointer-lock"
+                srcDoc={srcDocHtml}
+                onLoad={handleIframeLoad}
+              />
+            </div>
+
+            {showTweakPanel && gameConfigEntries.length > 0 && (
+              <aside className="flex h-full w-64 shrink-0 flex-col border-l border-slate-200 bg-white">
+                <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <SlidersHorizontal size={13} className="text-indigo-600" />
+                    <span className="text-xs font-bold text-slate-800">🎛️ Tweak Physics</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleResetGameConfig}
+                      title="Reset to default values"
+                      className="rounded-md px-2 py-0.5 text-[10.5px] font-semibold text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
+                    >
+                      Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowTweakPanel(false)}
+                      aria-label="Close Tweak Physics panel"
+                      className="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex-1 space-y-3 overflow-y-auto p-3">
+                  {gameConfigEntries.map(entry => (
+                    <div
+                      key={entry.key}
+                      className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5"
+                    >
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <label
+                          htmlFor={`tweak-${entry.key}`}
+                          className="truncate text-[11px] font-semibold text-slate-700"
+                          title={entry.key}
+                        >
+                          {formatConfigKeyLabel(entry.key)}
+                        </label>
+                        <span className="rounded-md bg-white px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-indigo-700 ring-1 ring-slate-200/90">
+                          {Number.isInteger(entry.value)
+                            ? entry.value
+                            : Number(entry.value.toFixed(2))}
+                        </span>
+                      </div>
+                      <input
+                        id={`tweak-${entry.key}`}
+                        type="range"
+                        min={entry.min}
+                        max={entry.max}
+                        step={entry.step}
+                        value={entry.value}
+                        onChange={e => handleSliderChange(entry.key, Number(e.target.value))}
+                        className="h-1.5 w-full cursor-pointer accent-indigo-600"
+                      />
+                    </div>
+                  ))}
+                </div>
+                <div className="border-t border-slate-200 bg-slate-50/70 px-3 py-2 text-[10px] font-medium text-slate-500">
+                  Live 60fps updates to <code className="font-mono text-indigo-600">GAME_CONFIG</code>
+                </div>
+              </aside>
             )}
-            <iframe
-              ref={iframeRef}
-              title={isGame ? t.preview.liveGamePreview : t.preview.liveAppPreview}
-              className={`h-full min-h-[500px] w-full border-0 outline-none transition-opacity duration-200 ${
-                isGame ? 'bg-[#0f172a]' : 'bg-[#f8fafc]'
-              } ${isIframeRendering || autoFixing ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
-              tabIndex={0}
-              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-pointer-lock"
-              srcDoc={srcDocHtml}
-              onLoad={handleIframeLoad}
-            />
           </div>
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-5">
