@@ -4477,31 +4477,9 @@ Request: ${prompt.slice(0, 700)}\n${suggestionsLangHint}`,
         callbacks?.onActivity?.({ kind: 'file', filePath: fp, text: `Created ${fp}` });
       }
 
-      // SEQUENTIAL MULTI-STEP <plan> MILESTONE BUILDER (for complexity 5-6 builds)
-      if (useMultiFileBlueprint && !callbacks?.signal?.aborted) {
-        const defaultMilestones = isGame
-          ? [
-              'Core layout, Canvas2D/Three.js scene & initial state foundation',
-              'Deepen core gameplay mechanics, enemy/obstacle AI, collision physics, combos & 3-mode controls',
-              'Upgrade telemetry HUD, particle bursts, Web Audio SFX, game-over flow & window.GAME_CONFIG polish',
-            ]
-          : [
-              'Core layout, styles, navigation & initial data state foundation',
-              'Deepen interactive domain workflows, filtering, Chart.js visualizations & modal actions',
-              'Upgrade DataHelper/EndlockDB persistence, CSV export, empty/error states & visual polish',
-            ];
-
-        const resolvedMilestones: string[] = [];
-        for (const item of rawPlanItems) {
-          if (resolvedMilestones.length < 3) {
-            resolvedMilestones.push(item);
-          }
-        }
-        while (resolvedMilestones.length < 3) {
-          resolvedMilestones.push(defaultMilestones[resolvedMilestones.length]);
-        }
-
-        const dedupedMilestones = mergePlanBullets([], resolvedMilestones);
+      // SINGLE-PASS FAST BUILD (No multi-round sequential milestone loops)
+      if (rawPlanItems.length > 0) {
+        const dedupedMilestones = mergePlanBullets([], rawPlanItems);
         callbacks?.onPlanChecklist?.(dedupedMilestones);
         callbacks?.onIntermediateResult?.({
           code: workingBundled,
@@ -4509,145 +4487,8 @@ Request: ${prompt.slice(0, 700)}\n${suggestionsLangHint}`,
           effectiveType,
           milestoneIndex: 1,
           totalMilestones: dedupedMilestones.length,
-          milestoneTitle: dedupedMilestones[0],
+          milestoneTitle: dedupedMilestones[0] || 'Build complete',
         });
-
-        // Milestone diff patches reuse existing Build Plan; never re-emit duplicate plan cards during Step 2/3
-        const patchCallbacks = wrapCallbacksWithFileActivity(
-          callbacks ? { ...callbacks, onPlanChecklist: undefined } : undefined,
-          'patch'
-        );
-        for (let mIdx = 1; mIdx < dedupedMilestones.length; mIdx++) {
-          throwIfAborted(callbacks?.signal);
-          const milestoneText = dedupedMilestones[mIdx];
-          const stepLabel = `🧩 Milestone ${mIdx + 1}/${dedupedMilestones.length}: ${milestoneText}`;
-          callbacks?.onStepPhase?.('write', `Milestone ${mIdx + 1}/${dedupedMilestones.length}`);
-          callbacks?.onStatus?.(stepLabel);
-          callbacks?.onActivity?.({ kind: 'plan', text: stepLabel });
-
-          const isHtmlProj = !isReactVirtualProject(workingFiles);
-          const surgicalCtx = buildSurgicalFileContext(workingFiles, milestoneText);
-          const milestoneSystem = isHtmlProj
-            ? `You are executing Sequential Milestone ${mIdx + 1}/${resolvedMilestones.length} on a modular HTML/CSS/JS ${effectiveType} build (${Object.keys(workingFiles).join(', ')}) using SURGICAL DIFF PATCHING.
-- Deepen and upgrade ONLY the relevant files using targeted Search/Replace patch blocks inside ===FILE: path===:
-  <<<<<<< SEARCH
-  exact existing lines verbatim (2-3 surrounding context lines)
-  =======
-  upgraded implementation lines
-  >>>>>>> REPLACE
-- Preserve ALL existing working features, HTML IDs, window globals, <script> defer order, Pure Vanilla JS (NO TypeScript syntax), and window.GAME_CONFIG tuning hooks.${wants3DGame ? ' Keep real Three.js (THREE.Scene, PerspectiveCamera, WebGLRenderer, lighting) + window.AssetHelper + window.ControlHelper + window.JuiceHelper + window.GameHelper!' : ''}
-- CLEAN REFERENCE REMOVAL: Whenever a patch removes or replaces a UI element, modal (such as authScreen), or variable, remove EVERY reference, DOM query, and event listener referencing it so ReferenceError never occurs.
-- ${suggestionsLangHint}`
-            : `You are executing Sequential Milestone ${mIdx + 1}/${resolvedMilestones.length} on a React/TSX build using SURGICAL DIFF PATCHING inside <<<FILE: path>>> ... <<<END_FILE>>> with <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks. Whenever removing a UI element or variable, also remove all references to it. ${suggestionsLangHint}`;
-
-          const milestoneUserPrompt = `ORIGINAL GOAL: ${prompt.slice(0, 700)}
-
-MILESTONE ${mIdx + 1}/${resolvedMilestones.length} TO IMPLEMENT NOW:
-${milestoneText}
-
-${surgicalCtx.contextText}
-
-Output targeted <<<<<<< SEARCH / ======= / >>>>>>> REPLACE patches inside ===FILE: ...=== (or full updated file only if adding new sections cleanly) to make this milestone rich, interactive, and bug-free.`;
-
-          try {
-            const stepRes = await callServerChatProxy(
-              [
-                { role: 'system', content: milestoneSystem },
-                { role: 'user', content: milestoneUserPrompt },
-              ],
-              patchCallbacks,
-              { maxTokens: 16000, timeoutMs: 240000, modeHint: 'edit', purpose: 'edit' }
-            );
-            throwIfAborted(callbacks?.signal);
-            const stepNoPlan = extractPlanFromStream(stepRes.text).cleaned;
-            const { cleaned: stepClean, suggestions: stepSuggestions } =
-              extractAndStripSuggestions(stepNoPlan);
-            if (stepSuggestions.length > 0) {
-              activeSuggestions = stepSuggestions;
-            }
-
-            const parsedStep = parseAiVirtualOutput(stepClean);
-            if (parsedStep.foundAnyBlock) {
-              const candidateFiles: VirtualFiles = { ...workingFiles };
-              const patchedPaths: string[] = [];
-              let patchMismatch = false;
-
-              for (const [fp, blockContent] of Object.entries(parsedStep.files)) {
-                if (containsDiffMarkers(blockContent)) {
-                  if (candidateFiles[fp]) {
-                    const patchRes = applySearchReplacePatches(candidateFiles[fp], blockContent);
-                    if (
-                      patchRes.allMatched &&
-                      patchRes.updated !== null &&
-                      !containsDiffMarkers(patchRes.updated)
-                    ) {
-                      candidateFiles[fp] = patchRes.updated;
-                      patchedPaths.push(fp);
-                    } else {
-                      patchMismatch = true;
-                    }
-                  } else {
-                    patchMismatch = true;
-                  }
-                } else if (!containsDiffMarkers(blockContent) && blockContent.trim()) {
-                  if (
-                    fp === 'index.html' &&
-                    isHtmlProj &&
-                    !isCompleteHtmlDocument(blockContent)
-                  ) {
-                    continue;
-                  }
-                  candidateFiles[fp] = blockContent;
-                  patchedPaths.push(fp);
-                }
-              }
-
-              if (!patchMismatch && patchedPaths.length > 0) {
-                const refinedFiles = finalizeExtractedFiles(
-                  applyReactHookAutoImports(
-                    sanitizeVirtualFiles(candidateFiles, effectiveType),
-                    callbacks
-                  )
-                );
-                const rawRefinedBundle = bundleVirtualFiles(refinedFiles, effectiveType);
-                const refinedBundle = !isReactVirtualProject(refinedFiles)
-                  ? preFlightSanitizeHtml(rawRefinedBundle)
-                  : rawRefinedBundle;
-                if (
-                  refinedBundle &&
-                  !containsDiffMarkers(refinedBundle) &&
-                  (isReactVirtualProject(refinedFiles) || isCompleteHtmlDocument(refinedBundle))
-                ) {
-                  workingFiles = refinedFiles;
-                  workingBundled = refinedBundle;
-                  for (const fp of patchedPaths) {
-                    callbacks?.onActivity?.({
-                      kind: 'file',
-                      filePath: fp,
-                      text: `Milestone ${mIdx + 1}: Patched ${fp}`,
-                    });
-                  }
-                  callbacks?.onIntermediateResult?.({
-                    code: workingBundled,
-                    files: workingFiles,
-                    effectiveType,
-                    milestoneIndex: mIdx + 1,
-                    totalMilestones: dedupedMilestones.length,
-                    milestoneTitle: milestoneText,
-                  });
-                }
-              }
-            }
-          } catch (stepErr) {
-            if (isAbortError(stepErr, callbacks?.signal)) throw stepErr;
-            callbacks?.onActivity?.({
-              kind: 'info',
-              text: `⚠️ Milestone ${mIdx + 1} skipped cleanly — keeping working build.`,
-            });
-            break;
-          }
-        }
-        callbacks?.onStatus?.('');
       }
 
       // PHASE 3: Cross-File Symbol & DOM ID Verifier (auto-patch mismatches before rendering)

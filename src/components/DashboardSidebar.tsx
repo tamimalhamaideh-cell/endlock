@@ -783,22 +783,49 @@ export function DashboardSidebar({
             )}
 
             {nextStepSuggestions.length > 0 && !loading && (
-              <div className="mb-2 flex flex-wrap items-center gap-1.5" aria-label="Next step suggestions">
-                {nextStepSuggestions.slice(0, 3).map((suggestion, idx) => (
-                  <button
-                    key={`${idx}-${suggestion}`}
-                    type="button"
-                    onClick={() => {
-                      if (loading) return;
-                      if (isRecording) stopRecording();
-                      onGenerate(suggestion);
-                    }}
-                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-indigo-200/90 bg-indigo-50/75 px-2.5 py-1 text-start text-[11px] font-semibold text-indigo-700 shadow-2xs transition-all hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-100 hover:text-indigo-900 active:translate-y-0 active:scale-[0.98]"
-                  >
-                    <Sparkles size={10} className="shrink-0 text-indigo-500" />
-                    <span className="truncate">{suggestion}</span>
-                  </button>
-                ))}
+              <div className="mb-2 rounded-xl border border-indigo-200/80 bg-indigo-50/40 px-3 py-2 text-xs">
+                {(() => {
+                  const [isSuggestionsOpen, setIsSuggestionsOpen] = useState(false);
+                  return (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setIsSuggestionsOpen(prev => !prev)}
+                        className="flex w-full items-center justify-between font-semibold text-indigo-800 transition-colors hover:text-indigo-950"
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <Sparkles size={12} className="text-indigo-600" />
+                          <span>Tips & Next Steps</span>
+                          <span className="rounded-full bg-indigo-200/60 px-1.5 py-0.2 text-[10px] tabular-nums text-indigo-900">
+                            {nextStepSuggestions.length}
+                          </span>
+                        </span>
+                        <span className="text-[10px] font-bold text-indigo-600">
+                          {isSuggestionsOpen ? '▲ Hide' : '▼ View'}
+                        </span>
+                      </button>
+                      {isSuggestionsOpen && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5 pt-1 border-t border-indigo-200/60" aria-label="Next step suggestions">
+                          {nextStepSuggestions.map((suggestion, idx) => (
+                            <button
+                              key={`${idx}-${suggestion}`}
+                              type="button"
+                              onClick={() => {
+                                if (loading) return;
+                                if (isRecording) stopRecording();
+                                onGenerate(suggestion);
+                              }}
+                              className="inline-flex max-w-full items-center gap-1 rounded-full border border-indigo-200/90 bg-white px-2.5 py-1 text-start text-[11px] font-semibold text-indigo-700 shadow-2xs transition-all hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-900 active:translate-y-0 active:scale-[0.98]"
+                            >
+                              <Sparkles size={10} className="shrink-0 text-indigo-500" />
+                              <span className="truncate">{suggestion}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
 

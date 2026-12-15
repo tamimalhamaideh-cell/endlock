@@ -2395,29 +2395,7 @@ export default function App() {
                 <Rocket size={12} />
                 <span>Publish</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setShowSettings(true)}
-                title={
-                  kiloUserActive
-                    ? 'Connected to Kilo AI (Unlimited builds active)'
-                    : 'Connect your real Kilo AI account (OAuth 2.1) or paste your personal Kilo key for unlimited builds'
-                }
-                className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold shadow-2xs transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.97] ${
-                  kiloUserActive
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-400 hover:bg-emerald-100'
-                    : 'border-amber-300/90 bg-gradient-to-r from-amber-50 to-orange-50 text-amber-900 hover:border-amber-400 hover:from-amber-100 hover:to-orange-100'
-                }`}
-              >
-                {kiloUserActive ? (
-                  <>
-                    <span className="font-bold text-emerald-600">✅</span>
-                    <span>Kilo Connected (Unlimited)</span>
-                  </>
-                ) : (
-                  <span className="font-bold">⚡ Connect Kilo</span>
-                )}
-              </button>
+
               <ShareDropdown
                 onOpenGitHub={() => setShowGitHubModal(true)}
                 onOpenSecrets={() => setShowSecretsModal(true)}

@@ -528,31 +528,7 @@ export function LandingPage({
               </span>
             </button>
           )}
-          {onOpenSettings && (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              title={
-                kiloUserActive
-                  ? 'Connected to Kilo AI (Unlimited builds active)'
-                  : 'Connect your real Kilo AI account (OAuth 2.1) or paste your personal Kilo key for unlimited builds'
-              }
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-2xs backdrop-blur-sm transition-all ${
-                kiloUserActive
-                  ? 'border-emerald-300 bg-emerald-50/90 text-emerald-800 hover:border-emerald-400 hover:bg-emerald-100/80'
-                  : 'border-amber-300/90 bg-gradient-to-r from-amber-50 to-orange-50 text-amber-900 hover:border-amber-400 hover:from-amber-100'
-              }`}
-            >
-              {kiloUserActive ? (
-                <>
-                  <span className="font-bold text-emerald-600">✅</span>
-                  <span>Kilo Connected (Unlimited)</span>
-                </>
-              ) : (
-                <span className="font-bold">⚡ Connect Kilo</span>
-              )}
-            </button>
-          )}
+
           {onOpenApiKeys && (
             <button
               type="button"
