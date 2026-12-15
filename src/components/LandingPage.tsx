@@ -535,7 +535,7 @@ export function LandingPage({
               title={
                 kiloUserActive
                   ? 'Connected to Kilo AI (Unlimited builds active)'
-                  : 'Connect your real Kilo AI account or paste your personal Kilo key for unlimited builds'
+                  : 'Connect your real Kilo AI account (OAuth 2.1) or paste your personal Kilo key for unlimited builds'
               }
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-2xs backdrop-blur-sm transition-all ${
                 kiloUserActive
@@ -545,14 +545,11 @@ export function LandingPage({
             >
               {kiloUserActive ? (
                 <>
-                  <span className="text-emerald-600 font-bold">✅</span>
+                  <span className="font-bold text-emerald-600">✅</span>
                   <span>Kilo Connected (Unlimited)</span>
                 </>
               ) : (
-                <>
-                  <Zap size={12} className="text-amber-600" fill="currentColor" />
-                  <span>⚡ Connect Kilo</span>
-                </>
+                <span className="font-bold">⚡ Connect Kilo</span>
               )}
             </button>
           )}

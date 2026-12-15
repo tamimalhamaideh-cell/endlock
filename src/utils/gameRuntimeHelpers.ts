@@ -11,6 +11,7 @@
 // - window.AppHelper (router with Back/Forward hash navigation, authModal via DataHelper)
 // ---------------------------------------------------------------------------
 
+export const THREEJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js';
 export const PEERJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
 export const LUCIDE_CDN_URL = 'https://unpkg.com/lucide@latest';
 export const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';

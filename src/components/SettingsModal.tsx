@@ -320,7 +320,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
                 ) : (
                   <LogIn size={14} />
                 )}
-                <span>{kiloOAuthLoading ? 'Connecting to Kilo AI…' : 'Continue with Kilo (OAuth 2.1 PKCE)'}</span>
+                <span>{kiloOAuthLoading ? 'Connecting to Kilo AI…' : 'Continue with Kilo (OAuth 2.1)'}</span>
               </button>
             )}
 

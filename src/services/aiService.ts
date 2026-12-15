@@ -2485,6 +2485,22 @@ export function extractAndStripSuggestions(raw: string): {
   return { cleaned, suggestions };
 }
 
+const THREE_JS_CDN_URL = 'https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js';
+
+function ensureThreeJsScriptInHtml(html: string): string {
+  if (/<script\b[^>]*\bsrc\s*=\s*["'][^"']*three(?:\.min|\.module)?(?:\.cjs)?\.js[^"']*["']/i.test(html)) {
+    return html;
+  }
+  const tag = `<script src="${THREE_JS_CDN_URL}"></script>`;
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `  ${tag}\n</head>`);
+  }
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head[^>]*>/i, m => `${m}\n  ${tag}`);
+  }
+  return `${tag}\n${html}`;
+}
+
 function finalizeExtractedFiles(files: VirtualFiles): VirtualFiles {
   const result: VirtualFiles = { ...files };
   for (const [k, v] of Object.entries(result)) {
@@ -2500,8 +2516,16 @@ function finalizeExtractedFiles(files: VirtualFiles): VirtualFiles {
   for (const jsKey of jsFiles) {
     result[jsKey] = sanitizeScriptTypeScript(result[jsKey]);
   }
+  const combinedSource = Object.values(result).join('\n');
+  const usesThreeOr3DHelpers =
+    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
+      combinedSource
+    );
   if (result['index.html'] && typeof result['index.html'] === 'string') {
     let sanitizedHtml = preFlightSanitizeHtml(result['index.html']);
+    if (usesThreeOr3DHelpers && !isReactVirtualProject(result)) {
+      sanitizedHtml = ensureThreeJsScriptInHtml(sanitizedHtml);
+    }
     if (jsFiles.length > 0 && !isReactVirtualProject(result)) {
       sanitizedHtml = ensureScriptOrderInHtml(sanitizedHtml, jsFiles);
     }
@@ -2754,6 +2778,74 @@ function applySearchReplacePatches(
   };
 }
 
+function stripStringsAndCommentsForSymbolScan(jsCode: string): string {
+  return jsCode
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/[^\n]*/g, ' ')
+    .replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, '""');
+}
+
+function findDanglingRemovedSymbols(
+  previousFiles: VirtualFiles,
+  nextFiles: VirtualFiles,
+  patchText: string
+): string[] {
+  const prevJs = Object.entries(previousFiles)
+    .filter(([k]) => /\.(js|ts|jsx|tsx)$/i.test(k))
+    .map(([, v]) => v)
+    .join('\n');
+  const nextJsEntries = Object.entries(nextFiles).filter(([k]) => /\.(js|ts|jsx|tsx)$/i.test(k));
+  const nextJs = nextJsEntries.map(([, v]) => v).join('\n');
+  const nextHtml = nextFiles['index.html'] || '';
+  if (!prevJs || !nextJs) return [];
+
+  const removedCandidates = new Set<string>();
+  const normalizedPatch = patchText.replace(/\r\n/g, '\n');
+  const blockRegex =
+    /<{3,}\s*SEARCH[ \t]*\n([\s\S]*?)\n(?:={3,}|-{3,})[ \t]*\n([\s\S]*?)\n>{3,}\s*REPLACE/g;
+  let match: RegExpExecArray | null;
+  while ((match = blockRegex.exec(normalizedPatch)) !== null) {
+    const searchBlock = match[1];
+    const replaceBlock = match[2];
+    for (const dm of searchBlock.matchAll(
+      /\b(?:const|let|var|function)\s+([A-Za-z_$][\w$]{2,})\b/g
+    )) {
+      const sym = dm[1];
+      if (!new RegExp(`\\b${sym}\\b`).test(replaceBlock)) {
+        removedCandidates.add(sym);
+      }
+    }
+    for (const im of searchBlock.matchAll(/\bid\s*=\s*["']([A-Za-z_][A-Za-z0-9_-]{2,})["']/g)) {
+      const id = im[1];
+      if (!replaceBlock.includes(id)) {
+        removedCandidates.add(id);
+      }
+    }
+  }
+
+  if (removedCandidates.size === 0) return [];
+
+  const nextCleanJs = stripStringsAndCommentsForSymbolScan(nextJs);
+  const dangling: string[] = [];
+
+  for (const sym of removedCandidates) {
+    if (KNOWN_BROWSER_GLOBALS.has(sym)) continue;
+    const declRegex = new RegExp(
+      `(?:\\b(?:const|let|var|function|class)\\s+${sym}\\b|\\bwindow\\.${sym}\\s*=|\\bid\\s*=\\s*["']${sym}["'])`
+    );
+    if (declRegex.test(nextJs) || declRegex.test(nextHtml)) {
+      continue;
+    }
+    // Check for standalone usage (not property access like foo.sym and not param inside parentheses only)
+    const usageRegex = new RegExp(`(?<!\\.)\\b${sym}\\b`);
+    if (usageRegex.test(nextCleanJs)) {
+      dangling.push(sym);
+    }
+  }
+
+  return dangling;
+}
+
 // ---------------------------------------------------------------------------
 // High-Graphics Game & Pro Web App System Prompts
 // ---------------------------------------------------------------------------
@@ -2802,15 +2894,24 @@ PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
 - Full-viewport responsive layout (html,body{margin:0;width:100%;height:100%;overflow:hidden}) and zero external broken image URLs (use procedural Canvas2D/Three.js or \`window.MediaHelper.image(keyword, w, h)\` if any artwork URL is needed).
 - Explicit canvas sizing BEFORE spawning any entities: immediately set canvas.width = window.innerWidth; canvas.height = window.innerHeight; and attach a window resize listener first.
 - Active animated background (starfield/parallax/grid/ambient particles) + visible glowing player preview immediately on load so frame 1 is vibrant even before pressing Start.
-- Smooth 60fps requestAnimationFrame(loop) with clamped delta-time (Canvas 2D, or Three.js via https://unpkg.com/three@0.160.0/build/three.min.js if 3D is requested).
-- Glowing procedural Canvas2D vector graphics (shadowBlur, gradients, crisp silhouettes), particle bursts, screen shake on hits, and Web Audio API procedural sound effects (with Mute toggle).
+- Smooth 60fps requestAnimationFrame(loop) with clamped delta-time (Canvas 2D for 2D games, or REAL Three.js WebGL via https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js whenever ANY 3D game is requested).
+- MANDATORY REAL 3D GAME ENGINE RULE (WHENEVER ANY 3D GAME IS REQUESTED — e.g. 3D tank battle, car racer, arena game, shooter, FPS, third-person, open world):
+  - \`index.html\` MUST load \`<script src="https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js"></script>\` in \`<head>\` BEFORE \`app.js\`.
+  - \`app.js\` MUST create a real \`new THREE.Scene()\`, \`new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000)\`, \`new THREE.WebGLRenderer({ antialias: true })\` (appended/mounted full-viewport), real \`THREE.AmbientLight\` + \`THREE.DirectionalLight\` (with shadows and sky/fog), and set \`window.THREE = THREE;\`.
+  - \`app.js\` MUST build rich 3D terrain, vehicles, trees, characters, and arena props using real Three.js 3D meshes AND the pre-injected helpers:
+    - \`window.AssetHelper.createLowPolyTerrain()\`, \`window.AssetHelper.createCar({ color })\`, \`window.AssetHelper.createTree({ x, z, scale })\`, \`window.AssetHelper.createCharacter({ color })\`, \`window.AssetHelper.createTexture('road' | 'grass' | 'grid')\`
+    - \`window.ControlHelper.attachThirdPerson(camera, playerMesh, { speed, distance, height })\` (or \`attachFirstPerson(camera, playerObj, opts)\`)
+    - \`window.JuiceHelper.shake(intensity, durationMs)\`, \`hitStop(ms)\`, \`squash(mesh)\`, \`floatingText(text, pos, { camera })\`
+    - \`window.GameHelper.setScore(val)\`, \`setHealth(hp, maxHp)\`, \`gameOver({ title, score, bestScore, onRestart })\`, \`showToast(msg, type)\`
+  - NEVER fake a 3D game with a flat 2D \`<canvas>\` \`getContext('2d')\` triangle or top-down 2D shapes!
+- Glowing procedural graphics, particle bursts, screen shake on hits, and Web Audio API procedural sound effects (with Mute toggle).
 - ALWAYS iterate bullets, enemies, pickups, and particles using reverse loops: for (let i = arr.length - 1; i >= 0; i--) { ... } when updating/splicing so array mutations never skip items or crash.
 - LocalStorage Best Score persistence (plus \`await window.DataHelper?.save('leaderboard', ...)\` / \`await window.DataHelper?.getAll('leaderboard')\` or \`window.EndlockDB\` whenever a shared/global leaderboard or multi-user score table is requested—NEVER redeclare \`window.DataHelper\` or \`window.EndlockDB\`) and crisp MENU / PLAYING / GAMEOVER state transitions.
 - LIVE TUNABLE PHYSICS & CONFIG (\`window.GAME_CONFIG\`):
   - At the top of \`app.js\`, expose tunable numeric constants in \`window.GAME_CONFIG = { speed: 5, jumpForce: 12, gravity: 0.6, spawnRate: 1.5, ... }\` (choosing 3-6 numeric gameplay parameters relevant to the game).
   - Read \`window.GAME_CONFIG.<key>\` dynamically inside the animation/physics update loop (do NOT copy them into fixed constants once at startup) so the live Tweak Physics sliders update gameplay at 60fps!
 - PRE-INJECTED GLOBAL GAME, DATA & MULTIPLAYER HELPERS (ALREADY LOADED — USE DIRECTLY WHEN HELPFUL, NEVER REDECLARE):
-  - \`window.AssetHelper\`: \`createTree()\`, \`createCar()\`, \`createLowPolyTerrain()\`, \`createCharacter()\`, \`createTexture()\` (if using Three.js, set \`window.THREE = THREE;\` once and assign clear \`.name\` properties like \`player.name = 'Player'\` or \`car.name = 'PlayerCar'\` to meshes/groups for 3D inspection).
+  - \`window.AssetHelper\`: \`createTree()\`, \`createCar()\`, \`createLowPolyTerrain()\`, \`createCharacter()\`, \`createTexture()\` (when using Three.js, set \`window.THREE = THREE;\` once and assign clear \`.name\` properties like \`player.name = 'Player'\` or \`car.name = 'PlayerCar'\` to meshes/groups for 3D inspection).
   - \`window.EffectsHelper\`: \`addBloom(renderer, scene, camera)\`, \`spawnParticles(sceneOrPos, posOrOpts, opts)\`.
   - \`window.JuiceHelper\`: \`shake(intensity)\`, \`hitStop(ms)\`, \`squash(meshOrEl)\`, \`floatingText(text, pos)\`.
   - \`window.ControlHelper\`: \`attachThirdPerson(camera, targetMesh)\`, \`attachFirstPerson(camera, playerObj)\` (WASD, mouse look, and mobile touch joystick included).
@@ -2917,13 +3018,16 @@ SMART NEXT-STEP CHIPS (MANDATORY LAST LINE):
 // ---------------------------------------------------------------------------
 
 const GAME_INTENT_REGEX =
-  /(?<![\p{L}\p{N}_])(game|games|mini-?game|arcade|phaser|three\.?js|rapier|platformer|shooter|rpg|roguelike|puzzle|chess|tetris|snake|pong|pacman|breakout|racing|racer|dungeon|boss|zombie|fps|3d\s+world|2d\s+game|multiplayer\s+arena|tower\s+defense|minesweeper|sudoku|space\s+invader|flappy|drift|combat|fighter|bullet\s*hell|metroidvania|sandbox\s+game|videojuego|juego|juegos|jeu|jeux|gioco|giochi|jogo|jogos|spiel|spiele|spel|spellen|игра|игру|игры|игр)(?![\p{L}\p{N}_])|لعبة|ألعاب|العاب|ゲーム|ミニゲーム|游戏|小游戏/iu;
+  /(?<![\p{L}\p{N}_])(game|games|mini-?game|arcade|phaser|three\.?js|rapier|platformer|shooter|rpg|roguelike|puzzle|chess|tetris|snake|pong|pacman|breakout|racing|racer|tank\s+battle|arena|dungeon|boss|zombie|fps|3d\s+world|2d\s+game|multiplayer\s+arena|tower\s+defense|minesweeper|sudoku|space\s+invader|flappy|drift|combat|fighter|bullet\s*hell|metroidvania|sandbox\s+game|videojuego|juego|juegos|jeu|jeux|gioco|giochi|jogo|jogos|spiel|spiele|spel|spellen|игра|игру|игры|игр)(?![\p{L}\p{N}_])|لعبة|ألعاب|العاب|ゲーム|ミニゲーム|游戏|小游戏/iu;
 
 const APP_INTENT_REGEX =
   /\b(web\s*app|website|landing\s*page|homepage|home\s*page|saas|dashboard|crm|portfolio|e-?commerce|storefront|checkout|tracker|calculator|calendar|booking|invoice|blog|cms|analytics|admin\s+panel|form|survey|notes?|flashcard|planner|kanban|todo|to-do|stylist|rater|directory|marketplace|portal|finance|budget|expense|weather\s+app|recipe|fitness\s+app|social\s+app|tool|utility)\b/i;
 
 const HEAVY_GAME_INTENT_REGEX =
-  /(?<![\p{L}\p{N}_])(3d\s+game|2d\s+game|3d\s+world|three\.?js|phaser|rapier|webgl|fps|platformer|roguelike|rpg|shooter|bullet\s*hell|racing\s+game|tower\s+defense|arcade\s+game|physics\s+game|metroidvania|multiplayer\s+arena)(?![\p{L}\p{N}_])/iu;
+  /(?<![\p{L}\p{N}_])(3d\s+(?:game|tank|car|racer|racing|arena|shooter|world|flight|rpg|survival|battle|combat|drift|city|island|maze)|2d\s+game|three\.?js|phaser|rapier|webgl|fps|tps|first[- ]?person|third[- ]?person|platformer|roguelike|rpg|shooter|bullet\s*hell|racing\s+game|tower\s+defense|arcade\s+game|physics\s+game|metroidvania|multiplayer\s+arena)(?![\p{L}\p{N}_])/iu;
+
+const THREED_GAME_INTENT_REGEX =
+  /(?<![\p{L}\p{N}_])(3d|three\.?js|webgl|first[- ]?person|third[- ]?person|fps|tps|low[- ]?poly|flight\s+sim|open\s+world|voxel|minecraft|3d\s+tank|3d\s+car|3d\s+racer|3d\s+arena)(?![\p{L}\p{N}_])/iu;
 
 const SHARED_CLOUD_DB_INTENT_REGEX =
   /\b(poll|polls|vote|voting|leaderboard|high\s*scores?|guestbook|guest\s*book|social|community|feed|forum|chat\s*room|shared|multiplayer|multi-?user|collaborative|live\s+tracker|scoreboard|public\s+board|comment\s*section)\b/i;
@@ -2951,6 +3055,30 @@ export function isGameBuildPrompt(userPrompt = '', existingFiles?: VirtualFiles)
     return true;
   }
   return GAME_INTENT_REGEX.test(userPrompt);
+}
+
+export function is3DGamePrompt(userPrompt = '', existingFiles?: VirtualFiles): boolean {
+  if (
+    existingFiles &&
+    /\b(?:THREE\.Scene|THREE\.PerspectiveCamera|THREE\.WebGLRenderer)\b/i.test(
+      Object.values(existingFiles).join('\n')
+    )
+  ) {
+    return true;
+  }
+  if (/\b2d\b/i.test(userPrompt) && !/\b3d|three\.?js|webgl\b/i.test(userPrompt)) {
+    return false;
+  }
+  return THREED_GAME_INTENT_REGEX.test(userPrompt);
+}
+
+function hasRealThreeJsScene(files: VirtualFiles): boolean {
+  const combined = Object.values(files).join('\n');
+  return (
+    /\bnew\s+THREE\.Scene\b/i.test(combined) &&
+    /\bTHREE\.PerspectiveCamera\b/i.test(combined) &&
+    /\bTHREE\.WebGLRenderer\b/i.test(combined)
+  );
 }
 
 function resolveEffectiveCreationType(prompt: string, _creationType: CreationType): CreationType {
@@ -3686,6 +3814,10 @@ export async function generateCode(
 
       const wantsSharedDb = SHARED_CLOUD_DB_INTENT_REGEX.test(prompt);
       const wantsSupabase = SUPABASE_INTENT_REGEX.test(prompt);
+      const wants3DEdit = is3DGamePrompt(prompt, filesToEdit);
+
+      const cleanReferenceRule =
+        'CLEAN REFERENCE REMOVAL (CRITICAL — ZERO ReferenceError): Whenever a SEARCH/REPLACE patch removes, renames, or replaces any UI element, modal (such as an authScreen modal), helper function, or variable, you MUST ALSO remove or update EVERY reference, DOM query (getElementById/querySelector), and event listener referencing that removed element or variable across all files so ReferenceError: X is not defined NEVER happens.';
 
       const editSystem = isHtmlOnlyProject
         ? `You are performing a FAST SURGICAL DIFF EDIT on an existing modular HTML/CSS/JS ${effectiveEditType} project (${Object.keys(filesToEdit).join(', ')}).
@@ -3697,13 +3829,14 @@ DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
   new updated lines
   >>>>>>> REPLACE
 - Only output files you are changing. Never rewrite unchanged code! (If creating a brand-new file that doesn't exist yet, output its full content under ===FILE: newfile===.)
-SURGICAL PRESERVATION RULES:
+SURGICAL PRESERVATION & CLEANUP RULES:
 1. Preserve ALL existing working features, \`window.GAME_CONFIG\`, HTML element IDs, CSS classes, \`localStorage\` / \`window.EndlockDB\` keys, and event listeners unless explicitly asked to remove or replace them.
-2. Keep Pure Vanilla JS in \`app.js\` and \`<script>\` (zero TypeScript syntax like \`as Type\`, \`: string\`, or \`!.\`).
-3. Keep generous spacing (\`p-6\`, \`gap-6\`), crisp \`border-white/10\` (dark) / \`border-slate-200/80\` (light) depth, realistic domain copy (never 'Lorem ipsum' or 'Item 1'), and leverage pre-injected \`window.UIHelper\` (toast, modal, chart, exportCSV) & \`window.AppHelper\` (router, authModal) when adding charts, notifications, CSV exports, multi-page views, or login.
-4. If the edit adds shared/multi-user persistence, use \`await window.EndlockDB?.get(key)\` and \`await window.EndlockDB?.set(key, value)\`.
-5. If the edit asks for Supabase/auth, load \`https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2\` and wire \`window.supabase.createClient()\`.
-6. ${suggestionsLangHint}`
+2. ${cleanReferenceRule}
+3. Keep Pure Vanilla JS in \`app.js\` and \`<script>\` (zero TypeScript syntax like \`as Type\`, \`: string\`, or \`!.\`).
+4. Keep generous spacing (\`p-6\`, \`gap-6\`), crisp \`border-white/10\` (dark) / \`border-slate-200/80\` (light) depth, realistic domain copy (never 'Lorem ipsum' or 'Item 1'), and leverage pre-injected \`window.UIHelper\` (toast, modal, chart, exportCSV) & \`window.AppHelper\` (router, authModal) when adding charts, notifications, CSV exports, multi-page views, or login.
+5. If the edit adds shared/multi-user persistence, use \`await window.EndlockDB?.get(key)\` and \`await window.EndlockDB?.set(key, value)\`.
+6. If the edit asks for Supabase/auth, load \`https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2\` and wire \`window.supabase.createClient()\`.
+7. ${suggestionsLangHint}`
         : `You are a friendly AI Co-Builder performing a FAST SURGICAL DIFF EDIT on an existing ${effectiveEditType} project.
 DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
 - Inside <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>>>, output targeted Search/Replace patch blocks instead of rewriting the whole file:
@@ -3712,6 +3845,7 @@ DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
   =======
   new updated lines
   >>>>>>> REPLACE
+- ${cleanReferenceRule}
 - Keep ALL data, components, and logic inside the existing file structure, preserving all existing working features, IDs, controls, callbacks, and state. Keep any short reply inside <<<REPLY>>> ... <<<END_REPLY>>>.
 - ${suggestionsLangHint}`;
 
@@ -3725,8 +3859,13 @@ DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
       }
       contextParts.push(surgicalContext.contextText);
       const targetedHints: string[] = [
-        'DIFF PATCH REMINDER: Copy the <<<<<<< SEARCH block verbatim from the current codebase above so every line matches accurately; change only what is needed for this request.',
+        'DIFF PATCH REMINDER: Copy the <<<<<<< SEARCH block verbatim from the current codebase above so every line matches accurately; change only what is needed for this request, and if you delete or rename any modal/DOM element/variable (e.g. authScreen), remove ALL dangling references and event listeners to it across every file.',
       ];
+      if (wants3DEdit) {
+        targetedHints.push(
+          'REAL 3D THREE.JS REQUIREMENT: Keep/use Three.js (https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js) in index.html, real THREE.Scene + THREE.PerspectiveCamera + THREE.WebGLRenderer + AmbientLight/DirectionalLight + window.AssetHelper (createLowPolyTerrain, createCar, createTree, createCharacter), window.ControlHelper.attachThirdPerson(...), window.JuiceHelper, and window.GameHelper—NEVER replace 3D with a flat 2D <canvas> triangle.'
+        );
+      }
       if (activeVibePreset) {
         targetedHints.push(activeVibePreset.promptInstruction);
       }
@@ -3765,6 +3904,7 @@ DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
       const { extractedReply } = parsed;
 
       let diffMatchFailed = false;
+      let danglingRemovedSymbols: string[] = [];
 
       if (parsed.foundAnyBlock) {
         const merged: VirtualFiles = { ...filesToEdit };
@@ -3790,6 +3930,17 @@ DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
           } else {
             merged[filePath] = blockContent;
             changedPaths.push(filePath);
+          }
+        }
+
+        if (!diffMatchFailed && (changedPaths.length > 0 || parsed.deleted.length > 0)) {
+          danglingRemovedSymbols = findDanglingRemovedSymbols(
+            filesToEdit,
+            merged,
+            rawWithoutSuggestions
+          );
+          if (danglingRemovedSymbols.length > 0) {
+            diffMatchFailed = true;
           }
         }
 
@@ -3836,49 +3987,63 @@ DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
         }
 
         if (appliedKey && appliedSource !== null) {
-          callbacks?.onStepPhase?.('verify', 'Sanitizing & bundling project');
-          const cleanFiles = finalizeExtractedFiles(
-            applyReactHookAutoImports(
-              sanitizeVirtualFiles({ ...filesToEdit, [appliedKey]: appliedSource }, effectiveEditType),
-              callbacks
-            )
-          );
-          const rawBundled = bundleVirtualFiles(cleanFiles, effectiveEditType);
-          const bundled =
-            !isReactVirtualProject(cleanFiles) ? preFlightSanitizeHtml(rawBundled) : rawBundled;
-          callbacks?.onActivity?.({
-            kind: 'file',
-            filePath: appliedKey,
-            text: `Patched ${appliedKey}`,
-          });
-          callbacks?.onStepPhase?.('done');
-          const baseReply =
-            (extractedReply ? extractAndStripSuggestions(extractedReply).cleaned : '') ||
-            buildFallbackCoBuilderReply(prompt, effectiveEditType, bundled, true, [appliedKey]);
-          return {
-            code: bundled,
-            files: cleanFiles,
-            effectiveType: effectiveEditType,
-            codeChanged: true,
-            reply: baseReply,
-            suggestions: activeSuggestions,
-          };
+          const candidateMerged = { ...filesToEdit, [appliedKey]: appliedSource };
+          const dangling = findDanglingRemovedSymbols(filesToEdit, candidateMerged, cleaned);
+          if (dangling.length > 0) {
+            danglingRemovedSymbols = dangling;
+            diffMatchFailed = true;
+          } else {
+            callbacks?.onStepPhase?.('verify', 'Sanitizing & bundling project');
+            const cleanFiles = finalizeExtractedFiles(
+              applyReactHookAutoImports(
+                sanitizeVirtualFiles(candidateMerged, effectiveEditType),
+                callbacks
+              )
+            );
+            const rawBundled = bundleVirtualFiles(cleanFiles, effectiveEditType);
+            const bundled =
+              !isReactVirtualProject(cleanFiles) ? preFlightSanitizeHtml(rawBundled) : rawBundled;
+            callbacks?.onActivity?.({
+              kind: 'file',
+              filePath: appliedKey,
+              text: `Patched ${appliedKey}`,
+            });
+            callbacks?.onStepPhase?.('done');
+            const baseReply =
+              (extractedReply ? extractAndStripSuggestions(extractedReply).cleaned : '') ||
+              buildFallbackCoBuilderReply(prompt, effectiveEditType, bundled, true, [appliedKey]);
+            return {
+              code: bundled,
+              files: cleanFiles,
+              effectiveType: effectiveEditType,
+              codeChanged: true,
+              reply: baseReply,
+              suggestions: activeSuggestions,
+            };
+          }
         } else {
           diffMatchFailed = true;
         }
       }
 
-      // Automatic fallback to full-file replacement whenever a SEARCH/REPLACE block failed to match
+      // Automatic fallback to full-file replacement whenever a SEARCH/REPLACE block failed to match or left dangling references
       if (diffMatchFailed) {
         callbacks?.onActivity?.({
           kind: 'info',
-          text: '🔄 Diff search block missed exact lines — falling back to full-file replacement...',
+          text:
+            danglingRemovedSymbols.length > 0
+              ? `🧹 Detected removed symbol reference (${danglingRemovedSymbols.join(', ')}) — cleaning references safely...`
+              : '🔄 Diff search block missed exact lines — falling back to full-file replacement...',
         });
         callbacks?.onStreamChunk?.('');
+        const danglingNote =
+          danglingRemovedSymbols.length > 0
+            ? ` CRITICAL: Previous patch removed ${danglingRemovedSymbols.join(', ')}, leaving dangling references. Remove EVERY remaining call, DOM query, and event listener referencing ${danglingRemovedSymbols.join(', ')} so zero ReferenceError occurs.`
+            : '';
         const fullFileSystem = isHtmlOnlyProject
           ? `You are performing a SURGICAL FOLLOW-UP EDIT on an existing HTML/CSS/JS ${effectiveEditType} project (${Object.keys(filesToEdit).join(', ')}).
-Output COMPLETE, FULL updated files from start to finish using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (or complete <!DOCTYPE html>...</html>). NEVER output <<<<<<< SEARCH or partial diff blocks! Preserve all existing working features, IDs, \`window.GAME_CONFIG\`, and event listeners. ${suggestionsLangHint}`
-          : `Output the COMPLETE, FULL updated file content from start to finish inside <<<FILE: App.tsx>>> ... <<<END_FILE>>>. NEVER output <<<<<<< SEARCH or partial diff blocks! Preserve all existing features and IDs. ${suggestionsLangHint}`;
+Output COMPLETE, FULL updated files from start to finish using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (or complete <!DOCTYPE html>...</html>). NEVER output <<<<<<< SEARCH or partial diff blocks! Preserve all existing working features, IDs, \`window.GAME_CONFIG\`, and event listeners, and remove ALL dangling references/listeners whenever any UI element or variable is deleted.${danglingNote} ${suggestionsLangHint}`
+          : `Output the COMPLETE, FULL updated file content from start to finish inside <<<FILE: App.tsx>>> ... <<<END_FILE>>>. NEVER output <<<<<<< SEARCH or partial diff blocks! Preserve all existing features and IDs, and remove ALL dangling references whenever an element or variable is deleted.${danglingNote} ${suggestionsLangHint}`;
 
         const fallbackRes = await callServerChatProxy(
           [
@@ -3886,7 +4051,7 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
             {
               role: 'user',
               content: buildMultimodalUserContent(
-                `CURRENT VIRTUAL CODEBASE:\n${formatVirtualFilesForPrompt(filesToEdit)}\n\nApply this edit cleanly using COMPLETE updated files (no diff markers):\n${prompt}`,
+                `CURRENT VIRTUAL CODEBASE:\n${formatVirtualFilesForPrompt(filesToEdit)}\n\nApply this edit cleanly using COMPLETE updated files (no diff markers, and zero dangling references to removed elements/variables):${danglingNote}\n${prompt}`,
                 attachments
               ),
             },
@@ -4027,7 +4192,21 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     const wantsSupabaseBuild = SUPABASE_INTENT_REGEX.test(prompt);
     const wantsSaasUiHelper = !isGame && SAAS_UIHELPER_INTENT_REGEX.test(prompt);
     const wantsMultiPageAuth = !isGame && MULTIPAGE_AUTH_INTENT_REGEX.test(prompt);
+    const wants3DGame = isGame && is3DGamePrompt(prompt);
     const extraBuildHints: string[] = [];
+    if (wants3DGame) {
+      extraBuildHints.push(
+        `MANDATORY REAL 3D THREE.JS + BUILT-IN GAME HELPERS ARCHITECTURE (NON-NEGOTIABLE):
+- index.html MUST include \`<script src="https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js"></script>\` inside \`<head>\` BEFORE your deferred game scripts.
+- app.js MUST instantiate a real \`new THREE.Scene()\`, \`new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000)\`, \`new THREE.WebGLRenderer({ antialias: true })\` sized to the full viewport, \`THREE.AmbientLight\` + \`THREE.DirectionalLight\` (with shadows + sky/fog), and set \`window.THREE = THREE;\`.
+- MUST build the 3D world, vehicles/tanks/characters, props, camera controller, juice, and HUD using real Three.js meshes AND the pre-injected helpers:
+  * \`window.AssetHelper\`: \`createLowPolyTerrain()\`, \`createCar({ color })\`, \`createTree({ x, z, scale })\`, \`createCharacter({ color })\`, \`createTexture('road' | 'grass' | 'grid')\`
+  * \`window.ControlHelper.attachThirdPerson(camera, playerMesh, { speed, distance, height })\` (or \`attachFirstPerson(camera, playerObj, opts)\`)
+  * \`window.JuiceHelper.shake(intensity, durationMs)\`, \`hitStop(ms)\`, \`squash(mesh)\`, \`floatingText(text, pos, { camera })\`
+  * \`window.GameHelper.setScore(val)\`, \`setHealth(hp, maxHp)\`, \`gameOver({ title, score, bestScore, onRestart })\`, \`showToast(msg, type)\`
+- STRICTLY FORBIDDEN: NEVER fake a 3D game with a flat 2D \`<canvas>\` \`getContext('2d')\` triangle or 2D top-down shapes!`
+      );
+    }
     if (useMultiFileBlueprint) {
       extraBuildHints.push(
         `3-PHASE PRO FULL-STACK ARCHITECT MODE (COMPLEXITY ${promptComplexity}/6 — MANDATORY):
@@ -4075,8 +4254,11 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
 
     const attachmentText = formatAttachmentsText(attachments);
     const engineerSystem = isGame ? HIGH_GRAPHICS_GAME_SYSTEM_PROMPT : PRO_WEB_APP_SYSTEM_PROMPT;
+    const gameVisualDesc = wants3DGame
+      ? 'REAL 3D WebGL scene powered by Three.js (<script src="https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js"></script> in index.html, new THREE.Scene(), new THREE.PerspectiveCamera(), new THREE.WebGLRenderer(), AmbientLight + DirectionalLight, window.AssetHelper, window.ControlHelper.attachThirdPerson(...), window.JuiceHelper, and window.GameHelper — NEVER a flat 2D canvas triangle!)'
+      : 'explicit canvas.width = window.innerWidth; canvas.height = window.innerHeight; + resize listener BEFORE spawning entities, active animated background + player preview on frame 1, reverse loops for (let i = arr.length - 1; i >= 0; i--), glowing procedural Canvas2D graphics';
     const baseUserPrompt = isGame
-      ? `Build a complete, vibrant, immediately playable 60fps HTML5 game output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='} (complete <!DOCTYPE html>...</html> in index.html). Expose tunable gameplay constants at the top of ${useMultiFileBlueprint ? 'state.js (or app.js)' : 'app.js'} inside window.GAME_CONFIG = { speed: ..., jumpForce: ..., gravity: ..., spawnRate: ... } and read them dynamically from window.GAME_CONFIG inside the 60fps update loop. Include Google Fonts (Inter/Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), DOMContentLoaded + el?.addEventListener + event delegation, explicit canvas.width = window.innerWidth; canvas.height = window.innerHeight; + resize listener BEFORE spawning entities, active animated background + player preview on frame 1, reverse loops for (let i = arr.length - 1; i >= 0; i--), glowing procedural Canvas2D graphics, particle bursts, screen shake, try/catch Web Audio SFX, ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
+      ? `Build a complete, vibrant, immediately playable 60fps ${wants3DGame ? '3D Three.js WebGL' : 'HTML5'} game output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='} (complete <!DOCTYPE html>...</html> in index.html). Expose tunable gameplay constants at the top of ${useMultiFileBlueprint ? 'state.js (or app.js)' : 'app.js'} inside window.GAME_CONFIG = { speed: ..., jumpForce: ..., gravity: ..., spawnRate: ... } and read them dynamically from window.GAME_CONFIG inside the 60fps update loop. Include Google Fonts (Inter/Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), DOMContentLoaded + el?.addEventListener + event delegation, ${gameVisualDesc}, particle bursts, screen shake, try/catch Web Audio SFX, ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
       : `Build a polished, production-grade responsive web app output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='}. Include Google Fonts (Inter + Cairo for Arabic) and Tailwind CDN in index.html, generous spacing (p-6 / gap-6), crisp typography hierarchy, border-white/10 (dark) or border-slate-200/80 (light) glassmorphic depth, inline Lucide SVGs / window.lucide, realistic domain sample data (NEVER "Lorem ipsum" or "Item 1"), pre-injected window.UIHelper (toast, modal, chart, exportCSV) + window.AppHelper (router, authModal) + window.DataHelper persistence, and DOMContentLoaded + el?.addEventListener + container event delegation for: ${prompt}`;
     extraBuildHints.push(suggestionsLangHint);
     const promptWithHints =
@@ -4127,7 +4309,7 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
             {
               role: 'system',
               content:
-                `Output ONLY complete modular files using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (or one complete <!DOCTYPE html> ... </html>). NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE). Include Tailwind CDN + Google Fonts Inter/Cairo, wrap JS in DOMContentLoaded with optional chaining (el?.addEventListener) and container event delegation, and wrap any Web Audio code in try { ... } catch(e) {} initializing AudioContext only on click/keydown. ${suggestionsLangHint}`,
+                `Output ONLY complete modular files using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (or one complete <!DOCTYPE html> ... </html>). NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE). Include Tailwind CDN + Google Fonts Inter/Cairo, wrap JS in DOMContentLoaded with optional chaining (el?.addEventListener) and container event delegation, and wrap any Web Audio code in try { ... } catch(e) {} initializing AudioContext only on click/keydown.${wants3DGame ? ' Because this is a 3D game, index.html MUST load https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js and app.js MUST create real THREE.Scene, THREE.PerspectiveCamera, THREE.WebGLRenderer, lighting, and use window.AssetHelper, window.ControlHelper.attachThirdPerson, window.JuiceHelper, and window.GameHelper—NEVER a flat 2D canvas triangle!' : ''} ${suggestionsLangHint}`,
             },
             {
               role: 'user',
@@ -4158,6 +4340,53 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
         }
       } catch (recoveryErr) {
         if (isAbortError(recoveryErr, callbacks?.signal)) throw recoveryErr;
+      }
+    }
+
+    // Real 3D Three.js verification guard: never accept a flat 2D canvas triangle when a 3D game was requested
+    if (
+      wants3DGame &&
+      activeExtracted.hasRunnableEntry &&
+      !isReactVirtualProject(activeExtracted.files) &&
+      !hasRealThreeJsScene(activeExtracted.files) &&
+      !callbacks?.signal?.aborted
+    ) {
+      callbacks?.onActivity?.({
+        kind: 'heal',
+        text: '🎮 Upgrading 3D game to real Three.js WebGL + AssetHelper & ControlHelper...',
+      });
+      callbacks?.onStreamChunk?.('');
+      try {
+        const upgrade3DRes = await callServerChatProxy(
+          [
+            { role: 'system', content: HIGH_GRAPHICS_GAME_SYSTEM_PROMPT },
+            {
+              role: 'user',
+              content: `Rebuild this as a REAL 3D Three.js WebGL game (do NOT use a flat 2D canvas triangle!).
+index.html MUST include <script src="${THREE_JS_CDN_URL}"></script> in <head>.
+app.js MUST create a real new THREE.Scene(), new THREE.PerspectiveCamera(...), new THREE.WebGLRenderer({ antialias: true }), THREE.AmbientLight + THREE.DirectionalLight, set window.THREE = THREE, and use window.AssetHelper (createLowPolyTerrain(), createCar(), createTree(), createCharacter()), window.ControlHelper.attachThirdPerson(camera, playerMesh, ...), window.JuiceHelper, and window.GameHelper.
+Request: ${prompt.slice(0, 700)}\n${suggestionsLangHint}`,
+            },
+          ],
+          wrappedBuildCallbacks,
+          { maxTokens: 16000, timeoutMs: 240000, modeHint: 'build', purpose: 'heal' }
+        );
+        const upgradedSuggestions = extractAndStripSuggestions(
+          extractPlanFromStream(upgrade3DRes.text).cleaned
+        );
+        if (upgradedSuggestions.suggestions.length > 0) {
+          activeSuggestions = upgradedSuggestions.suggestions;
+        }
+        const upgradedExtracted = extractProjectFilesSmart(upgradedSuggestions.cleaned);
+        if (
+          upgradedExtracted.hasRunnableEntry &&
+          !Object.values(upgradedExtracted.files).some(v => containsDiffMarkers(v)) &&
+          hasRealThreeJsScene(upgradedExtracted.files)
+        ) {
+          activeExtracted = upgradedExtracted;
+        }
+      } catch (upgradeErr) {
+        if (isAbortError(upgradeErr, callbacks?.signal)) throw upgradeErr;
       }
     }
 
@@ -4247,9 +4476,10 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
   =======
   upgraded implementation lines
   >>>>>>> REPLACE
-- Preserve ALL existing working features, HTML IDs, window globals, <script> defer order, Pure Vanilla JS (NO TypeScript syntax), and window.GAME_CONFIG tuning hooks.
+- Preserve ALL existing working features, HTML IDs, window globals, <script> defer order, Pure Vanilla JS (NO TypeScript syntax), and window.GAME_CONFIG tuning hooks.${wants3DGame ? ' Keep real Three.js (THREE.Scene, PerspectiveCamera, WebGLRenderer, lighting) + window.AssetHelper + window.ControlHelper + window.JuiceHelper + window.GameHelper!' : ''}
+- CLEAN REFERENCE REMOVAL: Whenever a patch removes or replaces a UI element, modal (such as authScreen), or variable, remove EVERY reference, DOM query, and event listener referencing it so ReferenceError never occurs.
 - ${suggestionsLangHint}`
-            : `You are executing Sequential Milestone ${mIdx + 1}/${resolvedMilestones.length} on a React/TSX build using SURGICAL DIFF PATCHING inside <<<FILE: path>>> ... <<<END_FILE>>> with <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks. ${suggestionsLangHint}`;
+            : `You are executing Sequential Milestone ${mIdx + 1}/${resolvedMilestones.length} on a React/TSX build using SURGICAL DIFF PATCHING inside <<<FILE: path>>> ... <<<END_FILE>>> with <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks. Whenever removing a UI element or variable, also remove all references to it. ${suggestionsLangHint}`;
 
           const milestoneUserPrompt = `ORIGINAL GOAL: ${prompt.slice(0, 700)}
 

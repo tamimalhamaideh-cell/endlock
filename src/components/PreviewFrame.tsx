@@ -43,7 +43,10 @@ import {
   injectEndlockDbIntoHtml,
   sanitizeEndlockAppId,
 } from '@/utils/endlockDbScript';
-import { buildPreviewRuntimeHelpersScript } from '@/utils/gameRuntimeHelpers';
+import {
+  buildPreviewRuntimeHelpersScript,
+  THREEJS_CDN_URL,
+} from '@/utils/gameRuntimeHelpers';
 import { ENGINE_HELPERS_SOURCE } from '@/utils/engineHelpersTemplate';
 import {
   bundleVirtualFiles,
@@ -241,11 +244,16 @@ function injectErrorHook(
     }
   );
   let withDb = injectEndlockDbIntoHtml(sanitized, appId);
+  const needsThreeScript =
+    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
+      withDb
+    ) && !/<script\b[^>]*\bsrc\s*=\s*["'][^"']*three(?:\.min|\.module)?(?:\.cjs)?\.js[^"']*["']/i.test(withDb);
+  const threeScriptTag = needsThreeScript ? `<script src="${THREEJS_CDN_URL}"></script>\n` : '';
   const helpersScript = withDb.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')
     ? ''
     : buildPreviewRuntimeHelpersScript(appSecrets);
   const errorHook = withDb.includes('__gameError') ? '' : ERROR_HOOK;
-  const headPayload = `${errorHook}${helpersScript}`;
+  const headPayload = `${errorHook}${threeScriptTag}${helpersScript}`;
   if (!headPayload) return withDb;
   if (/<head[^>]*>/i.test(withDb)) {
     return withDb.replace(/<head[^>]*>/i, (m) => `${m}${headPayload}`);
@@ -305,8 +313,9 @@ function buildImportMapPreviewHtml(
   const cssContent = cssChunks.join('\n\n').replace(/<\/style/gi, '<\\/style');
   const defaultBg = creationType === 'game' ? '#0f172a' : '#f8fafc';
   const serializedFiles = JSON.stringify(preparedFiles).replace(/</g, '\\u003c');
-  const usesThree = /\bTHREE\b|['"]three['"]/.test(allSource);
+  const usesThree = /\b(?:THREE|AssetHelper|ControlHelper)\b|['"]three['"]/.test(allSource);
   const runtimeHelpersScript = buildPreviewRuntimeHelpersScript(appSecrets);
+  const threeHeadScript = usesThree ? `<script src="${THREEJS_CDN_URL}"></script>` : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -315,6 +324,7 @@ function buildImportMapPreviewHtml(
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Endlock Preview</title>
     ${dbScriptTag}
+    ${threeHeadScript}
     ${runtimeHelpersScript}
     <script>
       (function () {
