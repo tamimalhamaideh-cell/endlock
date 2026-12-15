@@ -115,6 +115,7 @@ export interface ChatMessage {
   activities?: BuildActivityEntry[];
   generatedFiles?: string[];
   buildSteps?: BuildChecklistStep[];
+  planBullets?: string[];
   buildDurationMs?: number;
 }
 

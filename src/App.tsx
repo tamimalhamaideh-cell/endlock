@@ -44,6 +44,7 @@ import {
   getStoredByokConfig,
   isCreditOrQuotaError,
   isGameBuildPrompt,
+  mergePlanBullets,
   setSelectedModelTier,
   subscribeQuotaUpdates,
   type BuildActivityInput,
@@ -295,6 +296,7 @@ export default function App() {
   const [versionHistory, setVersionHistory] = useState<ProjectVersionSnapshot[]>([]);
   const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
   const [livePlanBullets, setLivePlanBullets] = useState<string[]>([]);
+  const activePlanBulletsRef = useRef<string[]>([]);
   const [nextStepSuggestions, setNextStepSuggestions] = useState<string[]>([]);
   // Last prompts sent for follow-up edit context
   const recentPromptsRef = useRef<string[]>([]);
@@ -436,6 +438,7 @@ export default function App() {
 
   const clearBuildSteps = useCallback(() => {
     activeBuildStepsRef.current = [];
+    activePlanBulletsRef.current = [];
     buildStartedAtRef.current = 0;
     setActiveBuildSteps([]);
     setLivePlanBullets([]);
@@ -482,7 +485,9 @@ export default function App() {
     buildStartedAtRef.current = now;
     const initial = createInitialBuildSteps(now);
     activeBuildStepsRef.current = initial;
+    activePlanBulletsRef.current = [];
     setActiveBuildSteps(initial);
+    setLivePlanBullets([]);
   }, []);
 
   const advanceBuildStep = useCallback((phase: BuildStepId, detail?: string) => {
@@ -921,7 +926,9 @@ export default function App() {
             },
             onPlanChecklist: bullets => {
               if (!controller.signal.aborted && seq === generationSeqRef.current) {
-                setLivePlanBullets(bullets);
+                const merged = mergePlanBullets(activePlanBulletsRef.current, bullets);
+                activePlanBulletsRef.current = merged;
+                setLivePlanBullets(merged);
               }
             },
             onIntermediateResult: snapshot => {
@@ -1041,10 +1048,16 @@ export default function App() {
           advanceBuildStep('done');
           const capturedSteps =
             activeBuildStepsRef.current.length > 0 ? [...activeBuildStepsRef.current] : undefined;
+          const capturedPlanBullets =
+            activePlanBulletsRef.current.length > 0 ? [...activePlanBulletsRef.current] : undefined;
           const generatedFileList = nextFiles ? sortVirtualPaths(Object.keys(nextFiles)) : undefined;
 
           const shouldAddAssistantMsg = Boolean(
-            result.reply || capturedActivities || generatedFileList || capturedSteps
+            result.reply ||
+              capturedActivities ||
+              generatedFileList ||
+              capturedSteps ||
+              capturedPlanBullets
           );
           const assistantMsg: ChatMessage | null = shouldAddAssistantMsg
             ? {
@@ -1054,6 +1067,7 @@ export default function App() {
                 createdAt: Date.now(),
                 ...(capturedActivities ? { activities: capturedActivities } : {}),
                 ...(capturedSteps ? { buildSteps: capturedSteps } : {}),
+                ...(capturedPlanBullets ? { planBullets: capturedPlanBullets } : {}),
                 ...(typeof totalDurationMs === 'number' ? { buildDurationMs: totalDurationMs } : {}),
                 ...(generatedFileList && generatedFileList.length > 0
                   ? { generatedFiles: generatedFileList }

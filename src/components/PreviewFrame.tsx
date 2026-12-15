@@ -45,7 +45,7 @@ import {
 } from '@/utils/endlockDbScript';
 import {
   buildPreviewRuntimeHelpersScript,
-  THREEJS_CDN_URL,
+  buildThreeJsScriptTags,
 } from '@/utils/gameRuntimeHelpers';
 import { ENGINE_HELPERS_SOURCE } from '@/utils/engineHelpersTemplate';
 import {
@@ -244,11 +244,22 @@ function injectErrorHook(
     }
   );
   let withDb = injectEndlockDbIntoHtml(sanitized, appId);
+  // Replace any Three.js CDN <script> (including broken post-r160 three@0.169.0 / 0.170.0) with three@0.128.0 + unpkg dual-CDN fallback
+  let replacedExistingThree = false;
+  withDb = withDb.replace(
+    /<script\b[^>]*\bsrc\s*=\s*["'][^"']*three(?:\.min|\.module)?(?:\.cjs)?\.js[^"']*["'][^>]*>\s*<\/script>/gi,
+    () => {
+      if (replacedExistingThree) return '';
+      replacedExistingThree = true;
+      return buildThreeJsScriptTags().trim();
+    }
+  );
   const needsThreeScript =
+    !replacedExistingThree &&
     /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
       withDb
-    ) && !/<script\b[^>]*\bsrc\s*=\s*["'][^"']*three(?:\.min|\.module)?(?:\.cjs)?\.js[^"']*["']/i.test(withDb);
-  const threeScriptTag = needsThreeScript ? `<script src="${THREEJS_CDN_URL}"></script>\n` : '';
+    );
+  const threeScriptTag = needsThreeScript ? buildThreeJsScriptTags() : '';
   const helpersScript = withDb.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')
     ? ''
     : buildPreviewRuntimeHelpersScript(appSecrets);
@@ -315,7 +326,7 @@ function buildImportMapPreviewHtml(
   const serializedFiles = JSON.stringify(preparedFiles).replace(/</g, '\\u003c');
   const usesThree = /\b(?:THREE|AssetHelper|ControlHelper)\b|['"]three['"]/.test(allSource);
   const runtimeHelpersScript = buildPreviewRuntimeHelpersScript(appSecrets);
-  const threeHeadScript = usesThree ? `<script src="${THREEJS_CDN_URL}"></script>` : '';
+  const threeHeadScript = usesThree ? buildThreeJsScriptTags().trim() : '';
 
   return `<!DOCTYPE html>
 <html lang="en">

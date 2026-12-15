@@ -1306,7 +1306,9 @@ ${combinedSections.join('\n\n')}
 
   const extraScripts = [
     needsPhaser ? '<script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>' : '',
-    needsThree ? '<script src="https://cdn.jsdelivr.net/npm/three@0.169.0/dist/three.min.js"></script>' : '',
+    needsThree
+      ? '<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js" onerror="window.__threeJsFailed=true"></script>\n    <script>if(!window.THREE){document.write(\'<script src="https://unpkg.com/three@0.128.0/build/three.min.js"><\\/script>\');}</script>'
+      : '',
     needsHowler ? '<script src="https://cdn.jsdelivr.net/npm/howler@2.2.4/dist/howler.min.js"></script>' : '',
     needsPeerJs ? '<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>' : '',
     needsChartJs ? '<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>' : '',

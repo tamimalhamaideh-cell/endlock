@@ -701,6 +701,7 @@ export function DashboardSidebar({
                       <LiveProgressCard
                         steps={msg.buildSteps}
                         loading={false}
+                        planBullets={msg.planBullets}
                         activities={msg.activities}
                         generatedFiles={msg.generatedFiles}
                         buildDurationMs={msg.buildDurationMs}

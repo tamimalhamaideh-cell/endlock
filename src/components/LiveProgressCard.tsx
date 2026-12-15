@@ -12,7 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { BuildActivityEntry, BuildChecklistStep } from '@/types';
-import { extractPlanFromStream } from '@/services/aiService';
+import { extractPlanFromStream, mergePlanBullets } from '@/services/aiService';
 
 interface LiveProgressCardProps {
   steps: BuildChecklistStep[];
@@ -49,12 +49,14 @@ export function LiveProgressCard({
   const [showLiveCode, setShowLiveCode] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
 
-  const resolvedPlanBullets =
+  const resolvedPlanBullets = mergePlanBullets(
+    [],
     planBullets && planBullets.length > 0
       ? planBullets
       : code
       ? extractPlanFromStream(code).items
-      : [];
+      : []
+  );
 
   useEffect(() => {
     if (!loading) {
@@ -283,7 +285,7 @@ export function LiveProgressCard({
                     className="flex items-start gap-1.5 text-[10.5px] leading-snug text-slate-700"
                   >
                     <Check size={10} className="mt-0.5 shrink-0 text-emerald-600" />
-                    <span className="min-w-0 flex-1 break-words">{bullet}</span>
+                    <span className="min-w-0 flex-1 whitespace-normal break-words">{bullet}</span>
                   </li>
                 ))}
               </ul>

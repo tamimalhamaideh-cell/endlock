@@ -11,11 +11,16 @@
 // - window.AppHelper (router with Back/Forward hash navigation, authModal via DataHelper)
 // ---------------------------------------------------------------------------
 
-export const THREEJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js';
+export const THREEJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js';
+export const THREEJS_FALLBACK_CDN_URL = 'https://unpkg.com/three@0.128.0/build/three.min.js';
 export const PEERJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
 export const LUCIDE_CDN_URL = 'https://unpkg.com/lucide@latest';
 export const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
 export const CHARTJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js';
+
+export function buildThreeJsScriptTags(): string {
+  return `<script src="${THREEJS_CDN_URL}" onerror="window.__threeJsFailed=true"></script>\n<script>if(!window.THREE){document.write('<script src="${THREEJS_FALLBACK_CDN_URL}"><\\/script>');}</script>\n`;
+}
 
 const SAFE_RUNTIME_SECRET_KEYS = new Set([
   'SUPABASE_URL',
@@ -36,6 +41,15 @@ export function buildPreviewRuntimeHelpersScript(
     }
   }
   const serializedSecrets = JSON.stringify(sanitizedSecrets).replace(/</g, '\\u003c');
+  const apiBaseOrigin =
+    typeof window !== 'undefined' &&
+    window.location &&
+    /^https?:/i.test(window.location.origin || '')
+      ? window.location.origin
+      : '';
+  const serializedChatEndpoint = JSON.stringify(
+    apiBaseOrigin ? `${apiBaseOrigin}/api/chat` : '/api/chat'
+  ).replace(/</g, '\\u003c');
 
   return `<script src="${PEERJS_CDN_URL}"></script>
 <script src="${LUCIDE_CDN_URL}"></script>
@@ -1944,7 +1958,7 @@ export function buildPreviewRuntimeHelpersScript(
       }
       msgs.push({ role: 'user', content: cleanPrompt });
 
-      var chatUrl = '/api/chat';
+      var chatUrl = ${serializedChatEndpoint};
       if (typeof window.location === 'object' && window.location.protocol === 'file:') {
         throw new Error('Built-in EndlockAI requires running over http/https with /api/chat.');
       }
