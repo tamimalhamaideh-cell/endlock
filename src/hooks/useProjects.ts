@@ -1,15 +1,28 @@
 import { useState, useEffect, useCallback } from 'react';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { CreationType, SavedProject, ChatMessage, PlanMessage, VirtualFiles } from '@/types';
 import { bundleVirtualFiles, sanitizeHtmlPreview, sanitizeVirtualFiles } from '@/utils/virtualBundler';
 
 const LOCAL_PROJECTS_KEY = 'endlock_saved_projects';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.replace(/\/+$/, '');
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+const hasSupabaseRest = Boolean(supabaseUrl && supabaseKey);
 
-const supabase: SupabaseClient | null =
-  supabaseUrl && supabaseKey ? createClient(supabaseUrl, supabaseKey) : null;
+async function supabaseRest<T>(path: string, init?: RequestInit): Promise<T | null> {
+  if (!supabaseUrl || !supabaseKey) return null;
+  const res = await fetch(`${supabaseUrl}/rest/v1/${path}`, {
+    ...init,
+    headers: {
+      apikey: supabaseKey,
+      Authorization: `Bearer ${supabaseKey}`,
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+  if (!res.ok) return null;
+  if (res.status === 204) return null;
+  return (await res.json()) as T;
+}
 
 function repairSavedProject(project: SavedProject): SavedProject {
   const buildMessages = Array.isArray(project.buildMessages)
@@ -99,18 +112,17 @@ export function useProjects() {
   useEffect(() => {
     let active = true;
     const load = async () => {
-      if (!supabase) return;
+      if (!hasSupabaseRest) return;
       setLoading(true);
       try {
-        const { data, error: fetchError } = await supabase
-          .from('projects')
-          .select('id, title, prompt, code, creation_type, created_at, updated_at')
-          .order('updated_at', { ascending: false });
+        const data = await supabaseRest<SavedProject[]>(
+          'projects?select=id,title,prompt,code,creation_type,created_at,updated_at&order=updated_at.desc'
+        );
 
         if (!active) return;
-        if (!fetchError && Array.isArray(data)) {
+        if (Array.isArray(data)) {
           const localMap = new Map(readLocalProjects().map(p => [p.id, p]));
-          const merged = (data as SavedProject[]).map(p => {
+          const merged = data.map(p => {
             const local = localMap.get(p.id);
             return repairSavedProject({
               ...p,
@@ -151,23 +163,26 @@ export function useProjects() {
     const title = customTitle?.trim() || deriveTitle(prompt, creationType);
     const resolvedBuildMessages = buildMessages ?? messages;
 
-    if (supabase) {
+    if (hasSupabaseRest) {
       try {
         if (existingId) {
-          const { data, error: upErr } = await supabase
-            .from('projects')
-            .update({ prompt, code, updated_at: now })
-            .eq('id', existingId)
-            .select()
-            .single();
-          if (!upErr && data) {
+          const rows = await supabaseRest<SavedProject[]>(
+            `projects?id=eq.${encodeURIComponent(existingId)}&select=*`,
+            {
+              method: 'PATCH',
+              headers: { Prefer: 'return=representation' },
+              body: JSON.stringify({ prompt, code, updated_at: now }),
+            }
+          );
+          const data = Array.isArray(rows) ? rows[0] : null;
+          if (data) {
             let saved: SavedProject | null = null;
             setProjects(prev => {
               const existing = prev.find(p => p.id === existingId);
               const nextBuild = resolvedBuildMessages ?? existing?.buildMessages ?? existing?.messages;
               const nextPlan = planMessages ?? existing?.planMessages;
               saved = {
-                ...(data as SavedProject),
+                ...data,
                 files: files ?? existing?.files,
                 messages: nextBuild,
                 buildMessages: nextBuild,
@@ -180,14 +195,15 @@ export function useProjects() {
             if (saved) return saved;
           }
         } else {
-          const { data, error: insErr } = await supabase
-            .from('projects')
-            .insert({ title, prompt, code, creation_type: creationType })
-            .select()
-            .single();
-          if (!insErr && data) {
+          const rows = await supabaseRest<SavedProject[]>('projects?select=*', {
+            method: 'POST',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({ title, prompt, code, creation_type: creationType }),
+          });
+          const data = Array.isArray(rows) ? rows[0] : null;
+          if (data) {
             const saved: SavedProject = {
-              ...(data as SavedProject),
+              ...data,
               files,
               messages: resolvedBuildMessages,
               buildMessages: resolvedBuildMessages,
@@ -276,9 +292,9 @@ export function useProjects() {
 
   const deleteProject = useCallback(async (id: string): Promise<boolean> => {
     setError('');
-    if (supabase) {
+    if (hasSupabaseRest) {
       try {
-        await supabase.from('projects').delete().eq('id', id);
+        await supabaseRest(`projects?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
       } catch {
         // continue with local delete
       }
@@ -294,9 +310,12 @@ export function useProjects() {
   const renameProject = useCallback(async (id: string, title: string): Promise<boolean> => {
     setError('');
     const now = new Date().toISOString();
-    if (supabase) {
+    if (hasSupabaseRest) {
       try {
-        await supabase.from('projects').update({ title, updated_at: now }).eq('id', id);
+        await supabaseRest(`projects?id=eq.${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ title, updated_at: now }),
+        });
       } catch {
         // continue with local rename
       }

@@ -28,22 +28,92 @@ import { ensureFreshKiloToken, getActiveKiloToken } from '@/services/kiloAuth';
 import { sanitizeScriptTypeScript } from '@/utils/stripTypeScript';
 import { calculatePromptCost } from '@/utils/buildCredits';
 import { getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
+import {
+  BYOK_KEY_STORAGE_KEY,
+  BYOK_PROVIDER_STORAGE_KEY,
+  clearAllNamedByokKeys,
+  deleteNamedByokKey,
+  ensureActiveByokConfig,
+  getActiveByokConfigSync,
+  getByokProviderLabel,
+  isValidByokProvider,
+  listNamedByokKeys,
+  revealNamedByokKey,
+  saveNamedByokKey,
+  setActiveNamedByokKey,
+  subscribeByokVaultUpdates,
+  type ByokConfig,
+  type ByokProvider,
+  type NamedByokKeyMetadata,
+} from '@/utils/byokVault';
 
 // ---------------------------------------------------------------------------
 // Zero-Key Serverless /api/chat Kilo AI Gateway Client
 // ---------------------------------------------------------------------------
 
 export const USER_EMAIL_STORAGE_KEY = 'endlock_user_email';
+export const SELECTED_MODEL_TIER_STORAGE_KEY = 'endlock_selected_model_tier';
 
-export const BYOK_PROVIDER_STORAGE_KEY = 'endlock_byok_provider';
-export const BYOK_KEY_STORAGE_KEY = 'endlock_byok_key';
+export {
+  BYOK_KEY_STORAGE_KEY,
+  BYOK_PROVIDER_STORAGE_KEY,
+  deleteNamedByokKey,
+  getByokProviderLabel,
+  isValidByokProvider,
+  listNamedByokKeys,
+  revealNamedByokKey,
+  saveNamedByokKey,
+  setActiveNamedByokKey,
+  subscribeByokVaultUpdates,
+  type ByokConfig,
+  type ByokProvider,
+  type NamedByokKeyMetadata,
+};
 
-export type ByokProvider = 'gemini' | 'groq' | 'openrouter';
+export type FrontierModelId =
+  | 'kilo-auto/free'
+  | 'google/gemini-4-hydrogen'
+  | 'deepseek/deepseek-v4.1-flash'
+  | 'anthropic/claude-opus-5.5';
 
-export interface ByokConfig {
-  provider: ByokProvider;
-  apiKey: string;
+export interface FrontierModelOption {
+  id: FrontierModelId;
+  label: string;
+  shortLabel: string;
+  badge: string;
+  isFreeTier: boolean;
 }
+
+export const FRONTIER_MODEL_OPTIONS: FrontierModelOption[] = [
+  {
+    id: 'kilo-auto/free',
+    label: 'Auto Free',
+    shortLabel: 'Auto Free',
+    badge: 'Free',
+    isFreeTier: true,
+  },
+  {
+    id: 'google/gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen',
+    shortLabel: 'Gemini 4',
+    badge: 'Pro',
+    isFreeTier: false,
+  },
+  {
+    id: 'deepseek/deepseek-v4.1-flash',
+    label: 'DeepSeek V4.1',
+    shortLabel: 'DeepSeek V4.1',
+    badge: 'Fast',
+    isFreeTier: false,
+  },
+  {
+    id: 'anthropic/claude-opus-5.5',
+    label: 'Claude Opus 5.5',
+    shortLabel: 'Opus 5.5',
+    badge: 'Flagship',
+    isFreeTier: false,
+  },
+];
 
 const GEMINI_BYOK_MODELS = ['gemini-2.5-flash', 'gemini-4-hydrogen'] as const;
 const GROQ_BYOK_URL = 'https://api.groq.com/openai/v1/chat/completions';
@@ -250,8 +320,10 @@ const quotaListeners = new Set<() => void>();
 
 export function subscribeQuotaUpdates(listener: () => void): () => void {
   quotaListeners.add(listener);
+  const unsubVault = subscribeByokVaultUpdates(listener);
   return () => {
     quotaListeners.delete(listener);
+    unsubVault();
   };
 }
 
@@ -263,6 +335,32 @@ function emitQuotaUpdate(): void {
       // ignore listener errors
     }
   }
+}
+
+export function isValidFrontierModelId(raw: string): raw is FrontierModelId {
+  return FRONTIER_MODEL_OPTIONS.some(opt => opt.id === raw);
+}
+
+export function getSelectedModelTier(): FrontierModelId {
+  if (typeof window === 'undefined') return 'kilo-auto/free';
+  try {
+    const raw = (localStorage.getItem(SELECTED_MODEL_TIER_STORAGE_KEY) || '').trim();
+    return isValidFrontierModelId(raw) ? raw : 'kilo-auto/free';
+  } catch {
+    return 'kilo-auto/free';
+  }
+}
+
+export function setSelectedModelTier(model: FrontierModelId): void {
+  const next = isValidFrontierModelId(model) ? model : 'kilo-auto/free';
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(SELECTED_MODEL_TIER_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  }
+  emitQuotaUpdate();
 }
 
 export function isValidUserEmail(raw: string): boolean {
@@ -349,73 +447,37 @@ export function clearStoredUserEmail(): void {
   emitQuotaUpdate();
 }
 
-export function isValidByokProvider(raw: string): raw is ByokProvider {
-  return raw === 'gemini' || raw === 'groq' || raw === 'openrouter';
-}
-
-export function getByokProviderLabel(provider: ByokProvider): string {
-  if (provider === 'gemini') return 'Google Gemini';
-  if (provider === 'groq') return 'Groq';
-  return 'OpenRouter';
-}
-
 export function getStoredByokProvider(): ByokProvider {
-  if (typeof window === 'undefined') return 'gemini';
-  try {
-    const raw = (localStorage.getItem(BYOK_PROVIDER_STORAGE_KEY) || '').trim().toLowerCase();
-    return isValidByokProvider(raw) ? raw : 'gemini';
-  } catch {
-    return 'gemini';
-  }
+  const active = getActiveByokConfigSync();
+  if (active) return active.provider;
+  const list = listNamedByokKeys();
+  return list[0]?.provider ?? 'kilo';
 }
 
 export function getStoredByokKey(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    return (localStorage.getItem(BYOK_KEY_STORAGE_KEY) || '').trim();
-  } catch {
-    return '';
-  }
+  return getActiveByokConfigSync()?.apiKey ?? '';
 }
 
 export function getStoredByokConfig(): ByokConfig | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const rawProvider = (localStorage.getItem(BYOK_PROVIDER_STORAGE_KEY) || '').trim().toLowerCase();
-    const apiKey = (localStorage.getItem(BYOK_KEY_STORAGE_KEY) || '').trim();
-    if (!isValidByokProvider(rawProvider) || !apiKey) return null;
-    return { provider: rawProvider, apiKey };
-  } catch {
-    return null;
-  }
+  return getActiveByokConfigSync();
 }
 
-export function setStoredByokConfig(provider: ByokProvider, rawKey: string): ByokConfig {
+export async function setStoredByokConfig(
+  provider: ByokProvider,
+  rawKey: string,
+  name?: string
+): Promise<ByokConfig> {
   const apiKey = rawKey.trim();
   if (!apiKey) {
     throw new Error('Please paste an API key before saving.');
   }
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(BYOK_PROVIDER_STORAGE_KEY, provider);
-      localStorage.setItem(BYOK_KEY_STORAGE_KEY, apiKey);
-    } catch {
-      // ignore storage errors
-    }
-  }
+  await saveNamedByokKey(name || `My ${getByokProviderLabel(provider)} Key`, provider, apiKey, true);
   emitQuotaUpdate();
   return { provider, apiKey };
 }
 
 export function clearStoredByokConfig(): void {
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.removeItem(BYOK_PROVIDER_STORAGE_KEY);
-      localStorage.removeItem(BYOK_KEY_STORAGE_KEY);
-    } catch {
-      // ignore storage errors
-    }
-  }
+  clearAllNamedByokKeys();
   emitQuotaUpdate();
 }
 
@@ -1231,7 +1293,8 @@ async function callGeminiByokSingle(
   maxTokens: number,
   timeoutMs: number,
   purpose: ChatPurpose,
-  callbacks?: AiRequestCallbacks
+  callbacks?: AiRequestCallbacks,
+  preferredModel?: string
 ): Promise<{ text: string; modelUsed?: string }> {
   const parentSignal = callbacks?.signal;
   throwIfAborted(parentSignal);
@@ -1245,19 +1308,23 @@ async function callGeminiByokSingle(
 
   const bodyPayload = JSON.stringify(buildGeminiRequestPayload(messages, maxTokens));
   let lastStatus = 502;
-  let lastErrorMsg = 'Google Gemini request failed.';
+  let lastErrorMsg = 'Google AI Studio request failed.';
+  const geminiModels: string[] =
+    preferredModel === 'google/gemini-4-hydrogen'
+      ? ['gemini-4-hydrogen', ...GEMINI_BYOK_MODELS.filter(m => m !== 'gemini-4-hydrogen')]
+      : [...GEMINI_BYOK_MODELS];
 
   try {
-    for (let i = 0; i < GEMINI_BYOK_MODELS.length; i++) {
-      const model = GEMINI_BYOK_MODELS[i];
+    for (let i = 0; i < geminiModels.length; i++) {
+      const model = geminiModels[i];
       throwIfAborted(parentSignal);
 
       if (purpose !== 'plan') {
         callbacks?.onActivity?.({
           kind: 'model',
-          text: `🔑 Running Google Gemini (${model}) directly in browser...`,
+          text: `🔑 Running Google AI Studio (${model}) directly in browser...`,
         });
-        callbacks?.onStatus?.(`🔑 Building via Your Google Gemini Key (${model})...`);
+        callbacks?.onStatus?.(`🔑 Building via Your Google AI Studio Key (${model})...`);
       }
 
       const streamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
@@ -1291,13 +1358,13 @@ async function callGeminiByokSingle(
           );
         }
 
-        if (i < GEMINI_BYOK_MODELS.length - 1) {
+        if (i < geminiModels.length - 1) {
           const safeDetail = sanitizeClientErrorMessage(errDetail, `HTTP ${res.status}`);
           callbacks?.onActivity?.({
             kind: 'info',
-            text: `⚠️ ${model} unavailable (${safeDetail}) — falling back to ${GEMINI_BYOK_MODELS[i + 1]}...`,
+            text: `⚠️ ${model} unavailable (${safeDetail}) — falling back to ${geminiModels[i + 1]}...`,
           });
-          callbacks?.onStatus?.(`⚠️ Falling back automatically to ${GEMINI_BYOK_MODELS[i + 1]}...`);
+          callbacks?.onStatus?.(`⚠️ Falling back automatically to ${geminiModels[i + 1]}...`);
           continue;
         }
         throw new ChatApiError(sanitizeClientErrorMessage(errDetail), res.status);
@@ -1329,10 +1396,10 @@ async function callGeminiByokSingle(
         }
       }
 
-      if (i < GEMINI_BYOK_MODELS.length - 1) {
+      if (i < geminiModels.length - 1) {
         callbacks?.onActivity?.({
           kind: 'info',
-          text: `⚠️ ${model} returned empty output — falling back to ${GEMINI_BYOK_MODELS[i + 1]}...`,
+          text: `⚠️ ${model} returned empty output — falling back to ${geminiModels[i + 1]}...`,
         });
       }
     }
@@ -1362,7 +1429,8 @@ async function callOpenAiByokSingle(
   maxTokens: number,
   timeoutMs: number,
   purpose: ChatPurpose,
-  callbacks?: AiRequestCallbacks
+  callbacks?: AiRequestCallbacks,
+  preferredModel?: string
 ): Promise<{ text: string; modelUsed?: string }> {
   const parentSignal = callbacks?.signal;
   throwIfAborted(parentSignal);
@@ -1400,13 +1468,21 @@ async function callOpenAiByokSingle(
     const candidateModels =
       provider === 'groq'
         ? [GROQ_BYOK_MODEL]
-        : await getDynamicOpenRouterFreeModels(timeoutController.signal);
+        : (() => {
+            return getDynamicOpenRouterFreeModels(timeoutController.signal).then(freeModels => {
+              if (preferredModel && preferredModel !== 'kilo-auto/free') {
+                return [preferredModel, ...freeModels.filter(m => m !== preferredModel)];
+              }
+              return freeModels;
+            });
+          })();
+    const resolvedCandidateModels = await candidateModels;
 
     let lastStatus = 502;
     let lastErrorMsg = `${providerLabel} request failed.`;
 
-    for (let i = 0; i < candidateModels.length; i++) {
-      const model = candidateModels[i];
+    for (let i = 0; i < resolvedCandidateModels.length; i++) {
+      const model = resolvedCandidateModels[i];
       throwIfAborted(parentSignal);
 
       if (purpose !== 'plan') {
@@ -1463,12 +1539,12 @@ async function callOpenAiByokSingle(
           throw new ChatApiError(sanitizeClientErrorMessage(errMsg), res.status);
         }
 
-        if (i < candidateModels.length - 1) {
+        if (i < resolvedCandidateModels.length - 1) {
           callbacks?.onActivity?.({
             kind: 'info',
-            text: `⚠️ ${model} unavailable (HTTP ${res.status}) — rotating to ${candidateModels[i + 1]}...`,
+            text: `⚠️ ${model} unavailable (HTTP ${res.status}) — rotating to ${resolvedCandidateModels[i + 1]}...`,
           });
-          callbacks?.onStatus?.(`⚠️ Rotating to ${candidateModels[i + 1]}...`);
+          callbacks?.onStatus?.(`⚠️ Rotating to ${resolvedCandidateModels[i + 1]}...`);
           continue;
         }
         throw new ChatApiError(sanitizeClientErrorMessage(errMsg), res.status);
@@ -1493,10 +1569,10 @@ async function callOpenAiByokSingle(
 
       lastStatus = nonStreamRes.ok ? 502 : nonStreamRes.status;
       lastErrorMsg = `${providerLabel} (${model}) returned empty output.`;
-      if (i < candidateModels.length - 1) {
+      if (i < resolvedCandidateModels.length - 1) {
         callbacks?.onActivity?.({
           kind: 'info',
-          text: `⚠️ ${model} returned empty output — rotating to ${candidateModels[i + 1]}...`,
+          text: `⚠️ ${model} returned empty output — rotating to ${resolvedCandidateModels[i + 1]}...`,
         });
       }
     }
@@ -1530,10 +1606,20 @@ async function callServerChatProxySingle(
   purpose: ChatPurpose,
   callbacks?: AiRequestCallbacks
 ): Promise<{ text: string; modelUsed?: string }> {
-  const byok = getStoredByokConfig();
-  if (byok) {
+  const byok = await ensureActiveByokConfig();
+  const selectedModelTier = getSelectedModelTier();
+
+  if (byok && byok.provider !== 'kilo') {
     if (byok.provider === 'gemini') {
-      return callGeminiByokSingle(byok.apiKey, messages, maxTokens, timeoutMs, purpose, callbacks);
+      return callGeminiByokSingle(
+        byok.apiKey,
+        messages,
+        maxTokens,
+        timeoutMs,
+        purpose,
+        callbacks,
+        selectedModelTier
+      );
     }
     return callOpenAiByokSingle(
       byok.provider,
@@ -1542,12 +1628,18 @@ async function callServerChatProxySingle(
       maxTokens,
       timeoutMs,
       purpose,
-      callbacks
+      callbacks,
+      selectedModelTier
     );
   }
 
   const email = getStoredUserEmail();
-  const kiloToken = await ensureFreshKiloToken().catch(() => getActiveKiloToken());
+  const oauthOrManualKiloToken = await ensureFreshKiloToken().catch(() => getActiveKiloToken());
+  const effectiveKiloToken =
+    byok?.provider === 'kilo' && byok.apiKey
+      ? byok.apiKey
+      : oauthOrManualKiloToken;
+  const requestedModel = effectiveKiloToken ? selectedModelTier : 'kilo-auto/free';
 
   const parentSignal = callbacks?.signal;
   throwIfAborted(parentSignal);
@@ -1569,8 +1661,8 @@ async function callServerChatProxySingle(
   if (isValidUserEmail(email)) {
     requestHeaders['x-user-email'] = email;
   }
-  if (kiloToken) {
-    requestHeaders.Authorization = `Bearer ${kiloToken}`;
+  if (effectiveKiloToken) {
+    requestHeaders.Authorization = `Bearer ${effectiveKiloToken}`;
   }
 
   const sendFetch = (stream: boolean) =>
@@ -1584,6 +1676,7 @@ async function callServerChatProxySingle(
         stream,
         purpose,
         mode: purpose === 'plan' || purpose === 'brainstorm' ? 'plan' : 'build',
+        model: requestedModel,
       }),
     });
 
@@ -2194,6 +2287,72 @@ export interface ParsedBlueprintContract {
   globals: string[];
 }
 
+export interface ParsedArchitectureContract {
+  files: string[];
+  globals: string[];
+  schemaSummary?: string;
+}
+
+export function extractArchitectureFromStream(raw: string): {
+  architecture: ParsedArchitectureContract | null;
+  cleaned: string;
+  hasArchitectureBlock: boolean;
+} {
+  if (!raw || typeof raw !== 'string') {
+    return { architecture: null, cleaned: raw || '', hasArchitectureBlock: false };
+  }
+  const completeMatch = raw.match(/<architecture\b[^>]*>([\s\S]*?)<\/architecture>/i);
+  const partialMatch = !completeMatch ? raw.match(/<architecture\b[^>]*>([\s\S]*)$/i) : null;
+  const hasArchitectureBlock = Boolean(completeMatch || partialMatch);
+
+  let architecture: ParsedArchitectureContract | null = null;
+  if (completeMatch && completeMatch[1]) {
+    try {
+      const parsed = JSON.parse(completeMatch[1].trim()) as {
+        files?: unknown;
+        globals?: unknown;
+        schema?: unknown;
+        tables?: unknown;
+      };
+      if (parsed && typeof parsed === 'object') {
+        const files = Array.isArray(parsed.files)
+          ? parsed.files.filter((f): f is string => typeof f === 'string' && Boolean(f.trim()))
+          : [];
+        const globals = Array.isArray(parsed.globals)
+          ? parsed.globals.filter((g): g is string => typeof g === 'string' && Boolean(g.trim()))
+          : parsed.globals && typeof parsed.globals === 'object'
+            ? Object.keys(parsed.globals)
+            : [];
+        const schemaObj = parsed.schema ?? parsed.tables;
+        const schemaKeys =
+          schemaObj && typeof schemaObj === 'object' && !Array.isArray(schemaObj)
+            ? Object.keys(schemaObj as Record<string, unknown>)
+            : Array.isArray(schemaObj)
+              ? schemaObj.filter((s): s is string => typeof s === 'string')
+              : [];
+        if (files.length > 0 || globals.length > 0 || schemaKeys.length > 0) {
+          architecture = {
+            files,
+            globals,
+            schemaSummary: schemaKeys.length > 0 ? schemaKeys.join(', ') : undefined,
+          };
+        }
+      }
+    } catch {
+      // ignore partial/invalid JSON while streaming
+    }
+  }
+
+  let cleaned = raw;
+  if (completeMatch) {
+    cleaned = cleaned.replace(/<architecture\b[^>]*>[\s\S]*?<\/architecture>\s*/gi, '').trim();
+  } else if (partialMatch) {
+    cleaned = cleaned.replace(/<architecture\b[^>]*>[\s\S]*$/gi, '').trim();
+  }
+
+  return { architecture, cleaned, hasArchitectureBlock };
+}
+
 export function extractBlueprintFromStream(raw: string): {
   blueprint: ParsedBlueprintContract | null;
   cleaned: string;
@@ -2202,8 +2361,9 @@ export function extractBlueprintFromStream(raw: string): {
   if (!raw || typeof raw !== 'string') {
     return { blueprint: null, cleaned: raw || '', hasBlueprintBlock: false };
   }
-  const completeMatch = raw.match(/<blueprint\b[^>]*>([\s\S]*?)<\/blueprint>/i);
-  const partialMatch = !completeMatch ? raw.match(/<blueprint\b[^>]*>([\s\S]*)$/i) : null;
+  const archStripped = extractArchitectureFromStream(raw).cleaned;
+  const completeMatch = archStripped.match(/<blueprint\b[^>]*>([\s\S]*?)<\/blueprint>/i);
+  const partialMatch = !completeMatch ? archStripped.match(/<blueprint\b[^>]*>([\s\S]*)$/i) : null;
   const hasBlueprintBlock = Boolean(completeMatch || partialMatch);
 
   let blueprint: ParsedBlueprintContract | null = null;
@@ -2231,7 +2391,7 @@ export function extractBlueprintFromStream(raw: string): {
     }
   }
 
-  let cleaned = raw;
+  let cleaned = archStripped;
   if (completeMatch) {
     cleaned = cleaned.replace(/<blueprint\b[^>]*>[\s\S]*?<\/blueprint>\s*/gi, '').trim();
   } else if (partialMatch) {
@@ -2329,7 +2489,8 @@ function finalizeExtractedFiles(files: VirtualFiles): VirtualFiles {
   const result: VirtualFiles = { ...files };
   for (const [k, v] of Object.entries(result)) {
     if (typeof v === 'string') {
-      const noBlueprint = extractBlueprintFromStream(v).cleaned;
+      const noArch = extractArchitectureFromStream(v).cleaned;
+      const noBlueprint = extractBlueprintFromStream(noArch).cleaned;
       result[k] = extractPlanFromStream(extractAndStripSuggestions(noBlueprint).cleaned).cleaned;
     }
   }
@@ -2354,7 +2515,8 @@ function extractProjectFilesSmart(raw: string): {
   extractedReply: string | null;
   hasRunnableEntry: boolean;
 } {
-  const blueprintStripped = extractBlueprintFromStream(raw).cleaned;
+  const archStripped = extractArchitectureFromStream(raw).cleaned;
+  const blueprintStripped = extractBlueprintFromStream(archStripped).cleaned;
   const planStripped = extractPlanFromStream(blueprintStripped).cleaned;
   const unwrapped = unwrapOpenAiPayload(planStripped);
 
@@ -2943,6 +3105,7 @@ export function buildSurgicalFileContext(
     'src/App.tsx',
     'components.js',
     'state.js',
+    'db.js',
     'index.html',
     ...allPaths,
   ];
@@ -3056,14 +3219,26 @@ export function wrapCallbacksWithFileActivity(
   if (!callbacks) return undefined;
   const seenFiles = new Set<string>();
   let emittedWritePhase = false;
+  let emittedArchLog = false;
   let emittedBlueprintLog = false;
   let lastPlanSig = '';
   return {
     ...callbacks,
     onStreamChunk: partialText => {
       callbacks.onStreamChunk?.(partialText);
+      const { architecture } = extractArchitectureFromStream(partialText);
+      if (architecture && !emittedArchLog) {
+        emittedArchLog = true;
+        callbacks.onActivity?.({
+          kind: 'plan',
+          text: `🏗️ Phase 1/3 Architecture & Schema locked (${architecture.files.length} modules${
+            architecture.schemaSummary ? ` · schema: ${architecture.schemaSummary}` : ''
+          })`,
+          detail: architecture.files.join(' → '),
+        });
+      }
       const { blueprint } = extractBlueprintFromStream(partialText);
-      if (blueprint && !emittedBlueprintLog) {
+      if (blueprint && !emittedBlueprintLog && !emittedArchLog) {
         emittedBlueprintLog = true;
         callbacks.onActivity?.({
           kind: 'plan',
@@ -3086,6 +3261,7 @@ export function wrapCallbacksWithFileActivity(
         partialText.trim().length > 12 &&
         /[<{]|```|<<<FILE:|={3,}\s*FILE:|import\b|export\b|function\b|const\b/.test(
           partialText
+            .replace(/<architecture\b[^>]*>[\s\S]*?(?:<\/architecture>|$)/gi, '')
             .replace(/<blueprint\b[^>]*>[\s\S]*?(?:<\/blueprint>|$)/gi, '')
             .replace(/<plan\b[^>]*>[\s\S]*?(?:<\/plan>|$)/gi, '')
         )
@@ -3111,6 +3287,226 @@ export function wrapCallbacksWithFileActivity(
       }
     },
   };
+}
+
+const KNOWN_BROWSER_GLOBALS = new Set([
+  'window',
+  'document',
+  'console',
+  'Math',
+  'JSON',
+  'Date',
+  'Object',
+  'Array',
+  'String',
+  'Number',
+  'Boolean',
+  'Promise',
+  'Set',
+  'Map',
+  'URL',
+  'URLSearchParams',
+  'localStorage',
+  'sessionStorage',
+  'navigator',
+  'location',
+  'history',
+  'fetch',
+  'AudioContext',
+  'webkitAudioContext',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
+  'Chart',
+  'THREE',
+  'Phaser',
+  'Howl',
+  'Howler',
+  'Peer',
+  'lucide',
+  'supabase',
+  'UIHelper',
+  'AppHelper',
+  'DataHelper',
+  'EndlockDB',
+  'PeerHelper',
+  'GAME_CONFIG',
+  'ENDLOCK_SECRETS',
+]);
+
+export function verifyAndRepairCrossFileSymbolsAndDomIds(
+  files: VirtualFiles,
+  architectureContract?: ParsedArchitectureContract | null,
+  callbacks?: AiRequestCallbacks
+): {
+  files: VirtualFiles;
+  fixesApplied: string[];
+  missingSymbols: string[];
+} {
+  if (isReactVirtualProject(files) || !files['index.html']) {
+    return { files, fixesApplied: [], missingSymbols: [] };
+  }
+
+  const nextFiles: VirtualFiles = { ...files };
+  const fixesApplied: string[] = [];
+  const missingSymbols: string[] = [];
+  let html = nextFiles['index.html'];
+
+  const jsFiles = orderScriptDependencies(
+    Object.keys(nextFiles).filter(k => /\.js$/i.test(k) && typeof nextFiles[k] === 'string')
+  );
+
+  if (jsFiles.length === 0) {
+    return { files, fixesApplied, missingSymbols };
+  }
+
+  // 1. Ensure strict dependency script order (db.js -> state.js -> components.js -> app.js)
+  const orderedHtml = ensureScriptOrderInHtml(html, jsFiles);
+  if (orderedHtml !== html) {
+    html = orderedHtml;
+    fixesApplied.push(`Enforced script load order (${jsFiles.join(' → ')})`);
+  }
+
+  // 2. Gather declared HTML element IDs + dynamically generated JS IDs
+  const htmlDefinedIds = new Set<string>();
+  const htmlIdLowerMap = new Map<string, string>();
+  for (const m of html.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi)) {
+    const id = m[1].trim();
+    if (id) {
+      htmlDefinedIds.add(id);
+      htmlIdLowerMap.set(id.toLowerCase(), id);
+    }
+  }
+
+  const dynamicCreatedIds = new Set<string>();
+  for (const fp of jsFiles) {
+    const src = nextFiles[fp] || '';
+    for (const m of src.matchAll(/\bid\s*=\s*["']([^"'${}]+)["']/gi)) {
+      if (m[1]?.trim()) dynamicCreatedIds.add(m[1].trim());
+    }
+    for (const m of src.matchAll(/\.id\s*=\s*["']([^"']+)["']/g)) {
+      if (m[1]?.trim()) dynamicCreatedIds.add(m[1].trim());
+    }
+    for (const m of src.matchAll(/setAttribute\(\s*["']id["']\s*,\s*["']([^"']+)["']\s*\)/g)) {
+      if (m[1]?.trim()) dynamicCreatedIds.add(m[1].trim());
+    }
+  }
+
+  // 3. Scan JS for DOM element ID lookups (getElementById / querySelector('#id')) and auto-patch mismatches
+  const missingAnchorIds: string[] = [];
+  const seenMissingAnchors = new Set<string>();
+
+  for (const fp of jsFiles) {
+    let src = nextFiles[fp] || '';
+    let jsUpdated = false;
+    const refs = new Set<string>();
+    for (const m of src.matchAll(/document\.getElementById\(\s*["']([^"']+)["']\s*\)/g)) {
+      if (m[1]?.trim()) refs.add(m[1].trim());
+    }
+    for (const m of src.matchAll(/document\.querySelector(?:All)?\(\s*["']#([A-Za-z_][A-Za-z0-9_-]*)["']\s*\)/g)) {
+      if (m[1]?.trim()) refs.add(m[1].trim());
+    }
+
+    for (const refId of refs) {
+      if (htmlDefinedIds.has(refId) || dynamicCreatedIds.has(refId)) continue;
+      const fuzzyMatch = htmlIdLowerMap.get(refId.toLowerCase());
+      if (fuzzyMatch && fuzzyMatch !== refId) {
+        const escaped = refId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        src = src.replace(new RegExp(`(["'])${escaped}\\1`, 'g'), `$1${fuzzyMatch}$1`);
+        src = src.replace(new RegExp(`(["'])#${escaped}\\1`, 'g'), `$1#${fuzzyMatch}$1`);
+        jsUpdated = true;
+        fixesApplied.push(`Aligned DOM ID "#${refId}" → "#${fuzzyMatch}" in ${fp}`);
+      } else if (!seenMissingAnchors.has(refId)) {
+        seenMissingAnchors.add(refId);
+        missingAnchorIds.push(refId);
+      }
+    }
+
+    if (jsUpdated) {
+      nextFiles[fp] = src;
+    }
+  }
+
+  if (missingAnchorIds.length > 0 && missingAnchorIds.length <= 8) {
+    const anchorsHtml = missingAnchorIds
+      .map(id => `  <div id="${id}" class="hidden" aria-hidden="true"></div>`)
+      .join('\n');
+    if (/<\/body>/i.test(html)) {
+      html = html.replace(/<\/body>/i, `${anchorsHtml}\n</body>`);
+    } else {
+      html = `${html}\n${anchorsHtml}`;
+    }
+    fixesApplied.push(
+      `Added missing DOM anchor(s) in index.html (${missingAnchorIds.map(id => `#${id}`).join(', ')})`
+    );
+  }
+
+  // 4. Verify cross-file window.<Namespace> & method declarations across JS modules
+  const definedNamespaces = new Map<string, Set<string>>();
+  const definedTopLevelFns = new Set<string>();
+  const combinedJs = jsFiles.map(fp => nextFiles[fp] || '').join('\n');
+
+  for (const m of combinedJs.matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g)) {
+    definedTopLevelFns.add(m[1]);
+  }
+  for (const m of combinedJs.matchAll(/\bwindow\.([A-Za-z_$][\w$]*)\s*=/g)) {
+    const ns = m[1];
+    if (!definedNamespaces.has(ns)) definedNamespaces.set(ns, new Set());
+  }
+  // Collect object literal keys or method assignments under defined namespaces
+  for (const ns of definedNamespaces.keys()) {
+    const methodAssignRegex = new RegExp(`(?:window\\.)?${ns}\\.([A-Za-z_$][\\w$]*)\\s*=`, 'g');
+    for (const m of combinedJs.matchAll(methodAssignRegex)) {
+      definedNamespaces.get(ns)!.add(m[1]);
+    }
+    const objLiteralRegex = new RegExp(
+      `(?:window\\.)?${ns}\\s*=\\s*\\{([\\s\\S]{0,6000}?)\\};`,
+      'g'
+    );
+    for (const m of combinedJs.matchAll(objLiteralRegex)) {
+      const block = m[1] || '';
+      for (const prop of block.matchAll(/(?:^|[,\n{])\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*(?::|\()/g)) {
+        definedNamespaces.get(ns)!.add(prop[1]);
+      }
+    }
+  }
+
+  if (architectureContract?.globals) {
+    for (const g of architectureContract.globals) {
+      const cleanG = g.replace(/^window\./, '').trim();
+      if (cleanG && !definedNamespaces.has(cleanG) && !definedTopLevelFns.has(cleanG)) {
+        missingSymbols.push(`window.${cleanG}`);
+      }
+    }
+  }
+
+  // Detect calls to defined custom namespaces (e.g. AppDB.saveItem(...)) where the method doesn't exist
+  for (const [ns, members] of definedNamespaces.entries()) {
+    if (KNOWN_BROWSER_GLOBALS.has(ns) || members.size === 0) continue;
+    const callRegex = new RegExp(`\\b(?:window\\.)?${ns}\\.([A-Za-z_$][\\w$]*)\\s*\\(`, 'g');
+    for (const m of combinedJs.matchAll(callRegex)) {
+      const member = m[1];
+      if (!members.has(member)) {
+        const sym = `${ns}.${member}`;
+        if (!missingSymbols.includes(sym)) missingSymbols.push(sym);
+      }
+    }
+  }
+
+  nextFiles['index.html'] = html;
+
+  if (fixesApplied.length > 0) {
+    callbacks?.onActivity?.({
+      kind: 'heal',
+      text: `🔧 Phase 3/3 Verifier auto-patched ${fixesApplied.length} mismatch${fixesApplied.length === 1 ? '' : 'es'}: ${fixesApplied[0]}`,
+    });
+  } else if (missingSymbols.length === 0) {
+    callbacks?.onActivity?.({
+      kind: 'heal',
+      text: `✅ Phase 3/3 Cross-File Symbol & DOM ID Verifier passed (${htmlDefinedIds.size} IDs, ${jsFiles.length} JS modules)`,
+    });
+  }
+
+  return { files: nextFiles, fixesApplied, missingSymbols };
 }
 
 function applyReactHookAutoImports(
@@ -3634,19 +4030,18 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     const extraBuildHints: string[] = [];
     if (useMultiFileBlueprint) {
       extraBuildHints.push(
-        `SEQUENTIAL MULTI-STEP PLAN + BLUEPRINT (COMPLEXITY ${promptComplexity}/6 BUILD — MANDATORY):
-- Step A: At the VERY TOP of your response, emit a <plan> block with 3 sequential engineering milestones (1 concise numbered line per milestone):
+        `3-PHASE PRO FULL-STACK ARCHITECT MODE (COMPLEXITY ${promptComplexity}/6 — MANDATORY):
+- PHASE 1 (System Architecture & Schema Contract): At the VERY TOP of your response, emit an <architecture> JSON contract defining the exact 6 file boundaries (index.html, styles.css, db.js, state.js, components.js, app.js), shared global APIs, and DataHelper/EndlockDB/Supabase table schemas, followed by a 3-milestone <plan>:
+<architecture>
+{"files":["index.html","styles.css","db.js","state.js","components.js","app.js"],"globals":["window.AppDB","window.AppState","window.AppUI","window.initApp"],"schema":{"records":["id","title","status","createdAt"]}}
+</architecture>
 <plan>
-1. Core layout, styles, state foundation & initial runnable scene/UI (completed in this Step 1 pass)
+1. Architecture contract, schema layer (db.js), state layer (state.js) & complete modular UI shell (completed in this pass)
 2. Deep interactive ${isGame ? 'physics, AI behaviors, combos & responsive 3-mode controls' : 'domain workflows, real-time analytics/charts, search/filtering & interactive forms'}
-3. Telemetry HUD, DataHelper/EndlockDB persistence, ${isGame ? 'particle bursts, Web Audio SFX & game-over polish' : 'CSV/export actions, empty states & visual polish'}
+3. Telemetry HUD, DataHelper/EndlockDB/Supabase persistence, ${isGame ? 'particle bursts, Web Audio SFX & game-over polish' : 'CSV/export actions, empty states & visual polish'}
 </plan>
-- Step B: Right after </plan> and BEFORE writing any ===FILE: ...=== block, emit a compact <blueprint> JSON contract specifying exact file names and shared global/window symbols:
-<blueprint>
-{"files":["index.html","styles.css","state.js","components.js","app.js"],"globals":["window.AppState","window.AppUI","window.initApp"]}
-</blueprint>
-- Step C (Milestone 1 Execution): Generate EVERY listed file cleanly in full using ===FILE: index.html===, ===FILE: styles.css===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js=== following that exact shared global contract so Milestone 1 runs smoothly with zero errors (additional milestone depth will be patched in sequentially right after Step 1).
-- CRITICAL SCRIPT LOAD ORDER IN index.html: Load <script src="state.js" defer></script>, then <script src="components.js" defer></script>, then <script src="app.js" defer></script> in strict dependency order so ReferenceError can NEVER occur.`
+- PHASE 2 (Modular File Implementation — ZERO STUBS): Write COMPLETE, production-grade code for EVERY file using ===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js=== following your <architecture> contract. NEVER leave TODOs, stubs, placeholders, or omitted sections. Every function referenced across files and every DOM element ID used in document.getElementById() / querySelector('#...') MUST be defined cleanly.
+- CRITICAL SCRIPT LOAD ORDER IN index.html: Load <script src="db.js" defer></script>, then <script src="state.js" defer></script>, then <script src="components.js" defer></script>, then <script src="app.js" defer></script> in strict dependency order so ReferenceError can NEVER occur.`
       );
     }
     if (activeVibePreset) {
@@ -3681,8 +4076,8 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     const attachmentText = formatAttachmentsText(attachments);
     const engineerSystem = isGame ? HIGH_GRAPHICS_GAME_SYSTEM_PROMPT : PRO_WEB_APP_SYSTEM_PROMPT;
     const baseUserPrompt = isGame
-      ? `Build a complete, vibrant, immediately playable 60fps HTML5 game output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='} (complete <!DOCTYPE html>...</html> in index.html). Expose tunable gameplay constants at the top of ${useMultiFileBlueprint ? 'state.js (or app.js)' : 'app.js'} inside window.GAME_CONFIG = { speed: ..., jumpForce: ..., gravity: ..., spawnRate: ... } and read them dynamically from window.GAME_CONFIG inside the 60fps update loop. Include Google Fonts (Inter/Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), DOMContentLoaded + el?.addEventListener + event delegation, explicit canvas.width = window.innerWidth; canvas.height = window.innerHeight; + resize listener BEFORE spawning entities, active animated background + player preview on frame 1, reverse loops for (let i = arr.length - 1; i >= 0; i--), glowing procedural Canvas2D graphics, particle bursts, screen shake, try/catch Web Audio SFX, ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
-      : `Build a polished, production-grade responsive web app output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='}. Include Google Fonts (Inter + Cairo for Arabic) and Tailwind CDN in index.html, generous spacing (p-6 / gap-6), crisp typography hierarchy, border-white/10 (dark) or border-slate-200/80 (light) glassmorphic depth, inline Lucide SVGs / window.lucide, realistic domain sample data (NEVER "Lorem ipsum" or "Item 1"), pre-injected window.UIHelper (toast, modal, chart, exportCSV) + window.AppHelper (router, authModal) + window.DataHelper persistence, and DOMContentLoaded + el?.addEventListener + container event delegation for: ${prompt}`;
+      ? `Build a complete, vibrant, immediately playable 60fps HTML5 game output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='} (complete <!DOCTYPE html>...</html> in index.html). Expose tunable gameplay constants at the top of ${useMultiFileBlueprint ? 'state.js (or app.js)' : 'app.js'} inside window.GAME_CONFIG = { speed: ..., jumpForce: ..., gravity: ..., spawnRate: ... } and read them dynamically from window.GAME_CONFIG inside the 60fps update loop. Include Google Fonts (Inter/Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), DOMContentLoaded + el?.addEventListener + event delegation, explicit canvas.width = window.innerWidth; canvas.height = window.innerHeight; + resize listener BEFORE spawning entities, active animated background + player preview on frame 1, reverse loops for (let i = arr.length - 1; i >= 0; i--), glowing procedural Canvas2D graphics, particle bursts, screen shake, try/catch Web Audio SFX, ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
+      : `Build a polished, production-grade responsive web app output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='}. Include Google Fonts (Inter + Cairo for Arabic) and Tailwind CDN in index.html, generous spacing (p-6 / gap-6), crisp typography hierarchy, border-white/10 (dark) or border-slate-200/80 (light) glassmorphic depth, inline Lucide SVGs / window.lucide, realistic domain sample data (NEVER "Lorem ipsum" or "Item 1"), pre-injected window.UIHelper (toast, modal, chart, exportCSV) + window.AppHelper (router, authModal) + window.DataHelper persistence, and DOMContentLoaded + el?.addEventListener + container event delegation for: ${prompt}`;
     extraBuildHints.push(suggestionsLangHint);
     const promptWithHints =
       extraBuildHints.length > 0
@@ -3702,9 +4097,10 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
       { maxTokens: 16000, timeoutMs: 240000, modeHint: 'build', purpose: 'build' }
     );
     callbacks?.onStatus?.('');
-    callbacks?.onStepPhase?.('write', 'index.html / styles.css / app.js');
+    callbacks?.onStepPhase?.('write', 'index.html / styles.css / db.js / state.js / components.js / app.js');
 
     let latestRawResponse = raw;
+    const parsedArchContract = extractArchitectureFromStream(raw).architecture;
     const { items: rawPlanItems, cleaned: initialPlanStripped } = extractPlanFromStream(raw);
     const initialBuildSuggestions = extractAndStripSuggestions(initialPlanStripped);
     let activeSuggestions = initialBuildSuggestions.suggestions;
@@ -3963,6 +4359,85 @@ Output targeted <<<<<<< SEARCH / ======= / >>>>>>> REPLACE patches inside ===FIL
           }
         }
         callbacks?.onStatus?.('');
+      }
+
+      // PHASE 3: Cross-File Symbol & DOM ID Verifier (auto-patch mismatches before rendering)
+      callbacks?.onStepPhase?.('verify', 'Phase 3/3: Verifying cross-file symbols & DOM IDs');
+      const verifiedResult = verifyAndRepairCrossFileSymbolsAndDomIds(
+        workingFiles,
+        parsedArchContract,
+        callbacks
+      );
+      if (verifiedResult.fixesApplied.length > 0) {
+        workingFiles = verifiedResult.files;
+        workingBundled = !isReactVirtualProject(workingFiles)
+          ? preFlightSanitizeHtml(bundleVirtualFiles(workingFiles, effectiveType))
+          : bundleVirtualFiles(workingFiles, effectiveType);
+      }
+
+      // If any cross-file symbol from the <architecture> contract or app calls is missing, run 1 targeted surgical repair pass
+      if (
+        verifiedResult.missingSymbols.length > 0 &&
+        !isReactVirtualProject(workingFiles) &&
+        !callbacks?.signal?.aborted
+      ) {
+        callbacks?.onActivity?.({
+          kind: 'heal',
+          text: `🔧 Phase 3/3 Repairing ${verifiedResult.missingSymbols.length} missing cross-file symbol(s): ${verifiedResult.missingSymbols.slice(0, 3).join(', ')}`,
+        });
+        try {
+          const repairRes = await callServerChatProxy(
+            [
+              {
+                role: 'system',
+                content:
+                  'You are Phase 3 Cross-File Symbol Verifier. Implement ONLY the missing functions/globals cleanly across the existing modular files using targeted <<<<<<< SEARCH / ======= / >>>>>>> REPLACE patches inside ===FILE: path=== (or full file replacement if cleaner). Pure Vanilla JS only, zero stubs or TODOs.',
+              },
+              {
+                role: 'user',
+                content: `Fix these missing cross-file symbols before rendering: ${verifiedResult.missingSymbols.join(', ')}\n\n${buildSurgicalFileContext(workingFiles, verifiedResult.missingSymbols.join(' ')).contextText}`,
+              },
+            ],
+            wrapCallbacksWithFileActivity(callbacks, 'patch'),
+            { maxTokens: 8000, timeoutMs: 120000, modeHint: 'edit', purpose: 'heal' }
+          );
+          const repairedParsed = parseAiVirtualOutput(extractPlanFromStream(repairRes.text).cleaned);
+          if (repairedParsed.foundAnyBlock) {
+            const candidateRepair: VirtualFiles = { ...workingFiles };
+            let repairChanged = false;
+            for (const [fp, blockContent] of Object.entries(repairedParsed.files)) {
+              if (containsDiffMarkers(blockContent) && candidateRepair[fp]) {
+                const patchRes = applySearchReplacePatches(candidateRepair[fp], blockContent);
+                if (patchRes.allMatched && patchRes.updated && !containsDiffMarkers(patchRes.updated)) {
+                  candidateRepair[fp] = patchRes.updated;
+                  repairChanged = true;
+                }
+              } else if (!containsDiffMarkers(blockContent) && blockContent.trim()) {
+                candidateRepair[fp] = blockContent;
+                repairChanged = true;
+              }
+            }
+            if (repairChanged) {
+              const cleanedRepair = finalizeExtractedFiles(
+                sanitizeVirtualFiles(candidateRepair, effectiveType)
+              );
+              const postVerify = verifyAndRepairCrossFileSymbolsAndDomIds(
+                cleanedRepair,
+                parsedArchContract,
+                callbacks
+              );
+              const bundledRepair = preFlightSanitizeHtml(
+                bundleVirtualFiles(postVerify.files, effectiveType)
+              );
+              if (bundledRepair && !containsDiffMarkers(bundledRepair) && isCompleteHtmlDocument(bundledRepair)) {
+                workingFiles = postVerify.files;
+                workingBundled = bundledRepair;
+              }
+            }
+          }
+        } catch (verifyErr) {
+          if (isAbortError(verifyErr, callbacks?.signal)) throw verifyErr;
+        }
       }
 
       const fileList = Object.keys(workingFiles);

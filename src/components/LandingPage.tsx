@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { TOUR_TRANSLATIONS } from '@/i18n/tourTranslations';
-import { isGameBuildPrompt } from '@/services/aiService';
+import { isGameBuildPrompt, type FrontierModelId } from '@/services/aiService';
 import { getActiveKiloToken } from '@/services/kiloAuth';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { PROMPT_ATTACHMENT_ACCEPT, readPromptFiles } from '@/utils/promptMedia';
@@ -39,6 +39,7 @@ import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { ShareDropdown } from '@/components/ShareDropdown';
 import { getFeedbackUiLabels } from '@/components/FeedbackModal';
 import { LiveCreditsStatusBar } from '@/components/LiveCreditsStatusBar';
+import { ModelTierPill } from '@/components/ModelTierPill';
 import { enhanceUserPrompt } from '@/utils/promptEnhancer';
 import { FEATURED_ARCADE_SAMPLES } from '@/data/arcadeSamples';
 import {
@@ -120,6 +121,8 @@ interface LandingPageProps {
   onOpenInfoSafety?: () => void;
   onLaunchDemo?: () => void;
   onLaunchFullScreenPlayer?: (project: PublishedProject) => void;
+  selectedModel?: FrontierModelId;
+  onModelChange?: (model: FrontierModelId) => void;
 }
 
 type HomeTab = 'new' | 'projects' | 'channel' | 'play';
@@ -197,6 +200,8 @@ export function LandingPage({
   onOpenInfoSafety,
   onLaunchDemo,
   onLaunchFullScreenPlayer,
+  selectedModel = 'kilo-auto/free',
+  onModelChange,
 }: LandingPageProps) {
   const [activeTab, setActiveTab] = useState<HomeTab>('new');
   const [prompt, setPrompt] = useState('');
@@ -780,6 +785,14 @@ export function LandingPage({
                       </div>
 
                       <div className="flex items-center gap-1.5">
+                        {(Boolean(byokProviderLabel) || kiloUserActive) && onModelChange && (
+                          <ModelTierPill
+                            model={selectedModel}
+                            onChange={onModelChange}
+                            openDirection="down"
+                            compact
+                          />
+                        )}
                         <button
                           type="button"
                           onClick={() =>

@@ -1,7 +1,7 @@
 import { FolderClock, Sparkles, Settings, Layers, Info, ArrowLeft, Check, AlertCircle, Loader, FilePlus, Infinity as InfinityIcon, Send, Square, Plus, X, Mic, MicOff, FileCode2, Zap, Wrench, FileText, Tv, RotateCcw, MessageSquarePlus, Lock } from 'lucide-react';
 import type { CreationType, TabId, ChatMessage, PlanMessage, PromptAttachment, BuildActivityEntry, BuildChecklistStep } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
-import { isGameBuildPrompt } from '@/services/aiService';
+import { isGameBuildPrompt, type FrontierModelId } from '@/services/aiService';
 import { useState, useRef, useEffect } from 'react';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { PROMPT_ATTACHMENT_ACCEPT, readPromptFiles } from '@/utils/promptMedia';
@@ -10,6 +10,7 @@ import { PlanMessageBody } from '@/components/PlanPromptActions';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { getFeedbackUiLabels } from '@/components/FeedbackModal';
 import { LiveCreditsStatusBar } from '@/components/LiveCreditsStatusBar';
+import { ModelTierPill } from '@/components/ModelTierPill';
 import {
   WELCOME_BUILD_CREDITS,
   calculatePromptCost,
@@ -57,6 +58,8 @@ interface Props {
   onOpenFeedback?: () => void;
   onOpenOwnerInbox?: () => void;
   nextStepSuggestions?: string[];
+  selectedModel?: FrontierModelId;
+  onModelChange?: (model: FrontierModelId) => void;
 }
 
 function ActivityLogList({
@@ -189,6 +192,8 @@ export function DashboardSidebar({
   onOpenFeedback,
   onOpenOwnerInbox,
   nextStepSuggestions = [],
+  selectedModel = 'kilo-auto/free',
+  onModelChange,
 }: Props) {
   const { t, language } = useLanguage();
   const feedbackCopy = getFeedbackUiLabels(language);
@@ -936,6 +941,15 @@ export function DashboardSidebar({
                   <span aria-hidden="true">✨</span>
                   <span>Enhance</span>
                 </button>
+              )}
+
+              {hasByokKey && onModelChange && (
+                <ModelTierPill
+                  model={selectedModel}
+                  onChange={onModelChange}
+                  disabled={loading}
+                  openDirection="up"
+                />
               )}
 
               {loading ? (

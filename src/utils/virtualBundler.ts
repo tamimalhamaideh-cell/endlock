@@ -7,6 +7,7 @@ export function normalizeVirtualPath(path: string): string {
 
 export function stripDelimiterArtifacts(text: string): string {
   return text
+    .replace(/<architecture\b[^>]*>[\s\S]*?<\/architecture>\s*/gi, '')
     .replace(/<blueprint\b[^>]*>[\s\S]*?<\/blueprint>\s*/gi, '')
     .replace(/^[ \t]*<{2,}\s*(?:END(?:_FILE|_REPLY)?|\/FILE|\/REPLY|REPLY|FILE:[^\r\n>]*)\s*>{2,}[ \t]*\r?\n?/gim, '')
     .replace(/^[ \t]*={3,}\s*(?:END(?:_FILE|_REPLY)?|\/FILE|\/REPLY|REPLY|FILE:[^\r\n=]*)\s*={3,}[ \t]*\r?\n?/gim, '')
@@ -864,7 +865,8 @@ export function sanitizeVirtualFiles(files: VirtualFiles, creationType: Creation
 function getVanillaJsDependencyRank(path: string): number {
   const lower = normalizeVirtualPath(path).toLowerCase();
   if (/(^|\/)(constants|config|palette|theme|tokens|types)\.js$/i.test(lower)) return 10;
-  if (/(^|\/)(state|store|storage|db|data|models)\.js$/i.test(lower)) return 20;
+  if (/(^|\/)(db|schema|storage|data|models)\.js$/i.test(lower)) return 15;
+  if (/(^|\/)(state|store)\.js$/i.test(lower)) return 20;
   if (/(^|\/)(utils|helpers|math|audio|sfx|sound|assets|services|api)\.js$/i.test(lower)) return 30;
   if (/(^|\/)(components|ui|views|panels|modals|hud|renderer)\.js$/i.test(lower)) return 40;
   if (/(^|\/)(entities|world|levels|physics|engine|game)\.js$/i.test(lower)) return 50;

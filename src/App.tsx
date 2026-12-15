@@ -40,12 +40,15 @@ import {
   generateCode,
   generatePlan,
   getByokProviderLabel,
+  getSelectedModelTier,
   getStoredByokConfig,
   isCreditOrQuotaError,
   isGameBuildPrompt,
+  setSelectedModelTier,
   subscribeQuotaUpdates,
   type BuildActivityInput,
   type ByokConfig,
+  type FrontierModelId,
 } from '@/services/aiService';
 import { getActiveKiloToken, subscribeKiloAuthUpdates } from '@/services/kiloAuth';
 import {
@@ -89,9 +92,9 @@ import type {
 
 const BUILD_STEP_DEFINITIONS: { id: BuildStepId; label: string }[] = [
   { id: 'inspect', label: 'Inspecting request & routing engine' },
-  { id: 'design', label: 'Designing component structure' },
-  { id: 'write', label: 'Writing App.tsx' },
-  { id: 'verify', label: 'Verifying React imports & live bundle' },
+  { id: 'design', label: 'Phase 1: Architecture & schema contract' },
+  { id: 'write', label: 'Phase 2: Writing modular files' },
+  { id: 'verify', label: 'Phase 3: Verifying symbols, DOM IDs & bundle' },
   { id: 'done', label: 'Done' },
 ];
 
@@ -231,6 +234,7 @@ export default function App() {
   const [aiStatus, setAiStatus] = useState('');
   const [buildCredits, setBuildCredits] = useState<number>(() => getStoredBuildCredits());
   const [byokConfig, setByokConfig] = useState<ByokConfig | null>(() => getStoredByokConfig());
+  const [selectedModel, setSelectedModel] = useState<FrontierModelId>(() => getSelectedModelTier());
   const [showByokModal, setShowByokModal] = useState(false);
   const [showAdRewardModal, setShowAdRewardModal] = useState(false);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
@@ -238,7 +242,9 @@ export default function App() {
   const [showGitHubModal, setShowGitHubModal] = useState(false);
   const [showSecretsModal, setShowSecretsModal] = useState(false);
   const [secretsCount, setSecretsCount] = useState<number>(() => getCreatorSecretKeyNames().length);
-  const [kiloUserActive, setKiloUserActive] = useState<boolean>(() => Boolean(getActiveKiloToken()));
+  const [kiloUserActive, setKiloUserActive] = useState<boolean>(
+    () => Boolean(getActiveKiloToken()) || getStoredByokConfig()?.provider === 'kilo'
+  );
   const [rateLimitReached, setRateLimitReached] = useState(false);
   const [isTokenErrorBanner, setIsTokenErrorBanner] = useState(false);
   const [requiredRewardCost, setRequiredRewardCost] = useState<number | null>(null);
@@ -311,13 +317,27 @@ export default function App() {
     [t]
   );
 
+  const handleModelTierChange = useCallback((nextModel: FrontierModelId) => {
+    setSelectedModel(nextModel);
+    setSelectedModelTier(nextModel);
+  }, []);
+
   useEffect(() => {
     const refreshFromStore = () => {
       checkAndApplyDailyCreditReset();
       const nextByok = getStoredByokConfig();
+      const nextKilo = Boolean(getActiveKiloToken()) || nextByok?.provider === 'kilo';
       setByokConfig(nextByok);
       setBuildCredits(getStoredBuildCredits());
-      setKiloUserActive(Boolean(getActiveKiloToken()));
+      setKiloUserActive(nextKilo);
+      if (!nextByok && !nextKilo) {
+        setSelectedModel('kilo-auto/free');
+        if (getSelectedModelTier() !== 'kilo-auto/free') {
+          setSelectedModelTier('kilo-auto/free');
+        }
+      } else {
+        setSelectedModel(getSelectedModelTier());
+      }
       if (nextByok) {
         setRateLimitReached(false);
         if (isTokenErrorBannerRef.current) {
@@ -328,16 +348,14 @@ export default function App() {
     };
     refreshFromStore();
     const unsubQuota = subscribeQuotaUpdates(refreshFromStore);
-    const unsubKiloAuth = subscribeKiloAuthUpdates(() => {
-      setKiloUserActive(Boolean(getActiveKiloToken()));
-    });
+    const unsubKiloAuth = subscribeKiloAuthUpdates(refreshFromStore);
     const unsubCredits = subscribeBuildCreditUpdates(() => {
       setBuildCredits(getStoredBuildCredits());
     });
     const handleVisibilityOrFocus = () => {
       checkAndApplyDailyCreditReset();
       setBuildCredits(getStoredBuildCredits());
-      setKiloUserActive(Boolean(getActiveKiloToken()));
+      setKiloUserActive(Boolean(getActiveKiloToken()) || getStoredByokConfig()?.provider === 'kilo');
     };
     const handleOwnerInboxShortcut = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
@@ -2050,6 +2068,8 @@ export default function App() {
           onOpenInfoSafety={() => setShowInfoSafetyModal(true)}
           onLaunchDemo={handleLaunchDemoShowreel}
           onLaunchFullScreenPlayer={setActiveShowcaseProject}
+          selectedModel={selectedModel}
+          onModelChange={handleModelTierChange}
         />
         <ByokApiKeyModal open={showByokModal} onClose={() => setShowByokModal(false)} />
         <SettingsModal
@@ -2204,6 +2224,8 @@ export default function App() {
               setShowFeedbackModal(true);
             }}
             nextStepSuggestions={nextStepSuggestions}
+            selectedModel={selectedModel}
+            onModelChange={handleModelTierChange}
           />
         </aside>
 
@@ -2300,16 +2322,18 @@ export default function App() {
               <div className="inline-flex items-center gap-1.5">
                 <span
                   title={`Routing directly to ${
-                    byokConfig.provider === 'gemini'
-                      ? 'gemini-2.5-flash'
-                      : byokConfig.provider === 'openrouter'
-                      ? 'openrouter/free (auto :free rotation)'
-                      : 'llama-3.3-70b-versatile'
+                    byokConfig.provider === 'kilo'
+                      ? 'Kilo AI Gateway'
+                      : byokConfig.provider === 'gemini'
+                        ? 'Google AI Studio'
+                        : byokConfig.provider === 'openrouter'
+                          ? 'OpenRouter'
+                          : 'Groq (llama-3.3-70b-versatile)'
                   }`}
                   className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-gradient-to-r from-amber-50 to-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 shadow-2xs"
                 >
                   <Zap size={12} className="text-amber-500" fill="currentColor" />
-                  <span>Pro BYOK Active</span>
+                  <span>{byokConfig.name || 'Pro BYOK Active'}</span>
                 </span>
                 <span className="hidden items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 2xl:inline-flex">
                   <InfinityIcon size={12} className="text-emerald-600" />
@@ -2450,8 +2474,8 @@ export default function App() {
                 onClick={() => setShowByokModal(true)}
                 title={
                   byokConfig
-                    ? `Using your ${getByokProviderLabel(byokConfig.provider)} key (click to manage or clear)`
-                    : 'Optional: Use your own free Gemini, Groq, or OpenRouter API key'
+                    ? `Using your ${byokConfig.name || getByokProviderLabel(byokConfig.provider)} key (click to manage)`
+                    : 'Optional: Add a named Kilo AI, Google AI Studio, Groq, or OpenRouter API key'
                 }
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all ${
                   byokConfig

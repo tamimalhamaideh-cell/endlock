@@ -13,28 +13,31 @@ import {
   ShieldCheck,
   Eye,
   EyeOff,
+  Plus,
 } from 'lucide-react';
 import { useLanguage, LANGUAGES } from '@/i18n/LanguageContext';
-import {
-  getStoredByokConfig,
-  maskApiKey,
-  maskUserEmail,
-} from '@/services/aiService';
+import { maskUserEmail } from '@/services/aiService';
 import {
   clearStoredManualKiloKey,
   getKiloAuthState,
-  getStoredManualKiloKey,
-  setStoredManualKiloKey,
   signInWithKiloOAuth,
   signOutKiloOAuth,
   subscribeKiloAuthUpdates,
   type KiloAuthState,
 } from '@/services/kiloAuth';
 import {
-  WELCOME_BUILD_CREDITS,
-  formatCredits,
-  getStoredBuildCredits,
-} from '@/utils/buildCredits';
+  deleteNamedByokKey,
+  getActiveByokConfigSync,
+  getByokProviderLabel,
+  listNamedByokKeys,
+  revealNamedByokKey,
+  saveNamedByokKey,
+  setActiveNamedByokKey,
+  subscribeByokVaultUpdates,
+  type ByokProvider,
+  type NamedByokKeyMetadata,
+} from '@/utils/byokVault';
+import { formatCredits, getStoredBuildCredits } from '@/utils/buildCredits';
 
 interface SettingsModalProps {
   open: boolean;
@@ -42,34 +45,70 @@ interface SettingsModalProps {
   onOpenRewardModal?: () => void;
 }
 
+const BYOK_PROVIDER_OPTIONS: Array<{
+  id: ByokProvider;
+  label: string;
+  placeholder: string;
+}> = [
+  { id: 'kilo', label: 'Kilo AI', placeholder: 'sk_live_...' },
+  { id: 'gemini', label: 'Google AI Studio', placeholder: 'AIza...' },
+  { id: 'groq', label: 'Groq', placeholder: 'gsk_...' },
+  { id: 'openrouter', label: 'OpenRouter', placeholder: 'sk-or-...' },
+];
+
 export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModalProps) {
   const { t, language, setLanguage } = useLanguage();
   const [buildCredits, setBuildCredits] = useState(() => getStoredBuildCredits());
-  const [hasByok, setHasByok] = useState(() => Boolean(getStoredByokConfig()));
+  const [savedKeys, setSavedKeys] = useState<NamedByokKeyMetadata[]>(() => listNamedByokKeys());
+  const [hasActiveByok, setHasActiveByok] = useState(() => Boolean(getActiveByokConfigSync()));
 
   const [kiloAuth, setKiloAuth] = useState<KiloAuthState>(() => getKiloAuthState());
   const [kiloOAuthLoading, setKiloOAuthLoading] = useState(false);
   const [kiloAuthError, setKiloAuthError] = useState('');
-  const [kiloKeyInput, setKiloKeyInput] = useState('');
-  const [showKiloKeyInput, setShowKiloKeyInput] = useState(false);
-  const [kiloKeySavedNotice, setKiloKeySavedNotice] = useState(false);
+
+  // Named BYOK form state
+  const [keyNameInput, setKeyNameInput] = useState('');
+  const [selectedProvider, setSelectedProvider] = useState<ByokProvider>('kilo');
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [showNewKeyInput, setShowNewKeyInput] = useState(false);
+  const [savingKey, setSavingKey] = useState(false);
+  const [keyError, setKeyError] = useState('');
+  const [keySavedNotice, setKeySavedNotice] = useState(false);
+
+  // Per-row Eye Toggle decrypted cache (kept strictly in transient component state)
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
+  const [revealingId, setRevealingId] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsub = subscribeKiloAuthUpdates(() => {
+    const unsubKilo = subscribeKiloAuthUpdates(() => {
       setKiloAuth(getKiloAuthState());
     });
-    return unsub;
+    const unsubVault = subscribeByokVaultUpdates(() => {
+      setSavedKeys(listNamedByokKeys());
+      setHasActiveByok(Boolean(getActiveByokConfigSync()));
+    });
+    return () => {
+      unsubKilo();
+      unsubVault();
+    };
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setRevealedSecrets({});
+      return;
+    }
     setBuildCredits(getStoredBuildCredits());
-    setHasByok(Boolean(getStoredByokConfig()));
+    setSavedKeys(listNamedByokKeys());
+    setHasActiveByok(Boolean(getActiveByokConfigSync()));
     setKiloAuth(getKiloAuthState());
     setKiloAuthError('');
-    setKiloKeyInput('');
-    setShowKiloKeyInput(false);
-    setKiloKeySavedNotice(false);
+    setKeyNameInput('');
+    setApiKeyInput('');
+    setShowNewKeyInput(false);
+    setKeyError('');
+    setKeySavedNotice(false);
+    setRevealedSecrets({});
   }, [open]);
 
   if (!open) return null;
@@ -77,8 +116,9 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   const maskedKiloAccountLabel = kiloAuth.accountLabel?.includes('@')
     ? maskUserEmail(kiloAuth.accountLabel) || 'Kilo Account'
     : kiloAuth.accountLabel;
-  const storedManualKiloKey = getStoredManualKiloKey();
-  const maskedManualKiloKey = storedManualKiloKey ? maskApiKey(storedManualKiloKey) : '';
+
+  const activeProviderMeta =
+    BYOK_PROVIDER_OPTIONS.find(p => p.id === selectedProvider) ?? BYOK_PROVIDER_OPTIONS[0];
 
   const handleKiloOAuthSignIn = async () => {
     setKiloAuthError('');
@@ -98,50 +138,96 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   const handleKiloSignOut = async () => {
     setKiloAuthError('');
     await signOutKiloOAuth();
+    clearStoredManualKiloKey();
     setKiloAuth(getKiloAuthState());
   };
 
-  const handleSaveManualKiloKey = async () => {
-    const trimmed = kiloKeyInput.trim();
-    if (!trimmed) {
-      setKiloAuthError('Paste your Kilo API key from app.kilo.ai first.');
+  const handleSaveNamedKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedKey = apiKeyInput.trim();
+    const trimmedName = keyNameInput.trim() || `My ${activeProviderMeta.label} Key`;
+
+    if (!trimmedKey) {
+      setKeyError('Paste an API key to save.');
       return;
     }
-    setKiloAuthError('');
-    setKiloOAuthLoading(true);
+
+    setKeyError('');
+    setSavingKey(true);
     try {
-      const res = await fetch('https://api.kilo.ai/api/gateway/models', {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${trimmed}` },
-      });
-      if (!res.ok) {
-        throw new Error('Invalid Kilo API key. Please verify your key at app.kilo.ai.');
+      if (selectedProvider === 'kilo') {
+        const res = await fetch('https://api.kilo.ai/api/gateway/models', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${trimmedKey}` },
+        });
+        if (res.status === 401 || res.status === 403) {
+          throw new Error('Invalid Kilo API key. Please verify your key at kilo.ai.');
+        }
       }
-      setStoredManualKiloKey(trimmed);
-      setKiloKeyInput('');
-      setShowKiloKeyInput(false);
-      setKiloAuth(getKiloAuthState());
-      setKiloKeySavedNotice(true);
-      setTimeout(() => setKiloKeySavedNotice(false), 2000);
+
+      const updated = await saveNamedByokKey(trimmedName, selectedProvider, trimmedKey, true);
+      setSavedKeys(updated);
+      setHasActiveByok(Boolean(getActiveByokConfigSync()));
+      setKeyNameInput('');
+      setApiKeyInput('');
+      setShowNewKeyInput(false);
+      setKeySavedNotice(true);
+      setTimeout(() => setKeySavedNotice(false), 2000);
     } catch (err) {
-      setKiloAuthError(err instanceof Error ? err.message : 'Could not verify Kilo API key.');
+      setKeyError(err instanceof Error ? err.message : 'Could not save encrypted API key.');
     } finally {
-      setKiloOAuthLoading(false);
+      setSavingKey(false);
     }
   };
 
-  const handleClearManualKiloKey = () => {
-    clearStoredManualKiloKey();
-    setKiloKeyInput('');
-    setShowKiloKeyInput(false);
-    setKiloAuthError('');
-    setKiloKeySavedNotice(false);
-    setKiloAuth(getKiloAuthState());
+  const handleActivateKey = async (id: string) => {
+    setKeyError('');
+    try {
+      const updated = await setActiveNamedByokKey(id);
+      setSavedKeys(updated);
+      setHasActiveByok(Boolean(getActiveByokConfigSync()));
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Could not activate saved key.');
+    }
+  };
+
+  const handleToggleReveal = async (id: string) => {
+    if (revealedSecrets[id]) {
+      setRevealedSecrets(prev => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      return;
+    }
+    setKeyError('');
+    setRevealingId(id);
+    try {
+      const plain = await revealNamedByokKey(id);
+      setRevealedSecrets(prev => ({ ...prev, [id]: plain }));
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Could not decrypt saved key.');
+    } finally {
+      setRevealingId(null);
+    }
+  };
+
+  const handleDeleteKey = (id: string) => {
+    setKeyError('');
+    const updated = deleteNamedByokKey(id);
+    setSavedKeys(updated);
+    setHasActiveByok(Boolean(getActiveByokConfigSync()));
+    setRevealedSecrets(prev => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm">
-      <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl shadow-indigo-500/10 sm:p-7">
+      <div className="relative max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl shadow-indigo-500/10 sm:p-7">
         <button
           onClick={onClose}
           className="absolute end-4 top-4 rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
@@ -159,8 +245,8 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
             <h2 className="text-base font-bold text-slate-900">{t.settings.aiConfig}</h2>
             <p className="truncate text-[11px] text-slate-500">{t.settings.zeroKeys}</p>
           </div>
-          {hasByok ? (
-            <span className="shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200">
+          {hasActiveByok ? (
+            <span className="shrink-0 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200">
               {t.credits.byokFreeUnlimited}
             </span>
           ) : kiloAuth.mode !== 'anonymous' ? (
@@ -181,7 +267,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
           )}
         </div>
 
-        {/* 2) Connect Your Real Kilo Account (Unlimited Builds on Your Own Credits) */}
+        {/* 1) Connect Your Real Kilo Account (OAuth 2.1 PKCE) */}
         <div className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
           <div className="flex items-start gap-2.5">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
@@ -194,14 +280,12 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
               <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-900">
                 {kiloAuth.mode === 'oauth'
                   ? `Connected to Kilo account (${maskedKiloAccountLabel || 'OAuth 2.1'}) with scope kilo-gateway:inference.`
-                  : kiloAuth.mode === 'apikey'
-                    ? `Personal Kilo API key active (${kiloAuth.maskedKey}).`
-                    : 'Unlock unlimited builds by connecting your real Kilo AI account or pasting your personal key.'}
+                  : 'Connect via Kilo OAuth 2.1 to unlock unlimited builds and frontier models on your account.'}
               </p>
             </div>
           </div>
 
-          <div className="mt-3 space-y-2.5 border-t border-emerald-200/85 pt-3">
+          <div className="mt-3 space-y-2 border-t border-emerald-200/85 pt-3">
             {kiloAuth.mode === 'oauth' ? (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2">
                 <div className="flex min-w-0 items-center gap-2">
@@ -240,76 +324,206 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
               </button>
             )}
 
-            <div className="rounded-xl border border-emerald-200/90 bg-white p-3">
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <label
-                  htmlFor="settings-kilo-api-key"
-                  className="flex items-center gap-1.5 text-xs font-bold text-slate-800"
-                >
-                  <KeyRound size={13} className="text-indigo-600" />
-                  <span>Paste Personal Kilo API Key</span>
-                </label>
-                <a
-                  href="https://kilo.ai"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:underline"
-                >
-                  <span>Get Key at kilo.ai →</span>
-                </a>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <div className="relative flex-1">
-                  <input
-                    id="settings-kilo-api-key"
-                    type={showKiloKeyInput ? 'text' : 'password'}
-                    value={kiloKeyInput}
-                    onChange={e => {
-                      setKiloKeyInput(e.target.value);
-                      setKiloKeySavedNotice(false);
-                      if (kiloAuthError) setKiloAuthError('');
-                    }}
-                    placeholder={maskedManualKiloKey || 'Paste Kilo API key (sk_live_...)'}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] py-2 pl-3 pr-9 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowKiloKeyInput(v => !v)}
-                    title={showKiloKeyInput ? 'Hide key' : 'Show key'}
-                    aria-label={showKiloKeyInput ? 'Hide key' : 'Show key'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700"
-                  >
-                    {showKiloKeyInput ? <EyeOff size={13} /> : <Eye size={13} />}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveManualKiloKey}
-                  disabled={kiloOAuthLoading}
-                  className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  {kiloOAuthLoading ? <Loader2 size={13} className="animate-spin" /> : kiloKeySavedNotice ? <Check size={13} /> : null}
-                  <span>{kiloKeySavedNotice ? 'Verified & Saved' : 'Verify & Save'}</span>
-                </button>
-                {(kiloKeyInput || storedManualKiloKey) && (
-                  <button
-                    type="button"
-                    onClick={handleClearManualKiloKey}
-                    title="Clear Kilo API key"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                )}
-              </div>
-            </div>
-
             {kiloAuthError && (
               <p className="text-xs font-medium leading-relaxed text-red-600">{kiloAuthError}</p>
             )}
           </div>
+        </div>
+
+        {/* 2) Clean Named BYOK Key Manager (Encrypted Storage) */}
+        <div className="mb-3 rounded-xl border border-indigo-200/90 bg-indigo-50/40 p-3.5">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
+                <KeyRound size={14} />
+              </div>
+              <div>
+                <p className="text-xs font-bold text-slate-900">Named BYOK API Keys</p>
+                <p className="text-[10.5px] text-slate-500">
+                  Saved locally in AES-GCM encrypted storage
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <ShieldCheck size={11} />
+              Encrypted
+            </span>
+          </div>
+
+          <form onSubmit={handleSaveNamedKey} className="space-y-2 rounded-xl border border-[#E2E8F0] bg-white p-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="settings-byok-key-name"
+                  className="mb-1 block text-[11px] font-semibold text-slate-700"
+                >
+                  Key Name
+                </label>
+                <input
+                  id="settings-byok-key-name"
+                  type="text"
+                  value={keyNameInput}
+                  onChange={e => {
+                    setKeyNameInput(e.target.value);
+                    if (keyError) setKeyError('');
+                  }}
+                  placeholder="My Personal Key"
+                  maxLength={48}
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="settings-byok-provider"
+                  className="mb-1 block text-[11px] font-semibold text-slate-700"
+                >
+                  Provider
+                </label>
+                <select
+                  id="settings-byok-provider"
+                  value={selectedProvider}
+                  onChange={e => {
+                    setSelectedProvider(e.target.value as ByokProvider);
+                    if (keyError) setKeyError('');
+                  }}
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+                >
+                  {BYOK_PROVIDER_OPTIONS.map(opt => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-byok-secret"
+                className="mb-1 block text-[11px] font-semibold text-slate-700"
+              >
+                API Key
+              </label>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <input
+                    id="settings-byok-secret"
+                    type={showNewKeyInput ? 'text' : 'password'}
+                    value={apiKeyInput}
+                    onChange={e => {
+                      setApiKeyInput(e.target.value);
+                      setKeySavedNotice(false);
+                      if (keyError) setKeyError('');
+                    }}
+                    placeholder={`Paste ${activeProviderMeta.label} key (${activeProviderMeta.placeholder})`}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] py-1.5 pl-2.5 pr-8 font-mono text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewKeyInput(v => !v)}
+                    title={showNewKeyInput ? 'Hide API key' : 'Show API key'}
+                    aria-label={showNewKeyInput ? 'Hide API key' : 'Show API key'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700"
+                  >
+                    {showNewKeyInput ? <EyeOff size={13} /> : <Eye size={13} />}
+                  </button>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingKey}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {savingKey ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : keySavedNotice ? (
+                    <Check size={13} />
+                  ) : (
+                    <Plus size={13} />
+                  )}
+                  <span>{keySavedNotice ? 'Saved' : 'Save Key'}</span>
+                </button>
+              </div>
+            </div>
+
+            {keyError && <p className="text-[11px] font-medium text-red-600">{keyError}</p>}
+          </form>
+
+          {/* Saved Named Keys List */}
+          {savedKeys.length > 0 && (
+            <div className="mt-2.5 space-y-1.5">
+              {savedKeys.map(item => {
+                const revealedPlain = revealedSecrets[item.id];
+                const isRevealing = revealingId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-colors ${
+                      item.isActive
+                        ? 'border-emerald-300 bg-white ring-1 ring-emerald-500/20'
+                        : 'border-[#E2E8F0] bg-white/90 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-xs font-bold text-slate-900">{item.name}</span>
+                        <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                          {getByokProviderLabel(item.provider)}
+                        </span>
+                        {item.isActive && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+                        {revealedPlain ?? item.maskedKey}
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      {!item.isActive && (
+                        <button
+                          type="button"
+                          onClick={() => handleActivateKey(item.id)}
+                          className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10.5px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-100"
+                        >
+                          Use
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleToggleReveal(item.id)}
+                        disabled={isRevealing}
+                        title={revealedPlain ? 'Hide API key' : 'Show API key'}
+                        aria-label={revealedPlain ? 'Hide API key' : 'Show API key'}
+                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+                      >
+                        {isRevealing ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : revealedPlain ? (
+                          <EyeOff size={13} />
+                        ) : (
+                          <Eye size={13} />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteKey(item.id)}
+                        title="Delete saved API key"
+                        aria-label={`Delete ${item.name}`}
+                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* 3) Language switcher */}

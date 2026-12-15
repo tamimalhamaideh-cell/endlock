@@ -26,12 +26,20 @@ interface IncomingChatMessage {
   content: unknown;
 }
 
+const ALLOWED_FRONTIER_MODELS = new Set([
+  FALLBACK_AUTO_MODEL,
+  'google/gemini-4-hydrogen',
+  'deepseek/deepseek-v4.1-flash',
+  'anthropic/claude-opus-5.5',
+]);
+
 interface ChatRequestBody {
   messages?: unknown;
   mode?: unknown;
   max_tokens?: unknown;
   stream?: unknown;
   purpose?: unknown;
+  model?: unknown;
 }
 
 export interface KVNamespaceLike {
@@ -619,12 +627,31 @@ async function handleApiRequest(request: Request): Promise<Response> {
   const upstreamBearerToken = hasUserKiloToken ? candidateToken : 'anonymous';
   const authModeHeader = hasUserKiloToken ? 'user' : 'anonymous';
 
+  const rawRequestedModel = typeof body.model === 'string' ? body.model.trim() : '';
+  if (rawRequestedModel && !ALLOWED_FRONTIER_MODELS.has(rawRequestedModel)) {
+    return jsonResponse(400, { error: 'Unsupported model selection requested.' });
+  }
+  const isExplicitFrontierModel = Boolean(
+    rawRequestedModel && rawRequestedModel !== FALLBACK_AUTO_MODEL
+  );
+  if (isExplicitFrontierModel && !hasUserKiloToken) {
+    return jsonResponse(401, {
+      error: 'Connect your Kilo account or personal Kilo API key to use frontier models.',
+    });
+  }
+
   let lastErrorStatus = 502;
   let lastSafeErrorMessage = sanitizeUpstreamError(502);
 
   try {
-    const candidateModels = await getPrioritizedFastModels();
-    const pipelineHeader = isPlanMode ? 'plan-fast' : 'single-pass-fast';
+    const candidateModels = isExplicitFrontierModel
+      ? [rawRequestedModel]
+      : await getPrioritizedFastModels();
+    const pipelineHeader = isPlanMode
+      ? 'plan-fast'
+      : isExplicitFrontierModel
+        ? 'frontier-user'
+        : 'single-pass-fast';
 
     for (const model of candidateModels) {
       if (request.signal.aborted) break;
@@ -648,7 +675,7 @@ async function handleApiRequest(request: Request): Promise<Response> {
           }),
         });
 
-      let upstreamRes = await sendUpstream(finalMessages, true);
+      let upstreamRes = await sendUpstream(finalMessages, !isExplicitFrontierModel);
 
       if (upstreamRes.status === 400 || upstreamRes.status === 422) {
         const errBody = await upstreamRes.text().catch(() => '');
