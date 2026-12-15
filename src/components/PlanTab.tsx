@@ -2,8 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { Lightbulb, Loader2, Send, Sparkles, RotateCcw, Info } from 'lucide-react';
 import type { CreationType, PlanMessage } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
-import { generatePlan, getStoredByokConfig, getStoredUserEmail, isGameBuildPrompt } from '@/services/aiService';
-import { getActiveKiloToken } from '@/services/kiloAuth';
+import { generatePlan, isGameBuildPrompt } from '@/services/aiService';
 import { PlanMessageBody } from '@/components/PlanPromptActions';
 
 interface PlanTabProps {
@@ -12,7 +11,6 @@ interface PlanTabProps {
   onPlanMessagesChange?: (messages: PlanMessage[]) => void;
   onSendToBuilder?: (prompt: string) => void;
   builderBusy?: boolean;
-  onRequireEmail?: () => void;
 }
 
 export function PlanTab({
@@ -21,7 +19,6 @@ export function PlanTab({
   onPlanMessagesChange,
   onSendToBuilder,
   builderBusy = false,
-  onRequireEmail,
 }: PlanTabProps) {
   const { t, language } = useLanguage();
   const [localMessages, setLocalMessages] = useState<PlanMessage[]>([]);
@@ -60,11 +57,6 @@ export function PlanTab({
   const handleSend = async (text?: string) => {
     const prompt = (text || input).trim();
     if (!prompt || loading) return;
-
-    if (!getStoredByokConfig() && !getActiveKiloToken() && !getStoredUserEmail()) {
-      onRequireEmail?.();
-      return;
-    }
 
     const userMsg: PlanMessage = {
       id: `${Date.now()}-u`,

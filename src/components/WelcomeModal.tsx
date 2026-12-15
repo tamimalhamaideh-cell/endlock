@@ -1,11 +1,12 @@
-import { Sparkles, Globe, Check, X } from 'lucide-react';
+import { Sparkles, Globe, Check, X, Play } from 'lucide-react';
 import { useLanguage, LANGUAGES } from '@/i18n/LanguageContext';
 
 interface WelcomeModalProps {
   open: boolean;
+  onLaunchDemo?: () => void;
 }
 
-export function WelcomeModal({ open }: WelcomeModalProps) {
+export function WelcomeModal({ open, onLaunchDemo }: WelcomeModalProps) {
   const { language, setLanguage, t } = useLanguage();
 
   if (!open) return null;
@@ -104,6 +105,30 @@ export function WelcomeModal({ open }: WelcomeModalProps) {
             })}
           </div>
         </div>
+
+        {onLaunchDemo && (
+          <div className="mt-6 flex flex-col items-center justify-between gap-3 rounded-2xl border border-indigo-200/80 bg-gradient-to-r from-indigo-50/80 via-violet-50/60 to-cyan-50/70 p-4 sm:flex-row">
+            <div className="text-center sm:text-start">
+              <p className="text-xs font-bold text-slate-900">
+                Want to explore the live 3D &amp; HUD engine first?
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Test Tweak Physics sliders, Vibe Themes &amp; Visual Edit in 1 click (0 AI calls).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setLanguage(language);
+                onLaunchDemo();
+              }}
+              className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-indigo-500/20 transition-all hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.98]"
+            >
+              <Play size={13} fill="currentColor" />
+              <span>▶️ Try Live 3D &amp; App Demo</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

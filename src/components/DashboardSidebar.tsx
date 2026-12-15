@@ -319,7 +319,7 @@ export function DashboardSidebar({
   return (
     <div className="flex h-full w-full flex-col bg-white">
       {/* Sidebar Header with Inside-Builder Plan <-> Build Toggle */}
-      <div className="border-b border-slate-200/90 bg-white/95 px-4 py-3.5 backdrop-blur-sm">
+      <div data-tour="plan-build-credits" className="border-b border-slate-200/90 bg-white/95 px-4 py-3.5 backdrop-blur-sm">
         <div className="flex items-center gap-2.5">
           <button
             onClick={onBackToLanding}
@@ -983,6 +983,10 @@ export function DashboardSidebar({
                   </span>
                 </button>
               )}
+            </div>
+
+            <div className="mt-2 text-center text-[10px] text-slate-400">
+              {t.landing.kiloPrivacyNotice}
             </div>
           </div>
         </>

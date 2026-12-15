@@ -66,6 +66,7 @@ interface ChannelViewProps {
     coverImage?: string;
   }) => void;
   onGoToCreate?: () => void;
+  onLaunchFullScreenPlayer?: (project: PublishedProject) => void;
   scrollable?: boolean;
 }
 
@@ -369,6 +370,7 @@ export function ChannelView({
   onDeletePublished,
   onQuickPublishSaved,
   onGoToCreate,
+  onLaunchFullScreenPlayer,
   scrollable = true,
 }: ChannelViewProps) {
   const { t } = useLanguage();
@@ -463,6 +465,11 @@ export function ChannelView({
 
   const handleLaunchGame = (project: PublishedProject) => {
     onPlayProject(project.id);
+    if (onLaunchFullScreenPlayer) {
+      setActivePlayerId(null);
+      onLaunchFullScreenPlayer(project);
+      return;
+    }
     setActivePlayerId(project.id);
   };
 

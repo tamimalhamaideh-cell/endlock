@@ -7,11 +7,14 @@
 // - window.ControlHelper (attachThirdPerson, attachFirstPerson with WASD, mouse look, mobile touch joystick)
 // - window.GameHelper (setScore, setHealth, gameOver, showToast)
 // - window.PeerHelper (PeerJS P2P WebRTC: host, join, sync at 60fps)
+// - window.UIHelper (toast, modal, chart via Chart.js, exportCSV)
+// - window.AppHelper (router with Back/Forward hash navigation, authModal via DataHelper)
 // ---------------------------------------------------------------------------
 
 export const PEERJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
 export const LUCIDE_CDN_URL = 'https://unpkg.com/lucide@latest';
 export const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+export const CHARTJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js';
 
 const SAFE_RUNTIME_SECRET_KEYS = new Set([
   'SUPABASE_URL',
@@ -36,12 +39,39 @@ export function buildPreviewRuntimeHelpersScript(
   return `<script src="${PEERJS_CDN_URL}"></script>
 <script src="${LUCIDE_CDN_URL}"></script>
 <script src="${SUPABASE_CDN_URL}"></script>
+<script src="${CHARTJS_CDN_URL}"></script>
 <script>(function(){
   if (!window.APP_SECRETS) {
     window.APP_SECRETS = ${serializedSecrets};
   }
   if (window.__ENDLOCK_RUNTIME_HELPERS_INSTALLED__) return;
   window.__ENDLOCK_RUNTIME_HELPERS_INSTALLED__ = true;
+
+  // Safe isolated in-memory localStorage fallback for strict opaque-origin sandboxed iframes
+  try {
+    void window.localStorage;
+  } catch (e) {
+    try {
+      var _memStore = Object.create(null);
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        value: {
+          getItem: function(k) {
+            var key = String(k);
+            return Object.prototype.hasOwnProperty.call(_memStore, key) ? _memStore[key] : null;
+          },
+          setItem: function(k, v) { _memStore[String(k)] = String(v); },
+          removeItem: function(k) { delete _memStore[String(k)]; },
+          clear: function() { _memStore = Object.create(null); },
+          key: function(i) {
+            var keys = Object.keys(_memStore);
+            return typeof keys[i] === 'string' ? keys[i] : null;
+          },
+          get length() { return Object.keys(_memStore).length; }
+        }
+      });
+    } catch (defineErr) {}
+  }
 
   // -------------------------------------------------------------------------
   // 1) Live FPS & Performance Watchdog
@@ -1423,8 +1453,8 @@ export function buildPreviewRuntimeHelpersScript(
     var id = el.id ? '#' + String(el.id).trim() : '';
     var cls = '';
     if (!id && el.className && typeof el.className === 'string') {
-      var parts = el.className.trim().split(/\s+/).filter(function(c) {
-        return c && !/^(hover:|focus:|active:|sm:|md:|lg:|xl:)/.test(c);
+      var parts = el.className.trim().split(' ').filter(function(c) {
+        return c && c.indexOf('hover:') !== 0 && c.indexOf('focus:') !== 0 && c.indexOf('active:') !== 0 && c.indexOf('sm:') !== 0 && c.indexOf('md:') !== 0 && c.indexOf('lg:') !== 0 && c.indexOf('xl:') !== 0;
       }).slice(0, 2);
       if (parts.length > 0) cls = '.' + parts.join('.');
     }
@@ -1435,14 +1465,22 @@ export function buildPreviewRuntimeHelpersScript(
     if (!rawColor || typeof rawColor !== 'string') return fallbackHex;
     var trimmed = rawColor.trim();
     if (trimmed === 'transparent' || trimmed === 'rgba(0, 0, 0, 0)') return fallbackHex;
-    if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
-    var m = trimmed.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
-    if (!m) return fallbackHex;
+    if (trimmed.charAt(0) === '#' && (trimmed.length === 7 || trimmed.length === 4)) {
+      if (trimmed.length === 4) {
+        return ('#' + trimmed.charAt(1) + trimmed.charAt(1) + trimmed.charAt(2) + trimmed.charAt(2) + trimmed.charAt(3) + trimmed.charAt(3)).toLowerCase();
+      }
+      return trimmed.toLowerCase();
+    }
+    if (trimmed.toLowerCase().indexOf('rgb') !== 0) return fallbackHex;
+    var parts = trimmed.replace(/[^0-9,]/g, '').split(',');
+    if (parts.length < 3) return fallbackHex;
     var toHex = function(n) {
-      var h = Math.max(0, Math.min(255, Number(n))).toString(16);
+      var v = parseInt(n, 10);
+      if (isNaN(v)) v = 0;
+      var h = Math.max(0, Math.min(255, v)).toString(16);
       return h.length === 1 ? '0' + h : h;
     };
-    return '#' + toHex(m[1]) + toHex(m[2]) + toHex(m[3]);
+    return '#' + toHex(parts[0]) + toHex(parts[1]) + toHex(parts[2]);
   }
 
   function extractElementStyles(el) {
@@ -1654,8 +1692,12 @@ export function buildPreviewRuntimeHelpersScript(
 
   function resolveSupabaseCredentials() {
     var secrets = window.APP_SECRETS || {};
-    var url = secrets.SUPABASE_URL || localStorage.getItem('supabase_url') || localStorage.getItem('SUPABASE_URL') || '';
-    var key = secrets.SUPABASE_ANON_KEY || localStorage.getItem('supabase_anon_key') || localStorage.getItem('SUPABASE_ANON_KEY') || '';
+    var url = secrets.SUPABASE_URL || '';
+    var key = secrets.SUPABASE_ANON_KEY || '';
+    try {
+      if (!url) url = localStorage.getItem('supabase_url') || localStorage.getItem('SUPABASE_URL') || '';
+      if (!key) key = localStorage.getItem('supabase_anon_key') || localStorage.getItem('SUPABASE_ANON_KEY') || '';
+    } catch (e) {}
     return { url: String(url || '').trim(), key: String(key || '').trim() };
   }
 
@@ -1936,7 +1978,7 @@ export function buildPreviewRuntimeHelpersScript(
           var step = await reader.read();
           if (step.done) break;
           buffer += decoder.decode(step.value, { stream: true });
-          var lines = buffer.split(/\r?\n/);
+          var lines = buffer.replace(/\\r/g, '').split('\\n');
           buffer = lines.pop() || '';
           for (var i = 0; i < lines.length; i++) {
             var line = lines[i].trim();
@@ -2124,7 +2166,7 @@ export function buildPreviewRuntimeHelpersScript(
       existingStyle.id = styleId;
       (document.head || document.documentElement).appendChild(existingStyle);
     }
-    existingStyle.textContent = cssLines.join('\n');
+    existingStyle.textContent = cssLines.join('\\n');
 
     if (scene && T) {
       try {
@@ -2184,6 +2226,654 @@ export function buildPreviewRuntimeHelpersScript(
       return Object.assign({}, window.ColorHelper.palette);
     },
     applyVibe: applyBrandVibeLive
+  };
+
+  // -------------------------------------------------------------------------
+  // 14) window.UIHelper (toast, modal, chart via Chart.js, exportCSV)
+  // -------------------------------------------------------------------------
+  var uiToastWrap = null;
+  var chartRegistry = {};
+  var chartIdSeq = 0;
+
+  function ensureToastContainer() {
+    if (uiToastWrap && uiToastWrap.parentNode) return uiToastWrap;
+    uiToastWrap = document.createElement('div');
+    uiToastWrap.id = '__endlock_uihelper_toasts__';
+    uiToastWrap.style.cssText = 'position:fixed;top:18px;right:18px;z-index:2147483640;display:flex;flex-direction:column;gap:8px;max-width:340px;pointer-events:none;font-family:Inter,system-ui,sans-serif;';
+    (document.body || document.documentElement).appendChild(uiToastWrap);
+    return uiToastWrap;
+  }
+
+  function ensureChartJsLoaded() {
+    if (window.Chart) return Promise.resolve(window.Chart);
+    return new Promise(function(resolve, reject) {
+      var existing = document.querySelector('script[src*="chart.js"]');
+      if (existing) {
+        var tries = 0;
+        var poll = setInterval(function() {
+          tries++;
+          if (window.Chart) { clearInterval(poll); resolve(window.Chart); }
+          else if (tries > 60) { clearInterval(poll); reject(new Error('Chart.js failed to initialize.')); }
+        }, 100);
+        return;
+      }
+      var s = document.createElement('script');
+      s.src = '${CHARTJS_CDN_URL}';
+      s.onload = function() {
+        if (window.Chart) resolve(window.Chart);
+        else reject(new Error('Chart.js loaded without global Chart.'));
+      };
+      s.onerror = function() { reject(new Error('Could not load Chart.js.')); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function escapeCsvCell(val) {
+    var str = val === null || val === undefined ? '' : String(val);
+    if (str.indexOf(',') !== -1 || str.indexOf('"') !== -1 || str.indexOf('\\n') !== -1 || str.indexOf('\\r') !== -1) {
+      return '"' + str.replace(/"/g, '""') + '"';
+    }
+    return str;
+  }
+
+  window.UIHelper = {
+    toast: function(msg, type, durationMs) {
+      var wrap = ensureToastContainer();
+      var kind = String(type || 'info').toLowerCase();
+      var palette = kind === 'success'
+        ? { bg: 'rgba(6, 78, 59, 0.94)', border: 'rgba(52, 211, 153, 0.45)', dot: '#34d399' }
+        : kind === 'error'
+        ? { bg: 'rgba(127, 29, 29, 0.94)', border: 'rgba(248, 113, 113, 0.45)', dot: '#f87171' }
+        : kind === 'warning'
+        ? { bg: 'rgba(120, 53, 15, 0.94)', border: 'rgba(251, 191, 36, 0.45)', dot: '#fbbf24' }
+        : { bg: 'rgba(15, 23, 42, 0.94)', border: 'rgba(129, 140, 248, 0.42)', dot: '#818cf8' };
+
+      var el = document.createElement('div');
+      el.style.cssText = 'pointer-events:auto;display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:12px;background:' + palette.bg + ';border:1px solid ' + palette.border + ';color:#f8fafc;font-size:12.5px;font-weight:600;line-height:1.35;box-shadow:0 14px 32px rgba(2,6,23,0.35);backdrop-filter:blur(10px);transform:translateY(-8px);opacity:0;transition:transform 180ms ease,opacity 180ms ease;';
+      var dot = document.createElement('span');
+      dot.style.cssText = 'width:8px;height:8px;border-radius:9999px;flex-shrink:0;background:' + palette.dot + ';';
+      var text = document.createElement('span');
+      text.textContent = String(msg || '');
+      el.appendChild(dot);
+      el.appendChild(text);
+      wrap.appendChild(el);
+      origRAF(function() {
+        el.style.transform = 'translateY(0)';
+        el.style.opacity = '1';
+      });
+      var dur = typeof durationMs === 'number' ? durationMs : 3000;
+      setTimeout(function() {
+        el.style.transform = 'translateY(-6px)';
+        el.style.opacity = '0';
+        setTimeout(function() {
+          if (el.parentNode) el.parentNode.removeChild(el);
+        }, 200);
+      }, dur);
+      return el;
+    },
+
+    modal: function(opts) {
+      opts = opts || {};
+      var existing = document.getElementById('__endlock_uihelper_modal__');
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+
+      var overlay = document.createElement('div');
+      overlay.id = '__endlock_uihelper_modal__';
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483635;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(2,6,23,0.68);backdrop-filter:blur(6px);font-family:Inter,system-ui,sans-serif;';
+
+      var card = document.createElement('div');
+      card.style.cssText = 'width:100%;max-width:440px;border-radius:20px;background:#0f172a;border:1px solid rgba(255,255,255,0.12);color:#f8fafc;padding:24px;box-shadow:0 24px 64px rgba(0,0,0,0.55);';
+
+      var header = document.createElement('div');
+      header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;';
+      var titleEl = document.createElement('h3');
+      titleEl.textContent = String(opts.title || 'Dialog');
+      titleEl.style.cssText = 'margin:0;font-size:17px;font-weight:700;letter-spacing:-0.01em;color:#f8fafc;';
+      var closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = '×';
+      closeBtn.setAttribute('aria-label', 'Close');
+      closeBtn.style.cssText = 'width:28px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,0.1);background:rgba(255,255,255,0.05);color:#cbd5e1;font-size:18px;line-height:1;cursor:pointer;';
+      header.appendChild(titleEl);
+      header.appendChild(closeBtn);
+      card.appendChild(header);
+
+      var body = document.createElement('div');
+      body.style.cssText = 'font-size:13.5px;line-height:1.55;color:#cbd5e1;margin-bottom:20px;';
+      if (opts.content instanceof Node) {
+        body.appendChild(opts.content);
+      } else if (typeof opts.content === 'string') {
+        if (/<[a-z][\\s\\S]*>/i.test(opts.content)) {
+          body.innerHTML = opts.content;
+        } else {
+          body.textContent = opts.content;
+        }
+      }
+      card.appendChild(body);
+
+      var footer = document.createElement('div');
+      footer.style.cssText = 'display:flex;align-items:center;justify-content:flex-end;gap:10px;';
+
+      function closeModal() {
+        document.removeEventListener('keydown', onEsc);
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+      }
+      function onEsc(e) {
+        if (e.key === 'Escape') closeModal();
+      }
+
+      if (opts.showCancel !== false) {
+        var cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.textContent = opts.cancelText || 'Cancel';
+        cancelBtn.style.cssText = 'padding:9px 16px;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#e2e8f0;font-size:12.5px;font-weight:600;cursor:pointer;';
+        cancelBtn.onclick = function() {
+          if (typeof opts.onCancel === 'function') opts.onCancel();
+          closeModal();
+        };
+        footer.appendChild(cancelBtn);
+      }
+
+      var confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.textContent = opts.confirmText || (typeof opts.onConfirm === 'function' ? 'Confirm' : 'Done');
+      confirmBtn.style.cssText = 'padding:9px 18px;border-radius:10px;border:0;background:linear-gradient(135deg,#6366f1,#4f46e5);color:#ffffff;font-size:12.5px;font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(79,70,229,0.35);';
+      confirmBtn.onclick = function() {
+        if (typeof opts.onConfirm === 'function') {
+          try {
+            var res = opts.onConfirm(body, closeModal);
+            if (res && typeof res.then === 'function') {
+              confirmBtn.disabled = true;
+              res.then(function(keepOpen) {
+                confirmBtn.disabled = false;
+                if (keepOpen !== false) closeModal();
+              }).catch(function() {
+                confirmBtn.disabled = false;
+              });
+              return;
+            }
+            if (res === false) return;
+          } catch (e) {
+            return;
+          }
+        }
+        closeModal();
+      };
+      footer.appendChild(confirmBtn);
+      card.appendChild(footer);
+
+      overlay.appendChild(card);
+      closeBtn.onclick = closeModal;
+      overlay.addEventListener('click', function(e) {
+        if (e.target === overlay) closeModal();
+      });
+      document.addEventListener('keydown', onEsc);
+      (document.body || document.documentElement).appendChild(overlay);
+      return { close: closeModal, el: overlay, body: body };
+    },
+
+    chart: function(canvasIdOrEl, cfg) {
+      cfg = cfg || {};
+      var canvas = typeof canvasIdOrEl === 'string' ? document.getElementById(canvasIdOrEl) : canvasIdOrEl;
+      if (!canvas || typeof canvas.getContext !== 'function') return null;
+
+      var regKey = canvas.id || canvas.getAttribute('data-endlock-chart-id');
+      if (!regKey) {
+        regKey = 'chart_' + (++chartIdSeq);
+        canvas.setAttribute('data-endlock-chart-id', regKey);
+      }
+      if (chartRegistry[regKey] && typeof chartRegistry[regKey].destroy === 'function') {
+        try { chartRegistry[regKey].destroy(); } catch (e) {}
+        delete chartRegistry[regKey];
+      }
+
+      var palette = ['#6366f1', '#06b6d4', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6'];
+      var chartType = cfg.type || 'line';
+      var chartLabels = cfg.labels || (cfg.data && cfg.data.labels) || [];
+      var chartDatasets = [];
+
+      if (cfg.data && Array.isArray(cfg.data.datasets)) {
+        chartDatasets = cfg.data.datasets;
+      } else if (Array.isArray(cfg.datasets)) {
+        chartDatasets = cfg.datasets;
+      } else {
+        var seriesData = Array.isArray(cfg.data) ? cfg.data : [];
+        var accent = cfg.color || palette[0];
+        var isMultiColor = chartType === 'doughnut' || chartType === 'pie' || chartType === 'polarArea';
+        chartDatasets = [{
+          label: cfg.label || 'Value',
+          data: seriesData,
+          backgroundColor: isMultiColor
+            ? seriesData.map(function(_, idx) { return palette[idx % palette.length]; })
+            : chartType === 'bar'
+            ? accent
+            : 'rgba(99, 102, 241, 0.16)',
+          borderColor: isMultiColor ? 'rgba(15, 23, 42, 0.6)' : accent,
+          borderWidth: 2,
+          tension: 0.35,
+          fill: chartType === 'line'
+        }];
+      }
+
+      var isDark = document.documentElement.classList.contains('dark') ||
+        (window.getComputedStyle && isLightHex(rgbToHexColor(window.getComputedStyle(document.body || document.documentElement).backgroundColor, '#0f172a')) === false);
+      var tickColor = isDark ? '#94a3b8' : '#64748b';
+      var gridColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)';
+      var isPieLike = chartType === 'doughnut' || chartType === 'pie' || chartType === 'polarArea';
+
+      var mergedOptions = Object.assign({
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: {
+            labels: { color: tickColor, font: { family: 'Inter, system-ui, sans-serif', size: 11 } }
+          }
+        },
+        scales: isPieLike ? undefined : {
+          x: {
+            ticks: { color: tickColor },
+            grid: { color: gridColor }
+          },
+          y: {
+            ticks: { color: tickColor },
+            grid: { color: gridColor }
+          }
+        }
+      }, cfg.options || {});
+
+      var chartConfig = {
+        type: chartType,
+        data: { labels: chartLabels, datasets: chartDatasets },
+        options: mergedOptions
+      };
+
+      if (window.Chart) {
+        try {
+          var inst = new window.Chart(canvas.getContext('2d'), chartConfig);
+          chartRegistry[regKey] = inst;
+          return inst;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      ensureChartJsLoaded().then(function(ChartCtor) {
+        try {
+          if (chartRegistry[regKey] && typeof chartRegistry[regKey].destroy === 'function') {
+            chartRegistry[regKey].destroy();
+          }
+          chartRegistry[regKey] = new ChartCtor(canvas.getContext('2d'), chartConfig);
+        } catch (e) {}
+      }).catch(function() {});
+      return null;
+    },
+
+    exportCSV: function(filename, rows) {
+      var list = Array.isArray(rows) ? rows : [];
+      var safeName = String(filename || 'export.csv').trim() || 'export.csv';
+      if (!/\\.csv$/i.test(safeName)) safeName += '.csv';
+      var lines = [];
+
+      if (list.length > 0 && Array.isArray(list[0])) {
+        for (var i = 0; i < list.length; i++) {
+          lines.push(list[i].map(escapeCsvCell).join(','));
+        }
+      } else if (list.length > 0 && typeof list[0] === 'object' && list[0] !== null) {
+        var headers = [];
+        var seen = {};
+        for (var r = 0; r < list.length; r++) {
+          var rowObj = list[r];
+          if (rowObj && typeof rowObj === 'object') {
+            var keys = Object.keys(rowObj);
+            for (var k = 0; k < keys.length; k++) {
+              if (!seen[keys[k]]) {
+                seen[keys[k]] = true;
+                headers.push(keys[k]);
+              }
+            }
+          }
+        }
+        lines.push(headers.map(escapeCsvCell).join(','));
+        for (var j = 0; j < list.length; j++) {
+          var item = list[j] || {};
+          lines.push(headers.map(function(h) { return escapeCsvCell(item[h]); }).join(','));
+        }
+      } else {
+        lines.push('No data');
+      }
+
+      var csvContent = '\\uFEFF' + lines.join('\\n');
+      var blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = safeName;
+      a.style.display = 'none';
+      (document.body || document.documentElement).appendChild(a);
+      a.click();
+      setTimeout(function() {
+        if (a.parentNode) a.parentNode.removeChild(a);
+        try { URL.revokeObjectURL(url); } catch (e) {}
+      }, 250);
+      return true;
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 15) window.AppHelper (Hash Client Router & Auth Modal persisted via DataHelper)
+  // -------------------------------------------------------------------------
+  var activeRouterCleanup = null;
+
+  function normalizeRoutePath(rawHashOrPath) {
+    var clean = String(rawHashOrPath || '').replace(/^#/, '').trim();
+    var qIdx = clean.indexOf('?');
+    var pathPart = qIdx >= 0 ? clean.slice(0, qIdx) : clean;
+    if (!pathPart) return '/';
+    if (pathPart.charAt(0) !== '/') pathPart = '/' + pathPart;
+    if (pathPart.length > 1 && pathPart.charAt(pathPart.length - 1) === '/') {
+      pathPart = pathPart.slice(0, -1);
+    }
+    return pathPart;
+  }
+
+  function parseRouteQuery(rawHashOrPath) {
+    var str = String(rawHashOrPath || '');
+    var qIdx = str.indexOf('?');
+    var out = {};
+    if (qIdx < 0) return out;
+    var pairs = str.slice(qIdx + 1).split('&');
+    for (var i = 0; i < pairs.length; i++) {
+      var eq = pairs[i].indexOf('=');
+      if (eq > 0) {
+        out[decodeURIComponent(pairs[i].slice(0, eq))] = decodeURIComponent(pairs[i].slice(eq + 1));
+      }
+    }
+    return out;
+  }
+
+  window.AppHelper = {
+    getRoute: function() {
+      return normalizeRoutePath(window.location.hash || '/');
+    },
+
+    navigate: function(path) {
+      var target = normalizeRoutePath(path);
+      var raw = String(path || '');
+      var qIdx = raw.indexOf('?');
+      var nextHash = '#' + target + (qIdx >= 0 ? raw.slice(qIdx) : '');
+      if (window.location.hash === nextHash) {
+        try { window.dispatchEvent(new HashChangeEvent('hashchange')); } catch (e) {}
+      } else {
+        window.location.hash = nextHash;
+      }
+      return target;
+    },
+
+    router: function(routesMap, opts) {
+      if (typeof activeRouterCleanup === 'function') {
+        activeRouterCleanup();
+      }
+      routesMap = routesMap || {};
+      opts = opts || {};
+
+      function updateNavLinkStates(currentPath) {
+        var links = document.querySelectorAll('[data-route], a[href^="#/"]');
+        for (var i = 0; i < links.length; i++) {
+          var link = links[i];
+          var rawTarget = link.getAttribute('data-route') || link.getAttribute('href') || '';
+          var normalized = normalizeRoutePath(rawTarget);
+          var isMatch = normalized === currentPath;
+          link.setAttribute('data-active', isMatch ? 'true' : 'false');
+          if (isMatch) {
+            link.setAttribute('aria-current', 'page');
+          } else {
+            link.removeAttribute('aria-current');
+          }
+        }
+      }
+
+      function renderRoute() {
+        var rawHash = window.location.hash || '#/';
+        var path = normalizeRoutePath(rawHash);
+        var query = parseRouteQuery(rawHash);
+        var handler = routesMap[path] || routesMap[path.slice(1)] || routesMap['*'] || routesMap['/'];
+        updateNavLinkStates(path);
+        if (typeof handler === 'function') {
+          var result = handler({ path: path, query: query, navigate: window.AppHelper.navigate });
+          var mountEl = opts.container
+            ? (typeof opts.container === 'string' ? document.querySelector(opts.container) : opts.container)
+            : document.querySelector('[data-router-outlet], #app-view, #router-view');
+          if (mountEl) {
+            if (typeof result === 'string') {
+              mountEl.innerHTML = result;
+              hydrateLucideIcons();
+            } else if (result instanceof Node) {
+              mountEl.innerHTML = '';
+              mountEl.appendChild(result);
+              hydrateLucideIcons();
+            }
+          }
+        }
+      }
+
+      function onDocClick(e) {
+        var el = e.target && e.target.closest ? e.target.closest('[data-route]') : null;
+        if (!el) return;
+        e.preventDefault();
+        window.AppHelper.navigate(el.getAttribute('data-route') || '/');
+      }
+
+      window.addEventListener('hashchange', renderRoute);
+      document.addEventListener('click', onDocClick);
+
+      if (!window.location.hash) {
+        try {
+          window.history.replaceState(null, '', '#/');
+        } catch (e) {
+          window.location.hash = '#/';
+        }
+      }
+      renderRoute();
+
+      var cleanup = function() {
+        window.removeEventListener('hashchange', renderRoute);
+        document.removeEventListener('click', onDocClick);
+      };
+      activeRouterCleanup = cleanup;
+
+      return {
+        navigate: window.AppHelper.navigate,
+        back: function() { window.history.back(); },
+        forward: function() { window.history.forward(); },
+        getRoute: window.AppHelper.getRoute,
+        refresh: renderRoute,
+        destroy: cleanup
+      };
+    },
+
+    getUser: function() {
+      return window.DataHelper && typeof window.DataHelper.getUser === 'function'
+        ? window.DataHelper.getUser()
+        : null;
+    },
+
+    logout: function(onLogout) {
+      if (window.DataHelper && typeof window.DataHelper.setUser === 'function') {
+        window.DataHelper.setUser(null);
+      }
+      window.UIHelper.toast('Signed out successfully', 'info');
+      if (typeof onLogout === 'function') onLogout();
+    },
+
+    authModal: function(onLoginOrOpts, maybeOpts) {
+      var opts = typeof onLoginOrOpts === 'object' && onLoginOrOpts !== null
+        ? onLoginOrOpts
+        : Object.assign({}, maybeOpts || {}, { onLogin: typeof onLoginOrOpts === 'function' ? onLoginOrOpts : (maybeOpts && maybeOpts.onLogin) });
+
+      var existing = document.getElementById('__endlock_apphelper_auth__');
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+
+      var mode = opts.mode === 'signup' ? 'signup' : 'signin';
+
+      var overlay = document.createElement('div');
+      overlay.id = '__endlock_apphelper_auth__';
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483636;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(2,6,23,0.72);backdrop-filter:blur(8px);font-family:Inter,system-ui,sans-serif;';
+
+      var card = document.createElement('div');
+      card.style.cssText = 'width:100%;max-width:400px;border-radius:22px;background:#0f172a;border:1px solid rgba(255,255,255,0.12);color:#f8fafc;padding:26px;box-shadow:0 25px 70px rgba(0,0,0,0.55);';
+
+      var topRow = document.createElement('div');
+      topRow.style.cssText = 'display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:18px;';
+      var headText = document.createElement('div');
+      var titleEl = document.createElement('h3');
+      titleEl.textContent = opts.title || 'Welcome Back';
+      titleEl.style.cssText = 'margin:0;font-size:19px;font-weight:800;letter-spacing:-0.02em;color:#f8fafc;';
+      var subEl = document.createElement('p');
+      subEl.textContent = opts.subtitle || 'Sign in or create an account to save your workspace.';
+      subEl.style.cssText = 'margin:4px 0 0;font-size:12.5px;color:#94a3b8;';
+      headText.appendChild(titleEl);
+      headText.appendChild(subEl);
+
+      var closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = '×';
+      closeBtn.style.cssText = 'width:28px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,0.1);background:rgba(255,255,255,0.05);color:#cbd5e1;font-size:18px;cursor:pointer;flex-shrink:0;';
+      topRow.appendChild(headText);
+      topRow.appendChild(closeBtn);
+      card.appendChild(topRow);
+
+      var tabsWrap = document.createElement('div');
+      tabsWrap.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:4px;border-radius:12px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);margin-bottom:16px;';
+      var signInTab = document.createElement('button');
+      signInTab.type = 'button';
+      signInTab.textContent = 'Sign In';
+      var signUpTab = document.createElement('button');
+      signUpTab.type = 'button';
+      signUpTab.textContent = 'Sign Up';
+      tabsWrap.appendChild(signInTab);
+      tabsWrap.appendChild(signUpTab);
+      card.appendChild(tabsWrap);
+
+      var form = document.createElement('form');
+      form.style.cssText = 'display:flex;flex-direction:column;gap:12px;';
+
+      var nameWrap = document.createElement('div');
+      var nameLbl = document.createElement('label');
+      nameLbl.textContent = 'Full Name';
+      nameLbl.style.cssText = 'display:block;margin-bottom:5px;font-size:12px;font-weight:600;color:#cbd5e1;';
+      var nameInp = document.createElement('input');
+      nameInp.type = 'text';
+      nameInp.placeholder = 'Alex Morgan';
+      nameInp.style.cssText = 'width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:rgba(15,23,42,0.85);color:#f8fafc;font-size:13px;outline:none;';
+      nameWrap.appendChild(nameLbl);
+      nameWrap.appendChild(nameInp);
+
+      var emailWrap = document.createElement('div');
+      var emailLbl = document.createElement('label');
+      emailLbl.textContent = 'Email Address';
+      emailLbl.style.cssText = 'display:block;margin-bottom:5px;font-size:12px;font-weight:600;color:#cbd5e1;';
+      var emailInp = document.createElement('input');
+      emailInp.type = 'email';
+      emailInp.required = true;
+      emailInp.placeholder = 'alex@company.com';
+      emailInp.style.cssText = 'width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:rgba(15,23,42,0.85);color:#f8fafc;font-size:13px;outline:none;';
+      emailWrap.appendChild(emailLbl);
+      emailWrap.appendChild(emailInp);
+
+      var passWrap = document.createElement('div');
+      var passLbl = document.createElement('label');
+      passLbl.textContent = 'Password';
+      passLbl.style.cssText = 'display:block;margin-bottom:5px;font-size:12px;font-weight:600;color:#cbd5e1;';
+      var passInp = document.createElement('input');
+      passInp.type = 'password';
+      passInp.required = true;
+      passInp.placeholder = '••••••••';
+      passInp.style.cssText = 'width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:rgba(15,23,42,0.85);color:#f8fafc;font-size:13px;outline:none;';
+      passWrap.appendChild(passLbl);
+      passWrap.appendChild(passInp);
+
+      var errEl = document.createElement('div');
+      errEl.style.cssText = 'display:none;font-size:12px;font-weight:600;color:#fca5a5;background:rgba(127,29,29,0.4);border:1px solid rgba(248,113,113,0.35);padding:8px 10px;border-radius:8px;';
+
+      var submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.style.cssText = 'margin-top:4px;width:100%;padding:11px 16px;border-radius:12px;border:0;background:linear-gradient(135deg,#6366f1,#4f46e5);color:#ffffff;font-size:13.5px;font-weight:700;cursor:pointer;box-shadow:0 8px 22px rgba(79,70,229,0.35);';
+
+      form.appendChild(nameWrap);
+      form.appendChild(emailWrap);
+      form.appendChild(passWrap);
+      form.appendChild(errEl);
+      form.appendChild(submitBtn);
+      card.appendChild(form);
+
+      function syncModeUI() {
+        var isUp = mode === 'signup';
+        signInTab.style.cssText = 'padding:8px;border-radius:9px;border:0;font-size:12.5px;font-weight:700;cursor:pointer;' + (!isUp ? 'background:#4f46e5;color:#ffffff;' : 'background:transparent;color:#94a3b8;');
+        signUpTab.style.cssText = 'padding:8px;border-radius:9px;border:0;font-size:12.5px;font-weight:700;cursor:pointer;' + (isUp ? 'background:#4f46e5;color:#ffffff;' : 'background:transparent;color:#94a3b8;');
+        nameWrap.style.display = isUp ? 'block' : 'none';
+        titleEl.textContent = opts.title || (isUp ? 'Create Account' : 'Welcome Back');
+        submitBtn.textContent = isUp ? 'Create Account' : 'Sign In';
+        errEl.style.display = 'none';
+      }
+
+      signInTab.onclick = function() { mode = 'signin'; syncModeUI(); };
+      signUpTab.onclick = function() { mode = 'signup'; syncModeUI(); };
+      syncModeUI();
+
+      function closeAuthModal() {
+        document.removeEventListener('keydown', onEscAuth);
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+      }
+      function onEscAuth(e) {
+        if (e.key === 'Escape') closeAuthModal();
+      }
+
+      form.onsubmit = function(e) {
+        e.preventDefault();
+        var emailVal = String(emailInp.value || '').trim().toLowerCase();
+        var passVal = String(passInp.value || '').trim();
+        var nameVal = String(nameInp.value || '').trim();
+        if (!emailVal || emailVal.indexOf('@') === -1) {
+          errEl.textContent = 'Please enter a valid email address.';
+          errEl.style.display = 'block';
+          return;
+        }
+        if (passVal.length < 4) {
+          errEl.textContent = 'Password must be at least 4 characters.';
+          errEl.style.display = 'block';
+          return;
+        }
+        var fallbackName = emailVal.split('@')[0].replace(/[._-]+/g, ' ').replace(/\\b\\w/g, function(c) { return c.toUpperCase(); });
+        var userObj = {
+          id: 'usr_' + Date.now(),
+          name: (mode === 'signup' && nameVal) ? nameVal : fallbackName,
+          email: emailVal,
+          role: 'Member',
+          signedInAt: new Date().toISOString()
+        };
+        if (window.DataHelper && typeof window.DataHelper.setUser === 'function') {
+          userObj = window.DataHelper.setUser(userObj) || userObj;
+        }
+        window.UIHelper.toast('Welcome, ' + userObj.name + '!', 'success');
+        closeAuthModal();
+        if (typeof opts.onLogin === 'function') {
+          opts.onLogin(userObj);
+        }
+      };
+
+      closeBtn.onclick = closeAuthModal;
+      overlay.addEventListener('click', function(e) {
+        if (e.target === overlay) closeAuthModal();
+      });
+      document.addEventListener('keydown', onEscAuth);
+      overlay.appendChild(card);
+      (document.body || document.documentElement).appendChild(overlay);
+      setTimeout(function() {
+        if (mode === 'signup') nameInp.focus();
+        else emailInp.focus();
+      }, 20);
+      return { close: closeAuthModal };
+    }
   };
 
   window.addEventListener('message', function(ev) {

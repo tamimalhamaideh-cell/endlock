@@ -164,6 +164,14 @@ export interface AiRequestCallbacks {
   onStatus?: (message: string) => void;
   onStreamChunk?: (partialText: string) => void;
   onPlanChecklist?: (items: string[]) => void;
+  onIntermediateResult?: (snapshot: {
+    code: string;
+    files: VirtualFiles;
+    effectiveType: CreationType;
+    milestoneIndex: number;
+    totalMilestones: number;
+    milestoneTitle: string;
+  }) => void;
   onActivity?: (activity: BuildActivityInput) => void;
   onStepPhase?: (phase: BuildStepId, detail?: string) => void;
   signal?: AbortSignal;
@@ -1540,12 +1548,6 @@ async function callServerChatProxySingle(
 
   const email = getStoredUserEmail();
   const kiloToken = await ensureFreshKiloToken().catch(() => getActiveKiloToken());
-  if (purpose !== 'explain' && !kiloToken && !isValidUserEmail(email)) {
-    throw new ChatApiError(
-      'Please enter your email address or sign in with Kilo first to start building for free.',
-      400
-    );
-  }
 
   const parentSignal = callbacks?.signal;
   throwIfAborted(parentSignal);
@@ -2679,21 +2681,35 @@ PLAN-FIRST CHECKLIST & CRITICAL OUTPUT FORMAT:
 (Complete modular application state, realistic domain starter data, event delegation, search/filter/modal logic, and persistence wrapped inside document.addEventListener('DOMContentLoaded', () => { ... }); Annotate major blocks with // [SECTION: Section Name] comments like // [SECTION: State & DataHelper], // [SECTION: Rendering & UI Components], // [SECTION: Event Handlers & Modals] for Code X-Ray readability!)
 
 PRO SAAS / LOVABLE-GRADE DESIGN SYSTEM (MANDATORY):
-- Typography: Load Google Fonts CDN in <head>:
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  Apply 'Inter', system-ui, sans-serif (and 'Cairo', 'Inter', sans-serif + dir="rtl" whenever Arabic is requested). Use \`tabular-nums\` on numbers, KPIs, prices, and tables.
-- Cohesive Glassmorphic Surfaces & Crisp 1px Borders:
-  Use cohesive dark or light SaaS surfaces with \`backdrop-blur-md\`, crisp \`1px\` subtle hairline borders (\`border border-slate-200/80\` on light surfaces or \`border border-white/10\` on dark surfaces), refined elevation, generous breathing room, and a disciplined 60-30-10 color palette (clean neutral canvas, structured card surfaces, high-intent primary CTA accent).
+- Typography & Spacing Guardrail (MANDATORY):
+  - Load Google Fonts CDN in <head>:
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    Apply 'Inter', system-ui, sans-serif (and 'Cairo', 'Inter', sans-serif + dir="rtl" whenever Arabic is requested). Use \`tabular-nums\` on numbers, KPIs, prices, and tables.
+  - Generous Breathing Room: ALWAYS use generous padding and layout spacing (\`p-6\` or \`p-8\` on cards/panels/sections, \`gap-6\` on grids and main stacks, clear typographic hierarchy with tight \`tracking-tight\` headings and muted secondary metadata).
+- Cohesive Glassmorphic Surfaces & Crisp Depth:
+  Use cohesive dark or light SaaS surfaces with \`backdrop-blur-md\`, crisp \`1px\` subtle hairline depth borders (\`border border-white/10\` on dark surfaces or \`border border-slate-200/80\` on light surfaces), subtle shadows, and a disciplined 60-30-10 color palette (clean neutral canvas, structured card surfaces, high-intent primary CTA accent).
 - Responsive Tailwind Grids & Clean Navigation:
-  Build balanced multi-column Bento / SaaS dashboard / storefront / workspace layouts (\`grid-cols-1 md:grid-cols-2 lg:grid-cols-3\`, sidebar or clean top navigation bar with clear visual hierarchy).
+  Build balanced multi-column Bento / SaaS dashboard / storefront / workspace layouts (\`grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6\`, sidebar or clean top navigation bar with clear visual hierarchy).
+- Realistic Domain Data ONLY (ZERO PLACEHOLDERS):
+  NEVER use placeholder copy such as "Lorem ipsum", "Item 1", "Item 2", "Card 1", "Sample Title", "Test User", or "TODO" stubs! Always populate tables, charts, feeds, and cards with rich, realistic domain names, metrics, dates, statuses, and authentic copy.
 - Zero-404 MediaHelper, Global Lucide Icons & esm.sh NPM Imports:
   - Lucide Icons CDN is pre-loaded (\`window.lucide?.createIcons()\`, or inline Lucide \`<svg viewBox="0 0 24 24" ...>\`).
   - Whenever an app needs product/hero/avatar images, use \`window.MediaHelper.image('keyword', width, height)\` (which includes an automatic guaranteed SVG/gradient onerror fallback—NEVER guess random external Unsplash URLs!).
   - For NPM libraries like confetti, charts, or markdown, import from ES modules via \`https://esm.sh/<package>\` (e.g. \`import confetti from 'https://esm.sh/canvas-confetti'\`) inside \`<script type="module">\`.
 - Smooth Transitions & Rich Interactive State:
-  Every button, card, tab, search input, filter chip, drawer, and modal must have smooth transitions (\`transition-all duration-200\`), working JS handlers, realistic starter data (never "Lorem ipsum" or TODO stubs), custom in-app toast/modal feedback (never \`window.alert\` or \`window.confirm\`).
+  Every button, card, tab, search input, filter chip, drawer, and modal must have smooth transitions (\`transition-all duration-200\`), working JS handlers, realistic starter data, and custom in-app toast/modal feedback (never \`window.alert\` or \`window.confirm\`).
+
+PRE-INJECTED \`window.UIHelper\` & \`window.AppHelper\` (ALREADY LOADED — USE DIRECTLY, NEVER REDECLARE):
+- \`window.UIHelper\` (Chart.js is pre-bundled! ALWAYS use \`window.UIHelper\` for dashboards, CRMs, admin panels, analytics, and trackers):
+  - \`window.UIHelper.toast(msg, type)\` -> polished top-right toast (\`type\`: \`'success' | 'info' | 'warning' | 'error'\`)
+  - \`window.UIHelper.modal({ title, content, confirmLabel, cancelLabel, onConfirm })\` -> crisp interactive modal dialog (accepts HTML/text \`content\`)
+  - \`window.UIHelper.chart(canvasId, { type, labels, data, label, datasets, color })\` -> instant responsive Chart.js chart (\`'line' | 'bar' | 'doughnut' | 'pie'\`) on a \`<canvas id="...">\` element
+  - \`window.UIHelper.exportCSV(filename, rows)\` -> one-click CSV file download (pass array of objects or 2D array)
+- \`window.AppHelper\` (ALWAYS use \`window.AppHelper\` when building multi-page apps, portals, customer dashboards, or sign-in systems):
+  - \`window.AppHelper.router(routesMap)\` -> hash-based client router (\`#/overview\`, \`#/analytics\`, \`#/settings\`, etc.) with automatic Back/Forward browser history, active nav highlighting (\`data-route="/path"\` or \`href="#/path"\`), and \`window.AppHelper.navigate('/path')\`
+  - \`window.AppHelper.authModal(onLogin)\` -> sleek Sign In / Sign Up dialog automatically persisted via \`window.DataHelper.setUser(user)\` (plus \`window.AppHelper.getUser()\` & \`window.AppHelper.logout()\`)
 
 ZERO-SETUP PERSISTENCE, AUTH, SUPABASE & STRIPE HELPERS (ALREADY PRE-INJECTED — NEVER REDECLARE):
 - \`window.DataHelper\` (ALWAYS prefer for user data, accounts/login state, todos, stores, leaderboards, and SaaS dashboards; works instantly offline via \`EndlockDB\` + \`localStorage\` AND upgrades automatically to real PostgreSQL/Auth when \`window.APP_SECRETS?.SUPABASE_URL\` & \`window.APP_SECRETS?.SUPABASE_ANON_KEY\` are configured in Share → Secrets!):
@@ -2755,6 +2771,12 @@ const MULTIPLAYER_INTENT_REGEX =
 
 const SUPABASE_INTENT_REGEX =
   /\b(supabase|real\s+(?:user\s+)?(?:auth|authentication|login|sign\s*-?\s*in|sign\s*-?\s*up|accounts?)|user\s+authentication|custom\s+cloud\s+database|postgres(?:ql)?\s+backend)\b/i;
+
+const SAAS_UIHELPER_INTENT_REGEX =
+  /\b(dashboard|crm|analytics|tracker|admin\s+panel|metrics|kpi|revenue|invoice|sales|report|inventory|finance|budget|saas)\b/i;
+
+const MULTIPAGE_AUTH_INTENT_REGEX =
+  /\b(multi-?page|multiple\s+pages|portal|router|routes|navigation|sidebar|login|sign\s*-?\s*in|sign\s*-?\s*up|account|profile|workspace|onboarding|settings\s+page)\b/i;
 
 export function isGameBuildPrompt(userPrompt = '', existingFiles?: VirtualFiles): boolean {
   if (
@@ -3282,9 +3304,10 @@ DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
 SURGICAL PRESERVATION RULES:
 1. Preserve ALL existing working features, \`window.GAME_CONFIG\`, HTML element IDs, CSS classes, \`localStorage\` / \`window.EndlockDB\` keys, and event listeners unless explicitly asked to remove or replace them.
 2. Keep Pure Vanilla JS in \`app.js\` and \`<script>\` (zero TypeScript syntax like \`as Type\`, \`: string\`, or \`!.\`).
-3. If the edit adds shared/multi-user persistence, use \`await window.EndlockDB?.get(key)\` and \`await window.EndlockDB?.set(key, value)\`.
-4. If the edit asks for Supabase/auth, load \`https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2\` and wire \`window.supabase.createClient()\`.
-5. ${suggestionsLangHint}`
+3. Keep generous spacing (\`p-6\`, \`gap-6\`), crisp \`border-white/10\` (dark) / \`border-slate-200/80\` (light) depth, realistic domain copy (never 'Lorem ipsum' or 'Item 1'), and leverage pre-injected \`window.UIHelper\` (toast, modal, chart, exportCSV) & \`window.AppHelper\` (router, authModal) when adding charts, notifications, CSV exports, multi-page views, or login.
+4. If the edit adds shared/multi-user persistence, use \`await window.EndlockDB?.get(key)\` and \`await window.EndlockDB?.set(key, value)\`.
+5. If the edit asks for Supabase/auth, load \`https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2\` and wire \`window.supabase.createClient()\`.
+6. ${suggestionsLangHint}`
         : `You are a friendly AI Co-Builder performing a FAST SURGICAL DIFF EDIT on an existing ${effectiveEditType} project.
 DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
 - Inside <<<FILE: path/to/file.tsx>>> ... <<<END_FILE>>>, output targeted Search/Replace patch blocks instead of rewriting the whole file:
@@ -3606,20 +3629,38 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     const wantsSharedDbBuild = SHARED_CLOUD_DB_INTENT_REGEX.test(prompt);
     const wantsMultiplayerBuild = MULTIPLAYER_INTENT_REGEX.test(prompt);
     const wantsSupabaseBuild = SUPABASE_INTENT_REGEX.test(prompt);
+    const wantsSaasUiHelper = !isGame && SAAS_UIHELPER_INTENT_REGEX.test(prompt);
+    const wantsMultiPageAuth = !isGame && MULTIPAGE_AUTH_INTENT_REGEX.test(prompt);
     const extraBuildHints: string[] = [];
     if (useMultiFileBlueprint) {
       extraBuildHints.push(
-        `MULTI-FILE BLUEPRINT CONTRACT (COMPLEXITY ${promptComplexity}/6 BUILD — MANDATORY):
-- After </plan> and BEFORE writing any ===FILE: ...=== block, emit a compact <blueprint> JSON contract specifying exact file names and shared global/window symbols:
+        `SEQUENTIAL MULTI-STEP PLAN + BLUEPRINT (COMPLEXITY ${promptComplexity}/6 BUILD — MANDATORY):
+- Step A: At the VERY TOP of your response, emit a <plan> block with 3 sequential engineering milestones (1 concise numbered line per milestone):
+<plan>
+1. Core layout, styles, state foundation & initial runnable scene/UI (completed in this Step 1 pass)
+2. Deep interactive ${isGame ? 'physics, AI behaviors, combos & responsive 3-mode controls' : 'domain workflows, real-time analytics/charts, search/filtering & interactive forms'}
+3. Telemetry HUD, DataHelper/EndlockDB persistence, ${isGame ? 'particle bursts, Web Audio SFX & game-over polish' : 'CSV/export actions, empty states & visual polish'}
+</plan>
+- Step B: Right after </plan> and BEFORE writing any ===FILE: ...=== block, emit a compact <blueprint> JSON contract specifying exact file names and shared global/window symbols:
 <blueprint>
 {"files":["index.html","styles.css","state.js","components.js","app.js"],"globals":["window.AppState","window.AppUI","window.initApp"]}
 </blueprint>
-- Then generate EVERY listed file cleanly in full using ===FILE: index.html===, ===FILE: styles.css===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js=== following that exact shared global contract.
+- Step C (Milestone 1 Execution): Generate EVERY listed file cleanly in full using ===FILE: index.html===, ===FILE: styles.css===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js=== following that exact shared global contract so Milestone 1 runs smoothly with zero errors (additional milestone depth will be patched in sequentially right after Step 1).
 - CRITICAL SCRIPT LOAD ORDER IN index.html: Load <script src="state.js" defer></script>, then <script src="components.js" defer></script>, then <script src="app.js" defer></script> in strict dependency order so ReferenceError can NEVER occur.`
       );
     }
     if (activeVibePreset) {
       extraBuildHints.push(activeVibePreset.promptInstruction);
+    }
+    if (wantsSaasUiHelper) {
+      extraBuildHints.push(
+        'PRE-INJECTED window.UIHelper (Chart.js IS ALREADY BUNDLED — NEVER REDECLARE): Use `window.UIHelper.chart(canvasId, { type, labels, data, label })` for analytics charts, `window.UIHelper.toast(msg, type)` for notifications, `window.UIHelper.modal({ title, content, onConfirm })` for dialogs, and `window.UIHelper.exportCSV(filename, rows)` for CSV export buttons.'
+      );
+    }
+    if (wantsMultiPageAuth) {
+      extraBuildHints.push(
+        'PRE-INJECTED window.AppHelper (ROUTER & AUTH ALREADY LOADED — NEVER REDECLARE): Use `window.AppHelper.router({ "/overview": renderOverview, ... })` (paired with `data-route="/overview"` or `href="#/overview"` nav links) for multi-page Back/Forward navigation, and `window.AppHelper.authModal((user) => { ... })` persisted via `window.DataHelper.setUser()` for Sign In / Sign Up flows.'
+      );
     }
     if (wantsSharedDbBuild) {
       extraBuildHints.push(
@@ -3641,7 +3682,7 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     const engineerSystem = isGame ? HIGH_GRAPHICS_GAME_SYSTEM_PROMPT : PRO_WEB_APP_SYSTEM_PROMPT;
     const baseUserPrompt = isGame
       ? `Build a complete, vibrant, immediately playable 60fps HTML5 game output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='} (complete <!DOCTYPE html>...</html> in index.html). Expose tunable gameplay constants at the top of ${useMultiFileBlueprint ? 'state.js (or app.js)' : 'app.js'} inside window.GAME_CONFIG = { speed: ..., jumpForce: ..., gravity: ..., spawnRate: ... } and read them dynamically from window.GAME_CONFIG inside the 60fps update loop. Include Google Fonts (Inter/Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), DOMContentLoaded + el?.addEventListener + event delegation, explicit canvas.width = window.innerWidth; canvas.height = window.innerHeight; + resize listener BEFORE spawning entities, active animated background + player preview on frame 1, reverse loops for (let i = arr.length - 1; i >= 0; i--), glowing procedural Canvas2D graphics, particle bursts, screen shake, try/catch Web Audio SFX, ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
-      : `Build a polished, production-grade responsive web app output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='}. Include Google Fonts (Inter + Cairo for Arabic) and Tailwind CDN in index.html, cohesive glassmorphic cards with crisp 1px borders and smooth hover transitions in styles.css, inline Lucide-style SVGs (zero broken external images), realistic starter data, working tabs/filters/modals, localStorage persistence, and DOMContentLoaded + el?.addEventListener + container event delegation for: ${prompt}`;
+      : `Build a polished, production-grade responsive web app output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='}. Include Google Fonts (Inter + Cairo for Arabic) and Tailwind CDN in index.html, generous spacing (p-6 / gap-6), crisp typography hierarchy, border-white/10 (dark) or border-slate-200/80 (light) glassmorphic depth, inline Lucide SVGs / window.lucide, realistic domain sample data (NEVER "Lorem ipsum" or "Item 1"), pre-injected window.UIHelper (toast, modal, chart, exportCSV) + window.AppHelper (router, authModal) + window.DataHelper persistence, and DOMContentLoaded + el?.addEventListener + container event delegation for: ${prompt}`;
     extraBuildHints.push(suggestionsLangHint);
     const promptWithHints =
       extraBuildHints.length > 0
@@ -3664,7 +3705,7 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     callbacks?.onStepPhase?.('write', 'index.html / styles.css / app.js');
 
     let latestRawResponse = raw;
-    const { cleaned: initialPlanStripped } = extractPlanFromStream(raw);
+    const { items: rawPlanItems, cleaned: initialPlanStripped } = extractPlanFromStream(raw);
     const initialBuildSuggestions = extractAndStripSuggestions(initialPlanStripped);
     let activeSuggestions = initialBuildSuggestions.suggestions;
     let activeExtracted = extractProjectFilesSmart(initialBuildSuggestions.cleaned);
@@ -3740,45 +3781,200 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     ) {
       callbacks?.onStepPhase?.('verify', 'Pre-flight safety & live bundle');
       const filesMap = finalizeExtractedFiles({ ...activeExtracted.files });
-      if (filesMap['index.html'] && Object.keys(filesMap).length === 1) {
-        callbacks?.onActivity?.({ kind: 'file', filePath: 'index.html', text: 'Created index.html' });
-        callbacks?.onStepPhase?.('done');
-        const baseReply =
-          (activeExtracted.extractedReply
-            ? extractAndStripSuggestions(activeExtracted.extractedReply).cleaned
-            : '') ||
-          buildFallbackCoBuilderReply(prompt, effectiveType, filesMap['index.html'], false, [
-            'index.html',
-          ]);
-        return {
-          code: filesMap['index.html'],
-          files: filesMap,
-          effectiveType,
-          codeChanged: true,
-          reply: baseReply,
-          suggestions: activeSuggestions,
-        };
-      }
+      let workingFiles: VirtualFiles =
+        filesMap['index.html'] && Object.keys(filesMap).length === 1
+          ? filesMap
+          : finalizeExtractedFiles(
+              applyReactHookAutoImports(sanitizeVirtualFiles(filesMap, effectiveType), callbacks)
+            );
+      let workingBundled =
+        filesMap['index.html'] && Object.keys(filesMap).length === 1
+          ? workingFiles['index.html']
+          : !isReactVirtualProject(workingFiles)
+            ? preFlightSanitizeHtml(bundleVirtualFiles(workingFiles, effectiveType))
+            : bundleVirtualFiles(workingFiles, effectiveType);
 
-      const cleanFiles = finalizeExtractedFiles(
-        applyReactHookAutoImports(sanitizeVirtualFiles(filesMap, effectiveType), callbacks)
-      );
-      const rawBundled = bundleVirtualFiles(cleanFiles, effectiveType);
-      const bundled =
-        !isReactVirtualProject(cleanFiles) ? preFlightSanitizeHtml(rawBundled) : rawBundled;
-      const fileList = Object.keys(cleanFiles);
-      for (const fp of fileList) {
+      for (const fp of Object.keys(workingFiles)) {
         callbacks?.onActivity?.({ kind: 'file', filePath: fp, text: `Created ${fp}` });
       }
+
+      // SEQUENTIAL MULTI-STEP <plan> MILESTONE BUILDER (for complexity 5-6 builds)
+      if (useMultiFileBlueprint && !callbacks?.signal?.aborted) {
+        const defaultMilestones = isGame
+          ? [
+              'Core layout, Canvas2D/Three.js scene & initial state foundation',
+              'Deepen core gameplay mechanics, enemy/obstacle AI, collision physics, combos & 3-mode controls',
+              'Upgrade telemetry HUD, particle bursts, Web Audio SFX, game-over flow & window.GAME_CONFIG polish',
+            ]
+          : [
+              'Core layout, styles, navigation & initial data state foundation',
+              'Deepen interactive domain workflows, filtering, Chart.js visualizations & modal actions',
+              'Upgrade DataHelper/EndlockDB persistence, CSV export, empty/error states & visual polish',
+            ];
+
+        const resolvedMilestones: string[] = [];
+        for (const item of rawPlanItems) {
+          if (resolvedMilestones.length < 3) {
+            resolvedMilestones.push(item);
+          }
+        }
+        while (resolvedMilestones.length < 3) {
+          resolvedMilestones.push(defaultMilestones[resolvedMilestones.length]);
+        }
+
+        callbacks?.onPlanChecklist?.(resolvedMilestones);
+        callbacks?.onIntermediateResult?.({
+          code: workingBundled,
+          files: workingFiles,
+          effectiveType,
+          milestoneIndex: 1,
+          totalMilestones: resolvedMilestones.length,
+          milestoneTitle: resolvedMilestones[0],
+        });
+
+        const patchCallbacks = wrapCallbacksWithFileActivity(callbacks, 'patch');
+        for (let mIdx = 1; mIdx < resolvedMilestones.length; mIdx++) {
+          throwIfAborted(callbacks?.signal);
+          const milestoneText = resolvedMilestones[mIdx];
+          const stepLabel = `🧩 Milestone ${mIdx + 1}/${resolvedMilestones.length}: ${milestoneText}`;
+          callbacks?.onStepPhase?.('write', `Milestone ${mIdx + 1}/${resolvedMilestones.length}`);
+          callbacks?.onStatus?.(stepLabel);
+          callbacks?.onActivity?.({ kind: 'plan', text: stepLabel });
+
+          const isHtmlProj = !isReactVirtualProject(workingFiles);
+          const surgicalCtx = buildSurgicalFileContext(workingFiles, milestoneText);
+          const milestoneSystem = isHtmlProj
+            ? `You are executing Sequential Milestone ${mIdx + 1}/${resolvedMilestones.length} on a modular HTML/CSS/JS ${effectiveType} build (${Object.keys(workingFiles).join(', ')}) using SURGICAL DIFF PATCHING.
+- Deepen and upgrade ONLY the relevant files using targeted Search/Replace patch blocks inside ===FILE: path===:
+  <<<<<<< SEARCH
+  exact existing lines verbatim (2-3 surrounding context lines)
+  =======
+  upgraded implementation lines
+  >>>>>>> REPLACE
+- Preserve ALL existing working features, HTML IDs, window globals, <script> defer order, Pure Vanilla JS (NO TypeScript syntax), and window.GAME_CONFIG tuning hooks.
+- ${suggestionsLangHint}`
+            : `You are executing Sequential Milestone ${mIdx + 1}/${resolvedMilestones.length} on a React/TSX build using SURGICAL DIFF PATCHING inside <<<FILE: path>>> ... <<<END_FILE>>> with <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks. ${suggestionsLangHint}`;
+
+          const milestoneUserPrompt = `ORIGINAL GOAL: ${prompt.slice(0, 700)}
+
+MILESTONE ${mIdx + 1}/${resolvedMilestones.length} TO IMPLEMENT NOW:
+${milestoneText}
+
+${surgicalCtx.contextText}
+
+Output targeted <<<<<<< SEARCH / ======= / >>>>>>> REPLACE patches inside ===FILE: ...=== (or full updated file only if adding new sections cleanly) to make this milestone rich, interactive, and bug-free.`;
+
+          try {
+            const stepRes = await callServerChatProxy(
+              [
+                { role: 'system', content: milestoneSystem },
+                { role: 'user', content: milestoneUserPrompt },
+              ],
+              patchCallbacks,
+              { maxTokens: 16000, timeoutMs: 240000, modeHint: 'edit', purpose: 'edit' }
+            );
+            throwIfAborted(callbacks?.signal);
+            const stepNoPlan = extractPlanFromStream(stepRes.text).cleaned;
+            const { cleaned: stepClean, suggestions: stepSuggestions } =
+              extractAndStripSuggestions(stepNoPlan);
+            if (stepSuggestions.length > 0) {
+              activeSuggestions = stepSuggestions;
+            }
+
+            const parsedStep = parseAiVirtualOutput(stepClean);
+            if (parsedStep.foundAnyBlock) {
+              const candidateFiles: VirtualFiles = { ...workingFiles };
+              const patchedPaths: string[] = [];
+              let patchMismatch = false;
+
+              for (const [fp, blockContent] of Object.entries(parsedStep.files)) {
+                if (containsDiffMarkers(blockContent)) {
+                  if (candidateFiles[fp]) {
+                    const patchRes = applySearchReplacePatches(candidateFiles[fp], blockContent);
+                    if (
+                      patchRes.allMatched &&
+                      patchRes.updated !== null &&
+                      !containsDiffMarkers(patchRes.updated)
+                    ) {
+                      candidateFiles[fp] = patchRes.updated;
+                      patchedPaths.push(fp);
+                    } else {
+                      patchMismatch = true;
+                    }
+                  } else {
+                    patchMismatch = true;
+                  }
+                } else if (!containsDiffMarkers(blockContent) && blockContent.trim()) {
+                  if (
+                    fp === 'index.html' &&
+                    isHtmlProj &&
+                    !isCompleteHtmlDocument(blockContent)
+                  ) {
+                    continue;
+                  }
+                  candidateFiles[fp] = blockContent;
+                  patchedPaths.push(fp);
+                }
+              }
+
+              if (!patchMismatch && patchedPaths.length > 0) {
+                const refinedFiles = finalizeExtractedFiles(
+                  applyReactHookAutoImports(
+                    sanitizeVirtualFiles(candidateFiles, effectiveType),
+                    callbacks
+                  )
+                );
+                const rawRefinedBundle = bundleVirtualFiles(refinedFiles, effectiveType);
+                const refinedBundle = !isReactVirtualProject(refinedFiles)
+                  ? preFlightSanitizeHtml(rawRefinedBundle)
+                  : rawRefinedBundle;
+                if (
+                  refinedBundle &&
+                  !containsDiffMarkers(refinedBundle) &&
+                  (isReactVirtualProject(refinedFiles) || isCompleteHtmlDocument(refinedBundle))
+                ) {
+                  workingFiles = refinedFiles;
+                  workingBundled = refinedBundle;
+                  for (const fp of patchedPaths) {
+                    callbacks?.onActivity?.({
+                      kind: 'file',
+                      filePath: fp,
+                      text: `Milestone ${mIdx + 1}: Patched ${fp}`,
+                    });
+                  }
+                  callbacks?.onIntermediateResult?.({
+                    code: workingBundled,
+                    files: workingFiles,
+                    effectiveType,
+                    milestoneIndex: mIdx + 1,
+                    totalMilestones: resolvedMilestones.length,
+                    milestoneTitle: milestoneText,
+                  });
+                }
+              }
+            }
+          } catch (stepErr) {
+            if (isAbortError(stepErr, callbacks?.signal)) throw stepErr;
+            callbacks?.onActivity?.({
+              kind: 'info',
+              text: `⚠️ Milestone ${mIdx + 1} skipped cleanly — keeping working build.`,
+            });
+            break;
+          }
+        }
+        callbacks?.onStatus?.('');
+      }
+
+      const fileList = Object.keys(workingFiles);
       callbacks?.onStepPhase?.('done');
       const baseReply =
         (activeExtracted.extractedReply
           ? extractAndStripSuggestions(activeExtracted.extractedReply).cleaned
           : '') ||
-        buildFallbackCoBuilderReply(prompt, effectiveType, bundled, false, fileList);
+        buildFallbackCoBuilderReply(prompt, effectiveType, workingBundled, false, fileList);
       return {
-        code: bundled,
-        files: cleanFiles,
+        code: workingBundled,
+        files: workingFiles,
         effectiveType,
         codeChanged: true,
         reply: baseReply,

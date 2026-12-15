@@ -246,6 +246,7 @@ export function CodeEditor({
 
           <button
             type="button"
+            data-tour="code-xray"
             onClick={handleExplainCode}
             disabled={!activeFileContent || xrayLoading}
             title={`Explain ${activeSection ? activeSection.name : activeFileKey} in plain ${langOption.label}`}

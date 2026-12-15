@@ -4,13 +4,11 @@ import {
   Zap,
   Globe,
   Infinity as InfinityIcon,
-  Mail,
   Check,
   Trash2,
   LogIn,
   LogOut,
   KeyRound,
-  ExternalLink,
   Loader2,
   ShieldCheck,
   Eye,
@@ -18,13 +16,9 @@ import {
 } from 'lucide-react';
 import { useLanguage, LANGUAGES } from '@/i18n/LanguageContext';
 import {
-  clearStoredUserEmail,
   getStoredByokConfig,
-  getStoredUserEmail,
-  isValidUserEmail,
   maskApiKey,
   maskUserEmail,
-  setStoredUserEmail,
 } from '@/services/aiService';
 import {
   clearStoredManualKiloKey,
@@ -170,8 +164,8 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
               {t.credits.byokFreeUnlimited}
             </span>
           ) : kiloAuth.mode !== 'anonymous' ? (
-            <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
-              Free • Kilo
+            <span className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
+              Unlimited • Kilo Connected
             </span>
           ) : (
             <button
@@ -182,24 +176,9 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
               }}
               className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold tabular-nums text-emerald-700 ring-1 ring-emerald-200 transition-colors hover:bg-emerald-100"
             >
-              {formatCredits(buildCredits)} {t.credits.freeBuildsLabel} • +3.0
+              {formatCredits(buildCredits)} {t.credits.freeBuildsLabel}
             </button>
           )}
-        </div>
-
-        {/* 1) Free Instant Access (No Sign-In Needed) */}
-        <div className="mb-3 rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5">
-          <div className="flex items-start gap-2.5">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white text-xs font-bold">
-              ⚡
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-bold text-slate-900">Free Instant Access (No Sign-In Needed)</p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
-                Visitors can build immediately using keyless <code className="font-mono text-indigo-700">Authorization: Bearer anonymous</code> (6.0 dynamic daily credits).
-              </p>
-            </div>
-          </div>
         </div>
 
         {/* 2) Connect Your Real Kilo Account (Unlimited Builds on Your Own Credits) */}
@@ -271,12 +250,12 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
                   <span>Paste Personal Kilo API Key</span>
                 </label>
                 <a
-                  href="https://app.kilo.ai"
+                  href="https://kilo.ai"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:underline"
                 >
-                  <span>Get Free Kilo Key at app.kilo.ai →</span>
+                  <span>Get Key at kilo.ai →</span>
                 </a>
               </div>
               <div className="flex items-center gap-1.5">

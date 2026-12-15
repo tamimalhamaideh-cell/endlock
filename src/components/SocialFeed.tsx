@@ -12,6 +12,7 @@ interface SocialFeedProps {
   onPlayProject?: (projectId: string) => void;
   onRateProject?: (projectId: string, vote: ProjectVote) => void;
   onShareProject?: (projectId: string) => void;
+  onLaunchFullScreenPlayer?: (project: PublishedProject) => void;
 }
 
 interface FeedItem {
@@ -270,6 +271,7 @@ export function SocialFeed({
   onPlayProject,
   onRateProject,
   onShareProject,
+  onLaunchFullScreenPlayer,
 }: SocialFeedProps) {
   const { t } = useLanguage();
   const isGame = creationType === 'game';
@@ -281,6 +283,11 @@ export function SocialFeed({
 
   const handleOpenProject = (item: PublishedProject) => {
     onPlayProject?.(item.id);
+    if (onLaunchFullScreenPlayer) {
+      setSelectedProject(null);
+      onLaunchFullScreenPlayer(item);
+      return;
+    }
     setSelectedProject(item);
   };
 

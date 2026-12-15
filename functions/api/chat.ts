@@ -8,13 +8,8 @@
 // ---------------------------------------------------------------------------
 
 const KILO_GATEWAY_URL = 'https://api.kilo.ai/api/gateway/chat/completions';
-const KILO_MODELS_URL = 'https://api.kilo.ai/api/gateway/models';
 const FALLBACK_AUTO_MODEL = 'kilo-auto/free';
 const DEFAULT_BUILD_MAX_TOKENS = 16000;
-const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
-
-const SLOW_REASONING_OR_UNSUITABLE_REGEX =
-  /(?:thinking|reason|qwq|toolcall|lyria|(?:^|[/:_-])(?:r1|o1|o3)(?:$|[/:_-]))/i;
 
 const PLAN_MODE_GUARDRAIL =
   'STRICT TONE & CO-FOUNDER RULE: Keep every response warm, honest, respectful, and polite in ALL languages—NEVER use profanity, swearing, vulgar slang, or rude words. During Plan Mode brainstorming, talk naturally like a real human co-founder chatting with a friend (never a stiff formula), share genuine opinionated advice, and ONLY output [PROMPT_BOX]...[/PROMPT_BOX] once the user agrees on the direction.';
@@ -37,17 +32,6 @@ interface ChatRequestBody {
   max_tokens?: unknown;
   stream?: unknown;
   purpose?: unknown;
-}
-
-interface KiloModelEntry {
-  id?: unknown;
-  pricing?: {
-    prompt?: unknown;
-    completion?: unknown;
-  } | null;
-  architecture?: {
-    output_modalities?: unknown;
-  } | null;
 }
 
 export interface KVNamespaceLike {
@@ -96,9 +80,6 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 };
-
-let cachedModelsList: string[] = [];
-let cachedModelsAt = 0;
 
 function jsonResponse(
   status: number,
@@ -225,15 +206,10 @@ function withGuardrailSystemMessage(
 const FALLBACK_FAST_MODELS = [
   'meta/muse-ember-1.1:free',
   'nvidia/nemotron-3.5-super-vl:free',
-  'mistralai/devstral-small:free',
-  'qwen/qwen3-coder:free',
-  'google/gemma-4-26b-a4b-it:free',
-  'meta-llama/llama-3.3-70b-instruct:free',
   FALLBACK_AUTO_MODEL,
 ];
 
 const FIRST_TOKEN_TIMEOUT_MS = 18000;
-const MODELS_FETCH_TIMEOUT_MS = 4000;
 
 function createLinkedTimeoutSignal(
   parentSignal: AbortSignal | undefined,
@@ -266,102 +242,8 @@ function createLinkedTimeoutSignal(
   };
 }
 
-function scoreFastModel(id: string): number {
-  const lower = id.toLowerCase();
-  let score = 0;
-  if (lower.endsWith(':free')) score += 50;
-  if (lower === 'meta/muse-ember-1.1:free') score += 150;
-  if (lower === 'nvidia/nemotron-3.5-super-vl:free') score += 140;
-  if (lower === 'mistralai/devstral-small:free') score += 70;
-  if (lower === 'qwen/qwen3-coder:free') score += 65;
-  if (lower === 'google/gemma-4-26b-a4b-it:free') score += 60;
-  if (lower === 'meta-llama/llama-3.3-70b-instruct:free') score += 55;
-  if (lower === 'google/gemma-3-27b-it:free') score += 50;
-  if (/coder|devstral|qwen/.test(lower)) score += 45;
-  if (/lightning|flash/.test(lower)) score += 35;
-  if (/gemma|llama/.test(lower)) score += 30;
-  if (/nemotron|ember/.test(lower)) score += 20;
-  if (lower === 'openrouter/free') score -= 40;
-  return score;
-}
-
-async function getPrioritizedFastModels(signal: AbortSignal): Promise<string[]> {
-  const now = Date.now();
-  if (cachedModelsList.length > 0 && now - cachedModelsAt < MODELS_CACHE_TTL_MS) {
-    return cachedModelsList;
-  }
-
-  const timeoutHandle = createLinkedTimeoutSignal(signal, MODELS_FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(KILO_MODELS_URL, {
-      method: 'GET',
-      signal: timeoutHandle.signal,
-    });
-    if (!res.ok) {
-      return FALLBACK_FAST_MODELS;
-    }
-
-    const payload = (await res.json()) as { data?: KiloModelEntry[] };
-    const entries = Array.isArray(payload?.data) ? payload.data : [];
-
-    const ranked: Array<{ id: string; score: number }> = [];
-    for (const entry of entries) {
-      if (!entry || typeof entry.id !== 'string') continue;
-      const id = entry.id.trim();
-      if (!id || id === FALLBACK_AUTO_MODEL) continue;
-
-      if (SLOW_REASONING_OR_UNSUITABLE_REGEX.test(id)) continue;
-
-      const outputMods = entry.architecture?.output_modalities;
-      if (Array.isArray(outputMods) && (!outputMods.includes('text') || outputMods.includes('audio'))) {
-        continue;
-      }
-
-      const isExplicitFree = id.endsWith(':free');
-      const promptPrice = entry.pricing?.prompt;
-      const isZeroPrompt =
-        entry.pricing !== null &&
-        typeof entry.pricing === 'object' &&
-        promptPrice !== undefined &&
-        promptPrice !== '' &&
-        Number(promptPrice) === 0;
-
-      if (isExplicitFree || isZeroPrompt) {
-        ranked.push({ id, score: scoreFastModel(id) });
-      }
-    }
-
-    ranked.sort((a, b) => b.score - a.score);
-    // Prioritize meta/muse-ember-1.1:free and nvidia/nemotron-3.5-super-vl:free FIRST
-    const selected: string[] = [
-      'meta/muse-ember-1.1:free',
-      'nvidia/nemotron-3.5-super-vl:free',
-    ];
-    for (const item of ranked) {
-      if (!selected.includes(item.id)) {
-        selected.push(item.id);
-      }
-      if (selected.length >= 6) break;
-    }
-    for (const fallbackId of FALLBACK_FAST_MODELS) {
-      if (!selected.includes(fallbackId)) {
-        selected.push(fallbackId);
-      }
-      if (selected.length >= 7) break;
-    }
-    // Only fall back to kilo-auto/free if fast models fail
-    if (!selected.includes(FALLBACK_AUTO_MODEL)) {
-      selected.push(FALLBACK_AUTO_MODEL);
-    }
-
-    cachedModelsList = selected;
-    cachedModelsAt = now;
-    return selected;
-  } catch {
-    return FALLBACK_FAST_MODELS;
-  } finally {
-    timeoutHandle.cleanup();
-  }
+async function getPrioritizedFastModels(): Promise<string[]> {
+  return FALLBACK_FAST_MODELS;
 }
 
 interface ParsedSseFrameResult {
@@ -741,7 +623,7 @@ async function handleApiRequest(request: Request): Promise<Response> {
   let lastSafeErrorMessage = sanitizeUpstreamError(502);
 
   try {
-    const candidateModels = await getPrioritizedFastModels(request.signal);
+    const candidateModels = await getPrioritizedFastModels();
     const pipelineHeader = isPlanMode ? 'plan-fast' : 'single-pass-fast';
 
     for (const model of candidateModels) {
@@ -754,7 +636,7 @@ async function handleApiRequest(request: Request): Promise<Response> {
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${upstreamBearerToken}`,
-            'HTTP-Referer': 'https://workers.dev',
+            'HTTP-Referer': 'https://kilo.ai',
             'X-Title': 'Endlock AI',
           },
           body: JSON.stringify({

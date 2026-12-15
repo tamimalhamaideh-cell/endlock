@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Mail, Sparkles, Infinity as InfinityIcon, KeyRound, Zap, Download, Rocket, History, ShieldCheck, ShieldAlert } from 'lucide-react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, Infinity as InfinityIcon, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
+import { InfoSafetyModal } from '@/components/InfoSafetyModal';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
 import { PreviewFrame } from '@/components/PreviewFrame';
 import { CodeEditor } from '@/components/CodeEditor';
@@ -12,7 +13,6 @@ import { PlayArcadeView } from '@/components/PlayArcadeView';
 import { SettingsModal } from '@/components/SettingsModal';
 import { PublishModal } from '@/components/PublishModal';
 import { WelcomeModal } from '@/components/WelcomeModal';
-import { EmailUnlockModal } from '@/components/EmailUnlockModal';
 import { ByokApiKeyModal } from '@/components/ByokApiKeyModal';
 import { AdRewardModal, BannerAdSlot } from '@/components/AdRewardModal';
 import { FeedbackModal } from '@/components/FeedbackModal';
@@ -20,14 +20,20 @@ import { GitHubSyncModal } from '@/components/GitHubSyncModal';
 import { SecretsModal } from '@/components/SecretsModal';
 import { ShareDropdown } from '@/components/ShareDropdown';
 import { BuildHealthModal } from '@/components/BuildHealthModal';
-import { GhostTourOverlay } from '@/components/GhostTourOverlay';
+import { ENDLOCK_TOUR_STORAGE_KEY, GhostTourOverlay } from '@/components/GhostTourOverlay';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { PWAInstallButton, OfflineIndicator } from '@/components/PWAInstallButton';
 import { enhanceUserPrompt, QUICK_POLISH_CHIPS } from '@/utils/promptEnhancer';
 import { autoFixBuildHealthIssues, scanBuildHealth, type BuildHealthReport } from '@/utils/buildHealthScanner';
+import {
+  DEMO_SHOWREEL_BUNDLED_HTML,
+  DEMO_SHOWREEL_FILES,
+  DEMO_SHOWREEL_PROMPT,
+} from '@/utils/demoShowreel';
 import type { BrandVibeId } from '@/utils/brandVibes';
 import { getCreatorSecretKeyNames } from '@/utils/creatorSecrets';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { TOUR_TRANSLATIONS, type TourStepId } from '@/i18n/tourTranslations';
 import { useProjects } from '@/hooks/useProjects';
 import { useCreatorChannel } from '@/hooks/useCreatorChannel';
 import {
@@ -35,11 +41,8 @@ import {
   generatePlan,
   getByokProviderLabel,
   getStoredByokConfig,
-  getStoredUserEmail,
   isCreditOrQuotaError,
   isGameBuildPrompt,
-  isValidUserEmail,
-  maskUserEmail,
   subscribeQuotaUpdates,
   type BuildActivityInput,
   type ByokConfig,
@@ -64,6 +67,7 @@ import {
   clearShareParamsFromUrl,
   copyTextToClipboard,
   parseSharedProjectFromLocation,
+  prepareStandalonePlayHtml,
   type SharedAppData,
 } from '@/utils/shareLink';
 import { sanitizeEndlockAppId } from '@/utils/endlockDbScript';
@@ -77,6 +81,7 @@ import type {
   PlanMessage,
   ProjectVersionSnapshot,
   PromptAttachment,
+  PublishedProject,
   SavedProject,
   TabId,
   VirtualFiles,
@@ -152,7 +157,7 @@ function getScopedVersionHistory(scopeKey: string): ProjectVersionSnapshot[] {
 }
 
 export default function App() {
-  const { showWelcome, language, t } = useLanguage();
+  const { showWelcome, setShowWelcome, language, t } = useLanguage();
   const {
     projects,
     loading: projectsLoading,
@@ -188,6 +193,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('build');
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('build');
   const [showSettings, setShowSettings] = useState(false);
+  const [showInfoSafetyModal, setShowInfoSafetyModal] = useState(false);
   const [showPublish, setShowPublish] = useState(false);
   const [loading, setLoading] = useState(false);
   const [planLoading, setPlanLoading] = useState(false);
@@ -203,11 +209,14 @@ export default function App() {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [workspaceView, setWorkspaceView] = useState<'preview' | 'code'>('preview');
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
+  const [showDeviceMenu, setShowDeviceMenu] = useState(false);
+  const deviceMenuRef = useRef<HTMLDivElement>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLiveLink, setCopiedLiveLink] = useState(false);
   const [exportingToolbarZip, setExportingToolbarZip] = useState(false);
   const [sharedLiveApp, setSharedLiveApp] = useState<SharedAppData | null>(null);
+  const [activeShowcaseProject, setActiveShowcaseProject] = useState<PublishedProject | null>(null);
   const [resolvingSharedApp, setResolvingSharedApp] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -220,10 +229,8 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [streamingCode, setStreamingCode] = useState('');
   const [aiStatus, setAiStatus] = useState('');
-  const [userEmail, setUserEmail] = useState<string>(() => getStoredUserEmail());
   const [buildCredits, setBuildCredits] = useState<number>(() => getStoredBuildCredits());
   const [byokConfig, setByokConfig] = useState<ByokConfig | null>(() => getStoredByokConfig());
-  const [showEmailModal, setShowEmailModal] = useState(false);
   const [showByokModal, setShowByokModal] = useState(false);
   const [showAdRewardModal, setShowAdRewardModal] = useState(false);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
@@ -237,9 +244,23 @@ export default function App() {
   const [requiredRewardCost, setRequiredRewardCost] = useState<number | null>(null);
   const [hasPendingBuild, setHasPendingBuild] = useState(false);
   const [activeVibe, setActiveVibe] = useState<BrandVibeId | null>(null);
+  const [showStudioTools, setShowStudioTools] = useState(false);
   const [selectedEditTarget, setSelectedEditTarget] = useState<string>('');
   const [showBuildHealthModal, setShowBuildHealthModal] = useState(false);
   const [buildHealthFixSummary, setBuildHealthFixSummary] = useState<string[]>([]);
+  const [tourOpen, setTourOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return !localStorage.getItem(ENDLOCK_TOUR_STORAGE_KEY);
+    } catch {
+      return false;
+    }
+  });
+  const [tourReplayNonce, setTourReplayNonce] = useState(0);
+  const handleReplayTour = useCallback(() => {
+    setTourReplayNonce(n => n + 1);
+    setTourOpen(true);
+  }, []);
   const [rewardToast, setRewardToast] = useState<string | null>(null);
   const rewardToastTimerRef = useRef<number | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -262,7 +283,6 @@ export default function App() {
   const pendingBuildRef = useRef<{ prompt: string; attachments?: PromptAttachment[] } | null>(null);
   const pendingLandingBuildRef = useRef<{ prompt: string; attachments?: PromptAttachment[] } | null>(null);
   const pendingAutoStartRef = useRef<{ prompt: string; attachments?: PromptAttachment[] } | null>(null);
-  const pendingPlanRef = useRef<string | null>(null);
   // Version history: every successful edit pushes the previous snapshot here
   const [codeHistory, setCodeHistory] = useState<string[]>([]);
   const [filesHistory, setFilesHistory] = useState<VirtualFiles[]>([]);
@@ -294,11 +314,10 @@ export default function App() {
   useEffect(() => {
     const refreshFromStore = () => {
       checkAndApplyDailyCreditReset();
-      const savedEmail = getStoredUserEmail();
       const nextByok = getStoredByokConfig();
-      setUserEmail(savedEmail);
       setByokConfig(nextByok);
       setBuildCredits(getStoredBuildCredits());
+      setKiloUserActive(Boolean(getActiveKiloToken()));
       if (nextByok) {
         setRateLimitReached(false);
         if (isTokenErrorBannerRef.current) {
@@ -318,6 +337,7 @@ export default function App() {
     const handleVisibilityOrFocus = () => {
       checkAndApplyDailyCreditReset();
       setBuildCredits(getStoredBuildCredits());
+      setKiloUserActive(Boolean(getActiveKiloToken()));
     };
     const handleOwnerInboxShortcut = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
@@ -340,6 +360,24 @@ export default function App() {
       window.clearInterval(dailyCheckInterval);
     };
   }, []);
+
+  useEffect(() => {
+    if (!showDeviceMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (deviceMenuRef.current && !deviceMenuRef.current.contains(e.target as Node)) {
+        setShowDeviceMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowDeviceMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showDeviceMenu]);
 
   useEffect(() => {
     let active = true;
@@ -552,27 +590,80 @@ export default function App() {
   // Homepage prompt box: route to app by default, or experimental game when requested
   const handleBuildFromLanding = (landingPrompt: string, attachments?: PromptAttachment[]) => {
     const hasPersonalKeyOrKilo = Boolean(getStoredByokConfig()) || Boolean(getActiveKiloToken());
-    if (!hasPersonalKeyOrKilo && isValidUserEmail(getStoredUserEmail())) {
-      const estimate = calculatePromptCost(landingPrompt, {
-        mode: 'build',
-        hasByokKey: false,
-        isFollowUp: false,
-        hasAttachments: Boolean(attachments?.length),
-      });
-      if (getStoredBuildCredits() < estimate.cost) {
-        pendingLandingBuildRef.current = { prompt: landingPrompt, attachments };
-        pendingBuildRef.current = null;
-        setHasPendingBuild(true);
-        setRateLimitReached(false);
-        setRequiredRewardCost(estimate.cost);
-        setShowAdRewardModal(true);
-        return;
-      }
+    const landingCost = calculatePromptCost(landingPrompt, {
+      mode: 'build',
+      hasByokKey: hasPersonalKeyOrKilo,
+      isFollowUp: false,
+      hasAttachments: Boolean(attachments?.length),
+    }).cost;
+    if (!hasPersonalKeyOrKilo && getStoredBuildCredits() < landingCost) {
+      pendingLandingBuildRef.current = { prompt: landingPrompt, attachments };
+      setRequiredRewardCost(landingCost);
+      setRateLimitReached(false);
+      setShowAdRewardModal(true);
+      return;
     }
     setPrompt(landingPrompt);
     pendingAutoStartRef.current = { prompt: landingPrompt, attachments };
     handleSelectCreation(isGameBuildPrompt(landingPrompt) ? 'game' : 'app');
   };
+
+  // Homepage 'Try Live 3D & App Demo': launch instant interactive 3D + Telemetry HUD showreel (0 AI calls)
+  const handleLaunchDemoShowreel = useCallback(() => {
+    cancelActivePlan();
+    generationSeqRef.current++;
+    if (generationAbortRef.current) {
+      generationAbortRef.current.abort();
+      generationAbortRef.current = null;
+    }
+    setLoading(false);
+    setCreationType('game');
+    localStorage.setItem(CREATION_KEY, 'game');
+    setGameCode(DEMO_SHOWREEL_BUNDLED_HTML);
+    setVirtualFiles(DEMO_SHOWREEL_FILES);
+    setSelectedFilePath('app.js');
+    setHasGenerated(true);
+    setError('');
+    setPrompt('');
+    setLastPrompt(DEMO_SHOWREEL_PROMPT);
+    setCurrentProjectId(null);
+    currentProjectIdRef.current = null;
+    setSaveStatus('idle');
+    setCodeHistory([]);
+    setFilesHistory([]);
+    setActiveVibe(null);
+    setShowStudioTools(true);
+    const demoSnap: ProjectVersionSnapshot = {
+      id: genId(),
+      version: 1,
+      prompt: DEMO_SHOWREEL_PROMPT,
+      code: DEMO_SHOWREEL_BUNDLED_HTML,
+      files: DEMO_SHOWREEL_FILES,
+      timestamp: Date.now(),
+    };
+    setVersionHistory([demoSnap]);
+    setActiveVersionId(demoSnap.id);
+    setStreamingCode('');
+    setAiStatus('');
+    clearActivities();
+    clearBuildSteps();
+    updateChat([
+      {
+        id: genId(),
+        role: 'assistant',
+        text: 'Welcome to the Live 3D & HUD Showreel (0 AI calls)! Open Studio Tools above the preview to test Tweak Physics sliders, Vibe Themes, and Visual Click-to-Edit—or describe any change below to customize it.',
+        createdAt: Date.now(),
+      },
+    ]);
+    updatePlan([]);
+    lastPlanPromptRef.current = '';
+    recentPromptsRef.current = [DEMO_SHOWREEL_PROMPT];
+    setSidebarMode('build');
+    setActiveTab('build');
+    setWorkspaceView('preview');
+    setReloadKey(k => k + 1);
+    setTransitioning(false);
+  }, [cancelActivePlan, clearActivities, clearBuildSteps, updateChat, updatePlan]);
 
   // Homepage '+ New Project': open a fresh blank studio session
   const handleNewProjectFromLanding = () => {
@@ -595,6 +686,7 @@ export default function App() {
       setFilesHistory([]);
       setVersionHistory([]);
       setActiveVersionId(null);
+      setShowStudioTools(false);
       setStreamingCode('');
       setAiStatus('');
       clearActivities();
@@ -724,14 +816,6 @@ export default function App() {
       const hasByok = Boolean(getStoredByokConfig());
       const hasKiloAccount = Boolean(getActiveKiloToken());
 
-      if (!hasByok && !hasKiloAccount && !isValidUserEmail(getStoredUserEmail())) {
-        pendingBuildRef.current = { prompt: genPrompt, attachments };
-        pendingLandingBuildRef.current = null;
-        setHasPendingBuild(true);
-        setShowEmailModal(true);
-        return;
-      }
-
       const promptCost = calculatePromptCost(genPrompt, {
         mode: 'build',
         hasByokKey: hasByok || hasKiloAccount,
@@ -820,6 +904,13 @@ export default function App() {
             onPlanChecklist: bullets => {
               if (!controller.signal.aborted && seq === generationSeqRef.current) {
                 setLivePlanBullets(bullets);
+              }
+            },
+            onIntermediateResult: snapshot => {
+              if (!controller.signal.aborted && seq === generationSeqRef.current) {
+                setGameCode(snapshot.code);
+                setVirtualFiles(snapshot.files);
+                setHasGenerated(true);
               }
             },
             signal: controller.signal,
@@ -1144,6 +1235,28 @@ export default function App() {
     );
   }, [hasGenerated, creationType]);
 
+  const handlePolishUI = useCallback(() => {
+    if (!gameCode || loading) return;
+    handleGenerate(
+      'Run a targeted design-only Polish UI pass: upgrade layout spacing (p-6 / gap-6), crisp typographic hierarchy, subtle hairline glassmorphic border-white/10 or border-slate-200/80 depth, smooth hover transitions, and realistic copy—while strictly preserving ALL existing JavaScript logic, functions, state, IDs, and window.GAME_CONFIG parameters.'
+    );
+  }, [gameCode, loading, handleGenerate]);
+
+  const handleTourStepChange = useCallback(
+    (stepId: TourStepId) => {
+      if (
+        hasGenerated &&
+        (stepId === 'tweak-physics' ||
+          stepId === 'visual-edit-vibe' ||
+          stepId === 'version-history' ||
+          stepId === 'check-build')
+      ) {
+        setShowStudioTools(true);
+      }
+    },
+    [hasGenerated]
+  );
+
   const handleSelect3DMesh = useCallback((meshName: string) => {
     const cleanName = meshName.trim();
     if (!cleanName) return;
@@ -1173,66 +1286,6 @@ export default function App() {
       runGeneration(lastPrompt);
     }
   }, [lastPrompt, runGeneration]);
-
-  const handleFilesRepaired = useCallback(
-    async (repairedFiles: VirtualFiles, bundledCode: string) => {
-      setVirtualFiles(repairedFiles);
-      if (bundledCode) setGameCode(bundledCode);
-      const repairScope = currentProjectId ?? 'new';
-      recordVersionSnapshot(repairScope, {
-        prompt: 'Auto-heal runtime patch',
-        code: bundledCode || gameCode,
-        files: repairedFiles,
-      });
-      if (currentProjectId && creationType) {
-        await saveProject({
-          prompt: lastPrompt || prompt || 'Auto-repaired project',
-          code: bundledCode,
-          files: repairedFiles,
-          creationType,
-          existingId: currentProjectId,
-          messages: chatMessagesRef.current,
-        });
-      }
-    },
-    [currentProjectId, creationType, lastPrompt, prompt, saveProject, recordVersionSnapshot, gameCode]
-  );
-
-  const handleAutoHealLog = useCallback(
-    (event: { phase: 'detect' | 'fixed' | 'failed'; message: string; files?: string[] }) => {
-      const activityEntry: BuildActivityEntry = {
-        id: genId(),
-        kind: event.phase === 'failed' ? 'error' : 'heal',
-        text:
-          event.phase === 'detect'
-            ? `🔧 ${event.message}`
-            : event.phase === 'fixed'
-            ? `✅ ${event.message}`
-            : `⚠️ ${event.message}`,
-        timestamp: Date.now(),
-      };
-      const healMsg: ChatMessage = {
-        id: genId(),
-        role: 'assistant',
-        text:
-          event.phase === 'detect'
-            ? 'Detected a preview error — running automatic self-heal patch (up to 2 attempts)...'
-            : event.phase === 'fixed'
-            ? 'Applied automatic self-heal patch and refreshed the live preview.'
-            : event.message,
-        createdAt: Date.now(),
-        isError: event.phase === 'failed',
-        activities: [activityEntry],
-        ...(event.files && event.files.length > 0 ? { generatedFiles: event.files } : {}),
-      };
-      const nextMessages = [...chatMessagesRef.current, healMsg];
-      updateChat(nextMessages);
-      if (currentProjectId && event.phase !== 'detect') {
-        updateProjectMessages(currentProjectId, nextMessages);
-      }
-    },
-    [currentProjectId, updateChat, updateProjectMessages]
-  );
 
   const handleSelectCodeFile = useCallback((filePath: string) => {
     setActiveTab('build');
@@ -1346,14 +1399,6 @@ export default function App() {
     async (planPrompt: string) => {
       const trimmed = planPrompt.trim();
       if (!trimmed || !creationType || planAbortRef.current) return;
-
-      if (!getStoredByokConfig() && !getActiveKiloToken() && !isValidUserEmail(getStoredUserEmail())) {
-        pendingPlanRef.current = trimmed;
-        pendingBuildRef.current = null;
-        setHasPendingBuild(false);
-        setShowEmailModal(true);
-        return;
-      }
 
       const controller = new AbortController();
       planAbortRef.current = controller;
@@ -1797,15 +1842,52 @@ export default function App() {
     }
   }, [creationType, currentProjectId, gameCode, virtualFiles, lastPrompt, prompt]);
 
-  const handleRemixSharedApp = useCallback(() => {
-    if (!sharedLiveApp) return;
+  const fullScreenPlayerApp = useMemo(() => {
+    if (sharedLiveApp) {
+      return {
+        source: 'shared' as const,
+        title: sharedLiveApp.title || 'Endlock Live App',
+        creationType: sharedLiveApp.creationType,
+        prompt: sharedLiveApp.prompt || sharedLiveApp.title,
+        code: sharedLiveApp.code,
+        files: sharedLiveApp.files,
+      };
+    }
+    if (activeShowcaseProject) {
+      const preparedCode = prepareStandalonePlayHtml({
+        appId: activeShowcaseProject.id,
+        title: activeShowcaseProject.title,
+        code: activeShowcaseProject.code,
+      });
+      return {
+        source: 'showcase' as const,
+        title: activeShowcaseProject.title || 'Endlock Showcase App',
+        creationType: activeShowcaseProject.creationType,
+        prompt: activeShowcaseProject.desc || activeShowcaseProject.title,
+        code: preparedCode,
+        files: undefined as VirtualFiles | undefined,
+      };
+    }
+    return null;
+  }, [sharedLiveApp, activeShowcaseProject]);
+
+  const handleExitFullScreenPlayer = useCallback(() => {
+    if (sharedLiveApp) {
+      setSharedLiveApp(null);
+      clearShareParamsFromUrl();
+    }
+    setActiveShowcaseProject(null);
+  }, [sharedLiveApp]);
+
+  const handleRemixFullScreenPlayer = useCallback(() => {
+    if (!fullScreenPlayerApp) return;
     const filesToLoad =
-      sharedLiveApp.files && Object.keys(sharedLiveApp.files).length > 0
-        ? sanitizeVirtualFiles(sharedLiveApp.files, sharedLiveApp.creationType)
-        : { 'index.html': sharedLiveApp.code };
-    setCreationType(sharedLiveApp.creationType);
-    localStorage.setItem(CREATION_KEY, sharedLiveApp.creationType);
-    setGameCode(sharedLiveApp.code);
+      fullScreenPlayerApp.files && Object.keys(fullScreenPlayerApp.files).length > 0
+        ? sanitizeVirtualFiles(fullScreenPlayerApp.files, fullScreenPlayerApp.creationType)
+        : { 'index.html': fullScreenPlayerApp.code };
+    setCreationType(fullScreenPlayerApp.creationType);
+    localStorage.setItem(CREATION_KEY, fullScreenPlayerApp.creationType);
+    setGameCode(fullScreenPlayerApp.code);
     setVirtualFiles(filesToLoad);
     setSelectedFilePath(
       filesToLoad['index.html']
@@ -1815,7 +1897,7 @@ export default function App() {
         : sortVirtualPaths(Object.keys(filesToLoad))[0] || ''
     );
     setHasGenerated(true);
-    setLastPrompt(sharedLiveApp.prompt || sharedLiveApp.title);
+    setLastPrompt(fullScreenPlayerApp.prompt || fullScreenPlayerApp.title);
     setPrompt('');
     setCurrentProjectId(null);
     currentProjectIdRef.current = null;
@@ -1827,7 +1909,7 @@ export default function App() {
       {
         id: genId(),
         role: 'assistant',
-        text: `Loaded shared project "${sharedLiveApp.title}" into the builder! Describe any changes or upgrades you'd like to make next.`,
+        text: `Loaded "${fullScreenPlayerApp.title}" into the builder! Describe any changes or upgrades you'd like to make next.`,
         createdAt: Date.now(),
       },
     ]);
@@ -1836,9 +1918,22 @@ export default function App() {
     setActiveTab('build');
     setWorkspaceView('preview');
     setReloadKey(k => k + 1);
+    setShowWelcome(false);
     setSharedLiveApp(null);
+    setActiveShowcaseProject(null);
     clearShareParamsFromUrl();
-  }, [sharedLiveApp, updateChat, updatePlan]);
+  }, [fullScreenPlayerApp, updateChat, updatePlan, setShowWelcome]);
+
+  useEffect(() => {
+    if (!fullScreenPlayerApp) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleExitFullScreenPlayer();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fullScreenPlayerApp, handleExitFullScreenPlayer]);
 
   useEffect(() => {
     const onChange = () => setIsFullscreen(!!document.fullscreenElement);
@@ -1857,24 +1952,46 @@ export default function App() {
     );
   }
 
-  // Distraction-free Full-Screen Live App Mode (?share=... or ?app=...)
-  if (sharedLiveApp) {
+  // Clean Distraction-Free Full-Screen Player Mode (Community Showcase Play & #code= / ?share= / ?app= links)
+  if (fullScreenPlayerApp) {
     return (
-      <div className="relative h-screen w-screen overflow-hidden bg-slate-950">
+      <div className="fixed inset-0 z-[100] h-screen w-screen overflow-hidden bg-slate-950">
         <iframe
-          title={sharedLiveApp.title || 'Endlock Live App'}
-          srcDoc={sharedLiveApp.code}
-          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-pointer-lock"
-          className="h-full w-full border-0 outline-none"
+          title={fullScreenPlayerApp.title}
+          srcDoc={fullScreenPlayerApp.code}
+          sandbox="allow-scripts allow-pointer-lock allow-downloads allow-forms allow-popups allow-modals"
+          className={`h-full w-full border-0 outline-none ${
+            fullScreenPlayerApp.creationType === 'game' ? 'bg-slate-950' : 'bg-white'
+          }`}
         />
-        <button
-          type="button"
-          onClick={handleRemixSharedApp}
-          className="fixed bottom-4 right-4 z-50 inline-flex items-center gap-2 rounded-full border border-white/20 bg-slate-900/90 px-4 py-2 text-xs font-semibold text-white shadow-2xl backdrop-blur-md transition-all duration-200 hover:-translate-y-0.5 hover:border-indigo-400/60 hover:bg-slate-900"
-        >
-          <Zap size={13} className="text-amber-400" fill="currentColor" />
-          <span>Built with Endlock AI — Remix Free</span>
-        </button>
+
+        {/* Minimal Floating Top Bar: Project Title + Remix in Builder + Exit */}
+        <div className="pointer-events-none fixed inset-x-0 top-3 z-20 flex justify-center px-3">
+          <div className="pointer-events-auto inline-flex max-w-[min(94vw,720px)] items-center gap-2.5 rounded-2xl border border-white/15 bg-slate-900/80 px-3.5 py-1.5 text-white shadow-2xl shadow-black/40 backdrop-blur-md">
+            <span
+              className="min-w-0 truncate text-xs font-bold tracking-tight text-slate-100 sm:text-sm"
+              title={fullScreenPlayerApp.title}
+            >
+              {fullScreenPlayerApp.title}
+            </span>
+            <div className="h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={handleRemixFullScreenPlayer}
+              className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-500 px-3 py-1.5 text-xs font-bold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:brightness-110 active:scale-[0.97]"
+            >
+              <span>🛠️ Remix in Builder</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExitFullScreenPlayer}
+              aria-label="Exit full-screen player"
+              className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-slate-100 transition-all duration-150 hover:border-white/30 hover:bg-white/20 active:scale-[0.97]"
+            >
+              <span>✕ Exit</span>
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -1929,6 +2046,10 @@ export default function App() {
           onOpenGitHub={() => setShowGitHubModal(true)}
           onOpenSecrets={() => setShowSecretsModal(true)}
           secretsCount={secretsCount}
+          onReplayTour={handleReplayTour}
+          onOpenInfoSafety={() => setShowInfoSafetyModal(true)}
+          onLaunchDemo={handleLaunchDemoShowreel}
+          onLaunchFullScreenPlayer={setActiveShowcaseProject}
         />
         <ByokApiKeyModal open={showByokModal} onClose={() => setShowByokModal(false)} />
         <SettingsModal
@@ -2003,8 +2124,16 @@ export default function App() {
             }
           }}
         />
-        <WelcomeModal open={showWelcome} />
-        <GhostTourOverlay active={!showWelcome && !resolvingSharedApp && !sharedLiveApp} />
+        <WelcomeModal
+          open={showWelcome && !resolvingSharedApp && !fullScreenPlayerApp}
+          onLaunchDemo={handleLaunchDemoShowreel}
+        />
+        <GhostTourOverlay
+          active={!showWelcome && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
+          replayNonce={tourReplayNonce}
+          onComplete={() => setTourOpen(false)}
+          onStepChange={handleTourStepChange}
+        />
         <OfflineIndicator />
         {rewardToast && (
           <div
@@ -2093,6 +2222,7 @@ export default function App() {
                 {t.toolbar.preview}
               </button>
               <button
+                data-tour={workspaceView === 'code' ? undefined : 'code-xray'}
                 onClick={() => { setWorkspaceView('code'); setActiveTab('build'); }}
                 className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-200 ${
                   workspaceView === 'code' ? 'bg-white text-cyan-700 shadow-xs ring-1 ring-cyan-500/25' : 'text-slate-500 hover:text-slate-900'
@@ -2107,6 +2237,63 @@ export default function App() {
                 )}
               </button>
             </div>
+
+            {activeTab === 'build' && workspaceView === 'preview' && (
+              <div ref={deviceMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowDeviceMenu(prev => !prev)}
+                  aria-expanded={showDeviceMenu}
+                  title="Switch preview viewport size (Laptop / Desktop, iPad / Tablet, Phone)"
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold shadow-2xs transition-all duration-150 ${
+                    previewDevice !== 'desktop' || showDeviceMenu
+                      ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                      : 'border-slate-200/90 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  <span>📱 Device</span>
+                  <span className="hidden rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 sm:inline">
+                    {previewDevice === 'desktop' ? 'Laptop' : previewDevice === 'tablet' ? 'iPad' : 'Phone'}
+                  </span>
+                  <ChevronDown
+                    size={12}
+                    className={`text-slate-400 transition-transform duration-150 ${showDeviceMenu ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                {showDeviceMenu && (
+                  <div className="absolute left-0 top-full z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-xl shadow-slate-900/10">
+                    {[
+                      { id: 'desktop' as const, label: '💻 Laptop / Desktop', size: '100%' },
+                      { id: 'tablet' as const, label: '📱 iPad / Tablet', size: '768px' },
+                      { id: 'mobile' as const, label: '📲 Phone', size: '390px' },
+                    ].map(opt => {
+                      const active = previewDevice === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setPreviewDevice(opt.id);
+                            setShowDeviceMenu(false);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
+                            active
+                              ? 'bg-indigo-50 text-indigo-700'
+                              : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          <span className="flex items-center gap-1.5 text-[10px] font-medium tabular-nums text-slate-400">
+                            {opt.size}
+                            {active && <Check size={12} className="text-indigo-600" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Free Builds Pill */}
             {byokConfig ? (
@@ -2148,30 +2335,6 @@ export default function App() {
                 </span>
               </button>
             )}
-
-            {/* Builder Email Pill */}
-            {(() => {
-              const maskedUserEmail = userEmail ? maskUserEmail(userEmail) : '';
-              return (
-                <button
-                  type="button"
-                  onClick={() => setShowEmailModal(true)}
-                  title={
-                    maskedUserEmail
-                      ? `${maskedUserEmail} (click to switch builder email)`
-                      : 'Set your builder email for free default AI builds'
-                  }
-                  className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all xl:inline-flex ${
-                    userEmail
-                      ? 'border-slate-200 bg-slate-50/80 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-700'
-                      : 'border-indigo-200 bg-indigo-50/80 text-indigo-700 hover:border-indigo-300 hover:bg-indigo-100/70'
-                  }`}
-                >
-                  <Mail size={12} className={userEmail ? 'text-slate-500' : 'text-indigo-600'} />
-                  <span className="max-w-[130px] truncate">{maskedUserEmail || t.toolbar.unlockEmail}</span>
-                </button>
-              );
-            })()}
 
             <div className="ms-auto flex flex-wrap items-center gap-1.5">
               <button
@@ -2220,32 +2383,6 @@ export default function App() {
                   </>
                 )}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setBuildHealthFixSummary([]);
-                  setShowBuildHealthModal(true);
-                }}
-                disabled={!gameCode}
-                title="Run pre-publish Check Build health scanner"
-                className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold shadow-2xs transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0 ${
-                  buildHealthReport && !buildHealthReport.allClear
-                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:border-amber-400 hover:bg-amber-100'
-                    : 'border-emerald-200 bg-emerald-50/85 text-emerald-800 hover:border-emerald-300 hover:bg-emerald-100'
-                }`}
-              >
-                {buildHealthReport && !buildHealthReport.allClear ? (
-                  <ShieldAlert size={12} className="text-amber-600" />
-                ) : (
-                  <ShieldCheck size={12} className="text-emerald-600" />
-                )}
-                <span>🛡️ Check Build</span>
-                {buildHealthReport && buildHealthReport.totalIssues > 0 && (
-                  <span className="rounded-full bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-white">
-                    {buildHealthReport.totalIssues}
-                  </span>
-                )}
-              </button>
               <ShareDropdown
                 onOpenGitHub={() => setShowGitHubModal(true)}
                 onOpenSecrets={() => setShowSecretsModal(true)}
@@ -2289,7 +2426,24 @@ export default function App() {
                 {isFullscreen ? <Minimize size={12} /> : <Maximize size={12} />}
                 <span className="hidden lg:inline">{isFullscreen ? t.toolbar.exitFullscreen : t.toolbar.fullscreen}</span>
               </button>
+              <button
+                type="button"
+                onClick={handleReplayTour}
+                title={TOUR_TRANSLATIONS[language]?.replayButtonTitle || 'Replay Interactive Studio Tour'}
+                aria-label={TOUR_TRANSLATIONS[language]?.replayButtonTitle || 'Replay Interactive Studio Tour'}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-200/90 bg-white text-xs shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-50/70 active:scale-[0.97]"
+              >
+                <span aria-hidden="true">👁️</span>
+              </button>
               <PWAInstallButton compact />
+              <button
+                type="button"
+                onClick={() => setShowInfoSafetyModal(true)}
+                title="Info & Safety, AI Rules & Credits"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-200/90 bg-white text-xs shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-50/70 active:scale-[0.97]"
+              >
+                <Info size={13} className="text-slate-600" />
+              </button>
               <LanguageSwitcher variant="header" />
               <button
                 type="button"
@@ -2357,64 +2511,20 @@ export default function App() {
                 <div
                   className={
                     workspaceView === 'preview'
-                      ? 'absolute inset-0 flex flex-col overflow-hidden bg-[#F1F5F9]'
+                      ? 'absolute inset-0 flex h-full w-full min-h-0 flex-1 flex-col overflow-hidden bg-[#F1F5F9]'
                       : 'hidden'
                   }
                 >
-                  {/* Responsive Device Viewport Switcher above Live Preview */}
-                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/85 px-3 py-1.5 backdrop-blur-sm">
-                    <span className="hidden text-[11px] font-semibold text-slate-400 sm:inline">
-                      Viewport
-                    </span>
-                    <div
-                      className="mx-auto flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-100/80 p-0.5 sm:mx-0"
-                      role="group"
-                      aria-label="Preview viewport size"
-                    >
-                      {[
-                        { id: 'desktop' as const, label: '💻 Desktop', size: '100%' },
-                        { id: 'tablet' as const, label: '📱 Tablet', size: '768px' },
-                        { id: 'mobile' as const, label: '📲 Mobile', size: '390px' },
-                      ].map(device => {
-                        const active = previewDevice === device.id;
-                        return (
-                          <button
-                            key={device.id}
-                            type="button"
-                            onClick={() => setPreviewDevice(device.id)}
-                            aria-pressed={active}
-                            title={`Switch preview width to ${device.size}`}
-                            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 ${
-                              active
-                                ? 'bg-white text-indigo-700 shadow-xs ring-1 ring-indigo-300/60'
-                                : 'text-slate-600 hover:text-slate-900'
-                            }`}
-                          >
-                            <span>{device.label}</span>
-                            <span className="hidden text-[10px] font-medium tabular-nums text-slate-400 md:inline">
-                              {device.size}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <span className="hidden text-[10.5px] font-semibold tabular-nums text-slate-400 sm:inline">
-                      {previewDevice === 'desktop'
-                        ? 'Full Width'
-                        : previewDevice === 'tablet'
-                        ? '768 × Auto'
-                        : '390 × Auto'}
-                    </span>
-                  </div>
-
                   {/* Preview Canvas Container with smooth width transition */}
                   <div
-                    className={`relative flex-1 overflow-auto ${
-                      previewDevice === 'desktop' ? 'p-0' : 'flex justify-center bg-slate-200/70 p-3 sm:p-5'
+                    className={`relative flex min-h-0 flex-1 flex-col h-full w-full ${
+                      previewDevice === 'desktop'
+                        ? 'overflow-hidden p-0'
+                        : 'items-center overflow-auto bg-slate-200/70 p-3 sm:p-5'
                     }`}
                   >
                     <div
-                      className={`h-full transition-all duration-300 ease-out ${
+                      className={`flex min-h-0 flex-1 flex-col h-full transition-all duration-300 ease-out ${
                         previewDevice === 'desktop'
                           ? 'w-full'
                           : previewDevice === 'tablet'
@@ -2434,19 +2544,39 @@ export default function App() {
                         hasError={!!error}
                         prompt={prompt || lastPrompt}
                         projectId={currentProjectId}
-                        onFilesRepaired={handleFilesRepaired}
-                        onAutoHealLog={handleAutoHealLog}
                         onOptimizePrompt={(optPrompt) => handleGenerate(optPrompt)}
                         onSelect3DMesh={handleSelect3DMesh}
                         activeVibe={activeVibe}
                         onVibeChange={setActiveVibe}
+                        showStudioTools={showStudioTools}
+                        onToggleStudioTools={() => setShowStudioTools(prev => !prev)}
+                        onPolishUI={handlePolishUI}
+                        onOpenCheckBuild={() => {
+                          setBuildHealthFixSummary([]);
+                          setShowBuildHealthModal(true);
+                        }}
+                        buildHealthIssuesCount={buildHealthReport?.totalIssues ?? 0}
+                        buildHealthAllClear={buildHealthReport ? buildHealthReport.allClear : true}
+                        onFixConsoleIssues={(consoleErrs) => {
+                          if (loading || !consoleErrs.length) return;
+                          const summary = consoleErrs
+                            .slice(0, 6)
+                            .map((errMsg, idx) => `${idx + 1}. ${errMsg}`)
+                            .join('\n');
+                          handleGenerate(
+                            `Fix the following runtime, console, or resource loading errors captured in the live Preview Console cleanly while preserving all existing working features:\n${summary}`
+                          );
+                        }}
                       />
                     </div>
                   </div>
 
-                  {/* Instant Version History / Time-Travel Undo Bar */}
-                  {hasGenerated && versionHistory.length > 0 && (
-                    <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-slate-200/80 bg-slate-50/90 px-3 py-1.5 backdrop-blur-sm">
+                  {/* Collapsible Studio Tools Bottom Strip: Version History & Quick Polish */}
+                  {showStudioTools && hasGenerated && versionHistory.length > 0 && (
+                    <div
+                      data-tour="version-history"
+                      className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-slate-200/80 bg-slate-50/90 px-3 py-1.5 backdrop-blur-sm"
+                    >
                       <span className="me-1 inline-flex shrink-0 items-center gap-1 text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
                         <History size={11} className="text-indigo-600" />
                         <span>History</span>
@@ -2484,8 +2614,7 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* 4 1-Click Quick-Polish Action Chips below Live Preview */}
-                  {hasGenerated && Boolean(gameCode) && !error && (
+                  {showStudioTools && hasGenerated && Boolean(gameCode) && !error && (
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-slate-200/80 bg-white/95 px-3 py-2 backdrop-blur-sm">
                       <span className="me-1 text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
                         Quick Polish
@@ -2533,11 +2662,6 @@ export default function App() {
                 }}
                 onSendToBuilder={handleSendPlanPromptToBuilder}
                 builderBusy={loading}
-                onRequireEmail={() => {
-                  pendingBuildRef.current = null;
-                  setHasPendingBuild(false);
-                  setShowEmailModal(true);
-                }}
               />
             )}
             {activeTab === 'feed' && (
@@ -2549,6 +2673,7 @@ export default function App() {
                 onPlayProject={recordPlay}
                 onRateProject={rateProject}
                 onShareProject={recordShare}
+                onLaunchFullScreenPlayer={setActiveShowcaseProject}
               />
             )}
             {activeTab === 'channel' && (
@@ -2567,6 +2692,7 @@ export default function App() {
                 onDeletePublished={deletePublishedProject}
                 onQuickPublishSaved={publishProject}
                 onGoToCreate={handleCreateNew}
+                onLaunchFullScreenPlayer={setActiveShowcaseProject}
               />
             )}
             {activeTab === 'play' && (
@@ -2586,6 +2712,7 @@ export default function App() {
                 onUpdatePublished={updatePublishedProject}
                 onDeletePublished={deletePublishedProject}
                 onGoToCreate={handleCreateNew}
+                onLaunchFullScreenPlayer={setActiveShowcaseProject}
               />
             )}
             {activeTab === 'projects' && (
@@ -2609,33 +2736,6 @@ export default function App() {
       </div>
 
       {/* Modals */}
-      <EmailUnlockModal
-        open={showEmailModal}
-        hasPendingBuild={hasPendingBuild}
-        onClose={() => {
-          setShowEmailModal(false);
-          setHasPendingBuild(false);
-          pendingBuildRef.current = null;
-          pendingPlanRef.current = null;
-        }}
-        onUnlocked={() => {
-          setShowEmailModal(false);
-          setHasPendingBuild(false);
-          const pending = pendingBuildRef.current;
-          const pendingPlan = pendingPlanRef.current;
-          pendingBuildRef.current = null;
-          pendingPlanRef.current = null;
-          if (pending) {
-            setTimeout(() => {
-              void runGeneration(pending.prompt, pending.attachments);
-            }, 0);
-          } else if (pendingPlan) {
-            setTimeout(() => {
-              void handleSendPlan(pendingPlan);
-            }, 0);
-          }
-        }}
-      />
       <ByokApiKeyModal open={showByokModal} onClose={() => setShowByokModal(false)} />
       <AdRewardModal
         open={showAdRewardModal}
@@ -2728,8 +2828,20 @@ export default function App() {
         onFixAll={handleFixAllBuildIssues}
         fixSummary={buildHealthFixSummary}
       />
-      <WelcomeModal open={showWelcome} />
-      <GhostTourOverlay active={!showWelcome && !resolvingSharedApp && !sharedLiveApp} />
+      <WelcomeModal
+        open={showWelcome && kiloUserActive && !resolvingSharedApp && !fullScreenPlayerApp}
+        onLaunchDemo={handleLaunchDemoShowreel}
+      />
+      <InfoSafetyModal
+        open={showInfoSafetyModal}
+        onClose={() => setShowInfoSafetyModal(false)}
+      />
+      <GhostTourOverlay
+        active={kiloUserActive && !showWelcome && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
+        replayNonce={tourReplayNonce}
+        onComplete={() => setTourOpen(false)}
+        onStepChange={handleTourStepChange}
+      />
       <OfflineIndicator />
       {rewardToast && (
         <div

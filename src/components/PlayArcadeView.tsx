@@ -59,6 +59,7 @@ interface PlayArcadeViewProps {
   ) => void;
   onDeletePublished?: (projectId: string) => void;
   onGoToCreate?: () => void;
+  onLaunchFullScreenPlayer?: (project: PublishedProject) => void;
   scrollable?: boolean;
 }
 
@@ -147,6 +148,7 @@ export function PlayArcadeView({
   onUpdatePublished,
   onDeletePublished,
   onGoToCreate,
+  onLaunchFullScreenPlayer,
   scrollable = true,
 }: PlayArcadeViewProps) {
   const { t } = useLanguage();
@@ -323,6 +325,15 @@ export function PlayArcadeView({
     );
   };
 
+  const handleOpenComments = (project: PublishedProject) => {
+    setReplayKey(k => k + 1);
+    setActiveGameId(project.id);
+    setCommentText('');
+    setReplyingToId(null);
+    setReplyText('');
+    setEditingTarget(null);
+  };
+
   const handlePlay = (project: PublishedProject) => {
     if (isSampleGame(project)) {
       const cur = getSampleCurStats(project);
@@ -336,12 +347,12 @@ export function PlayArcadeView({
     } else {
       onPlayProject(project.id);
     }
-    setReplayKey(k => k + 1);
-    setActiveGameId(project.id);
-    setCommentText('');
-    setReplyingToId(null);
-    setReplyText('');
-    setEditingTarget(null);
+    if (onLaunchFullScreenPlayer) {
+      setActiveGameId(null);
+      onLaunchFullScreenPlayer(project);
+      return;
+    }
+    handleOpenComments(project);
   };
 
   const handleRate = (project: PublishedProject, vote: ProjectVote) => {
@@ -973,7 +984,7 @@ export function PlayArcadeView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handlePlay(project)}
+                          onClick={() => handleOpenComments(project)}
                           title={t.arcade.comments}
                           className="inline-flex items-center gap-1 rounded-full border border-sky-200/90 bg-sky-50/75 px-2 py-0.5 text-sky-700 transition-all hover:border-sky-300 hover:bg-sky-100 active:scale-[0.96]"
                         >

@@ -164,6 +164,16 @@ function injectSharedRuntimeHelpers(html: string): string {
   return helpersScript + html;
 }
 
+export function prepareStandalonePlayHtml(input: {
+  appId?: string | null;
+  title?: string;
+  code: string;
+}): string {
+  const appId = sanitizeEndlockAppId(input.appId, input.title);
+  const sanitized = preFlightSanitizeHtml(sanitizeHtmlPreview(input.code || ''));
+  return injectSharedRuntimeHelpers(injectEndlockDbIntoHtml(sanitized, appId));
+}
+
 function finalizeSharedOutput(payload: CompactSharePayload): SharedAppData | null {
   const creationType: CreationType = payload.c === 'game' ? 'game' : 'app';
   const title = (payload.t || payload.p || 'Endlock Live App').trim() || 'Endlock Live App';

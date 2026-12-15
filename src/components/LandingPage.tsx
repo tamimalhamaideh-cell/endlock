@@ -23,8 +23,10 @@ import {
   Lock,
   Settings,
   Zap,
+  Play,
 } from 'lucide-react';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { TOUR_TRANSLATIONS } from '@/i18n/tourTranslations';
 import { isGameBuildPrompt } from '@/services/aiService';
 import { getActiveKiloToken } from '@/services/kiloAuth';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
@@ -114,6 +116,10 @@ interface LandingPageProps {
   onOpenGitHub?: () => void;
   onOpenSecrets?: () => void;
   secretsCount?: number;
+  onReplayTour?: () => void;
+  onOpenInfoSafety?: () => void;
+  onLaunchDemo?: () => void;
+  onLaunchFullScreenPlayer?: (project: PublishedProject) => void;
 }
 
 type HomeTab = 'new' | 'projects' | 'channel' | 'play';
@@ -187,6 +193,10 @@ export function LandingPage({
   onOpenGitHub,
   onOpenSecrets,
   secretsCount = 0,
+  onReplayTour,
+  onOpenInfoSafety,
+  onLaunchDemo,
+  onLaunchFullScreenPlayer,
 }: LandingPageProps) {
   const [activeTab, setActiveTab] = useState<HomeTab>('new');
   const [prompt, setPrompt] = useState('');
@@ -476,6 +486,27 @@ export function LandingPage({
         />
 
         <div className="relative z-20 flex flex-wrap items-center justify-end gap-2 px-6 pt-4 sm:px-10">
+          {onOpenInfoSafety && (
+            <button
+              type="button"
+              onClick={onOpenInfoSafety}
+              title={t.settings.infoSafetyTitle}
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/85 px-3 py-1 text-[11px] font-semibold text-slate-700 shadow-2xs backdrop-blur-sm transition-all hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700"
+            >
+              <span>{t.settings.infoSafetyBtn}</span>
+            </button>
+          )}
+          {onReplayTour && (
+            <button
+              type="button"
+              onClick={onReplayTour}
+              title={TOUR_TRANSLATIONS[language]?.replayButtonTitle || 'Replay Interactive Studio Tour'}
+              aria-label={TOUR_TRANSLATIONS[language]?.replayButtonTitle || 'Replay Interactive Studio Tour'}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-200/90 bg-white/85 text-xs shadow-2xs backdrop-blur-sm transition-all hover:border-indigo-300 hover:bg-indigo-50/70"
+            >
+              <span aria-hidden="true">👁️</span>
+            </button>
+          )}
           <PWAInstallButton />
           <LanguageSwitcher variant="header" className="hidden md:block" />
           {!byokProviderLabel && !kiloUserActive && onOpenRewardModal && (
@@ -576,6 +607,7 @@ export function LandingPage({
               onDeletePublished={onDeletePublishedProject}
               onQuickPublishSaved={onQuickPublishSaved}
               onGoToCreate={() => setActiveTab('new')}
+              onLaunchFullScreenPlayer={onLaunchFullScreenPlayer}
               scrollable={false}
             />
           ) : activeTab === 'play' ? (
@@ -595,6 +627,7 @@ export function LandingPage({
               onUpdatePublished={onUpdatePublishedProject}
               onDeletePublished={onDeletePublishedProject}
               onGoToCreate={() => setActiveTab('new')}
+              onLaunchFullScreenPlayer={onLaunchFullScreenPlayer}
               scrollable={false}
             />
           ) : activeTab === 'new' ? (
@@ -612,8 +645,9 @@ export function LandingPage({
                 </p>
               </div>
 
-              {/* Elevated Universal Creator Card */}
-              <div className="rounded-3xl bg-gradient-to-br from-indigo-400/45 via-violet-400/40 to-cyan-400/45 p-[1.5px] shadow-[0_24px_60px_-15px_rgba(79,70,229,0.16)] transition-shadow duration-300 hover:shadow-[0_28px_70px_-15px_rgba(79,70,229,0.22)]">
+              {/* Elevated Universal Creator Card + 6 Starter Templates */}
+              <div data-tour="starter-templates">
+                <div className="rounded-3xl bg-gradient-to-br from-indigo-400/45 via-violet-400/40 to-cyan-400/45 p-[1.5px] shadow-[0_24px_60px_-15px_rgba(79,70,229,0.16)] transition-shadow duration-300 hover:shadow-[0_28px_70px_-15px_rgba(79,70,229,0.22)]">
                 <div className="rounded-[calc(1.5rem-1.5px)] bg-white/95 p-6 backdrop-blur-xl sm:p-8">
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
@@ -630,13 +664,26 @@ export function LandingPage({
                       </div>
                     </div>
 
-                    <button
-                      onClick={onNewProject}
-                      className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm shadow-emerald-500/20 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-105 hover:shadow-md active:translate-y-0 active:scale-[0.98]"
-                    >
-                      <Plus size={13} />
-                      {t.landing.blankStudio}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onLaunchDemo && (
+                        <button
+                          type="button"
+                          onClick={onLaunchDemo}
+                          title="Launch a pre-built 60fps 3D + Telemetry HUD showreel in 1 click (0 AI calls)"
+                          className="flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50/90 px-3.5 py-1.5 text-xs font-bold text-indigo-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-100 active:scale-[0.98]"
+                        >
+                          <Play size={12} fill="currentColor" />
+                          <span>▶️ Try Live 3D &amp; App Demo</span>
+                        </button>
+                      )}
+                      <button
+                        onClick={onNewProject}
+                        className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm shadow-emerald-500/20 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-105 hover:shadow-md active:translate-y-0 active:scale-[0.98]"
+                      >
+                        <Plus size={13} />
+                        {t.landing.blankStudio}
+                      </button>
+                    </div>
                   </div>
 
                   <LiveCreditsStatusBar
@@ -774,6 +821,10 @@ export function LandingPage({
                     </div>
                   </div>
 
+                  <p className="mt-2 text-[11px] font-medium text-slate-400">
+                    {t.landing.kiloPrivacyNotice}
+                  </p>
+
                   {(attachError || voiceError) && (
                     <p className="mt-2 text-xs font-medium text-amber-600">
                       {attachError || voiceError}
@@ -835,7 +886,6 @@ export function LandingPage({
 
               {/* 6 One-Click Starter Templates */}
               <div
-                data-tour="starter-templates"
                 className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
               >
                 {[
@@ -908,6 +958,7 @@ export function LandingPage({
                     </span>
                   </button>
                 ))}
+              </div>
               </div>
             </div>
           ) : (
