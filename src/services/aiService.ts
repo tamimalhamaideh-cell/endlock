@@ -4347,6 +4347,13 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     const wantsExplicitAuth = EXPLICIT_AUTH_INTENT_REGEX.test(prompt);
     const wants3DGame = isGame && is3DGamePrompt(prompt);
     const extraBuildHints: string[] = [];
+    const matchedTools = getMatchedToolsForPrompt(prompt);
+    if (matchedTools.length > 0) {
+      extraBuildHints.push(
+        `PROMPT-MATCHED TOOL SELECTOR (USE ONLY THESE 2–4 MATCHING HELPERS & EXACT CODE EXAMPLES):\n` +
+        matchedTools.map(t => `- ${t.name}: ${t.whatItDoes}\n  Exact Usage: ${t.exactCodeExample}`).join('\n')
+      );
+    }
     if (isGame) {
       extraBuildHints.push(
         `COMPACT MASTER GAME DIRECTORY (USE MATCHING GENRE HELPER + KEEP CODE CLEAN UNDER ~450 LINES):
@@ -4831,5 +4838,130 @@ RULES:
     throw new Error('Could not generate a plain-language explanation right now. Please try again.');
   }
   return cleaned;
+}
+
+// ---------------------------------------------------------------------------
+// Self-Documenting TOOL_REGISTRY & Prompt-Matched Tool Selector
+// ---------------------------------------------------------------------------
+
+export interface ToolRegistryItem {
+  name: string;
+  triggers: RegExp[];
+  whatItDoes: string;
+  exactCodeExample: string;
+}
+
+export const TOOL_REGISTRY: ToolRegistryItem[] = [
+  {
+    name: 'SportsHelper (Football / Soccer / Sports)',
+    triggers: [/football|soccer|sports|match|goal|stadium|tennis|golf|basketball|bowling/i],
+    whatItDoes: 'Creates complete 3D matches, stadiums, balls with physics, goalkeepers, and match HUDs.',
+    exactCodeExample: 'const match = SportsHelper.createCompleteMatch(scene, camera); match.update(dt);'
+  },
+  {
+    name: 'CombatHelper & ControlHelper (Shooters, FPS, TPS, Battle Royale & Fighting)',
+    triggers: [/shooter|fps|tps|battle royale|gun|zombie|combat|bullet hell|stealth|fight|action/i],
+    whatItDoes: 'Dynamic crosshairs, shooting mechanics, impact sparks, enemy health bars, shrinking zones, and third-person WASD controls.',
+    exactCodeExample: 'AssetHelper.setSkybox(scene, "cyberpunk"); const arena = AssetHelper.createArena(scene, {size: 90}); const player = AssetHelper.createCharacter({color: 0x00f0ff}); scene.add(player); const controls = ControlHelper.attachThirdPerson(player, camera, {speed: 15}); CombatHelper.initCrosshair();'
+  },
+  {
+    name: 'PlatformerHelper (Platformer, Obby, Runner & Grapple)',
+    triggers: [/platformer|obby|runner|jump|parkour|grapple|checkpoint/i],
+    whatItDoes: 'Character controller physics with coyote time, double jump, checkpoints, and runner tracks.',
+    exactCodeExample: 'AssetHelper.setSkybox(scene, "sunset"); const ctrl = PlatformerHelper.createController({body: player, gravity: -28, jumpForce: 13, doubleJump: true}); PlatformerHelper.createCheckpoint(pos);'
+  },
+  {
+    name: 'VehicleHelper (Racing, Stunt & Flight)',
+    triggers: [/car|race|driving|vehicle|drift|stunt|flight|plane|spacecraft|derby/i],
+    whatItDoes: 'Arcade car physics with drift grip and nitro boost, 6DOF flight physics, and destructible arenas.',
+    exactCodeExample: 'AssetHelper.setSkybox(scene, "sunset"); const car = AssetHelper.createCar({color: 0xff2a5f}); scene.add(car); const vehicle = VehicleHelper.createCarPhysics({maxSpeed: 38, driftGrip: 0.92, nitroBoost: 1.6});'
+  },
+  {
+    name: 'VoxelHelper (Minecraft & Block Building)',
+    triggers: [/minecraft|voxel|block|build|mine|craft|hotbar/i],
+    whatItDoes: 'Procedural voxel world generation, block placement/removal, and hotbar UI.',
+    exactCodeExample: 'AssetHelper.setSkybox(scene, "forest"); const world = VoxelHelper.createWorld(scene, {size: 24}); VoxelHelper.initHotbar(["grass","dirt","stone","wood","glass","gold"]);'
+  },
+  {
+    name: 'WorldHelper (Open World, GTA & City Exploration)',
+    triggers: [/open world|gta|zelda|explorer|city|day night|waypoint|survival/i],
+    whatItDoes: 'Open-world chunk streaming, vehicle toggling, waypoints, and day/night cycle.',
+    exactCodeExample: 'const world = WorldHelper.createOpenWorld(scene, {theme: "city", chunkSize: 60}); WorldHelper.bindVehicleToggle(player, car, {key: "KeyF"}); WorldHelper.updateDayNight(scene, dt, 0.02);'
+  },
+  {
+    name: 'StrategyHelper (Tower Defense, RTS & Auto-Chess)',
+    triggers: [/tower defense|rts|strategy|tactics|auto chess|battler|grid/i],
+    whatItDoes: 'Grid pathfinding, tower managers, squad controllers, and auto-battler boards.',
+    exactCodeExample: 'const grid = StrategyHelper.createGrid({rows: 12, cols: 16, cellSize: 2}); const td = StrategyHelper.createTowerManager(grid, waypoints);'
+  },
+  {
+    name: 'StoryHelper (RPG, Roguelike & Story Adventure)',
+    triggers: [/rpg|roguelike|story|adventure|quest|visual novel|dialogue|inventory/i],
+    whatItDoes: 'Typewriter dialogue overlays, speaker badges, branching choices, inventory grids, and roguelike card pickers.',
+    exactCodeExample: 'StoryHelper.say({speaker: "NPC", text: "Welcome traveler!", choices: ["Quest", "Leave"], onChoice: (i) => {} }); StoryHelper.createInventory({slots: 8});'
+  },
+  {
+    name: 'PuzzleHelper (Puzzles, Match-3 & Tetris)',
+    triggers: [/puzzle|match 3|2048|tetris|maze|sokoban|tiles/i],
+    whatItDoes: 'Tile grids, falling board physics, slingshots, and procedural maze generators.',
+    exactCodeExample: 'const grid = PuzzleHelper.createTileGrid({mode: "match3"}); const maze = PuzzleHelper.generateMaze(15, 15);'
+  },
+  {
+    name: 'TycoonHelper (Tycoon & Idle Builder)',
+    triggers: [/tycoon|idle|city builder|farm|simulation|economy/i],
+    whatItDoes: 'Economy tracking, passive income per second, formatted currency counters, and zone grids.',
+    exactCodeExample: 'const econ = TycoonHelper.createEconomy({startBalance: 1000, incomePerSec: 15});'
+  },
+  {
+    name: 'Rhythm & PartyHelper (Rhythm, Chess & Cards)',
+    triggers: [/rhythm|music|party|chess|checkers|uno|cards|trivia/i],
+    whatItDoes: 'Music rhythm lanes with BPM sync, board game boards (chess/checkers), and card/trivia decks.',
+    exactCodeExample: 'const lanes = RhythmHelper.createLanes({lanes: 4, bpm: 120}); const board = PartyHelper.createBoardOrDeck({mode: "chess"});'
+  },
+  {
+    name: 'BusinessHelper (CRM, Kanban & Invoicing)',
+    triggers: [/crm|kanban|invoicing|finance|booking|inventory|pos/i],
+    whatItDoes: 'Kanban boards, data tables with search/export, booking schedulers, and financial summaries.',
+    exactCodeExample: 'const kanban = BusinessHelper.createKanban({columns: ["Lead","Contacted","Won"], cards: []});'
+  },
+  {
+    name: 'AIToolHelper & EndlockAI (AI Tutors & Flashcards)',
+    triggers: [/ai tutor|flashcard|quiz generator|summarizer|ai writer|explainer|assistant/i],
+    whatItDoes: 'Pre-built generator forms and flashcard/quiz widgets wired directly into EndlockAI.ask().',
+    exactCodeExample: 'const gen = AIToolHelper.createGeneratorForm({fields: ["Topic"], systemPrompt: "Explain simply", onResult: (res) => {} });'
+  },
+  {
+    name: 'CommerceHelper (Storefront, Cart & Shop)',
+    triggers: [/store|shop|cart|menu|ecommerce|directory|catalog|checkout/i],
+    whatItDoes: 'Shopping cart drawer, item catalog filtering, and Stripe checkout link integration.',
+    exactCodeExample: 'const cart = CommerceHelper.createCart({currency: "$", promoCodes: {SAVE10: 0.1}});'
+  },
+  {
+    name: 'ProductivityHelper (Pomodoro, Habits & Wiki)',
+    triggers: [/pomodoro|habit|notes|wiki|markdown|todo|planner|portfolio/i],
+    whatItDoes: 'Pomodoro timer, habit streak grid, Markdown viewer, and structured productivity tools.',
+    exactCodeExample: 'const pomo = ProductivityHelper.createPomodoro({workMin: 25});'
+  },
+  {
+    name: 'CommunityHelper & PeerHelper (Live Chat & Multiplayer)',
+    triggers: [/chat|poll|leaderboard|multiplayer|peer|p2p|room/i],
+    whatItDoes: 'Real-time P2P WebRTC multiplayer state sync, live chat rooms, and poll/leaderboard components.',
+    exactCodeExample: 'const code = await PeerHelper.host(); PeerHelper.sync(myData, (remote) => {});'
+  }
+];
+
+export function getMatchedToolsForPrompt(prompt: string): ToolRegistryItem[] {
+  const query = (prompt || '').toLowerCase();
+  const matched: ToolRegistryItem[] = [];
+  for (const item of TOOL_REGISTRY) {
+    if (item.triggers.some(rx => rx.test(query))) {
+      matched.push(item);
+    }
+  }
+  if (matched.length === 0) {
+    matched.push(TOOL_REGISTRY[1]); // Shooters / Action default
+    matched.push(TOOL_REGISTRY[7]); // StoryHelper default
+  }
+  return matched.slice(0, 4);
 }
 
