@@ -525,8 +525,15 @@ function balanceTruncatedJavaScript(rawJs: string): string {
 
 function verifyAndRepairJavaScriptSyntax(rawJs: string, isModule = false): string {
   let candidate = balanceTruncatedJavaScript(rawJs);
-  if (!candidate || !candidate.trim() || isModule) return candidate;
-  if (/^\s*(?:import|export)\s+/m.test(candidate)) return candidate;
+  if (!candidate || !candidate.trim()) return candidate;
+
+  // Sanitize invalid optional-chaining assignments: a?.b = c -> if (a) a.b = c
+  candidate = candidate.replace(
+    /([a-zA-Z0-9_\(\)]+)\?\\.([a-zA-Z0-9_\).]+)\s*=(?!=)/g,
+    'if ($1) $1.$2 ='
+  );
+
+  if (isModule || /^\s*(?:import|export)\s+/m.test(candidate)) return candidate;
 
   try {
     new Function(candidate);
@@ -536,7 +543,7 @@ function verifyAndRepairJavaScriptSyntax(rawJs: string, isModule = false): strin
       return candidate;
     }
     let attemptCode = candidate.trimEnd();
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 8; i++) {
       const lastNl = attemptCode.lastIndexOf('\n');
       if (lastNl <= 0) break;
       attemptCode = balanceTruncatedJavaScript(attemptCode.slice(0, lastNl).trimEnd());
