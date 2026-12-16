@@ -2922,21 +2922,74 @@ PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
 - Explicit canvas sizing BEFORE spawning any entities: immediately set canvas.width = window.innerWidth; canvas.height = window.innerHeight; and attach a window resize listener first.
 - Active animated background (starfield/parallax/grid/ambient particles) + visible glowing player preview immediately on load so frame 1 is vibrant even before pressing Start.
 - Smooth 60fps requestAnimationFrame(loop) with clamped delta-time (Canvas 2D for 2D games, or REAL Three.js WebGL via https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js whenever ANY 3D game is requested). Note: window.THREE is r128 and includes an automatic window.THREE.CapsuleGeometry polyfill so new THREE.CapsuleGeometry(...) works out of the box.
-- MANDATORY REAL 3D GAME ENGINE RULE (WHENEVER ANY 3D GAME IS REQUESTED — e.g. 3D tank battle, car racer, arena game, shooter, FPS, third-person, open world):
+- MANDATORY REAL 3D GAME ENGINE RULE (WHENEVER ANY 3D GAME IS REQUESTED — e.g. 3D tank battle, car racer, arena game, shooter, FPS, third-person, open world, football, soccer):
   - \`index.html\` MUST load \`<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>\` in \`<head>\` BEFORE \`app.js\` (Endlock automatically polyfills THREE.CapsuleGeometry for r128).
   - \`app.js\` MUST create a real \`new THREE.Scene()\`, \`new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000)\`, \`new THREE.WebGLRenderer({ antialias: true })\` (appended/mounted full-viewport), real \`THREE.AmbientLight\` + \`THREE.DirectionalLight\`, call \`window.AssetHelper.setSkybox('cyberpunk' | 'sunset' | 'space' | 'desert' | 'forest')\` so the world NEVER renders against an empty black void, and set \`window.THREE = THREE;\`.
-  - \`app.js\` MUST build rich 3D terrain, arena boundaries, vehicles, trees, characters, and props using real Three.js 3D meshes AND the pre-injected helpers:
-    - \`window.AssetHelper.setSkybox('cyberpunk' | 'sunset' | 'space' | 'desert' | 'forest')\`, \`createArena({ texture: 'grid' | 'road' | 'grass', size, accentColor })\` (full 3D arena floor with visible grid + glowing perimeter landmarks), \`createLowPolyTerrain()\`, \`createCar({ color })\`, \`createTree({ x, z, scale })\`, \`createCharacter({ color })\`, \`createTexture('road' | 'grass' | 'grid')\`
-    - \`window.ControlHelper.attachThirdPerson(camera, playerMesh, { speed, acceleration: 14, distance: 10, height: 3.5, bounds: 66 })\` (or \`attachFirstPerson(camera, playerObj, opts)\`) -> ALREADY includes (a) mouse-drag / right-click / Q & E camera orbit & mouse-wheel zoom + smooth chase lerp, AND (c) smooth delta-time (dt) velocity + acceleration WASD/Arrows with automatic \`e.preventDefault()\`!
-    - \`window.GameHelper.initMiniMap({ size: 124, range: 75 })\` + inside your update loop \`window.GameHelper.updateMiniMap(playerMesh, { enemies, pickups, landmarks })\` -> adds a crisp top-right 2D Mini-Map radar!
-    - \`window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win')\` for instant zero-asset synthesized sound effects (NEVER invent external .mp3 URLs!)
-    - \`window.JuiceHelper.shake(intensity, durationMs)\`, \`hitStop(ms)\`, \`squash(mesh)\`, \`floatingText(text, pos, { camera })\`
-    - \`window.GameHelper.setScore(val)\`, \`setHealth(hp, maxHp)\`, \`gameOver({ title, score, bestScore, onRestart })\`, \`showToast(msg, type)\`
+  - CONCRETE MANDATORY 35-LINE 3D GAME STARTER SKELETON (EVERY 3D GAME MUST FOLLOW THIS EXACT INITIALIZATION PATTERN):
+    * For Football / Soccer Games:
+      \`\`\`js
+      var scene = new THREE.Scene();
+      var camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+      var renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      document.body.appendChild(renderer.domElement);
+      var match = window.SportsHelper.createCompleteMatch(scene, camera);
+      var clock = new THREE.Clock();
+      function loop() {
+        requestAnimationFrame(loop);
+        var dt = Math.min(clock.getDelta(), 0.05);
+        match.update(dt);
+        renderer.render(scene, camera);
+      }
+      loop();
+      \`\`\`
+    * For All Other 3D Games (Shooters, Racing, Open-World, Voxel, Platformers):
+      \`\`\`js
+      var scene = new THREE.Scene();
+      var camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+      var renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      document.body.appendChild(renderer.domElement);
+      window.AssetHelper.setSkybox(scene, 'cyberpunk');
+      var arena = window.AssetHelper.createArena(scene, { size: 80 });
+      var player = window.AssetHelper.createCharacter({ color: 0x00f0ff });
+      scene.add(player);
+      var controls = window.ControlHelper.attachThirdPerson(player, camera, { speed: 14 });
+      if (window.CombatHelper) window.CombatHelper.initCrosshair();
+      var clock = new THREE.Clock();
+      function loop() {
+        requestAnimationFrame(loop);
+        var dt = Math.min(clock.getDelta(), 0.05);
+        controls.update(dt);
+        window.AssetHelper.animateCharacter(player, controls.getInput().forward !== 0 ? 'run' : 'idle', dt);
+        renderer.render(scene, camera);
+      }
+      loop();
+      \`\`\`
   - NEVER fake a 3D game with a flat 2D \`<canvas>\` \`getContext('2d')\` triangle or top-down 2D shapes!
   - NEVER block gameplay behind a fake email login/sign-in wall unless authentication is explicitly requested!
 - Glowing procedural graphics, particle bursts, screen shake on hits, and zero-asset synthesized SFX via \`window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win')\` (with Mute toggle via \`window.SoundHelper.setMuted(bool)\`).
 - ALWAYS iterate bullets, enemies, pickups, and particles using reverse loops: for (let i = arr.length - 1; i >= 0; i--) { ... } when updating/splicing so array mutations never skip items or crash.
 - LocalStorage Best Score persistence (plus \`await window.DataHelper?.save('leaderboard', ...)\` / \`await window.DataHelper?.getAll('leaderboard')\` or \`window.EndlockDB\` whenever a shared/global leaderboard or multi-user score table is requested—NEVER redeclare \`window.DataHelper\` or \`window.EndlockDB\`) and crisp MENU / PLAYING / GAMEOVER state transitions.
+- MANDATORY GENRE-BY-GENRE CODE SEQUENCE DIRECTORY (WHENEVER ANY GAME GENRE IS REQUESTED, BUILD MODE MUST COPY AND USE THE EXACT HELPER SEQUENCE BELOW INSTEAD OF WRITING RAW BOXGEOMETRY OR BROKEN CONTROLS):
+  1. Football / Soccer & Arcade Sports (SportsHelper): MUST call \`const match = SportsHelper.createCompleteMatch(scene, camera);\` on init and \`match.update(dt);\` inside requestAnimationFrame (for basketball/golf/bowling/tennis, use \`SportsHelper.createStadium(scene) + SportsHelper.createBall(scene, { onGoal }) + SportsHelper.initMatchHUD(...)\`).
+  2. Shooters (FPS, TPS, Battle Royale, Bullet Hell, Stealth & Fighting — CombatHelper + ControlHelper): MUST call:
+     \`\`\`js
+     window.AssetHelper.setSkybox(scene, 'cyberpunk');
+     var arena = window.AssetHelper.createArena(scene, { size: 90 });
+     var player = window.AssetHelper.createCharacter({ color: 0x00f0ff }); scene.add(player);
+     var controls = window.ControlHelper.attachThirdPerson(player, camera, { speed: 15 });
+     window.CombatHelper.initCrosshair();
+     \`\`\`
+     And fire using \`CombatHelper.shoot(...)\`, attach enemy HP with \`CombatHelper.attachHealthBar(enemy, 100)\`, and add shrinking zone for Battle Royale with \`CombatHelper.createShrinkingZone(scene, ...)\`.
+  3. 3D Platformer / Obby / Endless Runner / Grappling (PlatformerHelper): MUST call \`AssetHelper.setSkybox(scene, 'sunset');\`, \`const ctrl = PlatformerHelper.createController({ body: player, gravity: -28, jumpForce: 13, doubleJump: true });\`, \`PlatformerHelper.createCheckpoint(pos)\`, and \`ControlHelper.attachThirdPerson(player, camera)\` (plus \`PlatformerHelper.createRunnerTrack(...)\` for endless runners).
+  4. Racing, Stunt & Space Flight (VehicleHelper): MUST call \`AssetHelper.setSkybox(scene, 'sunset');\`, \`const car = AssetHelper.createCar({ color: 0xff2a5f }); scene.add(car);\`, \`const vehicle = VehicleHelper.createCarPhysics({ maxSpeed: 38, driftGrip: 0.92, nitroBoost: 1.6 });\` (or \`VehicleHelper.createFlightPhysics(...)\` for space/planes), and \`ControlHelper.attachThirdPerson(car, camera)\`.
+  5. Minecraft / Voxel Block Builder (VoxelHelper): MUST call \`AssetHelper.setSkybox(scene, 'forest');\`, \`const world = VoxelHelper.createWorld(scene, { size: 24 });\`, \`VoxelHelper.initHotbar(['grass','dirt','stone','wood','glass','gold']);\`, and \`VoxelHelper.raycastTarget(camera)\` for left-click break / right-click place.
+  6. Open-World GTA / Zelda Explorer (WorldHelper): MUST call \`const world = WorldHelper.createOpenWorld(scene, { theme: 'city', chunkSize: 60 });\`, \`WorldHelper.bindVehicleToggle(player, car, { key: 'KeyF' });\`, \`WorldHelper.addWaypoint({ x: 40, z: -50, label: 'Mission' });\`, and \`WorldHelper.updateDayNight(scene, dt, 0.02);\` in the loop.
+  7. Tower Defense, RTS & Auto-Battler (StrategyHelper): MUST call \`const grid = StrategyHelper.createGrid({ rows: 12, cols: 16, cellSize: 2 });\` and \`const td = StrategyHelper.createTowerManager(grid, waypoints);\` (or \`createSquadController\` / \`createAutoChessBoard\`).
+  8. RPG, Roguelike & Story Adventure (StoryHelper): MUST call \`StoryHelper.say({ speaker, text, choices, onChoice })\`, \`StoryHelper.createInventory({ slots: 8 })\`, \`StoryHelper.showRoguelikeCards(...)\`, and \`AssetHelper.animateCharacter(player, state, dt)\`.
+  9. Puzzles, Tycoon, Rhythm & Party/Card Classics (PuzzleHelper, TycoonHelper, RhythmHelper, PartyHelper): MUST call the matching helper (\`PuzzleHelper.createTileGrid\` / \`generateMaze\`, \`TycoonHelper.createEconomy\` / \`createZoneGrid\`, \`RhythmHelper.createLanes\`, or \`PartyHelper.createBoardOrDeck\`) + \`SoundHelper.play(...)\` + \`GameHelper.setScore(...)\`.
+  - STRICT RULE: NEVER skip these helper sequences to build raw BoxGeometry primitives from scratch, and keep every game concise under ~450 lines with 0 console errors.
 - MASTER 9-GENRE GAME DIRECTORY (PRE-LOADED ON \`window\` — PICK THE MATCHING GENRE SUITE SO CODE STAYS CLEAN UNDER ~450 LINES):
   - Core Engine: \`AssetHelper\` (\`setSkybox\`, \`createArena\`, \`createLowPolyTerrain\`, \`createCar\`, \`createTree\`, \`createCharacter\`, \`animateCharacter(mesh,state,dt)\`), \`EffectsHelper\` (\`addBloom\`, \`spawnParticles\`), \`JuiceHelper\` (\`shake\`, \`hitStop\`, \`squash\`, \`floatingText\`), \`SoundHelper\` (\`play('laser'|'explosion'|'coin'|'jump'|'hit'|'win')\`, \`setMuted\`), \`ControlHelper\` (\`attachThirdPerson\`, \`attachFirstPerson\`), \`GameHelper\` (\`setScore\`, \`setHealth\`, \`initMiniMap\`, \`updateMiniMap\`, \`gameOver\`, \`showToast\`), \`PeerHelper\` (\`host\`, \`join\`, \`sync\`), \`FileHelper\` (\`getUrl(name)\`, \`readText(name)\`, \`readJson(name)\`, \`readCsv(name)\`, \`loadAudio(name)\`, \`loadImage(name)\` from \`window.CREATOR_FILES\`).
   - 1) Action / FPS / TPS / Royale / Stealth: \`CombatHelper\` (\`initCrosshair()\`, \`shoot({scene,origin,direction,targets,speed,damage,onHit})\`, \`attachHealthBar(mesh,maxHp)\`, \`createShrinkingZone(scene,opts)\`, \`meleeCombo(opts)\`, \`checkStealthCone(guard,player,opts)\`).

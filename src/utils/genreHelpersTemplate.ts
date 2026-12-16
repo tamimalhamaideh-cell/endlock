@@ -2084,6 +2084,69 @@ export const GENRE_AND_FILE_HELPERS_SCRIPT = `
           if (timeLeft <= 0 && typeof opts.onTimeUp === 'function') opts.onTimeUp(home, away);
         }
       };
+    },
+    createCompleteMatch: function(scene, camera) {
+      var T = getT();
+      if (!scene || !T) return { update: function(){} };
+      if (window.AssetHelper) window.AssetHelper.setSkybox(scene, 'cyberpunk');
+      window.SportsHelper.createStadium(scene, { width: 50, length: 90, skybox: 'cyberpunk' });
+      var ball = window.SportsHelper.createBall(scene, { radius: 0.5, color: 0xffffff, onGoal: function(side) {
+        if (side === 'home') homeScore++; else awayScore++;
+        if (hud) hud.setScore(homeScore, awayScore);
+        if (window.SoundHelper) window.SoundHelper.play('win');
+      }});
+
+      var hemi = new T.HemisphereLight(0xddeeff, 0x112233, 1.2);
+      scene.add(hemi);
+      var dir = new T.DirectionalLight(0xfffaed, 1.8);
+      dir.position.set(25, 45, 25);
+      dir.castShadow = true;
+      scene.add(dir);
+
+      var players = [];
+      for (var i = 0; i < 6; i++) {
+        var p = window.AssetHelper && typeof window.AssetHelper.createCharacter === 'function' ? window.AssetHelper.createCharacter({ color: i < 3 ? 0x3b82f6 : 0xef4444 }) : new T.Group();
+        p.position.set((i % 3 - 1) * 6, 0, (i < 3 ? -1 : 1) * 20);
+        scene.add(p);
+        players.push(p);
+      }
+      var gk = window.AssetHelper && typeof window.AssetHelper.createCharacter === 'function' ? window.AssetHelper.createCharacter({ color: 0xeab308 }) : new T.Group();
+      gk.position.set(0, 0, -42);
+      scene.add(gk);
+
+      var controls = window.ControlHelper && typeof window.ControlHelper.attachThirdPerson === 'function' ? window.ControlHelper.attachThirdPerson(camera, players[0], { speed: 14, distance: 12, height: 4 }) : { update: function(){}, getInput: function(){ return { forward: 0, right: 0, jump: false }; }, getYaw: function(){ return 0; } };
+      if (window.CombatHelper && typeof window.CombatHelper.initCrosshair === 'function') {
+        window.CombatHelper.initCrosshair();
+      }
+      var homeScore = 0, awayScore = 0;
+      var hud = window.SportsHelper.initMatchHUD({ homeName: 'BLUES', awayName: 'REDS', durationSec: 120 });
+
+      return {
+        update: function(dt) {
+          var step = Math.min(dt || 0.016, 0.05);
+          controls.update(step);
+          ball.update(step);
+          window.SportsHelper.updateGoalkeeper(gk, ball, step, 5);
+          for (var j = 0; j < players.length; j++) {
+            if (window.AssetHelper && typeof window.AssetHelper.animateCharacter === 'function') {
+              window.AssetHelper.animateCharacter(players[j], 'run', step);
+            }
+          }
+          if (ball.mesh && players[0] && players[0].position) {
+            var dist = players[0].position.distanceTo(ball.mesh.position);
+            var inp = controls.getInput();
+            if (dist < 2.5 && inp.jump) {
+              window.SportsHelper.kick(ball, { x: Math.sin(controls.getYaw()), z: Math.cos(controls.getYaw()) }, 28, 6);
+            }
+          }
+          if (hud && typeof hud.tick === 'function') {
+            hud.tick(step);
+          }
+        },
+        ball: ball,
+        players: players,
+        controls: controls
+      };
     }
   };
 

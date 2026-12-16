@@ -213,6 +213,56 @@ const ERROR_HOOK = `<style>
   } else {
     autoResizeCanvases();
   }
+
+  // Automatic 3D Scene Booster: ensures no 3D scene renders in an empty black void
+  (function() {
+    function boostThreeScene() {
+      try {
+        var T = window.THREE;
+        if (!T || !T.WebGLRenderer || !T.WebGLRenderer.prototype || T.WebGLRenderer.prototype.__endlockBoosted__) return;
+        T.WebGLRenderer.prototype.__endlockBoosted__ = true;
+        var origRender = T.WebGLRenderer.prototype.render;
+        T.WebGLRenderer.prototype.render = function(scene, camera) {
+          try {
+            if (scene && scene.isScene) {
+              if (!scene.background && window.AssetHelper && typeof window.AssetHelper.setSkybox === 'function') {
+                window.AssetHelper.setSkybox(scene, 'cyberpunk');
+              }
+              var hasLights = false;
+              if (Array.isArray(scene.children)) {
+                for (var i = 0; i < scene.children.length; i++) {
+                  var child = scene.children[i];
+                  if (child && (child.isLight || /light/i.test(child.type || ''))) {
+                    hasLights = true;
+                    break;
+                  }
+                }
+              }
+              if (!hasLights) {
+                var hemi = new T.HemisphereLight(0xffffff, 0x444444, 1.2);
+                hemi.position.set(0, 50, 0);
+                scene.add(hemi);
+                var dir = new T.DirectionalLight(0xffffff, 1.5);
+                dir.position.set(20, 40, 20);
+                scene.add(dir);
+              }
+            }
+          } catch (e) {}
+          return origRender.apply(this, arguments);
+        };
+      } catch (e) {}
+    }
+    if (window.THREE) {
+      boostThreeScene();
+    } else {
+      var checkT = setInterval(function() {
+        if (window.THREE) {
+          clearInterval(checkT);
+          boostThreeScene();
+        }
+      }, 50);
+    }
+  })();
   window.addEventListener('resize', autoResizeCanvases);
 
   // Prevent bare <a href="#"> placeholder links from resetting or scrolling srcdoc iframe to blank
