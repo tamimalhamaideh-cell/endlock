@@ -36,7 +36,7 @@ export function LiveCreditsStatusBar({
             <Zap size={11} fill="currentColor" />
           </span>
           <span className="bg-gradient-to-r from-emerald-700 to-teal-700 bg-clip-text text-transparent">
-            Kilo Account Connected (Free Tier Active)
+            Personal External API Key Active (0.0 Credits)
           </span>
         </div>
       ) : (

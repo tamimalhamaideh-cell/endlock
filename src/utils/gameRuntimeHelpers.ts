@@ -12,6 +12,10 @@
 // - window.AppHelper (router with Back/Forward hash navigation, authModal via DataHelper)
 // ---------------------------------------------------------------------------
 
+import type { PromptAttachment } from '@/types';
+import { GENRE_AND_FILE_HELPERS_SCRIPT } from './genreHelpersTemplate';
+import { APP_ENGINE_HELPERS_SCRIPT } from './appHelpersTemplate';
+
 export const THREEJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js';
 export const THREEJS_FALLBACK_CDN_URL = 'https://unpkg.com/three@0.128.0/build/three.min.js';
 export const PEERJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
@@ -30,7 +34,8 @@ const SAFE_RUNTIME_SECRET_KEYS = new Set([
 ]);
 
 export function buildPreviewRuntimeHelpersScript(
-  appSecrets?: Record<string, string>
+  appSecrets?: Record<string, string>,
+  creatorFiles?: PromptAttachment[]
 ): string {
   const sanitizedSecrets: Record<string, string> = {};
   if (appSecrets && typeof appSecrets === 'object') {
@@ -42,6 +47,21 @@ export function buildPreviewRuntimeHelpersScript(
     }
   }
   const serializedSecrets = JSON.stringify(sanitizedSecrets).replace(/</g, '\\u003c');
+  const creatorFilesMap: Record<string, { name: string; kind: string; mimeType: string; sizeBytes?: number; dataUrl?: string; textContent?: string }> = {};
+  if (Array.isArray(creatorFiles)) {
+    for (const f of creatorFiles) {
+      if (!f || !f.name) continue;
+      creatorFilesMap[f.name] = {
+        name: f.name,
+        kind: f.kind,
+        mimeType: f.mimeType,
+        ...(typeof f.sizeBytes === 'number' ? { sizeBytes: f.sizeBytes } : {}),
+        ...(f.dataUrl ? { dataUrl: f.dataUrl } : {}),
+        ...(typeof f.textContent === 'string' ? { textContent: f.textContent } : {}),
+      };
+    }
+  }
+  const serializedCreatorFiles = JSON.stringify(creatorFilesMap).replace(/</g, '\\u003c');
   const apiBaseOrigin =
     typeof window !== 'undefined' &&
     window.location &&
@@ -59,6 +79,9 @@ export function buildPreviewRuntimeHelpersScript(
 <script>(function(){
   if (!window.APP_SECRETS) {
     window.APP_SECRETS = ${serializedSecrets};
+  }
+  if (!window.CREATOR_FILES) {
+    window.CREATOR_FILES = ${serializedCreatorFiles};
   }
   if (window.__ENDLOCK_RUNTIME_HELPERS_INSTALLED__) return;
   window.__ENDLOCK_RUNTIME_HELPERS_INSTALLED__ = true;
@@ -438,6 +461,85 @@ export function buildPreviewRuntimeHelpersScript(
       return mesh;
     },
 
+    createArena: function(opts) {
+      opts = opts || {};
+      var T = getT();
+      if (!T) return { position: { set: function(){} } };
+      var group = new T.Group();
+      group.name = opts.name || 'ArenaWorld';
+      var size = typeof opts.size === 'number' ? opts.size : 140;
+      var half = size * 0.5;
+      var repeats = typeof opts.repeats === 'number' ? opts.repeats : 24;
+
+      var tex = this.createTexture({
+        type: opts.texture || 'grid',
+        color1: opts.color1 || '#0f172a',
+        color2: opts.color2 || 'rgba(56,189,248,0.42)'
+      });
+      if (tex && tex.repeat && typeof tex.repeat.set === 'function') {
+        tex.repeat.set(repeats, repeats);
+      }
+
+      var floorGeo = new T.PlaneGeometry(size, size, 1, 1);
+      floorGeo.rotateX(-Math.PI / 2);
+      var floorMat = new T.MeshStandardMaterial({
+        map: tex && tex.isTexture ? tex : null,
+        color: tex && tex.isTexture ? 0xffffff : (opts.floorColor || 0x1e293b),
+        roughness: 0.82,
+        metalness: 0.12
+      });
+      var floor = new T.Mesh(floorGeo, floorMat);
+      floor.name = 'ArenaFloor';
+      floor.receiveShadow = true;
+      group.add(floor);
+
+      // Perimeter glowing landmarks / corner pylons for spatial depth & scale
+      var pillarGeo = new T.BoxGeometry(2.6, 12, 2.6);
+      var pillarMat = new T.MeshStandardMaterial({
+        color: opts.pillarColor || 0x1e293b,
+        emissive: opts.accentColor || 0x38bdf8,
+        emissiveIntensity: 0.45,
+        roughness: 0.4
+      });
+      var wallOffset = half - 2;
+      var corners = [
+        [-wallOffset, 6, -wallOffset],
+        [wallOffset, 6, -wallOffset],
+        [-wallOffset, 6, wallOffset],
+        [wallOffset, 6, wallOffset],
+        [0, 6, -wallOffset],
+        [0, 6, wallOffset],
+        [-wallOffset, 6, 0],
+        [wallOffset, 6, 0]
+      ];
+      for (var c = 0; c < corners.length; c++) {
+        var cp = corners[c];
+        var pylon = new T.Mesh(pillarGeo, pillarMat);
+        pylon.position.set(cp[0], cp[1], cp[2]);
+        pylon.castShadow = true;
+        pylon.receiveShadow = true;
+        pylon.name = 'ArenaPylon_' + c;
+        group.add(pylon);
+      }
+
+      // Low perimeter border curb
+      var curbMat = new T.MeshStandardMaterial({
+        color: opts.wallColor || 0x334155,
+        emissive: opts.accentColor || 0x0ea5e9,
+        emissiveIntensity: 0.2,
+        roughness: 0.65
+      });
+      var nsWallGeo = new T.BoxGeometry(size, 1.8, 1.4);
+      var ewWallGeo = new T.BoxGeometry(1.4, 1.8, size);
+      var wallN = new T.Mesh(nsWallGeo, curbMat); wallN.position.set(0, 0.9, -half);
+      var wallS = new T.Mesh(nsWallGeo, curbMat); wallS.position.set(0, 0.9, half);
+      var wallE = new T.Mesh(ewWallGeo, curbMat); wallE.position.set(half, 0.9, 0);
+      var wallW = new T.Mesh(ewWallGeo, curbMat); wallW.position.set(-half, 0.9, 0);
+      group.add(wallN, wallS, wallE, wallW);
+
+      return group;
+    },
+
     createCharacter: function(opts) {
       opts = opts || {};
       var T = getT();
@@ -491,6 +593,62 @@ export function buildPreviewRuntimeHelpersScript(
         group.position.set(opts.x || 0, opts.y || 0, opts.z || 0);
       }
       return group;
+    },
+
+    animateCharacter: function(characterGroup, state, dt) {
+      if (!characterGroup || !characterGroup.userData) return;
+      var limbs = characterGroup.userData.limbs;
+      if (!limbs) return;
+      var stepDt = Math.min(0.05, Math.max(0.001, typeof dt === 'number' ? dt : 0.016));
+      var t = (characterGroup.userData.__animTime || 0) + stepDt;
+      characterGroup.userData.__animTime = t;
+      var mode = String(state || 'idle').toLowerCase().trim();
+      var lerpRate = 1 - Math.exp(-14 * stepDt);
+
+      var laX = 0, raX = 0, llX = 0, rlX = 0, torsoX = 0, torsoY = 1.15, headY = 1.92;
+      if (mode === 'walk' || mode === 'run') {
+        var freq = mode === 'run' ? 12 : 7;
+        var amp = mode === 'run' ? 0.85 : 0.5;
+        var swing = Math.sin(t * freq) * amp;
+        var bob = Math.abs(Math.cos(t * freq)) * (mode === 'run' ? 0.08 : 0.04);
+        laX = swing;
+        raX = -swing;
+        llX = -swing * 1.05;
+        rlX = swing * 1.05;
+        torsoX = mode === 'run' ? 0.14 : 0.05;
+        torsoY = 1.15 + bob;
+        headY = 1.92 + bob;
+      } else if (mode === 'attack' || mode === 'hit' || mode === 'punch') {
+        laX = 0.45;
+        raX = -1.45 + Math.sin(t * 16) * 0.35;
+        llX = -0.35;
+        rlX = 0.35;
+        torsoX = 0.25;
+      } else if (mode === 'jump' || mode === 'air') {
+        laX = -2.15;
+        raX = -2.15;
+        llX = 0.45;
+        rlX = -0.55;
+        torsoX = -0.08;
+      } else {
+        var breath = Math.sin(t * 2.4) * 0.03;
+        laX = Math.sin(t * 1.6) * 0.05;
+        raX = -Math.sin(t * 1.6) * 0.05;
+        torsoY = 1.15 + breath;
+        headY = 1.92 + breath * 1.15;
+      }
+
+      if (limbs.leftArm && limbs.leftArm.rotation) limbs.leftArm.rotation.x += (laX - limbs.leftArm.rotation.x) * lerpRate;
+      if (limbs.rightArm && limbs.rightArm.rotation) limbs.rightArm.rotation.x += (raX - limbs.rightArm.rotation.x) * lerpRate;
+      if (limbs.leftLeg && limbs.leftLeg.rotation) limbs.leftLeg.rotation.x += (llX - limbs.leftLeg.rotation.x) * lerpRate;
+      if (limbs.rightLeg && limbs.rightLeg.rotation) limbs.rightLeg.rotation.x += (rlX - limbs.rightLeg.rotation.x) * lerpRate;
+      if (limbs.torso) {
+        if (limbs.torso.rotation) limbs.torso.rotation.x += (torsoX - limbs.torso.rotation.x) * lerpRate;
+        if (limbs.torso.position) limbs.torso.position.y += (torsoY - limbs.torso.position.y) * lerpRate;
+      }
+      if (limbs.head && limbs.head.position) {
+        limbs.head.position.y += (headY - limbs.head.position.y) * lerpRate;
+      }
     },
 
     setSkybox: function(presetOrScene, maybePreset, maybeOpts) {
@@ -1030,23 +1188,36 @@ export function buildPreviewRuntimeHelpersScript(
   };
 
   // -------------------------------------------------------------------------
-  // 5) window.ControlHelper (Third-Person & First-Person + WASD + Mouse + Touch Joystick)
+  // 5) window.ControlHelper (Smooth dt Velocity WASD + Orbit/Zoom + Chase Lerp + Touch)
   // -------------------------------------------------------------------------
   function createControllerBase(camera, target, mode, opts) {
     opts = opts || {};
-    var T = getT();
     var keys = {};
     var yaw = typeof opts.yaw === 'number' ? opts.yaw : 0;
-    var pitch = typeof opts.pitch === 'number' ? opts.pitch : (mode === 'third' ? 0.35 : 0);
-    var speed = typeof opts.speed === 'number' ? opts.speed : 10;
-    var distance = typeof opts.distance === 'number' ? opts.distance : 8;
-    var heightOffset = typeof opts.height === 'number' ? opts.height : (mode === 'third' ? 3.2 : 1.7);
-    var sensitivity = typeof opts.sensitivity === 'number' ? opts.sensitivity : 0.004;
+    var pitch = typeof opts.pitch === 'number' ? opts.pitch : (mode === 'third' ? 0.38 : 0);
+    var speed = typeof opts.speed === 'number' ? opts.speed : 12;
+    var accel = typeof opts.acceleration === 'number' ? opts.acceleration : 14;
+    var distance = typeof opts.distance === 'number' ? opts.distance : 9.5;
+    var targetDistance = distance;
+    var minDistance = typeof opts.minDistance === 'number' ? opts.minDistance : 4;
+    var maxDistance = typeof opts.maxDistance === 'number' ? opts.maxDistance : 26;
+    var heightOffset = typeof opts.height === 'number' ? opts.height : (mode === 'third' ? 3.5 : 1.7);
+    var lookAtHeight = typeof opts.lookAtHeight === 'number' ? opts.lookAtHeight : 1.1;
+    var camSmooth = typeof opts.cameraSmooth === 'number' ? opts.cameraSmooth : 10;
+    var sensitivity = typeof opts.sensitivity === 'number' ? opts.sensitivity : 0.0045;
+    var orbitSpeed = typeof opts.orbitSpeed === 'number' ? opts.orbitSpeed : 2.1;
+    var velX = 0, velZ = 0;
     var joyVec = { x: 0, y: 0 };
     var isDragging = false;
     var lastMouseX = 0, lastMouseY = 0;
     var destroyed = false;
     var manualUpdateUsed = false;
+
+    function normalizeAngleDelta(a) {
+      while (a > Math.PI) a -= Math.PI * 2;
+      while (a < -Math.PI) a += Math.PI * 2;
+      return a;
+    }
 
     function onKeyDown(e) {
       var code = e.code || e.key;
@@ -1063,7 +1234,7 @@ export function buildPreviewRuntimeHelpersScript(
     }
     function onPointerDown(e) {
       if (window.__ENDLOCK_INSPECT_3D__) return;
-      if (e.target && e.target.closest && e.target.closest('[data-endlock-joystick]')) return;
+      if (e.target && e.target.closest && e.target.closest('[data-endlock-joystick], button, input, select, a, [role="button"]')) return;
       isDragging = true;
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
@@ -1072,7 +1243,7 @@ export function buildPreviewRuntimeHelpersScript(
       if (window.__ENDLOCK_INSPECT_3D__) return;
       if (document.pointerLockElement) {
         yaw -= (e.movementX || 0) * sensitivity;
-        pitch = Math.max(-1.2, Math.min(1.2, pitch + (e.movementY || 0) * sensitivity * (mode === 'third' ? 1 : -1)));
+        pitch = Math.max(-0.95, Math.min(1.25, pitch + (e.movementY || 0) * sensitivity * (mode === 'third' ? 1 : -1)));
         return;
       }
       if (!isDragging) return;
@@ -1081,17 +1252,28 @@ export function buildPreviewRuntimeHelpersScript(
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
       yaw -= dx * sensitivity;
-      pitch = Math.max(-1.2, Math.min(1.2, pitch + dy * sensitivity * (mode === 'third' ? 1 : -1)));
+      pitch = Math.max(-0.95, Math.min(1.25, pitch + dy * sensitivity * (mode === 'third' ? 1 : -1)));
     }
     function onPointerUp() {
       isDragging = false;
     }
+    function onWheel(e) {
+      if (window.__ENDLOCK_INSPECT_3D__ || mode !== 'third') return;
+      targetDistance = Math.max(minDistance, Math.min(maxDistance, targetDistance + e.deltaY * 0.01));
+    }
+    function onContextMenu(e) {
+      if (e.target && e.target.tagName === 'CANVAS') {
+        e.preventDefault();
+      }
+    }
 
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, { passive: false });
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('contextmenu', onContextMenu);
 
     // Mobile Touch Joystick (shown on touch devices or when opts.showJoystick !== false on touch)
     var joyRoot = null;
@@ -1145,10 +1327,12 @@ export function buildPreviewRuntimeHelpersScript(
     function getInput() {
       var forward = (keys['KeyW'] || keys['ArrowUp'] || keys['w'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] || keys['s'] ? 1 : 0) - joyVec.y;
       var right = (keys['KeyD'] || keys['ArrowRight'] || keys['d'] ? 1 : 0) - (keys['KeyA'] || keys['ArrowLeft'] || keys['a'] ? 1 : 0) + joyVec.x;
+      var orbit = (keys['KeyQ'] || keys['q'] ? 1 : 0) - (keys['KeyE'] || keys['e'] ? 1 : 0);
       var jump = Boolean(keys['Space'] || keys[' ']);
       return {
         forward: Math.max(-1, Math.min(1, forward)),
         right: Math.max(-1, Math.min(1, right)),
+        orbit: orbit,
         jump: jump,
         yaw: yaw,
         pitch: pitch
@@ -1159,31 +1343,53 @@ export function buildPreviewRuntimeHelpersScript(
       if (destroyed) return;
       var clampedDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
       var inp = getInput();
+
+      // Smooth Q / E keyboard camera orbit + mouse-wheel zoom damping
+      if (inp.orbit !== 0) {
+        yaw += inp.orbit * orbitSpeed * clampedDt;
+      }
+      distance += (targetDistance - distance) * (1 - Math.exp(-12 * clampedDt));
+
       var sinY = Math.sin(yaw);
       var cosY = Math.cos(yaw);
-      var moveX = (-sinY * inp.forward + cosY * inp.right);
-      var moveZ = (-cosY * inp.forward - sinY * inp.right);
-      var mag = Math.sqrt(moveX * moveX + moveZ * moveZ);
-      if (mag > 1) { moveX /= mag; moveZ /= mag; }
+      var dirX = (-sinY * inp.forward + cosY * inp.right);
+      var dirZ = (-cosY * inp.forward - sinY * inp.right);
+      var mag = Math.sqrt(dirX * dirX + dirZ * dirZ);
+      if (mag > 1) { dirX /= mag; dirZ /= mag; }
+
+      // Smooth delta-time velocity + exponential acceleration/damping
+      var targetVx = dirX * speed;
+      var targetVz = dirZ * speed;
+      var moveFactor = 1 - Math.exp(-accel * clampedDt);
+      velX += (targetVx - velX) * moveFactor;
+      velZ += (targetVz - velZ) * moveFactor;
 
       var anchor = target || camera;
       if (anchor && anchor.position) {
-        anchor.position.x += moveX * speed * clampedDt;
-        anchor.position.z += moveZ * speed * clampedDt;
+        anchor.position.x += velX * clampedDt;
+        anchor.position.z += velZ * clampedDt;
+        if (typeof opts.bounds === 'number' && opts.bounds > 0) {
+          anchor.position.x = Math.max(-opts.bounds, Math.min(opts.bounds, anchor.position.x));
+          anchor.position.z = Math.max(-opts.bounds, Math.min(opts.bounds, anchor.position.z));
+        }
       }
 
       if (mode === 'third' && target && target.position && camera && camera.position) {
-        if (mag > 0.05 && target.rotation) {
-          target.rotation.y = Math.atan2(moveX, moveZ);
+        var speedSq = velX * velX + velZ * velZ;
+        if (speedSq > 0.15 && target.rotation) {
+          var targetHeading = Math.atan2(velX, velZ);
+          var diff = normalizeAngleDelta(targetHeading - target.rotation.y);
+          target.rotation.y += diff * (1 - Math.exp(-12 * clampedDt));
         }
         var camX = target.position.x + Math.sin(yaw) * Math.cos(pitch) * distance;
         var camY = target.position.y + heightOffset + Math.sin(pitch) * distance * 0.65;
         var camZ = target.position.z + Math.cos(yaw) * Math.cos(pitch) * distance;
-        camera.position.x += (camX - camera.position.x) * Math.min(1, 10 * clampedDt);
-        camera.position.y += (camY - camera.position.y) * Math.min(1, 10 * clampedDt);
-        camera.position.z += (camZ - camera.position.z) * Math.min(1, 10 * clampedDt);
+        var camLerp = 1 - Math.exp(-camSmooth * clampedDt);
+        camera.position.x += (camX - camera.position.x) * camLerp;
+        camera.position.y += (camY - camera.position.y) * camLerp;
+        camera.position.z += (camZ - camera.position.z) * camLerp;
         if (typeof camera.lookAt === 'function') {
-          camera.lookAt(target.position.x, target.position.y + 1.2, target.position.z);
+          camera.lookAt(target.position.x, target.position.y + lookAtHeight, target.position.z);
         }
       } else if (mode === 'first' && camera && camera.position) {
         if (target && target.position) {
@@ -1219,6 +1425,13 @@ export function buildPreviewRuntimeHelpersScript(
       getInput: getInput,
       getYaw: function() { return yaw; },
       getPitch: function() { return pitch; },
+      getDistance: function() { return distance; },
+      setZoom: function(nextDist) {
+        if (typeof nextDist === 'number') {
+          targetDistance = Math.max(minDistance, Math.min(maxDistance, nextDist));
+        }
+      },
+      getVelocity: function() { return { x: velX, z: velZ }; },
       setPosition: function(x, y, z) {
         var anchor = target || camera;
         if (anchor && anchor.position) anchor.position.set(x, y, z);
@@ -1230,6 +1443,8 @@ export function buildPreviewRuntimeHelpersScript(
         window.removeEventListener('pointerdown', onPointerDown);
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('wheel', onWheel);
+        window.removeEventListener('contextmenu', onContextMenu);
         if (joyRoot && joyRoot.parentNode) joyRoot.parentNode.removeChild(joyRoot);
       }
     };
@@ -1358,6 +1573,107 @@ export function buildPreviewRuntimeHelpersScript(
       card.appendChild(btn);
       overlay.appendChild(card);
       document.body.appendChild(overlay);
+    },
+
+    initMiniMap: function(opts) {
+      opts = opts || {};
+      var size = typeof opts.size === 'number' ? opts.size : 124;
+      var existing = document.getElementById('__endlock_minimap_canvas__');
+      if (existing && existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+      }
+      var wrap = document.createElement('div');
+      wrap.id = '__endlock_minimap_wrap__';
+      wrap.style.cssText = 'position:fixed;top:16px;right:16px;z-index:55;width:' + size + 'px;height:' + size + 'px;border-radius:9999px;background:rgba(15,23,42,0.78);border:1.5px solid rgba(56,189,248,0.45);box-shadow:0 8px 24px rgba(2,6,23,0.45);backdrop-filter:blur(8px);pointer-events:none;overflow:hidden;';
+      var canvas = document.createElement('canvas');
+      canvas.id = '__endlock_minimap_canvas__';
+      canvas.width = size;
+      canvas.height = size;
+      canvas.style.cssText = 'display:block;width:100%;height:100%;';
+      wrap.appendChild(canvas);
+      document.body.appendChild(wrap);
+      return canvas;
+    },
+
+    updateMiniMap: function(playerObjOrPos, stateOpts) {
+      stateOpts = stateOpts || {};
+      var canvas = document.getElementById('__endlock_minimap_canvas__');
+      if (!canvas) {
+        canvas = this.initMiniMap(stateOpts);
+      }
+      var ctx = canvas && canvas.getContext ? canvas.getContext('2d') : null;
+      if (!ctx) return;
+
+      var w = canvas.width;
+      var h = canvas.height;
+      var cx = w * 0.5;
+      var cy = h * 0.5;
+      var radiusPx = w * 0.44;
+      var radarRange = typeof stateOpts.range === 'number' ? stateOpts.range : 75;
+
+      var pPos = playerObjOrPos && playerObjOrPos.position ? playerObjOrPos.position : (playerObjOrPos || { x: 0, z: 0 });
+      var px = Number(pPos.x) || 0;
+      var pz = Number(pPos.z) || 0;
+      var playerYaw = typeof stateOpts.yaw === 'number'
+        ? stateOpts.yaw
+        : (playerObjOrPos && playerObjOrPos.rotation ? Number(playerObjOrPos.rotation.y) || 0 : 0);
+
+      ctx.clearRect(0, 0, w, h);
+
+      // Subtle radar rings & crosshair
+      ctx.strokeStyle = 'rgba(56,189,248,0.22)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(cx, cy, radiusPx * 0.5, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy, radiusPx, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx - radiusPx, cy); ctx.lineTo(cx + radiusPx, cy); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx, cy - radiusPx); ctx.lineTo(cx, cy + radiusPx); ctx.stroke();
+
+      function drawDots(list, color, dotSize) {
+        if (!Array.isArray(list)) return;
+        ctx.fillStyle = color;
+        for (var i = 0; i < list.length; i++) {
+          var item = list[i];
+          if (!item) continue;
+          var pos = item.position ? item.position : item;
+          var dx = (Number(pos.x) || 0) - px;
+          var dz = (Number(pos.z) || 0) - pz;
+          var nx = (dx / radarRange) * radiusPx;
+          var nz = (dz / radarRange) * radiusPx;
+          var dist = Math.sqrt(nx * nx + nz * nz);
+          if (dist > radiusPx - 3) {
+            nx = (nx / dist) * (radiusPx - 3);
+            nz = (nz / dist) * (radiusPx - 3);
+          }
+          ctx.beginPath();
+          ctx.arc(cx + nx, cy + nz, dotSize, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      drawDots(stateOpts.landmarks, 'rgba(148,163,184,0.85)', 2.5);
+      drawDots(stateOpts.pickups || stateOpts.coins || stateOpts.objectives, '#facc15', 3);
+      drawDots(stateOpts.enemies || stateOpts.obstacles, '#fb7185', 3.5);
+
+      // Player heading cone & center blip
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(-playerYaw);
+      ctx.fillStyle = 'rgba(56,189,248,0.25)';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, 18, -Math.PI * 0.72, -Math.PI * 0.28);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(0, -6.5);
+      ctx.lineTo(4.5, 4.5);
+      ctx.lineTo(0, 2);
+      ctx.lineTo(-4.5, 4.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
     }
   };
 
@@ -3177,6 +3493,167 @@ export function buildPreviewRuntimeHelpersScript(
       return { close: closeAuthModal };
     }
   };
+
+  // -------------------------------------------------------------------------
+  // 12) window.StoryHelper (Bottom RPG / Visual Novel Dialogue + Branching Choices)
+  // -------------------------------------------------------------------------
+  var storyTypingTimer = 0;
+  var storyBoxEl = null;
+
+  function closeStoryDialogue() {
+    if (storyTypingTimer) {
+      clearInterval(storyTypingTimer);
+      storyTypingTimer = 0;
+    }
+    if (storyBoxEl && storyBoxEl.parentNode) {
+      storyBoxEl.parentNode.removeChild(storyBoxEl);
+    }
+    storyBoxEl = null;
+  }
+
+  window.StoryHelper = {
+    close: closeStoryDialogue,
+    hide: closeStoryDialogue,
+    say: function(optsOrSpeaker, maybeText, maybeChoices, maybeOnChoice) {
+      var opts = (optsOrSpeaker && typeof optsOrSpeaker === 'object')
+        ? optsOrSpeaker
+        : {
+            speaker: optsOrSpeaker,
+            text: maybeText,
+            choices: maybeChoices,
+            onChoice: maybeOnChoice
+          };
+      closeStoryDialogue();
+
+      var speakerText = String(opts.speaker || 'Narrator');
+      var fullText = String(opts.text || '');
+      var choices = Array.isArray(opts.choices) ? opts.choices : [];
+      var speedMs = typeof opts.speed === 'number' ? Math.max(8, opts.speed) : 22;
+
+      var wrap = document.createElement('div');
+      wrap.id = '__endlock_story_dialogue__';
+      wrap.setAttribute('role', 'dialog');
+      wrap.style.cssText = 'position:fixed;left:50%;bottom:20px;transform:translateX(-50%);width:min(700px,calc(100vw - 28px));z-index:9990;background:rgba(15,23,42,0.92);border:1px solid rgba(56,189,248,0.42);border-radius:18px;padding:16px 20px;color:#f8fafc;font-family:Inter,Cairo,system-ui,sans-serif;box-shadow:0 20px 50px rgba(2,6,23,0.68);backdrop-filter:blur(12px);user-select:none;';
+
+      var topRow = document.createElement('div');
+      topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;';
+
+      var speakerBadge = document.createElement('span');
+      speakerBadge.textContent = speakerText;
+      speakerBadge.style.cssText = 'display:inline-flex;align-items:center;padding:4px 12px;border-radius:9999px;background:linear-gradient(135deg,#4f46e5,#06b6d4);color:#ffffff;font-size:11.5px;font-weight:800;letter-spacing:0.04em;text-transform:uppercase;box-shadow:0 4px 12px rgba(79,70,229,0.35);';
+
+      var closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.innerHTML = '&times;';
+      closeBtn.setAttribute('aria-label', 'Close dialogue');
+      closeBtn.style.cssText = 'border:0;background:rgba(255,255,255,0.08);color:#cbd5e1;width:26px;height:26px;border-radius:9999px;font-size:16px;line-height:1;cursor:pointer;';
+      closeBtn.onclick = function(ev) {
+        ev.stopPropagation();
+        closeStoryDialogue();
+      };
+
+      topRow.appendChild(speakerBadge);
+      topRow.appendChild(closeBtn);
+      wrap.appendChild(topRow);
+
+      var textEl = document.createElement('p');
+      textEl.style.cssText = 'margin:0;font-size:15px;line-height:1.58;color:#e2e8f0;min-height:46px;white-space:pre-wrap;cursor:pointer;';
+      wrap.appendChild(textEl);
+
+      var choicesRow = document.createElement('div');
+      choicesRow.style.cssText = 'display:none;flex-wrap:wrap;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.12);';
+      wrap.appendChild(choicesRow);
+
+      var revealed = false;
+      function finishReveal() {
+        if (revealed) return;
+        revealed = true;
+        if (storyTypingTimer) {
+          clearInterval(storyTypingTimer);
+          storyTypingTimer = 0;
+        }
+        textEl.textContent = fullText;
+        choicesRow.style.display = 'flex';
+      }
+
+      if (choices.length > 0) {
+        for (var i = 0; i < choices.length; i++) {
+          (function(rawChoice, idx) {
+            var label = (rawChoice && typeof rawChoice === 'object')
+              ? String(rawChoice.label || rawChoice.text || rawChoice.value || ('Choice ' + (idx + 1)))
+              : String(rawChoice);
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = label;
+            btn.style.cssText = 'padding:8px 14px;border-radius:10px;border:1px solid rgba(56,189,248,0.45);background:rgba(30,41,59,0.9);color:#f8fafc;font-size:12.5px;font-weight:700;cursor:pointer;transition:transform 120ms ease,background-color 120ms ease;';
+            btn.onmouseenter = function() { btn.style.background = 'rgba(79,70,229,0.75)'; };
+            btn.onmouseleave = function() { btn.style.background = 'rgba(30,41,59,0.9)'; };
+            btn.onclick = function(ev) {
+              ev.stopPropagation();
+              var val = (rawChoice && typeof rawChoice === 'object' && 'value' in rawChoice) ? rawChoice.value : rawChoice;
+              closeStoryDialogue();
+              if (typeof opts.onChoice === 'function') {
+                opts.onChoice(val, idx, rawChoice);
+              }
+            };
+            choicesRow.appendChild(btn);
+          })(choices[i], i);
+        }
+      } else {
+        var contBtn = document.createElement('button');
+        contBtn.type = 'button';
+        contBtn.textContent = opts.continueText || 'Continue →';
+        contBtn.style.cssText = 'margin-left:auto;padding:7px 15px;border-radius:10px;border:0;background:linear-gradient(135deg,#4f46e5,#06b6d4);color:#ffffff;font-size:12.5px;font-weight:700;cursor:pointer;';
+        contBtn.onclick = function(ev) {
+          ev.stopPropagation();
+          closeStoryDialogue();
+          if (typeof opts.onChoice === 'function') {
+            opts.onChoice(null, 0);
+          } else if (typeof opts.onComplete === 'function') {
+            opts.onComplete();
+          }
+        };
+        choicesRow.appendChild(contBtn);
+      }
+
+      wrap.onclick = function() {
+        if (!revealed) {
+          finishReveal();
+        }
+      };
+
+      (document.body || document.documentElement).appendChild(wrap);
+      storyBoxEl = wrap;
+
+      var charIndex = 0;
+      if (!fullText) {
+        finishReveal();
+      } else {
+        storyTypingTimer = setInterval(function() {
+          charIndex++;
+          textEl.textContent = fullText.slice(0, charIndex);
+          if (charIndex % 4 === 1 && fullText.charAt(charIndex - 1).trim()) {
+            try {
+              if (window.SoundHelper && typeof window.SoundHelper.play === 'function') {
+                window.SoundHelper.play('coin', { volume: 0.03 });
+              }
+            } catch (e) {}
+          }
+          if (charIndex >= fullText.length) {
+            finishReveal();
+          }
+        }, speedMs);
+      }
+
+      return {
+        close: closeStoryDialogue,
+        skip: finishReveal
+      };
+    }
+  };
+
+${GENRE_AND_FILE_HELPERS_SCRIPT}
+${APP_ENGINE_HELPERS_SCRIPT}
 
   window.addEventListener('message', function(ev) {
     if (!ev || !ev.data || typeof ev.data !== 'object') return;

@@ -26,7 +26,7 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
-import type { CreationType, VirtualFiles } from '@/types';
+import type { CreationType, PromptAttachment, VirtualFiles } from '@/types';
 import { BRAND_VIBES, getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
 import { useLanguage } from '@/i18n/LanguageContext';
 import {
@@ -64,6 +64,7 @@ import {
 interface PreviewFrameProps {
   code: string;
   files?: VirtualFiles;
+  creatorFiles?: PromptAttachment[];
   loading: boolean;
   hasGenerated: boolean;
   creationType: CreationType;
@@ -214,13 +215,25 @@ const ERROR_HOOK = `<style>
   }
   window.addEventListener('resize', autoResizeCanvases);
 
+  // Prevent bare <a href="#"> placeholder links from resetting or scrolling srcdoc iframe to blank
+  document.addEventListener('click', function(e) {
+    try {
+      var a = e && e.target && e.target.closest ? e.target.closest('a[href="#"]') : null;
+      if (a) {
+        e.preventDefault();
+      }
+    } catch(err) {}
+  });
+
   window.addEventListener('load',function(){
     autoResizeCanvases();
     try{parent.postMessage({__previewReady:true},'*');}catch(e){}
     setTimeout(function(){
       autoResizeCanvases();
       var root=document.getElementById('root');
-      if(root && !root.innerHTML.trim() && document.querySelectorAll('script').length>1){
+      var hasCanvas=document.querySelectorAll('canvas').length>0;
+      var hasVisibleText=(document.body && document.body.innerText && document.body.innerText.trim().length>0);
+      if(root && !root.innerHTML.trim() && !hasCanvas && !hasVisibleText && document.querySelectorAll('script').length>1){
         report('App failed to mount into #root (empty #root container).');
       }
     },2500);
@@ -510,13 +523,45 @@ function balanceTruncatedJavaScript(rawJs: string): string {
   return `${src}${closers.join('')}`;
 }
 
+function verifyAndRepairJavaScriptSyntax(rawJs: string, isModule = false): string {
+  let candidate = balanceTruncatedJavaScript(rawJs);
+  if (!candidate || !candidate.trim() || isModule) return candidate;
+  if (/^\s*(?:import|export)\s+/m.test(candidate)) return candidate;
+
+  try {
+    new Function(candidate);
+    return candidate;
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) {
+      return candidate;
+    }
+    let attemptCode = candidate.trimEnd();
+    for (let i = 0; i < 6; i++) {
+      const lastNl = attemptCode.lastIndexOf('\n');
+      if (lastNl <= 0) break;
+      attemptCode = balanceTruncatedJavaScript(attemptCode.slice(0, lastNl).trimEnd());
+      if (!attemptCode.trim()) break;
+      try {
+        new Function(attemptCode);
+        return attemptCode;
+      } catch (innerErr) {
+        if (!(innerErr instanceof SyntaxError)) {
+          return attemptCode;
+        }
+      }
+    }
+  }
+  return candidate;
+}
+
 function injectErrorHook(
   code: string,
   appId: string,
-  appSecrets?: Record<string, string>
+  appSecrets?: Record<string, string>,
+  creatorFiles?: PromptAttachment[]
 ): string {
   let sanitized = ensureBalancedScriptTags(preFlightSanitizeHtml(code));
-  // Sanitize & balance inline <script> blocks (strip accidental TypeScript + repair truncated brackets)
+  // Sanitize, verify syntax cleanly, and balance inline <script> blocks (strip accidental TypeScript + repair truncated brackets)
   sanitized = sanitized.replace(
     /(<script\b[^>]*>)([\s\S]*?)(<\/script>)/gi,
     (m, openTag, body, closeTag) => {
@@ -529,7 +574,8 @@ function injectErrorHook(
       ) {
         return m;
       }
-      const cleanBody = balanceTruncatedJavaScript(sanitizeScriptTypeScript(body));
+      const isModule = /\btype\s*=\s*["']module["']/i.test(openTag);
+      const cleanBody = verifyAndRepairJavaScriptSyntax(sanitizeScriptTypeScript(body), isModule);
       return `${openTag}${cleanBody}${closeTag}`;
     }
   );
@@ -546,13 +592,13 @@ function injectErrorHook(
   );
   const needsThreeScript =
     !replacedExistingThree &&
-    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
+    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createArena|createCharacter|animateCharacter|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|CombatHelper\.(?:shoot|attachHealthBar|createShrinkingZone)|VehicleHelper\.(?:createCarPhysics|createFlightPhysics|createDestructibleArena)|VoxelHelper\.createWorld|WorldHelper\.createOpenWorld|SportsHelper\.createStadium|WebGLRenderer|PerspectiveCamera)\b/.test(
       withDb
     );
   const threeScriptTag = needsThreeScript ? buildThreeJsScriptTags() : '';
   const helpersScript = withDb.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')
     ? ''
-    : buildPreviewRuntimeHelpersScript(appSecrets);
+    : buildPreviewRuntimeHelpersScript(appSecrets, creatorFiles);
   const errorHook = withDb.includes('__gameError') ? '' : ERROR_HOOK;
   const headPayload = `${errorHook}${threeScriptTag}${helpersScript}`;
   if (!headPayload) return withDb;
@@ -566,7 +612,8 @@ function buildImportMapPreviewHtml(
   rawFiles: VirtualFiles,
   creationType: CreationType,
   appId: string,
-  appSecrets?: Record<string, string>
+  appSecrets?: Record<string, string>,
+  creatorFiles?: PromptAttachment[]
 ): string {
   const dbScriptTag = buildEndlockDbBootstrapScript(appId);
   const cleanFiles = sanitizeVirtualFiles(rawFiles, creationType);
@@ -613,8 +660,8 @@ function buildImportMapPreviewHtml(
   const cssContent = cssChunks.join('\n\n').replace(/<\/style/gi, '<\\/style');
   const defaultBg = creationType === 'game' ? '#0f172a' : '#f8fafc';
   const serializedFiles = JSON.stringify(preparedFiles).replace(/</g, '\\u003c');
-  const usesThree = /\b(?:THREE|AssetHelper|ControlHelper)\b|['"]three['"]/.test(allSource);
-  const runtimeHelpersScript = buildPreviewRuntimeHelpersScript(appSecrets);
+  const usesThree = /\b(?:THREE|AssetHelper|ControlHelper|VoxelHelper|WorldHelper|SportsHelper|CombatHelper|VehicleHelper)\b|['"]three['"]/.test(allSource);
+  const runtimeHelpersScript = buildPreviewRuntimeHelpersScript(appSecrets, creatorFiles);
   const threeHeadScript = usesThree ? buildThreeJsScriptTags().trim() : '';
 
   return `<!DOCTYPE html>
@@ -994,6 +1041,7 @@ function buildImportMapPreviewHtml(
 export function PreviewFrame({
   code,
   files,
+  creatorFiles,
   loading,
   hasGenerated,
   creationType,
@@ -1127,14 +1175,14 @@ export function PreviewFrame({
   const displayedCode = useMemo(() => {
     if (sanitizedIncomingFiles && Object.keys(sanitizedIncomingFiles).length > 0) {
       return hasCodeFiles(sanitizedIncomingFiles)
-        ? buildImportMapPreviewHtml(sanitizedIncomingFiles, creationType, resolvedAppId, runtimeSecrets)
+        ? buildImportMapPreviewHtml(sanitizedIncomingFiles, creationType, resolvedAppId, runtimeSecrets, creatorFiles)
         : preFlightSanitizeHtml(bundleVirtualFiles(sanitizedIncomingFiles, creationType));
     }
     if (code && isCompleteHtmlDocument(code)) {
       return preFlightSanitizeHtml(code);
     }
     return '';
-  }, [sanitizedIncomingFiles, code, creationType, resolvedAppId, runtimeSecrets]);
+  }, [sanitizedIncomingFiles, code, creationType, resolvedAppId, runtimeSecrets, creatorFiles]);
 
   const srcDocHtml = useMemo(() => {
     if (!displayedCode || containsDiffMarkers(displayedCode)) return '';
@@ -1142,8 +1190,8 @@ export function PreviewFrame({
       return displayedCode;
     }
     if (!isCompleteHtmlDocument(displayedCode)) return '';
-    return injectErrorHook(displayedCode, resolvedAppId, runtimeSecrets);
-  }, [displayedCode, activeFiles, resolvedAppId, runtimeSecrets]);
+    return injectErrorHook(displayedCode, resolvedAppId, runtimeSecrets, creatorFiles);
+  }, [displayedCode, activeFiles, resolvedAppId, runtimeSecrets, creatorFiles]);
 
   const clearRevealTimer = useCallback(() => {
     if (revealTimerRef.current !== null) {
@@ -1447,13 +1495,13 @@ export function PreviewFrame({
     const standaloneHtml = hasCodeFiles(activeFiles) && activeFiles
       ? buildStandaloneExportHtml(
           activeFiles,
-          buildImportMapPreviewHtml(activeFiles, creationType, resolvedAppId, {}),
+          buildImportMapPreviewHtml(activeFiles, creationType, resolvedAppId, {}, creatorFiles),
           creationType,
           resolvedAppId
         )
       : buildStandaloneExportHtml(
           undefined,
-          injectErrorHook(displayedCode, resolvedAppId, {}),
+          injectErrorHook(displayedCode, resolvedAppId, {}, creatorFiles),
           creationType,
           resolvedAppId
         );

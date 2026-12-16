@@ -1,12 +1,15 @@
 import type { PromptAttachment } from '@/types';
 
 export const PROMPT_ATTACHMENT_ACCEPT =
-  '.png,.jpg,.jpeg,.webp,.html,.htm,.tsx,.ts,.js,.jsx,.json,.txt,.md,image/png,image/jpeg,image/webp,text/html,text/plain,application/json';
+  'image/*,audio/*,.glb,.gltf,.obj,.fbx,.stl,.mp3,.wav,.ogg,.json,.csv,.txt,.md,.html,.htm,.tsx,.ts,.js,.jsx,.css,.svg,*/*';
 
-const IMAGE_EXTENSIONS = /\.(png|jpe?g|webp)$/i;
-const TEXT_EXTENSIONS = /\.(html?|tsx?|jsx?|json|txt|md|css|svg)$/i;
+const IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|gif|bmp|avif|ico)$/i;
+const MODEL_EXTENSIONS = /\.(glb|gltf|obj|fbx|stl)$/i;
+const AUDIO_EXTENSIONS = /\.(mp3|wav|ogg|m4a|aac|flac|webm)$/i;
+const TEXT_EXTENSIONS = /\.(html?|tsx?|jsx?|json|csv|txt|md|css|svg|xml|ya?ml)$/i;
 const MAX_TEXT_CHARS = 80000;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_BINARY_BYTES = 15 * 1024 * 1024;
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -25,54 +28,124 @@ export async function readPromptFiles(
   const rejected: string[] = [];
 
   for (const file of files) {
-    const isImage = file.type.startsWith('image/') || IMAGE_EXTENSIONS.test(file.name);
+    const isImage =
+      (file.type.startsWith('image/') && file.type !== 'image/svg+xml') ||
+      IMAGE_EXTENSIONS.test(file.name);
+    const isModel = MODEL_EXTENSIONS.test(file.name);
+    const isAudio = file.type.startsWith('audio/') || AUDIO_EXTENSIONS.test(file.name);
     const isText =
       !isImage &&
+      !isModel &&
+      !isAudio &&
       (file.type.startsWith('text/') ||
         file.type === 'application/json' ||
+        file.type === 'image/svg+xml' ||
         TEXT_EXTENSIONS.test(file.name));
 
-    if (!isImage && !isText) {
-      rejected.push(file.name);
+    const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_BINARY_BYTES;
+    if (file.size > maxBytes) {
+      rejected.push(`${file.name} (>${Math.round(maxBytes / (1024 * 1024))}MB)`);
       continue;
     }
 
+    const baseId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
     if (isImage) {
-      if (file.size > MAX_IMAGE_BYTES) {
-        rejected.push(`${file.name} (>5MB)`);
-        continue;
-      }
       const dataUrl = await readFileAsDataUrl(file);
       if (dataUrl) {
         attachments.push({
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          id: baseId,
           name: file.name,
           kind: 'image',
           mimeType: file.type || 'image/png',
+          sizeBytes: file.size,
           dataUrl,
         });
       }
-    } else {
+      continue;
+    }
+
+    if (isModel) {
+      const dataUrl = await readFileAsDataUrl(file);
+      let textContent: string | undefined;
+      if (/\.(gltf|obj)$/i.test(file.name) && file.size <= 300 * 1024) {
+        try {
+          const rawText = await file.text();
+          textContent =
+            rawText.length > MAX_TEXT_CHARS
+              ? `${rawText.slice(0, MAX_TEXT_CHARS)}\n...[truncated]`
+              : rawText;
+        } catch {
+          // Binary or unreadable text fallback ignored cleanly
+        }
+      }
+      attachments.push({
+        id: baseId,
+        name: file.name,
+        kind: 'model',
+        mimeType:
+          file.type ||
+          (/\.glb$/i.test(file.name)
+            ? 'model/gltf-binary'
+            : /\.gltf$/i.test(file.name)
+            ? 'model/gltf+json'
+            : 'application/octet-stream'),
+        sizeBytes: file.size,
+        dataUrl,
+        ...(textContent ? { textContent } : {}),
+      });
+      continue;
+    }
+
+    if (isAudio) {
+      const dataUrl = await readFileAsDataUrl(file);
+      attachments.push({
+        id: baseId,
+        name: file.name,
+        kind: 'audio',
+        mimeType: file.type || 'audio/mpeg',
+        sizeBytes: file.size,
+        dataUrl,
+      });
+      continue;
+    }
+
+    if (isText) {
       const rawText = await file.text();
       const textContent =
         rawText.length > MAX_TEXT_CHARS
           ? `${rawText.slice(0, MAX_TEXT_CHARS)}\n...[truncated]`
           : rawText;
+      const dataUrl = await readFileAsDataUrl(file);
       attachments.push({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        id: baseId,
         name: file.name,
         kind: 'text',
         mimeType: file.type || 'text/plain',
+        sizeBytes: file.size,
         textContent,
+        dataUrl,
       });
+      continue;
     }
+
+    // Generic binary fallback so any creator file is accepted cleanly
+    const dataUrl = await readFileAsDataUrl(file);
+    attachments.push({
+      id: baseId,
+      name: file.name,
+      kind: 'binary',
+      mimeType: file.type || 'application/octet-stream',
+      sizeBytes: file.size,
+      dataUrl,
+    });
   }
 
   return {
     attachments,
     error:
       rejected.length > 0
-        ? `Skipped unsupported or oversized file(s): ${rejected.join(', ')}`
+        ? `Skipped oversized file(s): ${rejected.join(', ')}`
         : undefined,
   };
 }

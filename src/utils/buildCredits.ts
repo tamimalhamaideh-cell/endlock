@@ -125,6 +125,68 @@ export function addBuildCredits(amount: number): number {
   return setStoredBuildCredits(current + Math.max(0, amount));
 }
 
+export const PROMO_CODES_STORAGE_KEY = 'endlock_redeemed_promo_codes';
+
+const PROMO_CODE_BONUSES: Record<string, number> = {
+  ENDLOCK3: 3.0,
+  FREE3: 3.0,
+  KILO3: 3.0,
+  BOOST3: 3.0,
+  CREATOR6: 6.0,
+};
+
+export interface PromoRedeemResult {
+  ok: boolean;
+  added: number;
+  nextBalance: number;
+  message: string;
+}
+
+export function redeemPromoCode(rawCode: string): PromoRedeemResult {
+  const code = String(rawCode || '').trim().toUpperCase();
+  const current = getStoredBuildCredits();
+  if (!code) {
+    return {
+      ok: false,
+      added: 0,
+      nextBalance: current,
+      message: 'Enter a promo code (e.g. ENDLOCK3) to refill credits.',
+    };
+  }
+  const bonus = PROMO_CODE_BONUSES[code];
+  if (!bonus) {
+    return {
+      ok: false,
+      added: 0,
+      nextBalance: current,
+      message: 'Invalid promo code. Try ENDLOCK3 or BOOST3 for +3.0 credits.',
+    };
+  }
+  try {
+    const raw = localStorage.getItem(PROMO_CODES_STORAGE_KEY);
+    const redeemed: string[] = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(redeemed) && redeemed.includes(code)) {
+      return {
+        ok: false,
+        added: 0,
+        nextBalance: current,
+        message: `Promo code ${code} has already been redeemed on this browser.`,
+      };
+    }
+    const nextRedeemed = Array.isArray(redeemed) ? [...redeemed, code] : [code];
+    localStorage.setItem(PROMO_CODES_STORAGE_KEY, JSON.stringify(nextRedeemed));
+  } catch {
+    // ignore storage errors and still grant once
+  }
+  const nextBalance = addBuildCredits(bonus);
+  return {
+    ok: true,
+    added: bonus,
+    nextBalance,
+    message: `Promo code ${code} applied! +${formatCredits(bonus)} credits added.`,
+  };
+}
+
 export function subscribeBuildCreditUpdates(listener: () => void): () => void {
   creditListeners.add(listener);
   return () => {
@@ -149,42 +211,29 @@ export interface PromptCostOptions {
   hasAttachments?: boolean;
 }
 
-// 6 Credits: Full multi-screen flagship platform or complex game with levels, power-ups, and leaderboards
-const FLAGSHIP_PLATFORM_PATTERN =
-  /\b(multi-?screen|flagship|marketplace|e-?commerce\s*(?:platform|store|site)|storefront\s*with\s*(?:cart|checkout)|saas\s*platform|erp\b|operating\s*system|web\s*os|desktop\s*os|social\s*(?:network|media\s*platform)|learning\s*management|lms\b|booking\s*platform|multi-?role|full[\s-]*platform|complete[\s-]*platform)\b/i;
-const COMPLEX_GAME_MULTI_SYSTEM_PATTERN =
-  /\b(3d\s*(?:game|world|rpg|shooter|racing|platformer)|three\.?js\s*(?:game|world)|webgl\s*(?:game|world)|full[\s-]*game|complete[\s-]*game|open[\s-]*world|roguelike|metroidvania|tower\s*defense|rpg\b|multiplayer|co-?op|pvp\b)\b/i;
-const GAME_DEPTH_LEVELS_PATTERN = /\b(levels?|stages?|waves?|campaigns?|worlds?|dungeons?)\b/i;
-const GAME_DEPTH_SYSTEMS_PATTERN =
-  /\b(power-?ups?|upgrades?|boss(?:es|\s*fight|\s*battle)?|leaderboard|high[\s-]*score\s*(?:table|board)|achievements?|inventory|skill\s*tree|shop)\b/i;
+// ⚡ 6.0: Full-stack or multiplayer builds
+const FULLSTACK_OR_MULTIPLAYER_PATTERN =
+  /\b(full[\s-]*stack|multiplayer|multi[\s-]*player|co-?op|pvp\b|1v1|2\s*-?\s*player|two\s*-?\s*player|peerjs|room\s*code|online\s*versus|endlockdb|supabase|firebase|firestore|postgres(?:ql)?|mysql|sqlite|sql\s*database|cloud\s*database|real-?time\s*sync|user\s*auth(?:entication)?|login\s*(?:and|&)\s*(?:signup|register)|multi-?user|multi-?role|full[\s-]*platform|e-?commerce\s*(?:platform|store|site)|marketplace|oauth|webhook)\b/i;
 
-// 5 Credits: Complex app with AI/BYOK, cloud database (EndlockDB / Supabase), or heavy multi-file edits
-const AI_OR_BYOK_PATTERN =
-  /\b(ai[\s-]*powered|byok|gemini|openai|openrouter|groq|kilo\s*ai|llm\b|chatbot|ai\s*assistant|ai\s*tutor|ai\s*writer|ai\s*coach|ai\s*generator|smart\s*summariz)\b/i;
-const CLOUD_DB_OR_AUTH_PATTERN =
-  /\b(endlockdb|supabase|firebase|firestore|postgres(?:ql)?|mysql|sqlite|sql\s*database|cloud\s*database|cloud\s*sync|real-?time\s*sync|user\s*auth(?:entication)?|login\s*(?:and|&)\s*(?:signup|register)|multi-?user|shared\s*database|oauth|webhook)\b/i;
-const HEAVY_MULTI_FILE_EDIT_PATTERN =
-  /\b(multi-?file|multiple\s*files|refactor\s*(?:the\s*)?(?:whole|entire|all)|rewrite\s*(?:everything|the\s*entire|all)|redesign\s*(?:the\s*)?(?:entire|whole|app)|rebuild\s*(?:from\s*scratch|the\s*entire|the\s*app)|overhaul|convert\s*(?:to|into)\s*(?:react|multi-?page|typescript))\b/i;
+// ⚡ 5.0: Multi-file apps or 3D games
+const THREED_OR_MULTIFILE_PATTERN =
+  /\b(3d\s*(?:game|world|rpg|shooter|racing|racer|tank|car|arena|platformer|flight|survival|battle|drift|city|island|maze)|three\.?js|webgl|first[- ]?person|third[- ]?person|fps\b|tps\b|open[\s-]*world|voxel|low[- ]?poly|multi-?file|multiple\s*files|multi-?page|multiple\s*pages|refactor\s*(?:the\s*)?(?:whole|entire|all)|rewrite\s*(?:everything|the\s*entire|all)|rebuild\s*(?:from\s*scratch|the\s*entire|the\s*app)|overhaul|convert\s*(?:to|into)\s*(?:react|multi-?page|typescript))\b/i;
 
-// 4 Credits: Full 2D arcade game with controls/audio OR multi-section app with search/storage
-const ARCADE_2D_GAME_PATTERN =
-  /\b(arcade|game|shooter|platformer|snake|tetris|pong|breakout|arkanoid|flappy|pac-?man|space\s*invaders|asteroids|chess|checkers|2048|minesweeper|sudoku|solitaire|memory\s*(?:game|match)|racing|runner|dodger|galaga|canvas\s*game|2d\s*game|side-?scroller|web\s*audio|sound\s*effects|sfx|controls|boss|sprite)\b/i;
-const APP_STORAGE_OR_CRUD_PATTERN =
-  /\b(localstorage|persist(?:ence|ent)?|crud\b|database|save\s*(?:data|tasks|items|notes|records|entries)|inventory|expense|budget|invoice|kanban|task\s*manager|crm\b|notes?\s*app|habit\s*tracker|fitness\s*tracker|recipe\s*book|project\s*manager|time\s*tracker|bookmark\s*manager|flashcards?)\b/i;
-const APP_SEARCH_OR_SECTIONS_PATTERN =
-  /\b(search|filter|sort|tags?|categor(?:y|ies)|multi-?section|sidebar|export\s*(?:csv|json|pdf))\b/i;
+// ⚡ 4.0: Standard single-page apps or 2D games
+const GAME_2D_OR_APP_PATTERN =
+  /\b(arcade|game|mini-?game|shooter|platformer|snake|tetris|pong|breakout|arkanoid|flappy|pac-?man|space\s*invaders|asteroids|chess|checkers|2048|minesweeper|sudoku|solitaire|memory\s*(?:game|match)|racing|racer|runner|dodger|galaga|canvas\s*game|2d\s*game|side-?scroller|roguelike|tower\s*defense|web\s*app|website|landing\s*page|homepage|home\s*page|saas|dashboard|crm\b|portfolio|storefront|tracker|calculator|calendar|booking|invoice|blog|cms|analytics|admin\s+panel|notes?\s*app|flashcards?|planner|kanban|todo|to-?do|directory|budget|expense|inventory|fitness\s*app|recipe\s*app|store)\b/i;
 
-// 3 Credits: Interactive app with tabs, charts, or follow-up feature additions
-const INTERACTIVE_TABS_OR_CHARTS_PATTERN =
-  /\b(tabs?|dashboard|charts?|graphs?|analytics|recharts|histogram|pie\s*chart|bar\s*chart|line\s*chart|calendar|timeline|kanban|spreadsheet|markdown\s*editor|code\s*editor|music\s*player|video\s*player|whiteboard|drawing|paint|modal|settings\s*panel|dark\s*mode|theme\s*switcher|interactive|converter\s*with\s*history|calculator\s*with\s*history)\b/i;
-const FOLLOW_UP_FEATURE_VERB_PATTERN =
-  /\b(add|build|create|implement|include|integrate|support|upgrade|improve|enhance|new\s+(?:tab|section|chart|mode|feature|panel|modal|view|page|screen|level|power-?up|enemy|sound|animation))\b/i;
+// ⚡ 3.0: Adding features/logic
+const FEATURE_LOGIC_PATTERN =
+  /\b(add|build|create|implement|include|integrate|support|upgrade|improve|enhance|logic|feature|features|functionality|workflow|algorithm|search|filter|sort|export\s*(?:csv|json|pdf)|localstorage|persist(?:ence|ent)?|chart|graph|modal|sound|audio|sfx|level|levels|enemy|enemies|power-?up|score|leaderboard|timer|animation|new\s+(?:tab|section|chart|mode|feature|panel|modal|view|page|screen|level|power-?up|enemy|sound))\b/i;
 
-// 1 Credit: Tiny UI tweak, color/text edit, or simple single-widget tool
-const TINY_TWEAK_PATTERN =
-  /\b(tweak|typo|spelling|rename|reword|copy|heading|subheading|subtitle|label|caption|placeholder|font|typography|colou?r|palette|background\s*colou?r|gradient|spacing|padding|margin|gap|border|radius|shadow|opacity|align(?:ment)?|center|hide|swap\s*icon|change\s*(?:the\s*)?(?:title|name|text|icon|colou?r|font|size|button|theme)|make\s*(?:it|the\s*text|buttons?|header|card)\s*(?:bigger|smaller|bolder|brighter|darker|wider|taller|cleaner))\b/i;
-const SINGLE_WIDGET_TOOL_PATTERN =
-  /\b(stopwatch|timer|countdown|pomodoro|clock|world\s*clock|counter|tally|clicker|dice\s*roller|coin\s*flip|random\s*(?:number|picker|wheel)|colou?r\s*picker|unit\s*converter|currency\s*converter|bmi\s*calculator|tip\s*calculator|age\s*calculator|loan\s*calculator|password\s*generator|qr\s*code|word\s*counter|character\s*counter|single[\s-]*widget|simple\s*(?:calculator|converter|counter|timer|quiz))\b/i;
+// ⚡ 2.0: UI/layout edits
+const UI_LAYOUT_EDIT_PATTERN =
+  /\b(ui\b|ux\b|layout|grid|flex|responsive|mobile\s*view|sidebar|header|navbar|nav\s*bar|footer|hero|card|cards|section|spacing|padding|margin|gap|align(?:ment)?|redesign|restyle|style|styling|theme|dark\s*mode|light\s*mode|glassmorphic|modernize|polish|position|rearrange|reorder|columns?)\b/i;
+
+// ⚡ 1.0: Tiny color/text tweaks
+const TINY_COLOR_TEXT_PATTERN =
+  /\b(tweak|typo|spelling|rename|reword|copy|heading|subheading|subtitle|label|caption|placeholder|font|typography|colou?r|palette|background\s*colou?r|gradient|border|radius|shadow|opacity|text|title|name|button\s*text|swap\s*icon|hide|show|change\s*(?:the\s*)?(?:title|name|text|icon|colou?r|font|size|label)|make\s*(?:it|the\s*text|buttons?|header|card)\s*(?:bigger|smaller|bolder|brighter|darker|wider|taller|cleaner))\b/i;
 
 export function calculatePromptCost(
   promptText: string,
@@ -205,7 +254,7 @@ export function calculatePromptCost(
       cost: 0,
       tier: 'free',
       badgeText: 'Free • BYOK',
-      tierHint: 'Using your own account or API key (0.0 builds deducted)',
+      tierHint: 'Using your own external API key (0.0 credits deducted)',
       isFree: true,
     };
   }
@@ -215,132 +264,104 @@ export function calculatePromptCost(
   const hasAttachments = Boolean(options?.hasAttachments);
 
   if (!trimmed) {
-    const defaultCost = isFollowUp ? (hasAttachments ? 3 : 1) : hasAttachments ? 3 : 2;
+    const defaultCost = isFollowUp ? (hasAttachments ? 3 : 2) : hasAttachments ? 4 : 4;
     return {
       cost: defaultCost,
-      tier: defaultCost >= 3 ? 'medium' : 'standard',
+      tier: defaultCost >= 4 ? 'medium' : 'standard',
       badgeText: `⚡ ${defaultCost}`,
       tierHint: isFollowUp
-        ? defaultCost === 1
-          ? 'Tiny UI tweak or quick edit (1 credit)'
-          : 'Follow-up addition with attachment (3 credits)'
-        : 'Standard landing page or single-page app (2 credits)',
+        ? defaultCost === 3
+          ? 'Add feature or logic with attachment (⚡ 3.0)'
+          : 'UI/layout refinement (⚡ 2.0)'
+        : 'Standard single-page app or 2D game (⚡ 4.0)',
       isFree: false,
     };
   }
 
-  // 6 Credits: Multi-screen flagship platform or complex game with levels, power-ups & leaderboards
-  const isComplexDepthGame =
-    ARCADE_2D_GAME_PATTERN.test(trimmed) &&
-    GAME_DEPTH_LEVELS_PATTERN.test(trimmed) &&
-    GAME_DEPTH_SYSTEMS_PATTERN.test(trimmed);
-  if (
-    FLAGSHIP_PLATFORM_PATTERN.test(trimmed) ||
-    COMPLEX_GAME_MULTI_SYSTEM_PATTERN.test(trimmed) ||
-    isComplexDepthGame
-  ) {
+  // ⚡ 6.0: Full-stack or multiplayer builds
+  if (FULLSTACK_OR_MULTIPLAYER_PATTERN.test(trimmed)) {
     return {
       cost: 6,
       tier: 'heavy',
       badgeText: '⚡ 6',
-      tierHint:
-        'Flagship multi-screen platform or complex game with levels, power-ups & leaderboards (6 credits)',
+      tierHint: 'Full-stack database, auth, or real-time multiplayer build (⚡ 6.0)',
       isFree: false,
     };
   }
 
-  // 5 Credits: Complex app with AI/BYOK, cloud database (EndlockDB / Supabase), or heavy multi-file edits
-  if (
-    AI_OR_BYOK_PATTERN.test(trimmed) ||
-    CLOUD_DB_OR_AUTH_PATTERN.test(trimmed) ||
-    HEAVY_MULTI_FILE_EDIT_PATTERN.test(trimmed)
-  ) {
+  // ⚡ 5.0: Multi-file apps or 3D games
+  if (THREED_OR_MULTIFILE_PATTERN.test(trimmed)) {
     return {
       cost: 5,
       tier: 'heavy',
       badgeText: '⚡ 5',
-      tierHint:
-        'Complex app with AI/BYOK, cloud database (EndlockDB/Supabase), or heavy multi-file edits (5 credits)',
+      tierHint: 'Multi-file web app or 3D WebGL game build (⚡ 5.0)',
       isFree: false,
     };
   }
 
-  // 4 Credits: Full 2D arcade game OR multi-section app with search + storage
-  const isMultiSectionSearchStorage =
-    (APP_STORAGE_OR_CRUD_PATTERN.test(trimmed) && APP_SEARCH_OR_SECTIONS_PATTERN.test(trimmed)) ||
-    (/\bmulti-?section\b/i.test(trimmed) &&
-      (APP_SEARCH_OR_SECTIONS_PATTERN.test(trimmed) || APP_STORAGE_OR_CRUD_PATTERN.test(trimmed)));
-
-  const isSimpleSingleWidgetGame =
-    /\b(dice\s*roller|coin\s*flip|tic-?tac-?toe|rock\s*paper\s*scissors)\b/i.test(trimmed) &&
-    !GAME_DEPTH_SYSTEMS_PATTERN.test(trimmed) &&
-    !/\b(audio|sound|sfx|levels?|arcade)\b/i.test(trimmed);
-
-  if (
-    (ARCADE_2D_GAME_PATTERN.test(trimmed) && !isSimpleSingleWidgetGame) ||
-    isMultiSectionSearchStorage
-  ) {
+  // On initial build (not a follow-up edit), any app or 2D game starts at ⚡ 4.0
+  if (!isFollowUp) {
     return {
       cost: 4,
       tier: 'medium',
       badgeText: '⚡ 4',
-      tierHint:
-        'Full 2D arcade game with controls/audio or multi-section app with search & storage (4 credits)',
+      tierHint: 'Standard single-page app or 2D game build (⚡ 4.0)',
       isFree: false,
     };
   }
 
-  // 1 Credit: Tiny UI tweak (when not requesting new features/tabs/charts) or simple single-widget tool
-  const hasFeatureOrInteractiveScope =
-    INTERACTIVE_TABS_OR_CHARTS_PATTERN.test(trimmed) ||
-    APP_STORAGE_OR_CRUD_PATTERN.test(trimmed) ||
-    /\b(landing\s*page|website|portfolio|agency|store|homepage)\b/i.test(trimmed);
-
-  if (
-    (TINY_TWEAK_PATTERN.test(trimmed) && !hasFeatureOrInteractiveScope && !hasAttachments) ||
-    (SINGLE_WIDGET_TOOL_PATTERN.test(trimmed) && !hasFeatureOrInteractiveScope)
-  ) {
-    return {
-      cost: 1,
-      tier: 'standard',
-      badgeText: '⚡ 1',
-      tierHint: 'Tiny UI tweak, color/text edit, or simple single-widget tool (1 credit)',
-      isFree: false,
-    };
-  }
-
-  // 3 Credits: Interactive app with tabs, charts, or follow-up feature additions
-  if (
-    INTERACTIVE_TABS_OR_CHARTS_PATTERN.test(trimmed) ||
-    APP_STORAGE_OR_CRUD_PATTERN.test(trimmed) ||
-    (isFollowUp && (FOLLOW_UP_FEATURE_VERB_PATTERN.test(trimmed) || hasAttachments))
-  ) {
+  // Follow-up hierarchy:
+  // ⚡ 3.0: Adding features/logic
+  if (FEATURE_LOGIC_PATTERN.test(trimmed) || hasAttachments) {
     return {
       cost: 3,
       tier: 'medium',
       badgeText: '⚡ 3',
-      tierHint: 'Interactive app with tabs/charts or follow-up feature addition (3 credits)',
+      tierHint: 'Adding new features, interactions, or logic (⚡ 3.0)',
       isFree: false,
     };
   }
 
-  // Follow-up short edit without big feature keywords -> 1 Credit
-  if (isFollowUp && !/\b(new\s+app|new\s+page|build\s+a\s+)/i.test(trimmed)) {
+  // ⚡ 2.0: UI/layout edits
+  if (UI_LAYOUT_EDIT_PATTERN.test(trimmed)) {
+    return {
+      cost: 2,
+      tier: 'standard',
+      badgeText: '⚡ 2',
+      tierHint: 'UI structure, responsiveness, or layout edit (⚡ 2.0)',
+      isFree: false,
+    };
+  }
+
+  // ⚡ 1.0: Tiny color/text tweaks
+  if (TINY_COLOR_TEXT_PATTERN.test(trimmed) || trimmed.length <= 45) {
     return {
       cost: 1,
       tier: 'standard',
       badgeText: '⚡ 1',
-      tierHint: 'Tiny UI tweak or quick follow-up adjustment (1 credit)',
+      tierHint: 'Tiny color, copy, or text tweak (⚡ 1.0)',
       isFree: false,
     };
   }
 
-  // 2 Credits: Standard landing page or basic single-page app
+  // Explicit request for full 2D game / new app inside an existing workspace -> ⚡ 4.0, else ⚡ 2.0
+  if (GAME_2D_OR_APP_PATTERN.test(trimmed)) {
+    return {
+      cost: 4,
+      tier: 'medium',
+      badgeText: '⚡ 4',
+      tierHint: 'Standard single-page app or 2D game build (⚡ 4.0)',
+      isFree: false,
+    };
+  }
+
   return {
     cost: 2,
     tier: 'standard',
     badgeText: '⚡ 2',
-    tierHint: 'Standard landing page or basic single-page app (2 credits)',
+    tierHint: 'UI or layout edit (⚡ 2.0)',
     isFree: false,
   };
 }
+

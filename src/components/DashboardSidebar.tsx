@@ -1,7 +1,7 @@
-import { FolderClock, Sparkles, Settings, Layers, Info, ArrowLeft, Check, AlertCircle, Loader, FilePlus, Infinity as InfinityIcon, Send, Square, Plus, X, Mic, MicOff, FileCode2, Zap, Wrench, FileText, Tv, RotateCcw, MessageSquarePlus, Lock } from 'lucide-react';
+import { FolderClock, Sparkles, Settings, Layers, ArrowLeft, Check, AlertCircle, Loader, FilePlus, Infinity as InfinityIcon, Send, Square, Paperclip, Box, Music, X, Mic, MicOff, FileCode2, Zap, Wrench, FileText, Tv, RotateCcw, MessageSquarePlus, Lock } from 'lucide-react';
 import type { CreationType, TabId, ChatMessage, PlanMessage, PromptAttachment, BuildActivityEntry, BuildChecklistStep } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
-import { isGameBuildPrompt, type FrontierModelId } from '@/services/aiService';
+import type { FrontierModelId } from '@/services/aiService';
 import { useState, useRef, useEffect } from 'react';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { PROMPT_ATTACHMENT_ACCEPT, readPromptFiles } from '@/utils/promptMedia';
@@ -205,6 +205,7 @@ export function DashboardSidebar({
   }, [nextStepSuggestions]);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [attachError, setAttachError] = useState('');
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const planEndRef = useRef<HTMLDivElement>(null);
   const attachInputRef = useRef<HTMLInputElement>(null);
@@ -253,15 +254,29 @@ export function DashboardSidebar({
     setPlanInput('');
   }, [projectScopeKey]);
 
-  const handleAttachChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
+  const addAttachmentFiles = async (files: FileList | File[]) => {
     if (!files || files.length === 0) return;
     setAttachError('');
     const { attachments: parsed, error } = await readPromptFiles(files);
-    e.target.value = '';
     if (error) setAttachError(error);
     if (parsed.length > 0) {
-      setAttachments(prev => [...prev, ...parsed].slice(0, 6));
+      setAttachments(prev => [...prev, ...parsed].slice(0, 8));
+    }
+  };
+
+  const handleAttachChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    await addAttachmentFiles(files);
+    e.target.value = '';
+  };
+
+  const handleDropFiles = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFiles(false);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      await addAttachmentFiles(e.dataTransfer.files);
     }
   };
 
@@ -308,13 +323,6 @@ export function DashboardSidebar({
     t.plan.starterApp3,
     t.plan.starterGame4,
   ];
-
-  const lastPlanUserText = [...planMessages].reverse().find(m => m.role === 'user')?.text || '';
-  const lastBuildUserText = [...chatMessages].reverse().find(m => m.role === 'user')?.text || '';
-  const showPlanGameNotice =
-    isGame || isGameBuildPrompt(planInput) || isGameBuildPrompt(lastPlanUserText);
-  const showBuildGameNotice =
-    isGame || isGameBuildPrompt(prompt) || isGameBuildPrompt(lastBuildUserText);
 
   const hasPlanError =
     planMessages.length > 0 && Boolean(planMessages[planMessages.length - 1]?.isError);
@@ -542,12 +550,6 @@ export function DashboardSidebar({
 
           {/* Plan Composer */}
           <div className="shrink-0 border-t border-[#E2E8F0] bg-white p-3.5">
-            {showPlanGameNotice && (
-              <div className="mb-2.5 flex items-start gap-2 rounded-xl border border-amber-200/90 bg-amber-50/90 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
-                <Info size={13} className="mt-0.5 shrink-0 text-amber-600" />
-                <span>{t.sidebar.experimentalGameNotice}</span>
-              </div>
-            )}
             <div className="rounded-xl bg-gradient-to-r from-amber-200/70 via-orange-200/60 to-indigo-200/70 p-[1.5px] shadow-sm">
               <div className="rounded-[calc(0.75rem-1.5px)] bg-white">
                 <textarea
@@ -673,6 +675,10 @@ export function DashboardSidebar({
                                 alt={att.name}
                                 className="h-4 w-4 rounded object-cover"
                               />
+                            ) : att.kind === 'model' ? (
+                              <Box size={11} />
+                            ) : att.kind === 'audio' ? (
+                              <Music size={11} />
                             ) : (
                               <FileCode2 size={11} />
                             )}
@@ -747,12 +753,6 @@ export function DashboardSidebar({
 
           {/* Bottom Chat Composer */}
           <div className="shrink-0 border-t border-[#E2E8F0] bg-white p-3.5">
-            {showBuildGameNotice && (
-              <div className="mb-2.5 flex items-start gap-2 rounded-xl border border-amber-200/90 bg-amber-50/90 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
-                <Info size={13} className="mt-0.5 shrink-0 text-amber-600" />
-                <span>{t.sidebar.experimentalGameNotice}</span>
-              </div>
-            )}
             {(hasGenerated || saveStatus !== 'idle') && (
               <div className="mb-2 flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-[11px]">
@@ -835,7 +835,23 @@ export function DashboardSidebar({
               hasGenerated={hasGenerated}
               hasAttachments={attachments.length > 0}
             />
-            <div className="rounded-xl bg-gradient-to-r from-indigo-100 via-violet-100 to-cyan-100 p-[1.5px] shadow-sm">
+            <div
+              onDragOver={e => {
+                e.preventDefault();
+                if (!loading) setIsDraggingFiles(true);
+              }}
+              onDragLeave={e => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setIsDraggingFiles(false);
+                }
+              }}
+              onDrop={handleDropFiles}
+              className={`rounded-xl bg-gradient-to-r p-[1.5px] shadow-sm transition-all ${
+                isDraggingFiles
+                  ? 'from-indigo-500 via-violet-500 to-cyan-500 ring-2 ring-indigo-400/50'
+                  : 'from-indigo-100 via-violet-100 to-cyan-100'
+              }`}
+            >
               <div className="rounded-[calc(0.75rem-1.5px)] bg-white">
                 {/* Attachment chips */}
                 {attachments.length > 0 && (
@@ -851,6 +867,10 @@ export function DashboardSidebar({
                             alt={att.name}
                             className="h-4 w-4 rounded object-cover"
                           />
+                        ) : att.kind === 'model' ? (
+                          <Box size={12} className="text-violet-600" />
+                        ) : att.kind === 'audio' ? (
+                          <Music size={12} className="text-emerald-600" />
                         ) : (
                           <FileCode2 size={12} className="text-indigo-600" />
                         )}
@@ -918,10 +938,11 @@ export function DashboardSidebar({
                 type="button"
                 onClick={() => attachInputRef.current?.click()}
                 disabled={loading}
-                title="Attach image (.png, .jpg, .webp) or code/text file (.html, .tsx, .ts, .js, .json, .txt, .md)"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-sky-200/90 bg-sky-50/75 text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.96] disabled:opacity-40"
+                title="Add any file (images, .glb/.gltf 3D models, .mp3/.wav audio, .json/.csv/.txt data, or .html/.js/.css code) or drag & drop"
+                className="flex h-9 shrink-0 items-center justify-center gap-1 rounded-full border border-sky-200/90 bg-sky-50/75 px-2.5 text-[11px] font-semibold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.96] disabled:opacity-40"
               >
-                <Plus size={15} />
+                <Paperclip size={13} />
+                <span className="hidden sm:inline">Add File</span>
               </button>
               <input
                 ref={attachInputRef}

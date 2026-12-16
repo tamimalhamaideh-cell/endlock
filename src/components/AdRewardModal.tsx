@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock, KeyRound, Play, Sparkles, X, Zap } from 'lucide-react';
+import { Clock, KeyRound, Play, Sparkles, Tag, X, Zap } from 'lucide-react';
 import {
   MidnightCountdown,
   REWARDED_AD_CREDITS,
@@ -7,6 +7,7 @@ import {
   checkAndApplyDailyCreditReset,
   formatCredits,
   getTimeUntilLocalMidnight,
+  redeemPromoCode,
 } from '@/utils/buildCredits';
 import { useLanguage } from '@/i18n/LanguageContext';
 
@@ -46,11 +47,15 @@ export function AdRewardModal({
   requiredCostRef.current = requiredCost;
 
   const [lastRefillNotice, setLastRefillNotice] = useState<string | null>(null);
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [promoFeedback, setPromoFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     if (!open) {
       setCountdown(null);
       setLastRefillNotice(null);
+      setPromoCodeInput('');
+      setPromoFeedback(null);
       return;
     }
     setCountdown(null);
@@ -121,6 +126,21 @@ export function AdRewardModal({
     setCountdown(REWARD_COUNTDOWN_SECONDS);
   };
 
+  const handleRedeemPromo = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isWatching) return;
+    const res = redeemPromoCode(promoCodeInput);
+    setPromoFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) {
+      setPromoCodeInput('');
+      onRewardGrantedRef.current?.(res.added, res.nextBalance);
+      const needed = requiredCostRef.current;
+      if (typeof needed !== 'number' || res.nextBalance >= needed) {
+        onCloseRef.current();
+      }
+    }
+  };
+
   const midnightCountdownLabel = t.credits.midnightResetCountdown
     .replace('{hours}', String(midnightCountdown.hours))
     .replace('{minutes}', String(midnightCountdown.minutes));
@@ -153,18 +173,18 @@ export function AdRewardModal({
               {rateLimitReached
                 ? t.credits.dailyTokensFinishedTitle
                 : currentCredits <= 0 || shortfall !== null
-                ? 'Watch an ad to refill tokens'
+                ? 'Out of Credits — Watch Short Ad for +3.0 More Credits'
                 : t.credits.getMoreTitle.replace('{amount}', rewardStr)}
             </h2>
             <p className="text-xs text-slate-500">
               {t.credits.balanceLabel}{' '}
               <span className="font-bold tabular-nums text-indigo-700">
-                {formatCredits(currentCredits)} {t.credits.buildsUnit}
+                ⚡ {formatCredits(currentCredits)} {t.credits.buildsUnit}
               </span>
               {shortfall !== null && (
                 <span>
                   {' '}
-                  • {t.credits.needsPrefix} {formatCredits(requiredCost ?? 0)} {t.credits.needsSuffix}
+                  • {t.credits.needsPrefix} ⚡ {formatCredits(requiredCost ?? 0)} {t.credits.needsSuffix}
                 </span>
               )}
             </p>
@@ -184,14 +204,14 @@ export function AdRewardModal({
             <p className="text-xs font-bold text-slate-900">
               {rateLimitReached
                 ? t.credits.dailyTokensFinishedTitle
-                : 'Watch an ad to refill tokens'}
+                : 'Out of Credits — Watch Short Ad for +3.0 More Credits'}
             </p>
             <p className="mt-1 text-[11.5px] leading-relaxed text-slate-600">
               {rateLimitReached
                 ? t.credits.dailyTokensFinishedBody
                 : shortfall !== null && refillsRequired > 1
-                ? `Watch an ad to refill tokens — complete ${refillsRequired} refills (+${rewardStr} each = ${formatCredits(projectedBalanceAfterRefills)} total) to run this ${formatCredits(requiredCost ?? 0)}-credit build.${projectedLeftover > 0 ? ` Leftover ${formatCredits(projectedLeftover)} credit(s) stay saved in your balance.` : ''}`
-                : `Your local build credits ran out. Watch an ad to refill tokens (+${rewardStr} instant builds) or add an API key in the Keys section.`}
+                ? `Watch a short ad or apply a promo code — complete ${refillsRequired} refills (+${rewardStr} each = ${formatCredits(projectedBalanceAfterRefills)} total) to run this ⚡ ${formatCredits(requiredCost ?? 0)} build.${projectedLeftover > 0 ? ` Leftover ${formatCredits(projectedLeftover)} credit(s) stay saved.` : ''}`
+                : `Your build credits reached 0. Watch a short 15s ad for +${rewardStr} instant credits or enter a promo code below.`}
             </p>
             <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-amber-200/70 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold tabular-nums text-amber-800">
               <Clock size={13} className="shrink-0 text-amber-600" />
@@ -222,7 +242,7 @@ export function AdRewardModal({
         )}
 
         {/* 15-second Promo Countdown Reward Card */}
-        <div className="mb-4 rounded-xl border border-dashed border-sky-200 bg-sky-50/50 p-3">
+        <div className="mb-3 rounded-xl border border-dashed border-sky-200 bg-sky-50/50 p-3">
           <div className="rounded-lg border border-indigo-100/90 bg-gradient-to-br from-white via-sky-50/60 to-indigo-50/70 p-3.5 text-center shadow-2xs">
             <div className="mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-500/20">
               <Sparkles size={16} />
@@ -280,6 +300,45 @@ export function AdRewardModal({
             </>
           )}
         </button>
+
+        {/* Promo Code Refill */}
+        <form onSubmit={handleRedeemPromo} className="mt-3.5 border-t border-slate-100 pt-3">
+          <label
+            htmlFor="endlock-promo-code-input"
+            className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold text-slate-600"
+          >
+            <Tag size={12} className="text-indigo-600" />
+            <span>Promo Code Refill</span>
+            <span className="font-medium text-slate-400">(e.g. ENDLOCK3)</span>
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id="endlock-promo-code-input"
+              type="text"
+              value={promoCodeInput}
+              onChange={e => setPromoCodeInput(e.target.value)}
+              disabled={isWatching}
+              placeholder="Enter promo code..."
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-800 placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none disabled:opacity-50"
+            />
+            <button
+              type="submit"
+              disabled={isWatching || !promoCodeInput.trim()}
+              className="shrink-0 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 transition-colors hover:bg-indigo-100 disabled:opacity-45"
+            >
+              Redeem
+            </button>
+          </div>
+          {promoFeedback && (
+            <p
+              className={`mt-1.5 text-[11px] font-semibold ${
+                promoFeedback.ok ? 'text-emerald-700' : 'text-rose-600'
+              }`}
+            >
+              {promoFeedback.text}
+            </p>
+          )}
+        </form>
       </div>
     </div>
   );

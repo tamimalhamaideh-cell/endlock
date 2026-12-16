@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, Infinity as InfinityIcon, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown } from 'lucide-react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
 import { InfoSafetyModal } from '@/components/InfoSafetyModal';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
@@ -216,6 +216,8 @@ export default function App() {
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [showDeviceMenu, setShowDeviceMenu] = useState(false);
   const deviceMenuRef = useRef<HTMLDivElement>(null);
+  const [showCreditsMenu, setShowCreditsMenu] = useState(false);
+  const creditsMenuRef = useRef<HTMLDivElement>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLiveLink, setCopiedLiveLink] = useState(false);
@@ -300,6 +302,7 @@ export default function App() {
   const [livePlanBullets, setLivePlanBullets] = useState<string[]>([]);
   const activePlanBulletsRef = useRef<string[]>([]);
   const [nextStepSuggestions, setNextStepSuggestions] = useState<string[]>([]);
+  const [creatorFiles, setCreatorFiles] = useState<PromptAttachment[]>([]);
   // Last prompts sent for follow-up edit context
   const recentPromptsRef = useRef<string[]>([]);
 
@@ -404,6 +407,24 @@ export default function App() {
       document.removeEventListener('keydown', handleEsc);
     };
   }, [showDeviceMenu]);
+
+  useEffect(() => {
+    if (!showCreditsMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (creditsMenuRef.current && !creditsMenuRef.current.contains(e.target as Node)) {
+        setShowCreditsMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowCreditsMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showCreditsMenu]);
 
   useEffect(() => {
     let active = true;
@@ -608,6 +629,9 @@ export default function App() {
       setActiveVersionId(null);
       updateChat([]);
       updatePlan([]);
+      if (!pendingAutoStartRef.current) {
+        setCreatorFiles([]);
+      }
       lastPlanPromptRef.current = '';
       recentPromptsRef.current = [];
       setSidebarMode('build');
@@ -616,16 +640,17 @@ export default function App() {
     }, 300);
   };
 
-  // Homepage prompt box: route to app by default, or experimental game when requested
+  // Homepage prompt box: route to app by default, or game when requested
   const handleBuildFromLanding = (landingPrompt: string, attachments?: PromptAttachment[]) => {
-    const hasPersonalKeyOrKilo = Boolean(getStoredByokConfig()) || Boolean(getActiveKiloToken());
+    const storedByok = getStoredByokConfig();
+    const hasPersonalExternalKey = Boolean(storedByok && storedByok.provider !== 'kilo');
     const landingCost = calculatePromptCost(landingPrompt, {
       mode: 'build',
-      hasByokKey: hasPersonalKeyOrKilo,
+      hasByokKey: hasPersonalExternalKey,
       isFollowUp: false,
       hasAttachments: Boolean(attachments?.length),
     }).cost;
-    if (!hasPersonalKeyOrKilo && getStoredBuildCredits() < landingCost) {
+    if (!hasPersonalExternalKey && getStoredBuildCredits() < landingCost) {
       pendingLandingBuildRef.current = { prompt: landingPrompt, attachments };
       setRequiredRewardCost(landingCost);
       setRateLimitReached(false);
@@ -657,6 +682,7 @@ export default function App() {
     setLastPrompt(DEMO_SHOWREEL_PROMPT);
     setCurrentProjectId(null);
     currentProjectIdRef.current = null;
+    setCreatorFiles([]);
     setSaveStatus('idle');
     setCodeHistory([]);
     setFilesHistory([]);
@@ -722,6 +748,7 @@ export default function App() {
       clearBuildSteps();
       updateChat([]);
       updatePlan([]);
+      setCreatorFiles([]);
       lastPlanPromptRef.current = '';
       recentPromptsRef.current = [];
       setSidebarMode('build');
@@ -766,6 +793,7 @@ export default function App() {
       setAiStatus('');
       updateChat(initialMsgs);
       updatePlan([]);
+      setCreatorFiles([]);
       lastPlanPromptRef.current = '';
       recentPromptsRef.current = [title];
       setSidebarMode('build');
@@ -842,17 +870,17 @@ export default function App() {
     async (genPrompt: string, attachments?: PromptAttachment[]) => {
       if (!creationType || generationAbortRef.current) return;
 
-      const hasByok = Boolean(getStoredByokConfig());
-      const hasKiloAccount = Boolean(getActiveKiloToken());
+      const storedByok = getStoredByokConfig();
+      const hasExternalByok = Boolean(storedByok && storedByok.provider !== 'kilo');
 
       const promptCost = calculatePromptCost(genPrompt, {
         mode: 'build',
-        hasByokKey: hasByok || hasKiloAccount,
+        hasByokKey: hasExternalByok,
         isFollowUp: Boolean(gameCode || Object.keys(virtualFiles).length > 0),
         hasAttachments: Boolean(attachments?.length),
       });
 
-      if (!hasByok && !hasKiloAccount && getStoredBuildCredits() < promptCost.cost) {
+      if (!hasExternalByok && getStoredBuildCredits() < promptCost.cost) {
         pendingBuildRef.current = { prompt: genPrompt, attachments };
         pendingLandingBuildRef.current = null;
         setHasPendingBuild(true);
@@ -879,6 +907,16 @@ export default function App() {
       setPrompt('');
       setLastPrompt(genPrompt);
       setActiveTab('build');
+
+      if (attachments && attachments.length > 0) {
+        setCreatorFiles(prev => {
+          const byName = new Map(prev.map(item => [item.name.toLowerCase(), item]));
+          for (const att of attachments) {
+            byName.set(att.name.toLowerCase(), att);
+          }
+          return Array.from(byName.values());
+        });
+      }
 
       const userMsg: ChatMessage = {
         id: genId(),
@@ -990,7 +1028,7 @@ export default function App() {
 
         if (result.error) {
           const capturedErrorSteps = markActiveBuildStepsInterrupted();
-          const isDailyTokenLimit = !hasByok && !hasKiloAccount && isCreditOrQuotaError(result.error);
+          const isDailyTokenLimit = !hasExternalByok && isCreditOrQuotaError(result.error);
           const friendlyError = isDailyTokenLimit
             ? t.credits.dailyTokensFinishedBody
             : result.error;
@@ -1094,8 +1132,9 @@ export default function App() {
           }
 
           if (hasChangedCode && nextFiles) {
-            const hasPersonalAuthNow = Boolean(getStoredByokConfig()) || Boolean(getActiveKiloToken());
-            if (hasValidOutputCode && !hasPersonalAuthNow && promptCost.cost > 0) {
+            const storedByokNow = getStoredByokConfig();
+            const hasExternalByokNow = Boolean(storedByokNow && storedByokNow.provider !== 'kilo');
+            if (hasValidOutputCode && !hasExternalByokNow && promptCost.cost > 0) {
               deductBuildCredits(promptCost.cost);
             }
             if (previousCode) {
@@ -1157,7 +1196,7 @@ export default function App() {
       } catch (err) {
         if (!controller.signal.aborted && seq === generationSeqRef.current) {
           const msg = err instanceof Error ? err.message : 'Something went wrong. Please try again.';
-          const isDailyTokenLimit = !hasByok && isCreditOrQuotaError(msg);
+          const isDailyTokenLimit = !hasExternalByok && isCreditOrQuotaError(msg);
           const friendlyError = isDailyTokenLimit
             ? t.credits.dailyTokensFinishedBody
             : msg;
@@ -2084,7 +2123,11 @@ export default function App() {
           onQuickPublishSaved={publishProject}
           onOpenApiKeys={() => setShowByokModal(true)}
           onOpenSettings={() => setShowSettings(true)}
-          byokProviderLabel={byokConfig ? getByokProviderLabel(byokConfig.provider) : null}
+          byokProviderLabel={
+            byokConfig && byokConfig.provider !== 'kilo'
+              ? getByokProviderLabel(byokConfig.provider)
+              : null
+          }
           kiloUserActive={kiloUserActive}
           buildCredits={buildCredits}
           onOpenRewardModal={() => {
@@ -2161,9 +2204,10 @@ export default function App() {
             setRateLimitReached(false);
             showSuccessRewardToast(added);
             if (pendingLanding) {
+              const storedByokReward = getStoredByokConfig();
               const cost = calculatePromptCost(pendingLanding.prompt, {
                 mode: 'build',
-                hasByokKey: Boolean(getStoredByokConfig()) || Boolean(getActiveKiloToken()),
+                hasByokKey: Boolean(storedByokReward && storedByokReward.provider !== 'kilo'),
                 isFollowUp: false,
                 hasAttachments: Boolean(pendingLanding.attachments?.length),
               }).cost;
@@ -2252,7 +2296,7 @@ export default function App() {
             onSelectCodeFile={handleSelectCodeFile}
             projectScopeKey={currentProjectId || 'new'}
             buildCredits={buildCredits}
-            hasByokKey={Boolean(byokConfig) || kiloUserActive}
+            hasByokKey={Boolean(byokConfig && byokConfig.provider !== 'kilo')}
             onOpenRewardModal={() => {
               setRequiredRewardCost(null);
               setShowAdRewardModal(true);
@@ -2360,64 +2404,106 @@ export default function App() {
               </div>
             )}
 
-            {/* Free Builds / Kilo Connection Pill */}
-            {byokConfig ? (
-              <div className="inline-flex items-center gap-1.5">
-                <span
-                  title={`Routing directly to ${
-                    byokConfig.provider === 'kilo'
-                      ? 'Kilo AI Gateway'
-                      : byokConfig.provider === 'gemini'
-                        ? 'Google AI Studio'
-                        : byokConfig.provider === 'openrouter'
-                          ? 'OpenRouter'
-                          : 'Groq (llama-3.3-70b-versatile)'
-                  }`}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-gradient-to-r from-amber-50 to-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 shadow-2xs"
-                >
-                  <Zap size={12} className="text-amber-500" fill="currentColor" />
-                  <span>{byokConfig.name || 'Pro BYOK Active'}</span>
-                </span>
-                <span className="hidden items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 2xl:inline-flex">
-                  {byokConfig.provider === 'kilo' ? (
-                    <Zap size={12} className="text-emerald-600" fill="currentColor" />
-                  ) : (
-                    <InfinityIcon size={12} className="text-emerald-600" />
-                  )}
-                  <span>
-                    {byokConfig.provider === 'kilo'
-                      ? 'Kilo Account Connected (Free Tier Active)'
-                      : t.credits.byokFreeUnlimited}
-                  </span>
-                </span>
-              </div>
-            ) : hasKiloToken ? (
-              <span
-                title="Connected to Kilo AI Gateway (Free Tier Active)"
-                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/85 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 shadow-2xs"
-              >
-                <Zap size={12} className="text-emerald-600" fill="currentColor" />
-                <span>Kilo Account Connected (Free Tier Active)</span>
-              </span>
-            ) : (
+            {/* Collapsible Credits & Account Dropdown (▼ Closed / ▲ Open) */}
+            <div ref={creditsMenuRef} className="relative">
               <button
                 type="button"
-                onClick={() => {
-                  setRequiredRewardCost(null);
-                  setShowAdRewardModal(true);
-                }}
-                title={t.credits.addMoreBtn.replace('{amount}', '3.0')}
-                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/85 px-2.5 py-1 text-[11px] font-bold tabular-nums text-emerald-800 transition-all hover:border-emerald-300 hover:bg-emerald-100/80"
+                onClick={() => setShowCreditsMenu(prev => !prev)}
+                aria-expanded={showCreditsMenu}
+                title="View build credits, cost tiers, refill & account status"
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold shadow-2xs transition-all ${
+                  buildCredits <= 1 && !(byokConfig && byokConfig.provider !== 'kilo')
+                    ? 'border-amber-300 bg-amber-50/90 text-amber-800 hover:bg-amber-100/80'
+                    : 'border-emerald-200/90 bg-emerald-50/85 text-emerald-800 hover:border-emerald-300 hover:bg-emerald-100/80'
+                }`}
               >
-                <Sparkles size={12} className="text-emerald-600" />
-                <span>
-                  {formatCredits(buildCredits)} <span className="hidden sm:inline">{t.credits.freeBuildsLabel}</span>
+                <Zap size={12} className="text-emerald-600" fill="currentColor" />
+                <span className="tabular-nums">
+                  {byokConfig && byokConfig.provider !== 'kilo'
+                    ? `${byokConfig.name || 'BYOK'} • ∞`
+                    : `⚡ ${formatCredits(buildCredits)} Credits`}
                 </span>
-                <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
-                  +3.0
+                {(hasKiloToken || byokConfig) && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="text-[9.5px] opacity-75" aria-hidden="true">
+                  {showCreditsMenu ? '▲' : '▼'}
                 </span>
               </button>
-            )}
+
+              {showCreditsMenu && (
+                <div className="absolute left-0 top-full z-40 mt-1.5 w-72 overflow-hidden rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl shadow-slate-900/12">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                    <div>
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Build Credits
+                      </div>
+                      <div className="text-sm font-extrabold tabular-nums text-slate-900">
+                        {byokConfig && byokConfig.provider !== 'kilo'
+                          ? `${byokConfig.name || 'External BYOK'} (∞)`
+                          : `⚡ ${formatCredits(buildCredits)} Available`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCreditsMenu(false);
+                        setRequiredRewardCost(null);
+                        setShowAdRewardModal(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-600 px-2.5 py-1.5 text-[11px] font-bold text-white shadow-xs transition-transform hover:scale-105"
+                    >
+                      <Sparkles size={11} />
+                      <span>+3.0 / Promo</span>
+                    </button>
+                  </div>
+
+                  <div className="mt-2.5 space-y-1 text-[10.5px] text-slate-600">
+                    <div className="font-bold text-slate-700">Work-Based Credit Cost:</div>
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 tabular-nums">
+                      <span>⚡ 1.0 • Color/text tweak</span>
+                      <span>⚡ 2.0 • UI/layout edit</span>
+                      <span>⚡ 3.0 • Features/logic</span>
+                      <span>⚡ 4.0 • App / 2D game</span>
+                      <span>⚡ 5.0 • Multi-file / 3D</span>
+                      <span>⚡ 6.0 • Full-stack / MP</span>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-[11px]">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 truncate">
+                        {byokConfig
+                          ? `${getByokProviderLabel(byokConfig.provider)} Connected`
+                          : hasKiloToken
+                            ? 'Kilo Account Connected'
+                            : 'Free Guest Mode'}
+                      </div>
+                      <div className="text-[10px] text-slate-500 truncate">
+                        {byokConfig && byokConfig.provider !== 'kilo'
+                          ? 'Personal API key active'
+                          : hasKiloToken
+                            ? 'Authenticated via Kilo Gateway'
+                            : 'Sign in or use promo refills'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCreditsMenu(false);
+                        setShowSettings(true);
+                      }}
+                      className="shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                    >
+                      Account
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="ms-auto flex flex-wrap items-center gap-1.5">
               <button
@@ -2594,6 +2680,7 @@ export default function App() {
                         key={reloadKey}
                         code={gameCode}
                         files={virtualFiles}
+                        creatorFiles={creatorFiles}
                         loading={loading}
                         hasGenerated={hasGenerated}
                         creationType={creationType}
@@ -2817,9 +2904,10 @@ export default function App() {
           setRateLimitReached(false);
           showSuccessRewardToast(added);
           if (pending) {
+            const storedByokWs = getStoredByokConfig();
             const cost = calculatePromptCost(pending.prompt, {
               mode: 'build',
-              hasByokKey: Boolean(getStoredByokConfig()) || Boolean(getActiveKiloToken()),
+              hasByokKey: Boolean(storedByokWs && storedByokWs.provider !== 'kilo'),
               isFollowUp: Boolean(gameCode || Object.keys(virtualFiles).length > 0),
               hasAttachments: Boolean(pending.attachments?.length),
             }).cost;

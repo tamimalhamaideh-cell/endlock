@@ -78,8 +78,9 @@ export interface SavedProject {
 export interface PromptAttachment {
   id: string;
   name: string;
-  kind: 'image' | 'text';
+  kind: 'image' | 'text' | 'model' | 'audio' | 'binary';
   mimeType: string;
+  sizeBytes?: number;
   dataUrl?: string;
   textContent?: string;
 }

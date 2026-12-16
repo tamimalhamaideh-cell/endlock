@@ -18,12 +18,14 @@ import {
   FileCode2,
   Tv,
   Layers,
-  Info,
   MessageSquarePlus,
   Lock,
   Settings,
   Zap,
   Play,
+  Paperclip,
+  Box,
+  Music,
 } from 'lucide-react';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { TOUR_TRANSLATIONS } from '@/i18n/tourTranslations';
@@ -207,6 +209,7 @@ export function LandingPage({
   const [prompt, setPrompt] = useState('');
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [attachError, setAttachError] = useState('');
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [importError, setImportError] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -261,15 +264,29 @@ export function LandingPage({
     }
   };
 
-  const handleAttachChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
+  const addAttachmentFiles = async (files: FileList | File[]) => {
     if (!files || files.length === 0) return;
     setAttachError('');
     const { attachments: parsed, error } = await readPromptFiles(files);
-    e.target.value = '';
     if (error) setAttachError(error);
     if (parsed.length > 0) {
-      setAttachments(prev => [...prev, ...parsed].slice(0, 6));
+      setAttachments(prev => [...prev, ...parsed].slice(0, 8));
+    }
+  };
+
+  const handleAttachChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    await addAttachmentFiles(files);
+    e.target.value = '';
+  };
+
+  const handleDropFiles = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFiles(false);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      await addAttachmentFiles(e.dataTransfer.files);
     }
   };
 
@@ -280,7 +297,7 @@ export function LandingPage({
   const canSubmit = Boolean(prompt.trim() || attachments.length > 0);
   const promptCost = calculatePromptCost(prompt, {
     mode: 'build',
-    hasByokKey: Boolean(byokProviderLabel) || kiloUserActive || Boolean(getActiveKiloToken()),
+    hasByokKey: Boolean(byokProviderLabel),
     hasAttachments: attachments.length > 0,
   });
 
@@ -514,7 +531,7 @@ export function LandingPage({
           )}
           <PWAInstallButton />
           <LanguageSwitcher variant="header" className="hidden md:block" />
-          {!byokProviderLabel && !kiloUserActive && onOpenRewardModal && (
+          {!byokProviderLabel && onOpenRewardModal && (
             <button
               type="button"
               onClick={onOpenRewardModal}
@@ -672,7 +689,23 @@ export function LandingPage({
                     hasGenerated={false}
                     hasAttachments={attachments.length > 0}
                   />
-                  <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-2 transition-colors focus-within:border-indigo-400 focus-within:bg-white focus-within:ring-4 focus-within:ring-indigo-500/10">
+                  <div
+                    onDragOver={e => {
+                      e.preventDefault();
+                      setIsDraggingFiles(true);
+                    }}
+                    onDragLeave={e => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                        setIsDraggingFiles(false);
+                      }
+                    }}
+                    onDrop={handleDropFiles}
+                    className={`rounded-2xl border p-2 transition-colors focus-within:border-indigo-400 focus-within:bg-white focus-within:ring-4 focus-within:ring-indigo-500/10 ${
+                      isDraggingFiles
+                        ? 'border-indigo-500 bg-indigo-50/70 ring-4 ring-indigo-500/15'
+                        : 'border-[#E2E8F0] bg-[#F8FAFC]'
+                    }`}
+                  >
                     {/* Attachment chips */}
                     {attachments.length > 0 && (
                       <div className="mb-2 flex flex-wrap gap-2 px-2 pt-1">
@@ -687,6 +720,10 @@ export function LandingPage({
                                 alt={att.name}
                                 className="h-5 w-5 rounded object-cover"
                               />
+                            ) : att.kind === 'model' ? (
+                              <Box size={13} className="text-violet-600" />
+                            ) : att.kind === 'audio' ? (
+                              <Music size={13} className="text-emerald-600" />
                             ) : (
                               <FileCode2 size={13} className="text-indigo-600" />
                             )}
@@ -721,17 +758,17 @@ export function LandingPage({
                       className="w-full resize-none rounded-xl border-0 bg-transparent px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
                     />
 
-                    {/* Input toolbar: + Attach + Voice (EN/AR) */}
+                    {/* Input toolbar: 📎 Add File + Voice (EN/AR) */}
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0]/80 px-2 pt-2">
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => attachInputRef.current?.click()}
-                          title="Attach image (.png, .jpg, .webp) or code/text file (.html, .tsx, .ts, .js, .json, .txt, .md)"
+                          title="Add any file (images, .glb/.gltf 3D models, .mp3/.wav audio, .json/.csv/.txt data, or .html/.js/.css code) or drag & drop"
                           className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97]"
                         >
-                          <Plus size={14} />
-                          <span>{t.landing.attach}</span>
+                          <Paperclip size={13} />
+                          <span>Add File</span>
                         </button>
                         <input
                           ref={attachInputRef}
@@ -815,13 +852,6 @@ export function LandingPage({
                     <p className="mt-2 text-xs font-medium text-amber-600">
                       {attachError || voiceError}
                     </p>
-                  )}
-
-                  {isGameBuildPrompt(prompt) && (
-                    <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-amber-200/90 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
-                      <Info size={15} className="mt-0.5 shrink-0 text-amber-600" />
-                      <span>{t.sidebar.experimentalGameNotice}</span>
-                    </div>
                   )}
 
                   <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
