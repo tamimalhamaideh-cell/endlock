@@ -2890,7 +2890,7 @@ DOM & ZERO-CRASH ARCHITECTURE (MANDATORY):
   - NEVER write variable/parameter type annotations like ": string", ": number", ": boolean", ": HTMLElement", or return types like "(): void"!
   - NEVER write "interface", "type", "enum", or generic type casts! Native browser scripts throw fatal SyntaxError if any TypeScript syntax is present.
 - ALWAYS use optional chaining for event listeners (document.getElementById('btn')?.addEventListener('click', ...)) AND use event delegation on container elements so "Cannot read properties of null (reading 'addEventListener')" can NEVER occur.
-- NEVER write optional chaining on the left side of = (e.g. a?.b = c throws SyntaxError; use if (a) a.b = c).
+- NEVER use optional chaining (?.) on the left side of = (write if (obj) obj.prop = val instead).
 
 SAFE WEB AUDIO RULE (MANDATORY):
 - Whenever using Web Audio API sound effects, wrap ALL audio creation/playback code inside a safe try { ... } catch(e) {} helper using valid audioCtx.createBufferSource() / audioCtx.createOscillator().

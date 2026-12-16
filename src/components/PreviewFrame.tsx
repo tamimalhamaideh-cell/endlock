@@ -523,42 +523,68 @@ function balanceTruncatedJavaScript(rawJs: string): string {
   return `${src}${closers.join('')}`;
 }
 
-function verifyAndRepairJavaScriptSyntax(rawJs: string, isModule = false): string {
-  let candidate = balanceTruncatedJavaScript(rawJs);
-  if (!candidate || !candidate.trim()) return candidate;
+function sanitizeGeneratedJS(code: string, isModule = false): string {
+  if (!code || !code.trim()) return code;
+  let cleaned = String(code);
 
-  // Sanitize invalid optional-chaining assignments: a?.b = c -> if (a) a.b = c
-  candidate = candidate.replace(
-    /([a-zA-Z0-9_\(\)]+)\?\\.([a-zA-Z0-9_\).]+)\s*=(?!=)/g,
-    'if ($1) $1.$2 ='
+  // 1. Fix any single or chained optional-chaining left-hand assignments (e.g. a?.b = 1 or a?.b?.c = 1)
+  // Replace expressions containing ?. before single = with safe guards or strip ?. to .
+  cleaned = cleaned.replace(
+    /([a-zA-Z0-9_\.\?\(\)]+\?\.?[a-zA-Z0-9_\.\?\(\)]+)\s*=(?!=)/g,
+    function(match, lhs) {
+      if (lhs.indexOf('?.') === -1) return match;
+      var safeObj = lhs.split('?.')[0];
+      var cleanLhs = lhs.replace(/\?\./g, '.');
+      return 'if (' + safeObj + ') ' + cleanLhs + ' =';
+    }
   );
 
-  if (isModule || /^\s*(?:import|export)\s+/m.test(candidate)) return candidate;
+  // 2. Before auto-closing unclosed {, (, or [ brackets, strip any incomplete trailing line ending in operators (=, +, -, *, /, ., ,, (, [, ?, :, &, |)
+  var lines = cleaned.split(/\r?\n/);
+  while (lines.length > 0) {
+    var lastLine = lines[lines.length - 1].trim();
+    if (/[\+\-\*\/\.\,\(\[\?\:\&\|]$|=$/.test(lastLine)) {
+      lines.pop();
+    } else {
+      break;
+    }
+  }
+  cleaned = lines.join('\n');
 
+  // Balance truncated brackets
+  cleaned = balanceTruncatedJavaScript(cleaned);
+
+  if (isModule || /^\s*(?:import|export)\s+/m.test(cleaned)) return cleaned;
+
+  // 3. Test new Function(cleaned) in try/catch; progressively pop trailing lines until it succeeds
   try {
-    new Function(candidate);
-    return candidate;
+    new Function(cleaned);
+    return cleaned;
   } catch (err) {
     if (!(err instanceof SyntaxError)) {
-      return candidate;
+      return cleaned;
     }
-    let attemptCode = candidate.trimEnd();
-    for (let i = 0; i < 8; i++) {
-      const lastNl = attemptCode.lastIndexOf('\n');
-      if (lastNl <= 0) break;
-      attemptCode = balanceTruncatedJavaScript(attemptCode.slice(0, lastNl).trimEnd());
-      if (!attemptCode.trim()) break;
+    var attemptLines = cleaned.split(/\r?\n/);
+    for (var i = 0; i < 10; i++) {
+      if (attemptLines.length <= 1) break;
+      attemptLines.pop();
+      var attempt = balanceTruncatedJavaScript(attemptLines.join('\n').trimEnd());
+      if (!attempt.trim()) break;
       try {
-        new Function(attemptCode);
-        return attemptCode;
+        new Function(attempt);
+        return attempt;
       } catch (innerErr) {
         if (!(innerErr instanceof SyntaxError)) {
-          return attemptCode;
+          return attempt;
         }
       }
     }
   }
-  return candidate;
+  return cleaned;
+}
+
+function verifyAndRepairJavaScriptSyntax(rawJs: string, isModule = false): string {
+  return sanitizeGeneratedJS(rawJs, isModule);
 }
 
 function injectErrorHook(
