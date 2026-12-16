@@ -15,6 +15,7 @@
 import type { PromptAttachment } from '@/types';
 import { GENRE_AND_FILE_HELPERS_SCRIPT } from './genreHelpersTemplate';
 import { APP_ENGINE_HELPERS_SCRIPT } from './appHelpersTemplate';
+import { THREE_CAPSULE_GEOMETRY_POLYFILL_SCRIPT } from './threeCapsulePolyfill';
 
 export const THREEJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js';
 export const THREEJS_FALLBACK_CDN_URL = 'https://unpkg.com/three@0.128.0/build/three.min.js';
@@ -24,7 +25,7 @@ export const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase
 export const CHARTJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js';
 
 export function buildThreeJsScriptTags(): string {
-  return `<script src="${THREEJS_CDN_URL}" onerror="window.__threeJsFailed=true"></script>\n<script>if(!window.THREE){document.write('<script src="${THREEJS_FALLBACK_CDN_URL}"><\\/script>');}</script>\n`;
+  return `<script src="${THREEJS_CDN_URL}" onerror="window.__threeJsFailed=true"></script>\n<script>if(!window.THREE){document.write('<script src="${THREEJS_FALLBACK_CDN_URL}"><\\/script>');}</script>\n<script>${THREE_CAPSULE_GEOMETRY_POLYFILL_SCRIPT}</script>\n`;
 }
 
 const SAFE_RUNTIME_SECRET_KEYS = new Set([
