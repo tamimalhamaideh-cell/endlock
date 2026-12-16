@@ -86,7 +86,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'SAMEORIGIN',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
 };
 
 function jsonResponse(
@@ -611,8 +611,8 @@ async function handleApiRequest(request: Request): Promise<Response> {
       ? Math.floor(body.max_tokens)
       : defaultMaxTokens;
   const maxTokens = isPlanMode
-    ? Math.min(650, Math.max(128, rawMaxTokens))
-    : Math.max(128, Math.min(DEFAULT_BUILD_MAX_TOKENS, rawMaxTokens));
+    ? Math.min(650, Math.max(1, rawMaxTokens))
+    : Math.max(1, Math.min(DEFAULT_BUILD_MAX_TOKENS, rawMaxTokens));
   const finalMessages = withGuardrailSystemMessage(rawMessages, isPlanMode);
 
   const incomingAuthHeader = (request.headers.get('authorization') || '').trim();
@@ -694,6 +694,9 @@ async function handleApiRequest(request: Request): Promise<Response> {
         lastErrorStatus = upstreamRes.status || 502;
         const errBody = await upstreamRes.text().catch(() => '');
         lastSafeErrorMessage = sanitizeUpstreamError(lastErrorStatus, errBody);
+        if (hasUserKiloToken && (lastErrorStatus === 401 || lastErrorStatus === 403)) {
+          break;
+        }
         continue;
       }
 

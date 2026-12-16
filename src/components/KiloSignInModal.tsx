@@ -52,14 +52,24 @@ export function KiloSignInModal({ open, onAuthenticated }: KiloSignInModalProps)
     setErrorMsg('');
     setKeyLoading(true);
     try {
-      const res = await fetch('https://api.kilo.ai/api/gateway/models', {
-        method: 'GET',
+      const res = await fetch('/api/chat', {
+        method: 'POST',
         headers: {
+          'Content-Type': 'application/json',
           Authorization: `Bearer ${trimmed}`,
         },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: 'ok' }],
+          max_tokens: 1,
+        }),
       });
+      await res.body?.cancel().catch(() => {});
       if (!res.ok) {
-        throw new Error('Kilo rejected that API key. Please check your key at kilo.ai.');
+        throw new Error(
+          res.status === 401 || res.status === 403
+            ? 'Invalid or revoked Kilo API key. Please check your key at kilo.ai.'
+            : 'Kilo could not verify that API key. Please check your key and balance at kilo.ai.'
+        );
       }
       setStoredManualKiloKey(trimmed);
       setApiKeyInput('');
@@ -92,7 +102,7 @@ export function KiloSignInModal({ open, onAuthenticated }: KiloSignInModalProps)
               id="kilo-mandatory-signin-title"
               className="text-lg font-extrabold tracking-tight text-slate-900"
             >
-              Sign in to Kilo to Start Building
+              Sign in with Kilo to Start Building
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-500">
               Connect your real Kilo AI account or paste your personal Kilo API key to unlock unlimited builds on your account.
@@ -131,7 +141,7 @@ export function KiloSignInModal({ open, onAuthenticated }: KiloSignInModalProps)
               className="flex items-center gap-1.5 text-xs font-bold text-slate-800"
             >
               <KeyRound size={13} className="text-indigo-600" />
-              <span>Paste Personal Kilo API Key</span>
+              <span>Or Paste Personal Kilo API Key</span>
             </label>
             <a
               href="https://kilo.ai"

@@ -93,7 +93,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         title: 'Pre-Publish Check Build Scanner (🛡️)',
         description:
           'Run 🛡️ Check Build before shipping to scan for broken links, syntax glitches, missing controls, or missing meta tags—and fix issues in one click.',
-        missingHint: 'Located in the Builder top header bar right next to Connect Kilo and Share.',
+        missingHint: 'Located in the Builder top header bar right next to Share.',
       },
       'share-menu': {
         title: 'Share Menu, GitHub, Secrets & Showcase',
@@ -152,7 +152,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         title: 'فاحص ما قبل النشر Check Build (🛡️)',
         description:
           'شغّل 🛡️ Check Build قبل النشر لفحص الروابط المعطلة والأخطاء البرمجية وعناصر التحكم الناقصة وإصلاحها بنقرة واحدة.',
-        missingHint: 'يوجد في الشريط العلوي لمحرر البناء بجانب زر Connect Kilo وقائمة المشاركة.',
+        missingHint: 'يوجد في الشريط العلوي لمحرر البناء بجانب قائمة المشاركة.',
       },
       'share-menu': {
         title: 'قائمة المشاركة وGitHub والأسرار والمعرض',
@@ -211,7 +211,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         title: 'Escáner previo Check Build (🛡️)',
         description:
           'Ejecuta 🛡️ Check Build antes de publicar para detectar errores de sintaxis, enlaces rotos o controles faltantes y corregirlos en un clic.',
-        missingHint: 'Ubicado en la barra superior del editor junto a Connect Kilo y Compartir.',
+        missingHint: 'Ubicado en la barra superior del editor junto a Compartir.',
       },
       'share-menu': {
         title: 'Compartir, GitHub, Secretos y Showcase',
@@ -270,7 +270,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         title: 'Analyse pré-publication Check Build (🛡️)',
         description:
           'Lancez 🛡️ Check Build avant de publier pour détecter liens cassés, erreurs de syntaxe ou contrôles manquants et tout corriger en 1 clic.',
-        missingHint: 'Situé dans la barre d’en-tête du studio à côté de Connect Kilo et Partager.',
+        missingHint: 'Situé dans la barre d’en-tête du studio à côté de Partager.',
       },
       'share-menu': {
         title: 'Menu Partager, GitHub, Secrets & Vitrine',
@@ -329,7 +329,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         title: 'Scanner pre-pubblicazione Check Build (🛡️)',
         description:
           'Esegui 🛡️ Check Build prima di pubblicare per individuare errori, link rotti o controlli mancanti e correggerli con un clic.',
-        missingHint: 'Presente nella barra superiore dell’editor accanto a Connect Kilo e Condividi.',
+        missingHint: 'Presente nella barra superiore dell’editor accanto a Condividi.',
       },
       'share-menu': {
         title: 'Condividi, GitHub, Segreti e Showcase',
@@ -388,7 +388,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         title: 'Проверка перед публикацией Check Build (🛡️)',
         description:
           'Запустите 🛡️ Check Build перед выпуском, чтобы найти синтаксические сбои, битые ссылки или отсутствующее управление и исправить их в 1 клик.',
-        missingHint: 'Находится в верхней панели редактора рядом с Connect Kilo и Поделиться.',
+        missingHint: 'Находится в верхней панели редактора рядом с Поделиться.',
       },
       'share-menu': {
         title: 'Меню Поделиться, GitHub, Секреты и Витрина',
@@ -447,7 +447,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         title: 'Scanner pré-publicação Check Build (🛡️)',
         description:
           'Rode o 🛡️ Check Build antes de publicar para detectar erros de sintaxe, links quebrados ou controles ausentes e corrigir em 1 clique.',
-        missingHint: 'Fica na barra superior do estúdio ao lado de Connect Kilo e Compartilhar.',
+        missingHint: 'Fica na barra superior do estúdio ao lado de Compartilhar.',
       },
       'share-menu': {
         title: 'Compartilhar, GitHub, Segredos e Showcase',
@@ -506,7 +506,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         title: '公開前Check Buildスキャナー (🛡️ Check Build)',
         description:
           '公開前に🛡️ Check Buildを実行してリンク切れ・構文ミス・操作設定漏れを検出し、ワンクリックで自動修復できます。',
-        missingHint: 'ビルダー上部ヘッダーのConnect Kiloや共有ボタンの隣にあります。',
+        missingHint: 'ビルダー上部ヘッダーの共有ボタンの隣にあります。',
       },
       'share-menu': {
         title: '共有メニュー（GitHub・Secrets・書き出し・公開）',
@@ -565,7 +565,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         title: '发布前构建体检扫描器 (🛡️ Check Build)',
         description:
           '发布前运行 🛡️ Check Build 检查失效链接、语法隐患或缺失控制项，并支持一键修复问题。',
-        missingHint: '位于构建器顶部栏，紧邻 Connect Kilo 与分享菜单。',
+        missingHint: '位于构建器顶部栏，紧邻分享菜单。',
       },
       'share-menu': {
         title: '分享菜单、GitHub、加密密钥与社区展示',
@@ -624,7 +624,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         title: 'Pre-Publish Check-Build-Scanner (🛡️)',
         description:
           'Starte 🛡️ Check Build vor der Veröffentlichung, um defekte Links, Syntaxfehler oder fehlende Steuerung zu finden und per Klick zu beheben.',
-        missingHint: 'Oben in der Studio-Kopfzeile neben Connect Kilo und Teilen.',
+        missingHint: 'Oben in der Studio-Kopfzeile neben Teilen.',
       },
       'share-menu': {
         title: 'Teilen-Menü, GitHub, Secrets & Showcase',
@@ -683,7 +683,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         title: 'Pre-publish Check Build-scanner (🛡️)',
         description:
           'Voer 🛡️ Check Build uit vóór publicatie om kapotte links, syntaxfouten of ontbrekende besturing op te sporen en met 1 klik te herstellen.',
-        missingHint: 'Staat in de bovenste balk van de studio naast Connect Kilo en Delen.',
+        missingHint: 'Staat in de bovenste balk van de studio naast Delen.',
       },
       'share-menu': {
         title: 'Deelmenu, GitHub, Secrets & Showcase',

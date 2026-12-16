@@ -1184,14 +1184,23 @@ export function bundleVirtualFiles(files: VirtualFiles, creationType: CreationTy
         /(?:^|\n)\s*(?:import\s+(?:[\s\S]*?\s+from\s+)?['"][^'"]+['"]|export\s+(?:default|const|let|var|function|class|\{))/.test(
           jsText
         );
-      if (usesEsModuleSyntax) {
-        jsText = jsText.replace(
-          /((?:^|\n)[ \t]*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"])([^./'"][^'"]*['"])/g,
-          (fullMatch, prefix: string, rest: string) => {
-            if (/^(?:https?:\/\/|\/\/|data:|blob:)/i.test(rest)) return fullMatch;
-            return `${prefix}https://esm.sh/${rest}`;
-          }
-        );
+      const hasCustomImportMap = /<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>/i.test(html);
+      if (usesEsModuleSyntax && !hasCustomImportMap) {
+        jsText = jsText
+          .replace(
+            /((?:^|\n)[ \t]*(?:import|export)\s+(?:[^;{}]*|\{[^}]*\})\s+from\s+['"])([^./'"\n][^'"\n]*['"])/g,
+            (fullMatch, prefix: string, rest: string) => {
+              if (/^(?:https?:\/\/|\/\/|data:|blob:)/i.test(rest)) return fullMatch;
+              return `${prefix}https://esm.sh/${rest}`;
+            }
+          )
+          .replace(
+            /((?:^|\n)[ \t]*import\s+['"])([^./'"\n][^'"\n]*['"])/g,
+            (fullMatch, prefix: string, rest: string) => {
+              if (/^(?:https?:\/\/|\/\/|data:|blob:)/i.test(rest)) return fullMatch;
+              return `${prefix}https://esm.sh/${rest}`;
+            }
+          );
       }
       html = html.replace(
         /<script\b[^>]*src\s*=\s*["'](?!https?:\/\/|\/\/|data:|blob:)[^"']+\.js["'][^>]*>\s*<\/script>\s*/gi,

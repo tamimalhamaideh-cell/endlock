@@ -11,6 +11,7 @@ import { ProjectsTab } from '@/components/ProjectsTab';
 import { ChannelView } from '@/components/ChannelView';
 import { PlayArcadeView } from '@/components/PlayArcadeView';
 import { SettingsModal } from '@/components/SettingsModal';
+import { KiloSignInModal } from '@/components/KiloSignInModal';
 import { PublishModal } from '@/components/PublishModal';
 import { WelcomeModal } from '@/components/WelcomeModal';
 import { ByokApiKeyModal } from '@/components/ByokApiKeyModal';
@@ -243,6 +244,7 @@ export default function App() {
   const [showGitHubModal, setShowGitHubModal] = useState(false);
   const [showSecretsModal, setShowSecretsModal] = useState(false);
   const [secretsCount, setSecretsCount] = useState<number>(() => getCreatorSecretKeyNames().length);
+  const [kiloToken, setKiloToken] = useState<string>(() => getActiveKiloToken());
   const [kiloUserActive, setKiloUserActive] = useState<boolean>(
     () => Boolean(getActiveKiloToken()) || getStoredByokConfig()?.provider === 'kilo'
   );
@@ -328,9 +330,11 @@ export default function App() {
     const refreshFromStore = () => {
       checkAndApplyDailyCreditReset();
       const nextByok = getStoredByokConfig();
-      const nextKilo = Boolean(getActiveKiloToken()) || nextByok?.provider === 'kilo';
+      const nextToken = getActiveKiloToken();
+      const nextKilo = Boolean(nextToken) || nextByok?.provider === 'kilo';
       setByokConfig(nextByok);
       setBuildCredits(getStoredBuildCredits());
+      setKiloToken(nextToken);
       setKiloUserActive(nextKilo);
       if (!nextByok && !nextKilo) {
         setSelectedModel('kilo-auto/free');
@@ -340,7 +344,7 @@ export default function App() {
       } else {
         setSelectedModel(getSelectedModelTier());
       }
-      if (nextByok) {
+      if (nextByok || nextKilo) {
         setRateLimitReached(false);
         if (isTokenErrorBannerRef.current) {
           setIsTokenErrorBanner(false);
@@ -357,7 +361,9 @@ export default function App() {
     const handleVisibilityOrFocus = () => {
       checkAndApplyDailyCreditReset();
       setBuildCredits(getStoredBuildCredits());
-      setKiloUserActive(Boolean(getActiveKiloToken()) || getStoredByokConfig()?.provider === 'kilo');
+      const nextToken = getActiveKiloToken();
+      setKiloToken(nextToken);
+      setKiloUserActive(Boolean(nextToken) || getStoredByokConfig()?.provider === 'kilo');
     };
     const handleOwnerInboxShortcut = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
@@ -1967,6 +1973,25 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [fullScreenPlayerApp, handleExitFullScreenPlayer]);
 
+  const handleKiloGateAuthenticated = useCallback(() => {
+    const nextToken = getActiveKiloToken();
+    const nextByok = getStoredByokConfig();
+    setByokConfig(nextByok);
+    setKiloToken(nextToken);
+    setKiloUserActive(Boolean(nextToken) || nextByok?.provider === 'kilo');
+  }, []);
+
+  const hasKiloToken = Boolean(kiloToken) || byokConfig?.provider === 'kilo';
+  const isOutsideAiStudioIframe =
+    typeof window !== 'undefined' &&
+    window.self === window.top &&
+    !window.location.hostname.includes('scf.usercontent.goog');
+  const showMandatoryKiloGate =
+    !hasKiloToken &&
+    isOutsideAiStudioIframe &&
+    !resolvingSharedApp &&
+    !fullScreenPlayerApp;
+
   useEffect(() => {
     const onChange = () => setIsFullscreen(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', onChange);
@@ -2158,12 +2183,16 @@ export default function App() {
             }
           }}
         />
+        <KiloSignInModal
+          open={showMandatoryKiloGate}
+          onAuthenticated={handleKiloGateAuthenticated}
+        />
         <WelcomeModal
-          open={showWelcome && !resolvingSharedApp && !fullScreenPlayerApp}
+          open={showWelcome && !showMandatoryKiloGate && !resolvingSharedApp && !fullScreenPlayerApp}
           onLaunchDemo={handleLaunchDemoShowreel}
         />
         <GhostTourOverlay
-          active={!showWelcome && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
+          active={!showWelcome && !showMandatoryKiloGate && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
           replayNonce={tourReplayNonce}
           onComplete={() => setTourOpen(false)}
           onStepChange={handleTourStepChange}
@@ -2841,8 +2870,12 @@ export default function App() {
         onFixAll={handleFixAllBuildIssues}
         fixSummary={buildHealthFixSummary}
       />
+      <KiloSignInModal
+        open={showMandatoryKiloGate}
+        onAuthenticated={handleKiloGateAuthenticated}
+      />
       <WelcomeModal
-        open={showWelcome && kiloUserActive && !resolvingSharedApp && !fullScreenPlayerApp}
+        open={showWelcome && !showMandatoryKiloGate && kiloUserActive && !resolvingSharedApp && !fullScreenPlayerApp}
         onLaunchDemo={handleLaunchDemoShowreel}
       />
       <InfoSafetyModal
@@ -2850,7 +2883,7 @@ export default function App() {
         onClose={() => setShowInfoSafetyModal(false)}
       />
       <GhostTourOverlay
-        active={kiloUserActive && !showWelcome && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
+        active={kiloUserActive && !showMandatoryKiloGate && !showWelcome && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
         replayNonce={tourReplayNonce}
         onComplete={() => setTourOpen(false)}
         onStepChange={handleTourStepChange}

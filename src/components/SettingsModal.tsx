@@ -156,12 +156,24 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     setSavingKey(true);
     try {
       if (selectedProvider === 'kilo') {
-        const res = await fetch('https://api.kilo.ai/api/gateway/models', {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${trimmedKey}` },
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${trimmedKey}`,
+          },
+          body: JSON.stringify({
+            messages: [{ role: 'user', content: 'ok' }],
+            max_tokens: 1,
+          }),
         });
-        if (res.status === 401 || res.status === 403) {
-          throw new Error('Invalid Kilo API key. Please verify your key at kilo.ai.');
+        await res.body?.cancel().catch(() => {});
+        if (!res.ok) {
+          throw new Error(
+            res.status === 401 || res.status === 403
+              ? 'Invalid or revoked Kilo API key. Please verify your key at kilo.ai.'
+              : 'Kilo could not verify that API key. Please check your key and balance at kilo.ai.'
+          );
         }
       }
 

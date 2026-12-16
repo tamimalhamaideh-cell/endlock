@@ -35,7 +35,7 @@ import {
   preFlightSanitizeHtml,
 } from '@/services/aiService';
 import { sanitizeScriptTypeScript } from '@/utils/stripTypeScript';
-import { buildProjectZipBlob } from '@/utils/projectExport';
+import { buildProjectZipBlob, buildStandaloneExportHtml } from '@/utils/projectExport';
 import { buildLiveAppShareUrl, copyTextToClipboard } from '@/utils/shareLink';
 import { readCreatorRuntimeSecrets } from '@/utils/creatorSecrets';
 import {
@@ -256,7 +256,7 @@ function injectErrorHook(
   );
   const needsThreeScript =
     !replacedExistingThree &&
-    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
+    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
       withDb
     );
   const threeScriptTag = needsThreeScript ? buildThreeJsScriptTags() : '';
@@ -526,6 +526,7 @@ function buildImportMapPreviewHtml(
               'date-fns': 'https://esm.sh/date-fns',
               'canvas-confetti': 'https://esm.sh/canvas-confetti',
               'three': 'https://esm.sh/three',
+              'three/': 'https://esm.sh/three/',
               'three-stdlib': 'https://esm.sh/three-stdlib?deps=three',
               'phaser': 'https://esm.sh/phaser',
               'howler': 'https://esm.sh/howler',
@@ -1144,10 +1145,19 @@ export function PreviewFrame({
     const projectSlug = slugify(prompt || (isGame ? 'endlock-game' : 'endlock-app'));
     // Build a standalone self-contained HTML file with ALL runtime helpers + EndlockDB,
     // while strictly scrubbing creator private secrets (window.APP_SECRETS = {}).
-    const standaloneHtml =
-      hasCodeFiles(activeFiles) && activeFiles
-        ? buildImportMapPreviewHtml(activeFiles, creationType, resolvedAppId, {})
-        : injectErrorHook(displayedCode, resolvedAppId, {});
+    const standaloneHtml = hasCodeFiles(activeFiles) && activeFiles
+      ? buildStandaloneExportHtml(
+          activeFiles,
+          buildImportMapPreviewHtml(activeFiles, creationType, resolvedAppId, {}),
+          creationType,
+          resolvedAppId
+        )
+      : buildStandaloneExportHtml(
+          undefined,
+          injectErrorHook(displayedCode, resolvedAppId, {}),
+          creationType,
+          resolvedAppId
+        );
     const blob = new Blob([standaloneHtml], { type: 'text/html' });
     triggerBlobDownload(blob, `${projectSlug}.html`);
   };
@@ -1483,7 +1493,14 @@ export function PreviewFrame({
           </div>
         ) : srcDocHtml ? (
           <div className="relative flex h-full w-full overflow-hidden">
-            <div className="relative h-full min-w-0 flex-1">
+            <div
+              className="relative h-full min-w-0 flex-1"
+              onPointerDown={() => {
+                if (!isIframeRendering) {
+                  iframeRef.current?.focus();
+                }
+              }}
+            >
               {isIframeRendering && (
                 <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3.5 bg-slate-50/95 backdrop-blur-xs">
                   <div className="relative flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-indigo-50 to-cyan-50 ring-1 ring-indigo-200 shadow-sm">
@@ -1672,7 +1689,7 @@ export function PreviewFrame({
                 title={isGame ? t.preview.liveGamePreview : t.preview.liveAppPreview}
                 className={`h-full w-full border-0 outline-none transition-opacity duration-200 ${
                   isGame ? 'bg-[#0f172a]' : 'bg-[#f8fafc]'
-                } ${isIframeRendering ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
+                } ${isIframeRendering ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'}`}
                 tabIndex={0}
                 sandbox="allow-scripts allow-pointer-lock allow-downloads"
                 srcDoc={srcDocHtml}

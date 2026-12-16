@@ -2,6 +2,11 @@ import JSZip from 'jszip';
 import type { CreationType, VirtualFiles } from '@/types';
 import { ENGINE_HELPERS_SOURCE } from '@/utils/engineHelpersTemplate';
 import {
+  buildPreviewRuntimeHelpersScript,
+  buildThreeJsScriptTags,
+} from '@/utils/gameRuntimeHelpers';
+import { injectEndlockDbIntoHtml, sanitizeEndlockAppId } from '@/utils/endlockDbScript';
+import {
   bundleVirtualFiles,
   isReactVirtualProject,
   normalizeVirtualPath,
@@ -29,7 +34,7 @@ function detectZipDependencies(allSource: string): {
   if (/from\s+['"]date-fns['"]/.test(allSource)) deps['date-fns'] = '^4.1.0';
   if (/from\s+['"]canvas-confetti['"]/.test(allSource)) deps['canvas-confetti'] = '^1.9.3';
   const hasThree = /from\s+['"]three(?:\/|['"])/.test(allSource) || /\bTHREE\./.test(allSource);
-  if (hasThree) deps.three = '^0.169.0';
+  if (hasThree) deps.three = '^0.160.0';
   if (/from\s+['"]three-stdlib['"]/.test(allSource)) deps['three-stdlib'] = '^2.35.0';
   if (/from\s+['"]@dimforge\/rapier3d-compat['"]/.test(allSource)) {
     deps['@dimforge/rapier3d-compat'] = '^0.14.0';
@@ -40,6 +45,57 @@ function detectZipDependencies(allSource: string): {
   if (/from\s+['"]chart\.js(?:\/|['"])/.test(allSource)) deps['chart.js'] = '^4.4.7';
 
   return { dependencies: deps, hasThree };
+}
+
+function injectExportRuntimeIntoHtml(html: string, sourceHint = '', appId?: string): string {
+  if (!html) return html;
+  let nextHtml = appId ? injectEndlockDbIntoHtml(html, appId) : html;
+  const combinedHint = `${nextHtml}\n${sourceHint}`;
+
+  let replacedExistingThree = false;
+  nextHtml = nextHtml.replace(
+    /<script\b[^>]*\bsrc\s*=\s*["'][^"']*three(?:\.min|\.module)?(?:\.cjs)?\.js[^"']*["'][^>]*>\s*<\/script>/gi,
+    () => {
+      if (replacedExistingThree) return '';
+      replacedExistingThree = true;
+      return buildThreeJsScriptTags().trim();
+    }
+  );
+
+  const needsThreeScript =
+    !replacedExistingThree &&
+    !nextHtml.includes('three@0.128.0') &&
+    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
+      combinedHint
+    );
+  const threeTag = needsThreeScript ? buildThreeJsScriptTags() : '';
+  const helpersTag = nextHtml.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')
+    ? ''
+    : buildPreviewRuntimeHelpersScript({});
+
+  const headPayload = `${threeTag}${helpersTag}`;
+  if (!headPayload) return nextHtml;
+  if (/<head[^>]*>/i.test(nextHtml)) {
+    return nextHtml.replace(/<head[^>]*>/i, m => `${m}${headPayload}`);
+  }
+  return headPayload + nextHtml;
+}
+
+export function buildStandaloneExportHtml(
+  files: VirtualFiles | undefined,
+  bundledHtml: string,
+  creationType: CreationType,
+  appId?: string
+): string {
+  const safeId = sanitizeEndlockAppId(appId, 'endlock-export');
+  const sourceHint = files ? Object.values(files).join('\n') : '';
+  const baseHtml =
+    bundledHtml && bundledHtml.trim()
+      ? sanitizeHtmlPreview(bundledHtml)
+      : files && Object.keys(files).length > 0
+        ? bundleVirtualFiles(sanitizeVirtualFiles(files, creationType), creationType)
+        : '<!DOCTYPE html><html><head></head><body></body></html>';
+  return injectExportRuntimeIntoHtml(baseHtml, sourceHint, safeId);
 }
 
 export async function buildProjectZipBlob(
@@ -97,13 +153,20 @@ export async function buildProjectZipBlob(
         }
       }
 
-      zip.file('index.html', htmlOut);
+      const combinedModularSource = entries.map(([, c]) => c).join('\n');
+      zip.file(
+        'index.html',
+        injectExportRuntimeIntoHtml(htmlOut, combinedModularSource, sanitizeEndlockAppId(projectName))
+      );
     } else {
       const standalone =
         bundledHtml && bundledHtml.trim()
           ? sanitizeHtmlPreview(bundledHtml)
           : rawIndexHtml || '<!DOCTYPE html><html><body></body></html>';
-      zip.file('index.html', standalone);
+      zip.file(
+        'index.html',
+        injectExportRuntimeIntoHtml(standalone, '', sanitizeEndlockAppId(projectName))
+      );
     }
 
     zip.file(
@@ -220,7 +283,7 @@ if (rootElement && RootApp) {
         devDependencies: {
           '@types/react': '^18.3.12',
           '@types/react-dom': '^18.3.1',
-          ...(hasThree ? { '@types/three': '^0.169.0' } : {}),
+          ...(hasThree ? { '@types/three': '^0.160.0' } : {}),
           '@vitejs/plugin-react': '^4.3.4',
           typescript: '^5.6.3',
           vite: '^6.0.0',
@@ -231,6 +294,9 @@ if (rootElement && RootApp) {
     )
   );
 
+  const reactHelpersBlock = buildPreviewRuntimeHelpersScript({});
+  const reactThreeBlock = hasThree ? `${buildThreeJsScriptTags().trim()}\n    ` : '';
+
   zip.file(
     'index.html',
     `<!DOCTYPE html>
@@ -240,6 +306,7 @@ if (rootElement && RootApp) {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${projectName}</title>
     <script src="https://cdn.tailwindcss.com"></script>
+    ${reactThreeBlock}${reactHelpersBlock}
   </head>
   <body style="margin:0;padding:0;background:${creationType === 'game' ? '#0f172a' : '#f8fafc'};">
     <div id="root"></div>

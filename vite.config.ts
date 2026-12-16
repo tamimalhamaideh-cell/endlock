@@ -710,6 +710,9 @@ function kiloDevProxyPlugin(): Plugin {
 
             if (!upstreamRes.ok) {
               lastStatus = upstreamRes.status || 502;
+              if (hasUserKiloToken && (lastStatus === 401 || lastStatus === 403)) {
+                break;
+              }
               continue;
             }
 

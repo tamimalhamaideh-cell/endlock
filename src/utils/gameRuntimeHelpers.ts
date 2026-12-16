@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // Pre-Injected Preview Runtime Helpers & Watchdog
 // - Live FPS & Physics Body Watchdog (pauses heavy loops <15 FPS for >2s or >500 bodies)
-// - window.AssetHelper (createTree, createCar, createLowPolyTerrain, createCharacter, createTexture)
+// - window.AssetHelper (createTree, createCar, createLowPolyTerrain, createCharacter, createTexture, setSkybox)
+// - window.SoundHelper (play: 'laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win')
 // - window.EffectsHelper (addBloom, spawnParticles)
 // - window.JuiceHelper (shake, hitStop, squash, floatingText)
 // - window.ControlHelper (attachThirdPerson, attachFirstPerson with WASD, mouse look, mobile touch joystick)
@@ -490,8 +491,294 @@ export function buildPreviewRuntimeHelpersScript(
         group.position.set(opts.x || 0, opts.y || 0, opts.z || 0);
       }
       return group;
+    },
+
+    setSkybox: function(presetOrScene, maybePreset, maybeOpts) {
+      var T = getT();
+      var scene = null;
+      var preset = 'cyberpunk';
+      var opts = {};
+      if (presetOrScene && typeof presetOrScene === 'object' && presetOrScene.isScene) {
+        scene = presetOrScene;
+        if (typeof maybePreset === 'string') preset = maybePreset;
+        else if (maybePreset && typeof maybePreset === 'object') opts = maybePreset;
+        if (maybeOpts && typeof maybeOpts === 'object') opts = maybeOpts;
+      } else if (typeof presetOrScene === 'string') {
+        preset = presetOrScene;
+        if (maybePreset && typeof maybePreset === 'object' && maybePreset.isScene) {
+          scene = maybePreset;
+          if (maybeOpts && typeof maybeOpts === 'object') opts = maybeOpts;
+        } else if (maybePreset && typeof maybePreset === 'object') {
+          opts = maybePreset;
+        }
+      } else if (presetOrScene && typeof presetOrScene === 'object') {
+        opts = presetOrScene;
+        if (typeof opts.preset === 'string') preset = opts.preset;
+      }
+
+      if (!scene && opts.scene && opts.scene.isScene) scene = opts.scene;
+      if (!scene && window.scene && window.scene.isScene) scene = window.scene;
+      if (!scene && window.__ENDLOCK_LAST_SCENE__ && window.__ENDLOCK_LAST_SCENE__.isScene) {
+        scene = window.__ENDLOCK_LAST_SCENE__;
+      }
+
+      var key = String(preset || 'cyberpunk').toLowerCase().trim();
+      var presets = {
+        cyberpunk: {
+          top: '#09041e', mid: '#3b0764', low: '#ec4899', horizon: '#06b6d4',
+          fog: 0x1e103c, density: 0.0055, stars: true,
+          hemiSky: 0x38bdf8, hemiGround: 0x3b0764, dir: 0xf472b6
+        },
+        sunset: {
+          top: '#1e1b4b', mid: '#c2410c', low: '#f97316', horizon: '#fde047',
+          fog: 0xf97316, density: 0.0042, stars: false,
+          hemiSky: 0xfde68a, hemiGround: 0x451a03, dir: 0xfdba74
+        },
+        space: {
+          top: '#020617', mid: '#0f172a', low: '#1e1b4b', horizon: '#312e81',
+          fog: 0x030712, density: 0.0022, stars: true,
+          hemiSky: 0x93c5fd, hemiGround: 0x0f172a, dir: 0xe0f2fe
+        },
+        desert: {
+          top: '#0284c7', mid: '#38bdf8', low: '#bae6fd', horizon: '#fde68a',
+          fog: 0xfde68a, density: 0.0038, stars: false,
+          hemiSky: 0xfef3c7, hemiGround: 0x92400e, dir: 0xfef08a
+        },
+        forest: {
+          top: '#0284c7', mid: '#7dd3fc', low: '#bbf7d0', horizon: '#a7f3d0',
+          fog: 0xa7f3d0, density: 0.0046, stars: false,
+          hemiSky: 0xdbeafe, hemiGround: 0x14532d, dir: 0xfef9c3
+        }
+      };
+      var cfg = presets[key] || presets.cyberpunk;
+
+      try {
+        if (document.body) {
+          document.body.style.background = 'linear-gradient(180deg,' + cfg.top + ' 0%,' + cfg.mid + ' 55%,' + cfg.horizon + ' 100%)';
+        }
+      } catch (e) {}
+
+      function installRenderHook() {
+        var ThreeRef = getT();
+        if (!ThreeRef || !ThreeRef.WebGLRenderer || ThreeRef.WebGLRenderer.prototype.__endlockSkyboxHooked) return;
+        ThreeRef.WebGLRenderer.prototype.__endlockSkyboxHooked = true;
+        var origRender = ThreeRef.WebGLRenderer.prototype.render;
+        ThreeRef.WebGLRenderer.prototype.render = function(scn, cam) {
+          if (scn && scn.isScene) {
+            window.__ENDLOCK_LAST_SCENE__ = scn;
+            if (window.__ENDLOCK_PENDING_SKYBOX__) {
+              var pending = window.__ENDLOCK_PENDING_SKYBOX__;
+              window.__ENDLOCK_PENDING_SKYBOX__ = null;
+              window.AssetHelper.setSkybox(scn, pending.preset, pending.opts);
+            }
+            if (cam && cam.position && scn.userData && scn.userData.__endlockSkyboxMesh) {
+              scn.userData.__endlockSkyboxMesh.position.copy(cam.position);
+            }
+          }
+          return origRender.apply(this, arguments);
+        };
+      }
+      installRenderHook();
+
+      if (!T || !scene) {
+        window.__ENDLOCK_PENDING_SKYBOX__ = { preset: key, opts: opts };
+        return null;
+      }
+
+      try {
+        var c = document.createElement('canvas');
+        c.width = 512;
+        c.height = 256;
+        var ctx = c.getContext('2d');
+        if (ctx) {
+          var grad = ctx.createLinearGradient(0, 0, 0, c.height);
+          grad.addColorStop(0, cfg.top);
+          grad.addColorStop(0.45, cfg.mid);
+          grad.addColorStop(0.72, cfg.low);
+          grad.addColorStop(1, cfg.horizon);
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, c.width, c.height);
+
+          if (cfg.stars) {
+            for (var sIdx = 0; sIdx < 220; sIdx++) {
+              var sx = Math.abs((Math.sin(sIdx * 12.9898) * 43758.5453) % 1) * c.width;
+              var sy = Math.abs((Math.sin(sIdx * 78.233) * 43758.5453) % 1) * (c.height * 0.62);
+              var sr = (sIdx % 5 === 0) ? 1.8 : 1.0;
+              ctx.fillStyle = sIdx % 7 === 0 ? 'rgba(125,211,252,0.9)' : 'rgba(255,255,255,0.85)';
+              ctx.fillRect(sx, sy, sr, sr);
+            }
+          }
+        }
+
+        var skyTex = new T.CanvasTexture(c);
+        skyTex.needsUpdate = true;
+
+        if (scene.userData && scene.userData.__endlockSkyboxMesh) {
+          try { scene.remove(scene.userData.__endlockSkyboxMesh); } catch (e) {}
+        }
+
+        var radius = typeof opts.radius === 'number' ? opts.radius : 480;
+        var skyGeo = new T.SphereGeometry(radius, 32, 20);
+        var skyMat = new T.MeshBasicMaterial({
+          map: skyTex,
+          side: T.BackSide,
+          depthWrite: false,
+          fog: false
+        });
+        var skyMesh = new T.Mesh(skyGeo, skyMat);
+        skyMesh.name = 'SkyboxDome';
+        skyMesh.renderOrder = -10;
+        scene.add(skyMesh);
+        scene.userData.__endlockSkyboxMesh = skyMesh;
+        scene.background = new T.Color(cfg.fog);
+
+        var density = typeof opts.fogDensity === 'number' ? opts.fogDensity : cfg.density;
+        scene.fog = new T.FogExp2(cfg.fog, density);
+
+        if (!scene.userData.__endlockSkyboxLights) {
+          scene.userData.__endlockSkyboxLights = true;
+          var hemi = new T.HemisphereLight(cfg.hemiSky, cfg.hemiGround, 0.85);
+          hemi.name = 'SkyboxHemiLight';
+          scene.add(hemi);
+
+          var hasDir = false;
+          if (typeof scene.traverse === 'function') {
+            scene.traverse(function(obj) {
+              if (obj && obj.isDirectionalLight) hasDir = true;
+            });
+          }
+          if (!hasDir) {
+            var dirLight = new T.DirectionalLight(cfg.dir, 0.95);
+            dirLight.position.set(28, 46, 24);
+            dirLight.castShadow = true;
+            dirLight.name = 'SkyboxSunLight';
+            scene.add(dirLight);
+          }
+        }
+        return skyMesh;
+      } catch (e) {
+        return null;
+      }
     }
   };
+
+  // -------------------------------------------------------------------------
+  // 2b) window.SoundHelper (Zero-Asset Web Audio Synthesizer)
+  // -------------------------------------------------------------------------
+  window.SoundHelper = (function() {
+    var _ctx = null;
+    var _muted = false;
+
+    function getCtx() {
+      try {
+        var Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return null;
+        if (!_ctx) _ctx = new Ctx();
+        if (_ctx.state === 'suspended' && typeof _ctx.resume === 'function') {
+          _ctx.resume().catch(function() {});
+        }
+        return _ctx;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function unlockAudio() {
+      getCtx();
+    }
+    try {
+      window.addEventListener('pointerdown', unlockAudio, { once: true, passive: true });
+      window.addEventListener('keydown', unlockAudio, { once: true, passive: true });
+    } catch (e) {}
+
+    function playTone(ctx, type, startFreq, endFreq, duration, vol, delay) {
+      var now = ctx.currentTime + (delay || 0);
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
+      osc.type = type || 'sine';
+      osc.frequency.setValueAtTime(Math.max(20, startFreq), now);
+      if (endFreq && endFreq !== startFreq) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+      }
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol || 0.16, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
+    }
+
+    function playNoise(ctx, duration, filterFreq, vol) {
+      var now = ctx.currentTime;
+      var sampleRate = ctx.sampleRate || 44100;
+      var length = Math.max(256, Math.floor(sampleRate * duration));
+      var buffer = ctx.createBuffer(1, length, sampleRate);
+      var data = buffer.getChannelData(0);
+      for (var i = 0; i < length; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, 1.4);
+      }
+      var src = ctx.createBufferSource();
+      src.buffer = buffer;
+      var filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(filterFreq || 900, now);
+      filter.frequency.exponentialRampToValueAtTime(110, now + duration);
+      var gain = ctx.createGain();
+      gain.gain.setValueAtTime(vol || 0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(now);
+      src.stop(now + duration + 0.02);
+    }
+
+    return {
+      setMuted: function(muted) {
+        _muted = Boolean(muted);
+        return _muted;
+      },
+      isMuted: function() {
+        return _muted;
+      },
+      play: function(name, opts) {
+        if (_muted) return false;
+        try {
+          var ctx = getCtx();
+          if (!ctx) return false;
+          var key = String(name || 'coin').toLowerCase().trim();
+          var vol = opts && typeof opts.volume === 'number' ? Math.max(0.01, Math.min(0.6, opts.volume)) : 0.18;
+
+          if (key === 'laser' || key === 'shoot' || key === 'fire') {
+            playTone(ctx, 'sawtooth', 920, 210, 0.13, vol * 0.8, 0);
+            playTone(ctx, 'triangle', 680, 160, 0.11, vol * 0.6, 0.01);
+          } else if (key === 'explosion' || key === 'boom' || key === 'blast') {
+            playNoise(ctx, 0.42, 1100, vol * 1.35);
+            playTone(ctx, 'sine', 120, 32, 0.36, vol * 1.1, 0);
+          } else if (key === 'coin' || key === 'pickup' || key === 'collect') {
+            playTone(ctx, 'sine', 987.77, 987.77, 0.08, vol * 0.85, 0);
+            playTone(ctx, 'sine', 1318.51, 1318.51, 0.18, vol * 0.9, 0.075);
+          } else if (key === 'jump' || key === 'hop' || key === 'boost') {
+            playTone(ctx, 'triangle', 220, 620, 0.16, vol * 0.9, 0);
+          } else if (key === 'hit' || key === 'damage' || key === 'hurt') {
+            playTone(ctx, 'square', 175, 55, 0.12, vol * 0.85, 0);
+            playNoise(ctx, 0.1, 700, vol * 0.7);
+          } else if (key === 'win' || key === 'victory' || key === 'levelup') {
+            playTone(ctx, 'triangle', 523.25, 523.25, 0.13, vol * 0.8, 0);
+            playTone(ctx, 'triangle', 659.25, 659.25, 0.13, vol * 0.85, 0.1);
+            playTone(ctx, 'triangle', 783.99, 783.99, 0.14, vol * 0.9, 0.2);
+            playTone(ctx, 'sine', 1046.5, 1046.5, 0.3, vol, 0.3);
+          } else {
+            playTone(ctx, 'sine', 520, 680, 0.1, vol * 0.75, 0);
+          }
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+    };
+  })();
 
   // -------------------------------------------------------------------------
   // 3) window.EffectsHelper (addBloom, spawnParticles)

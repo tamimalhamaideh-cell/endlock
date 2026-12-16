@@ -8,7 +8,10 @@ import {
 } from '@/utils/virtualBundler';
 
 import { injectEndlockDbIntoHtml, sanitizeEndlockAppId } from '@/utils/endlockDbScript';
-import { buildPreviewRuntimeHelpersScript } from '@/utils/gameRuntimeHelpers';
+import {
+  buildPreviewRuntimeHelpersScript,
+  buildThreeJsScriptTags,
+} from '@/utils/gameRuntimeHelpers';
 
 export interface SharedAppData {
   appId: string;
@@ -153,15 +156,38 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
 }
 
 function injectSharedRuntimeHelpers(html: string): string {
-  if (!html || html.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')) {
-    return html;
-  }
+  if (!html) return html;
+
+  let nextHtml = html;
+  let replacedExistingThree = false;
+  nextHtml = nextHtml.replace(
+    /<script\b[^>]*\bsrc\s*=\s*["'][^"']*three(?:\.min|\.module)?(?:\.cjs)?\.js[^"']*["'][^>]*>\s*<\/script>/gi,
+    () => {
+      if (replacedExistingThree) return '';
+      replacedExistingThree = true;
+      return buildThreeJsScriptTags().trim();
+    }
+  );
+
+  const needsThreeScript =
+    !replacedExistingThree &&
+    !nextHtml.includes('three@0.128.0') &&
+    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
+      nextHtml
+    );
+  const threeScriptTag = needsThreeScript ? buildThreeJsScriptTags() : '';
+
   // Never pass private creator secrets into public shared bundles
-  const helpersScript = buildPreviewRuntimeHelpersScript({});
-  if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/<head[^>]*>/i, m => `${m}${helpersScript}`);
+  const helpersScript = nextHtml.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')
+    ? ''
+    : buildPreviewRuntimeHelpersScript({});
+
+  const headPayload = `${threeScriptTag}${helpersScript}`;
+  if (!headPayload) return nextHtml;
+  if (/<head[^>]*>/i.test(nextHtml)) {
+    return nextHtml.replace(/<head[^>]*>/i, m => `${m}${headPayload}`);
   }
-  return helpersScript + html;
+  return headPayload + nextHtml;
 }
 
 export function prepareStandalonePlayHtml(input: {

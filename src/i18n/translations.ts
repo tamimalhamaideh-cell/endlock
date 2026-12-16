@@ -210,7 +210,6 @@ export interface TranslationKeys {
     sendToBuilder: string;
   };
   preview: {
-    localhostPreview: string;
     liveGamePreview: string;
     liveAppPreview: string;
     generatingGame: string;
@@ -298,8 +297,6 @@ export interface TranslationKeys {
     aiConfig: string;
     zeroKeys: string;
     kiloActive: string;
-    builderEmailTitle: string;
-    builderEmailDesc: string;
     save: string;
     saved: string;
     language: string;
@@ -602,7 +599,6 @@ const en: TranslationKeys = {
     sendToBuilder: '🚀 Send to Builder',
   },
   preview: {
-    localhostPreview: 'localhost:3000/preview',
     liveGamePreview: 'Live Preview',
     liveAppPreview: 'Live Preview',
     generatingGame: 'Building your project...',
@@ -690,8 +686,6 @@ const en: TranslationKeys = {
     aiConfig: 'AI Engine & Preferences',
     zeroKeys: 'Zero API Keys Required',
     kiloActive: 'Kilo AI Gateway Proxy Active',
-    builderEmailTitle: 'Builder Email (Free Studio Access)',
-    builderEmailDesc: 'Stored in your browser and sent with each default build request. No password or API keys needed.',
     save: 'Save',
     saved: 'Saved',
     language: 'Language',
@@ -995,7 +989,6 @@ const ar: TranslationKeys = {
     sendToBuilder: '🚀 إرسال للبناء',
   },
   preview: {
-    localhostPreview: 'localhost:3000/preview',
     liveGamePreview: 'معاينة مباشرة',
     liveAppPreview: 'معاينة مباشرة',
     generatingGame: 'جارٍ بناء مشروعك...',
@@ -1083,8 +1076,6 @@ const ar: TranslationKeys = {
     aiConfig: 'محرك الذكاء الاصطناعي والتفضيلات',
     zeroKeys: 'لا يتطلب مفاتيح API',
     kiloActive: 'بوابة Kilo AI نشطة',
-    builderEmailTitle: 'بريد المطور (وصول مجاني للاستوديو)',
-    builderEmailDesc: 'يُحفظ في متصفحك ويُرسل مع طلبات البناء المجانية. بدون كلمة مرور أو مفاتيح.',
     save: 'حفظ',
     saved: 'تم الحفظ',
     language: 'اللغة',

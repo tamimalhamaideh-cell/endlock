@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '@/i18n/LanguageContext';
 import type { LanguageCode } from '@/i18n/translations';
-import { getStoredUserEmail, maskUserEmail } from '@/services/aiService';
+import { maskUserEmail } from '@/services/aiService';
 
 export interface FeedbackEntry {
   id: string;
@@ -385,8 +385,6 @@ export function FeedbackModal({
   const [showSetupPin, setShowSetupPin] = useState(false);
   const [showUnlockPin, setShowUnlockPin] = useState(false);
 
-  const maskedStoredEmail = maskUserEmail(getStoredUserEmail());
-
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
@@ -685,11 +683,7 @@ export function FeedbackModal({
                 type="email"
                 value={email}
                 onChange={e => setEmail(e.target.value)}
-                placeholder={
-                  maskedStoredEmail
-                    ? `${copy.emailPlaceholder} (${maskedStoredEmail})`
-                    : copy.emailPlaceholder
-                }
+                placeholder={copy.emailPlaceholder}
                 autoComplete="off"
                 className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
               />

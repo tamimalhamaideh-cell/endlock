@@ -51,7 +51,6 @@ import {
 // Zero-Key Serverless /api/chat Kilo AI Gateway Client
 // ---------------------------------------------------------------------------
 
-export const USER_EMAIL_STORAGE_KEY = 'endlock_user_email';
 export const SELECTED_MODEL_TIER_STORAGE_KEY = 'endlock_selected_model_tier';
 
 export {
@@ -203,8 +202,6 @@ async function getDynamicOpenRouterFreeModels(signal?: AbortSignal): Promise<str
     return OPENROUTER_FALLBACK_FREE_MODELS;
   }
 }
-
-const EMAIL_VALIDATION_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 type ContentPart =
   | { type: 'text'; text: string }
@@ -363,11 +360,6 @@ export function setSelectedModelTier(model: FrontierModelId): void {
   emitQuotaUpdate();
 }
 
-export function isValidUserEmail(raw: string): boolean {
-  const normalized = raw.trim().toLowerCase();
-  return Boolean(normalized && normalized.length <= 254 && EMAIL_VALIDATION_REGEX.test(normalized));
-}
-
 export function maskUserEmail(email: string): string {
   const normalized = email.trim().toLowerCase();
   const atIdx = normalized.indexOf('@');
@@ -408,43 +400,6 @@ export function sanitizeClientErrorMessage(
   );
   cleaned = cleaned.replace(/\s+/g, ' ').trim();
   return cleaned ? cleaned.slice(0, 260) : fallback;
-}
-
-export function getStoredUserEmail(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    const saved = (localStorage.getItem(USER_EMAIL_STORAGE_KEY) || '').trim().toLowerCase();
-    return isValidUserEmail(saved) ? saved : '';
-  } catch {
-    return '';
-  }
-}
-
-export function setStoredUserEmail(rawEmail: string): string {
-  const normalized = rawEmail.trim().toLowerCase();
-  if (!isValidUserEmail(normalized)) {
-    throw new Error('Please enter a valid email address.');
-  }
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(USER_EMAIL_STORAGE_KEY, normalized);
-    } catch {
-      // ignore storage errors
-    }
-  }
-  emitQuotaUpdate();
-  return normalized;
-}
-
-export function clearStoredUserEmail(): void {
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.removeItem(USER_EMAIL_STORAGE_KEY);
-    } catch {
-      // ignore storage errors
-    }
-  }
-  emitQuotaUpdate();
 }
 
 export function getStoredByokProvider(): ByokProvider {
@@ -1633,7 +1588,6 @@ async function callServerChatProxySingle(
     );
   }
 
-  const email = getStoredUserEmail();
   const oauthOrManualKiloToken = await ensureFreshKiloToken().catch(() => getActiveKiloToken());
   const effectiveKiloToken =
     byok?.provider === 'kilo' && byok.apiKey
@@ -1658,9 +1612,6 @@ async function callServerChatProxySingle(
   const requestHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (isValidUserEmail(email)) {
-    requestHeaders['x-user-email'] = email;
-  }
   if (effectiveKiloToken) {
     requestHeaders.Authorization = `Bearer ${effectiveKiloToken}`;
   }
@@ -1844,8 +1795,8 @@ async function callServerChatProxy(
     callbacks
   );
 
-  // Seamless single continuation pass if code cut off mid-file (does not double-charge quota)
-  if (modeHint !== 'plan' && isCodeCutOffMidFile(firstAttempt.text, modeHint)) {
+  // Single-request fast streaming for builds; allow continuation only for non-build edits if truncated
+  if (modeHint === 'edit' && isCodeCutOffMidFile(firstAttempt.text, modeHint)) {
     const partialApp = extractPartialAppCodeForContinuation(firstAttempt.text);
     if (partialApp.trim().length > 60) {
       callbacks?.onActivity?.({
@@ -2266,13 +2217,24 @@ export function preFlightSanitizeHtml(rawHtml: string): string {
       const pureJsBody = sanitizeScriptTypeScript(body);
 
       if (scriptType === 'module') {
-        const esmResolvedBody = pureJsBody.replace(
-          /((?:^|\n)[ \t]*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"])([^./'"][^'"]*['"])/g,
-          (fm, prefix: string, rest: string) => {
-            if (/^(?:https?:\/\/|\/\/|data:|blob:)/i.test(rest)) return fm;
-            return `${prefix}https://esm.sh/${rest}`;
-          }
-        );
+        const hasCustomImportMap = /<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>/i.test(cleanHtml);
+        const esmResolvedBody = hasCustomImportMap
+          ? pureJsBody
+          : pureJsBody
+              .replace(
+                /((?:^|\n)[ \t]*(?:import|export)\s+(?:[^;{}]*|\{[^}]*\})\s+from\s+['"])([^./'"\n][^'"\n]*['"])/g,
+                (fm, prefix: string, rest: string) => {
+                  if (/^(?:https?:\/\/|\/\/|data:|blob:)/i.test(rest)) return fm;
+                  return `${prefix}https://esm.sh/${rest}`;
+                }
+              )
+              .replace(
+                /((?:^|\n)[ \t]*import\s+['"])([^./'"\n][^'"\n]*['"])/g,
+                (fm, prefix: string, rest: string) => {
+                  if (/^(?:https?:\/\/|\/\/|data:|blob:)/i.test(rest)) return fm;
+                  return `${prefix}https://esm.sh/${rest}`;
+                }
+              );
         const guardedModuleBody = rewriteUnsafeAddEventListeners(esmResolvedBody);
         return `${openTag}${guardedModuleBody}${closeTag}`;
       }
@@ -2566,7 +2528,7 @@ function finalizeExtractedFiles(files: VirtualFiles): VirtualFiles {
   }
   const combinedSource = Object.values(result).join('\n');
   const usesThreeOr3DHelpers =
-    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
+    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
       combinedSource
     );
   if (result['index.html'] && typeof result['index.html'] === 'string') {
@@ -2938,6 +2900,16 @@ STRICT CONTROL & BUTTON PLACEMENT RULE (ERGONOMIC ZONES):
 - Start / Pause / Game Over / Restart buttons MUST be centered inside a clean modal overlay (\`fixed inset-0 z-30 flex items-center justify-center\`).
 - Score, Lives/HP, Wave/Level, and Best Score HUD MUST sit neatly at \`fixed top-4 left-4 right-4 z-10 pointer-events-none\` (use pointer-events-auto only on the compact Mute/Pause button). NEVER float random buttons or HUD labels awkwardly over the middle of the playfield.
 
+WORKING PLAY / START OVERLAY RULE (MANDATORY — NEVER GET STUCK ON TITLE SCREEN):
+- Every Start / Play / Play Again button inside the title or game-over overlay MUST immediately:
+  1) Hide the overlay element (\`overlay.style.display = 'none'\` AND \`overlay.classList.add('hidden')\`),
+  2) Set \`gameStarted = true\` (and \`isPaused = false; isGameOver = false\`),
+  3) Focus the game canvas (\`canvas.focus?.(); window.focus?.();\`),
+  4) Initialize/resume Web Audio safely inside \`try { ... } catch(e) {}\` (NEVER let audio failure block startGame),
+  5) Trigger/ensure the active \`requestAnimationFrame(loop)\` gameplay update starts immediately.
+- Wire BOTH \`click\`/\`pointerdown\` on the Play/Start button (with \`pointer-events: auto\` and high \`z-index\`) AND \`Enter\` / \`Space\` keydown to \`startGame()\` so players can launch gameplay effortlessly by click or keyboard.
+- NEVER place a transparent \`pointer-events: auto\` overlay div or HUD layer on top of the Start/Play button!
+
 PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
 - Full-viewport responsive layout (html,body{margin:0;width:100%;height:100%;overflow:hidden}) and zero external broken image URLs (use procedural Canvas2D/Three.js or \`window.MediaHelper.image(keyword, w, h)\` if any artwork URL is needed).
 - Explicit canvas sizing BEFORE spawning any entities: immediately set canvas.width = window.innerWidth; canvas.height = window.innerHeight; and attach a window resize listener first.
@@ -2945,21 +2917,23 @@ PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
 - Smooth 60fps requestAnimationFrame(loop) with clamped delta-time (Canvas 2D for 2D games, or REAL Three.js WebGL via https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js whenever ANY 3D game is requested).
 - MANDATORY REAL 3D GAME ENGINE RULE (WHENEVER ANY 3D GAME IS REQUESTED — e.g. 3D tank battle, car racer, arena game, shooter, FPS, third-person, open world):
   - \`index.html\` MUST load \`<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>\` in \`<head>\` BEFORE \`app.js\`.
-  - \`app.js\` MUST create a real \`new THREE.Scene()\`, \`new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000)\`, \`new THREE.WebGLRenderer({ antialias: true })\` (appended/mounted full-viewport), real \`THREE.AmbientLight\` + \`THREE.DirectionalLight\` (with shadows and sky/fog), and set \`window.THREE = THREE;\`.
+  - \`app.js\` MUST create a real \`new THREE.Scene()\`, \`new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000)\`, \`new THREE.WebGLRenderer({ antialias: true })\` (appended/mounted full-viewport), real \`THREE.AmbientLight\` + \`THREE.DirectionalLight\`, call \`window.AssetHelper.setSkybox('cyberpunk' | 'sunset' | 'space' | 'desert' | 'forest')\` so the world NEVER renders against an empty black void, and set \`window.THREE = THREE;\`.
   - \`app.js\` MUST build rich 3D terrain, vehicles, trees, characters, and arena props using real Three.js 3D meshes AND the pre-injected helpers:
-    - \`window.AssetHelper.createLowPolyTerrain()\`, \`window.AssetHelper.createCar({ color })\`, \`window.AssetHelper.createTree({ x, z, scale })\`, \`window.AssetHelper.createCharacter({ color })\`, \`window.AssetHelper.createTexture('road' | 'grass' | 'grid')\`
+    - \`window.AssetHelper.setSkybox('cyberpunk' | 'sunset' | 'space' | 'desert' | 'forest')\`, \`createLowPolyTerrain()\`, \`createCar({ color })\`, \`createTree({ x, z, scale })\`, \`createCharacter({ color })\`, \`createTexture('road' | 'grass' | 'grid')\`
     - \`window.ControlHelper.attachThirdPerson(camera, playerMesh, { speed, distance, height })\` (or \`attachFirstPerson(camera, playerObj, opts)\`)
+    - \`window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win')\` for instant zero-asset synthesized sound effects (NEVER invent external .mp3 URLs!)
     - \`window.JuiceHelper.shake(intensity, durationMs)\`, \`hitStop(ms)\`, \`squash(mesh)\`, \`floatingText(text, pos, { camera })\`
     - \`window.GameHelper.setScore(val)\`, \`setHealth(hp, maxHp)\`, \`gameOver({ title, score, bestScore, onRestart })\`, \`showToast(msg, type)\`
   - NEVER fake a 3D game with a flat 2D \`<canvas>\` \`getContext('2d')\` triangle or top-down 2D shapes!
-- Glowing procedural graphics, particle bursts, screen shake on hits, and Web Audio API procedural sound effects (with Mute toggle).
+- Glowing procedural graphics, particle bursts, screen shake on hits, and zero-asset synthesized SFX via \`window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win')\` (with Mute toggle via \`window.SoundHelper.setMuted(bool)\`).
 - ALWAYS iterate bullets, enemies, pickups, and particles using reverse loops: for (let i = arr.length - 1; i >= 0; i--) { ... } when updating/splicing so array mutations never skip items or crash.
 - LocalStorage Best Score persistence (plus \`await window.DataHelper?.save('leaderboard', ...)\` / \`await window.DataHelper?.getAll('leaderboard')\` or \`window.EndlockDB\` whenever a shared/global leaderboard or multi-user score table is requested—NEVER redeclare \`window.DataHelper\` or \`window.EndlockDB\`) and crisp MENU / PLAYING / GAMEOVER state transitions.
 - LIVE TUNABLE PHYSICS & CONFIG (\`window.GAME_CONFIG\`):
   - At the top of \`app.js\`, expose tunable numeric constants in \`window.GAME_CONFIG = { speed: 5, jumpForce: 12, gravity: 0.6, spawnRate: 1.5, ... }\` (choosing 3-6 numeric gameplay parameters relevant to the game).
   - Read \`window.GAME_CONFIG.<key>\` dynamically inside the animation/physics update loop (do NOT copy them into fixed constants once at startup) so the live Tweak Physics sliders update gameplay at 60fps!
 - PRE-LOADED RUNTIME HELPERS (ALREADY AVAILABLE ON window — DO NOT REWRITE FROM SCRATCH):
-  - \`window.AssetHelper\`: \`createLowPolyTerrain(opts)\`, \`createCar(opts)\`, \`createTree(opts)\`, \`createCharacter(opts)\`, \`createTexture('road' | 'grass' | 'grid' | 'checker' | 'wood')\` (when using Three.js, set \`window.THREE = THREE;\` and assign clear \`.name\` labels like \`player.name = 'Player'\` or \`car.name = 'PlayerCar'\` to meshes/groups).
+  - \`window.AssetHelper\`: \`setSkybox('cyberpunk' | 'sunset' | 'space' | 'desert' | 'forest')\` (creates a 360° gradient sky dome, matching \`THREE.FogExp2\`, and balanced lighting in 1 line!), \`createLowPolyTerrain(opts)\`, \`createCar(opts)\`, \`createTree(opts)\`, \`createCharacter(opts)\`, \`createTexture('road' | 'grass' | 'grid' | 'checker' | 'wood')\` (when using Three.js, set \`window.THREE = THREE;\` and assign clear \`.name\` labels like \`player.name = 'Player'\` or \`car.name = 'PlayerCar'\` to meshes/groups).
+  - \`window.SoundHelper\`: \`play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win', opts)\`, \`setMuted(bool)\`, \`isMuted()\` (zero-asset Web Audio API synthesizer — zero .mp3 links!).
   - \`window.EffectsHelper\`: \`addBloom(renderer, scene, camera)\`, \`spawnParticles(sceneOrPos, posOrOpts, opts)\`.
   - \`window.JuiceHelper\`: \`shake(intensity, durationMs, target)\`, \`hitStop(ms)\`, \`squash(meshOrEl)\`, \`floatingText(text, pos, { camera })\`.
   - \`window.ControlHelper\`: \`attachThirdPerson(camera, targetMesh, { speed, distance, height })\`, \`attachFirstPerson(camera, playerObj, opts)\` (WASD, mouse look, and mobile touch joystick included).
@@ -3028,7 +3002,7 @@ PRE-LOADED RUNTIME HELPERS (ALREADY AVAILABLE ON window — DO NOT REWRITE FROM 
   - \`window.DataHelper.setUser(user)\` / \`window.DataHelper.getUser()\` -> stores/reads active logged-in user (pass \`null\` to sign out)
 - \`window.MediaHelper\`: \`window.MediaHelper.image(keyword, width, height)\` (guaranteed onerror SVG fallback!) & \`window.MediaHelper.svg(keyword, width, height)\`
 - \`window.EndlockAI\`: \`await window.EndlockAI.ask(prompt, opts)\` -> real AI completions out of the box! Whenever the user asks for an AI-powered app (AI study assistant, summarizer, tutor, meal planner, copywriter, flashcard generator, etc.) and does NOT explicitly request custom third-party BYOK key setup, wire AI actions directly to \`await window.EndlockAI.ask(userPrompt)\` with a clean loading spinner and friendly error handling (NEVER leave fake hardcoded AI answers!).
-- \`window.GameHelper\`, \`window.JuiceHelper\`, \`window.EffectsHelper\`, \`window.AssetHelper\`, \`window.ControlHelper\`, \`window.PeerHelper\` (3D meshes, particles, shake/floatingText/squash, third/first-person camera controls, score/health HUD, P2P multiplayer via \`PeerHelper.host()/join()/sync()\`).
+- \`window.GameHelper\`, \`window.SoundHelper\`, \`window.JuiceHelper\`, \`window.EffectsHelper\`, \`window.AssetHelper\`, \`window.ControlHelper\`, \`window.PeerHelper\` (3D meshes + \`AssetHelper.setSkybox('cyberpunk' | 'sunset' | 'space' | 'desert' | 'forest')\`, zero-asset Web Audio SFX via \`SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win')\`, particles, shake/floatingText/squash, third/first-person camera controls, score/health HUD, P2P multiplayer via \`PeerHelper.host()/join()/sync()\`).
 - \`window.EndlockDB\`: \`await window.EndlockDB.get(key)\` & \`await window.EndlockDB.set(key, value)\` for shared cross-visitor state.
 - \`window.APP_SECRETS\`: For checkout/payment flows in stores or SaaS billing, check \`window.APP_SECRETS?.STRIPE_PAYMENT_LINK\` first — if set, render a working Stripe Checkout button/redirect link (\`target="_blank" rel="noopener noreferrer"\`), otherwise show an interactive demo checkout modal!
 
@@ -3503,6 +3477,7 @@ const KNOWN_BROWSER_GLOBALS = new Set([
   'EndlockDB',
   'PeerHelper',
   'AssetHelper',
+  'SoundHelper',
   'EffectsHelper',
   'JuiceHelper',
   'ControlHelper',
@@ -3917,7 +3892,7 @@ DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
       ];
       if (wants3DEdit) {
         targetedHints.push(
-          'REAL 3D THREE.JS REQUIREMENT: Keep/use Three.js (https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js) in index.html, real THREE.Scene + THREE.PerspectiveCamera + THREE.WebGLRenderer + AmbientLight/DirectionalLight + window.AssetHelper (createLowPolyTerrain, createCar, createTree, createCharacter), window.ControlHelper.attachThirdPerson(...), window.JuiceHelper, and window.GameHelper—NEVER replace 3D with a flat 2D <canvas> triangle.'
+          'REAL 3D THREE.JS REQUIREMENT: Keep/use Three.js (https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js) in index.html, real THREE.Scene + THREE.PerspectiveCamera + THREE.WebGLRenderer + AmbientLight/DirectionalLight + window.AssetHelper.setSkybox(\'cyberpunk\' | \'sunset\' | \'space\' | \'desert\' | \'forest\') + window.AssetHelper (createLowPolyTerrain, createCar, createTree, createCharacter), window.SoundHelper.play(...), window.ControlHelper.attachThirdPerson(...), window.JuiceHelper, and window.GameHelper—NEVER replace 3D with a flat 2D <canvas> triangle.'
         );
       }
       if (activeVibePreset) {
@@ -4252,9 +4227,10 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
       extraBuildHints.push(
         `MANDATORY REAL 3D THREE.JS + BUILT-IN GAME HELPERS ARCHITECTURE (NON-NEGOTIABLE):
 - index.html MUST include \`<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>\` inside \`<head>\` BEFORE your deferred game scripts.
-- app.js MUST instantiate a real \`new THREE.Scene()\`, \`new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000)\`, \`new THREE.WebGLRenderer({ antialias: true })\` sized to the full viewport, \`THREE.AmbientLight\` + \`THREE.DirectionalLight\` (with shadows + sky/fog), and set \`window.THREE = THREE;\`.
-- MUST build the 3D world, vehicles/tanks/characters, props, camera controller, juice, and HUD using real Three.js meshes AND the pre-injected helpers:
-  * \`window.AssetHelper\`: \`createLowPolyTerrain()\`, \`createCar({ color })\`, \`createTree({ x, z, scale })\`, \`createCharacter({ color })\`, \`createTexture('road' | 'grass' | 'grid')\`
+- app.js MUST instantiate a real \`new THREE.Scene()\`, \`new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000)\`, \`new THREE.WebGLRenderer({ antialias: true })\` sized to the full viewport, \`THREE.AmbientLight\` + \`THREE.DirectionalLight\`, call \`window.AssetHelper.setSkybox('cyberpunk' | 'sunset' | 'space' | 'desert' | 'forest')\` so the scene has a 360° sky dome + fog (NEVER an empty black void), and set \`window.THREE = THREE;\`.
+- MUST build the 3D world, vehicles/tanks/characters, props, camera controller, juice, SFX, and HUD using real Three.js meshes AND the pre-injected helpers:
+  * \`window.AssetHelper\`: \`setSkybox('cyberpunk' | 'sunset' | 'space' | 'desert' | 'forest')\`, \`createLowPolyTerrain()\`, \`createCar({ color })\`, \`createTree({ x, z, scale })\`, \`createCharacter({ color })\`, \`createTexture('road' | 'grass' | 'grid')\`
+  * \`window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win')\` (zero external .mp3 links)
   * \`window.ControlHelper.attachThirdPerson(camera, playerMesh, { speed, distance, height })\` (or \`attachFirstPerson(camera, playerObj, opts)\`)
   * \`window.JuiceHelper.shake(intensity, durationMs)\`, \`hitStop(ms)\`, \`squash(mesh)\`, \`floatingText(text, pos, { camera })\`
   * \`window.GameHelper.setScore(val)\`, \`setHealth(hp, maxHp)\`, \`gameOver({ title, score, bestScore, onRestart })\`, \`showToast(msg, type)\`
@@ -4309,10 +4285,10 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     const attachmentText = formatAttachmentsText(attachments);
     const engineerSystem = isGame ? HIGH_GRAPHICS_GAME_SYSTEM_PROMPT : PRO_WEB_APP_SYSTEM_PROMPT;
     const gameVisualDesc = wants3DGame
-      ? 'REAL 3D WebGL scene powered by Three.js (<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script> in index.html, new THREE.Scene(), new THREE.PerspectiveCamera(), new THREE.WebGLRenderer(), AmbientLight + DirectionalLight, window.AssetHelper, window.ControlHelper.attachThirdPerson(...), window.JuiceHelper, and window.GameHelper — NEVER a flat 2D canvas triangle!)'
+      ? 'REAL 3D WebGL scene powered by Three.js (<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script> in index.html, new THREE.Scene(), new THREE.PerspectiveCamera(), new THREE.WebGLRenderer(), AmbientLight + DirectionalLight, window.AssetHelper.setSkybox(\'cyberpunk\' | \'sunset\' | \'space\' | \'desert\' | \'forest\'), window.AssetHelper, window.SoundHelper.play(...), window.ControlHelper.attachThirdPerson(...), window.JuiceHelper, and window.GameHelper — NEVER a flat 2D canvas triangle!)'
       : 'explicit canvas.width = window.innerWidth; canvas.height = window.innerHeight; + resize listener BEFORE spawning entities, active animated background + player preview on frame 1, reverse loops for (let i = arr.length - 1; i >= 0; i--), glowing procedural Canvas2D graphics';
     const baseUserPrompt = isGame
-      ? `Build a complete, vibrant, immediately playable 60fps ${wants3DGame ? '3D Three.js WebGL' : 'HTML5'} game output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='} (complete <!DOCTYPE html>...</html> in index.html). Expose tunable gameplay constants at the top of ${useMultiFileBlueprint ? 'state.js (or app.js)' : 'app.js'} inside window.GAME_CONFIG = { speed: ..., jumpForce: ..., gravity: ..., spawnRate: ... } and read them dynamically from window.GAME_CONFIG inside the 60fps update loop. Include Google Fonts (Inter/Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), DOMContentLoaded + el?.addEventListener + event delegation, ${gameVisualDesc}, particle bursts, screen shake, try/catch Web Audio SFX, ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
+      ? `Build a complete, vibrant, immediately playable 60fps ${wants3DGame ? '3D Three.js WebGL' : 'HTML5'} game output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='} (complete <!DOCTYPE html>...</html> in index.html). Expose tunable gameplay constants at the top of ${useMultiFileBlueprint ? 'state.js (or app.js)' : 'app.js'} inside window.GAME_CONFIG = { speed: ..., jumpForce: ..., gravity: ..., spawnRate: ... } and read them dynamically from window.GAME_CONFIG inside the 60fps update loop. Include Google Fonts (Inter/Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), DOMContentLoaded + el?.addEventListener + event delegation, ${gameVisualDesc}, particle bursts, screen shake, zero-asset SFX via window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win'), ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
       : `Build a polished, production-grade responsive web app output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='}. Include Google Fonts (Inter + Cairo for Arabic) and Tailwind CDN in index.html, generous spacing (p-6 / gap-6), crisp typography hierarchy, border-white/10 (dark) or border-slate-200/80 (light) glassmorphic depth, inline Lucide SVGs / window.lucide, realistic domain sample data (NEVER "Lorem ipsum" or "Item 1"), pre-injected window.UIHelper (toast, modal, chart, exportCSV) + window.AppHelper (router, authModal) + window.DataHelper persistence, and DOMContentLoaded + el?.addEventListener + container event delegation for: ${prompt}`;
     extraBuildHints.push(suggestionsLangHint);
     const promptWithHints =
@@ -4351,99 +4327,6 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
       (Boolean(activeExtracted.files['App.tsx']) &&
         !hasRenderableJsxOutput(activeExtracted.files['App.tsx']));
 
-    if (missingRenderableApp) {
-      callbacks?.onActivity?.({
-        kind: 'info',
-        text: '⚠️ Retrying clean multi-file output...',
-      });
-      callbacks?.onStreamChunk?.('');
-      try {
-        const retryResult = await callServerChatProxy(
-          [
-            {
-              role: 'system',
-              content:
-                `Output ONLY complete modular files using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (or one complete <!DOCTYPE html> ... </html>). NEVER output partial diff blocks (<<<SEARCH, ===, >>>REPLACE). Include Tailwind CDN + Google Fonts Inter/Cairo, wrap JS in DOMContentLoaded with optional chaining (el?.addEventListener) and container event delegation, and wrap any Web Audio code in try { ... } catch(e) {} initializing AudioContext only on click/keydown.${wants3DGame ? ' Because this is a 3D game, index.html MUST load https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js and app.js MUST create real THREE.Scene, THREE.PerspectiveCamera, THREE.WebGLRenderer, lighting, and use window.AssetHelper, window.ControlHelper.attachThirdPerson, window.JuiceHelper, and window.GameHelper—NEVER a flat 2D canvas triangle!' : ''} ${suggestionsLangHint}`,
-            },
-            {
-              role: 'user',
-              content: `Create a complete runnable HTML/CSS/JS ${isGame ? 'game' : 'web app'} for: ${prompt.slice(0, 600)}`,
-            },
-          ],
-          wrappedBuildCallbacks,
-          { maxTokens: 16000, timeoutMs: 240000, modeHint: 'build', purpose: 'heal' }
-        );
-        latestRawResponse = retryResult.text;
-        const retryBuildSuggestions = extractAndStripSuggestions(retryResult.text);
-        if (retryBuildSuggestions.suggestions.length > 0) {
-          activeSuggestions = retryBuildSuggestions.suggestions;
-        }
-        const recovered = extractProjectFilesSmart(retryBuildSuggestions.cleaned);
-        const recoveredHasDiff = Object.values(recovered.files).some(v => containsDiffMarkers(v));
-        const recoveredHtmlOk =
-          !recovered.files['index.html'] ||
-          Boolean(recovered.files['App.tsx']) ||
-          isCompleteHtmlDocument(recovered.files['index.html']);
-        if (
-          recovered.hasRunnableEntry &&
-          !recoveredHasDiff &&
-          recoveredHtmlOk &&
-          (!recovered.files['App.tsx'] || hasRenderableJsxOutput(recovered.files['App.tsx']))
-        ) {
-          activeExtracted = recovered;
-        }
-      } catch (recoveryErr) {
-        if (isAbortError(recoveryErr, callbacks?.signal)) throw recoveryErr;
-      }
-    }
-
-    // Real 3D Three.js verification guard: never accept a flat 2D canvas triangle when a 3D game was requested
-    if (
-      wants3DGame &&
-      activeExtracted.hasRunnableEntry &&
-      !isReactVirtualProject(activeExtracted.files) &&
-      !hasRealThreeJsScene(activeExtracted.files) &&
-      !callbacks?.signal?.aborted
-    ) {
-      callbacks?.onActivity?.({
-        kind: 'heal',
-        text: '🎮 Upgrading 3D game to real Three.js WebGL + AssetHelper & ControlHelper...',
-      });
-      callbacks?.onStreamChunk?.('');
-      try {
-        const upgrade3DRes = await callServerChatProxy(
-          [
-            { role: 'system', content: HIGH_GRAPHICS_GAME_SYSTEM_PROMPT },
-            {
-              role: 'user',
-              content: `Rebuild this as a REAL 3D Three.js WebGL game (do NOT use a flat 2D canvas triangle!).
-index.html MUST include <script src="${THREE_JS_CDN_URL}"></script> in <head>.
-app.js MUST create a real new THREE.Scene(), new THREE.PerspectiveCamera(...), new THREE.WebGLRenderer({ antialias: true }), THREE.AmbientLight + THREE.DirectionalLight, set window.THREE = THREE, and use window.AssetHelper (createLowPolyTerrain(), createCar(), createTree(), createCharacter()), window.ControlHelper.attachThirdPerson(camera, playerMesh, ...), window.JuiceHelper, and window.GameHelper.
-Request: ${prompt.slice(0, 700)}\n${suggestionsLangHint}`,
-            },
-          ],
-          wrappedBuildCallbacks,
-          { maxTokens: 16000, timeoutMs: 240000, modeHint: 'build', purpose: 'heal' }
-        );
-        const upgradedSuggestions = extractAndStripSuggestions(
-          extractPlanFromStream(upgrade3DRes.text).cleaned
-        );
-        if (upgradedSuggestions.suggestions.length > 0) {
-          activeSuggestions = upgradedSuggestions.suggestions;
-        }
-        const upgradedExtracted = extractProjectFilesSmart(upgradedSuggestions.cleaned);
-        if (
-          upgradedExtracted.hasRunnableEntry &&
-          !Object.values(upgradedExtracted.files).some(v => containsDiffMarkers(v)) &&
-          hasRealThreeJsScene(upgradedExtracted.files)
-        ) {
-          activeExtracted = upgradedExtracted;
-        }
-      } catch (upgradeErr) {
-        if (isAbortError(upgradeErr, callbacks?.signal)) throw upgradeErr;
-      }
-    }
-
     const finalFilesHaveDiff = Object.values(activeExtracted.files).some(v =>
       containsDiffMarkers(v)
     );
@@ -4453,6 +4336,7 @@ Request: ${prompt.slice(0, 700)}\n${suggestionsLangHint}`,
       !isCompleteHtmlDocument(activeExtracted.files['index.html']);
 
     if (
+      !missingRenderableApp &&
       activeExtracted.hasRunnableEntry &&
       !finalFilesHaveDiff &&
       !finalHtmlInvalid &&
@@ -4477,7 +4361,7 @@ Request: ${prompt.slice(0, 700)}\n${suggestionsLangHint}`,
         callbacks?.onActivity?.({ kind: 'file', filePath: fp, text: `Created ${fp}` });
       }
 
-      // SINGLE-PASS FAST BUILD (No multi-round sequential milestone loops)
+      // SINGLE-PASS FAST BUILD (1 single streaming request — zero multi-round chaining)
       if (rawPlanItems.length > 0) {
         const dedupedMilestones = mergePlanBullets([], rawPlanItems);
         callbacks?.onPlanChecklist?.(dedupedMilestones);
@@ -4491,8 +4375,8 @@ Request: ${prompt.slice(0, 700)}\n${suggestionsLangHint}`,
         });
       }
 
-      // PHASE 3: Cross-File Symbol & DOM ID Verifier (auto-patch mismatches before rendering)
-      callbacks?.onStepPhase?.('verify', 'Phase 3/3: Verifying cross-file symbols & DOM IDs');
+      // Instant local Phase 3 verifier (auto-patches missing DOM IDs / symbol stubs without extra AI calls)
+      callbacks?.onStepPhase?.('verify', 'Verifying cross-file symbols & DOM IDs');
       const verifiedResult = verifyAndRepairCrossFileSymbolsAndDomIds(
         workingFiles,
         parsedArchContract,
@@ -4503,71 +4387,6 @@ Request: ${prompt.slice(0, 700)}\n${suggestionsLangHint}`,
         workingBundled = !isReactVirtualProject(workingFiles)
           ? preFlightSanitizeHtml(bundleVirtualFiles(workingFiles, effectiveType))
           : bundleVirtualFiles(workingFiles, effectiveType);
-      }
-
-      // If any cross-file symbol from the <architecture> contract or app calls is missing, run 1 targeted surgical repair pass
-      if (
-        verifiedResult.missingSymbols.length > 0 &&
-        !isReactVirtualProject(workingFiles) &&
-        !callbacks?.signal?.aborted
-      ) {
-        callbacks?.onActivity?.({
-          kind: 'heal',
-          text: `🔧 Phase 3/3 Repairing ${verifiedResult.missingSymbols.length} missing cross-file symbol(s): ${verifiedResult.missingSymbols.slice(0, 3).join(', ')}`,
-        });
-        try {
-          const repairRes = await callServerChatProxy(
-            [
-              {
-                role: 'system',
-                content:
-                  'You are Phase 3 Cross-File Symbol Verifier. Implement ONLY the missing functions/globals cleanly across the existing modular files using targeted <<<<<<< SEARCH / ======= / >>>>>>> REPLACE patches inside ===FILE: path=== (or full file replacement if cleaner). Pure Vanilla JS only, zero stubs or TODOs.',
-              },
-              {
-                role: 'user',
-                content: `Fix these missing cross-file symbols before rendering: ${verifiedResult.missingSymbols.join(', ')}\n\n${buildSurgicalFileContext(workingFiles, verifiedResult.missingSymbols.join(' ')).contextText}`,
-              },
-            ],
-            wrapCallbacksWithFileActivity(callbacks, 'patch'),
-            { maxTokens: 8000, timeoutMs: 120000, modeHint: 'edit', purpose: 'heal' }
-          );
-          const repairedParsed = parseAiVirtualOutput(extractPlanFromStream(repairRes.text).cleaned);
-          if (repairedParsed.foundAnyBlock) {
-            const candidateRepair: VirtualFiles = { ...workingFiles };
-            let repairChanged = false;
-            for (const [fp, blockContent] of Object.entries(repairedParsed.files)) {
-              if (containsDiffMarkers(blockContent) && candidateRepair[fp]) {
-                const patchRes = applySearchReplacePatches(candidateRepair[fp], blockContent);
-                if (patchRes.allMatched && patchRes.updated && !containsDiffMarkers(patchRes.updated)) {
-                  candidateRepair[fp] = patchRes.updated;
-                  repairChanged = true;
-                }
-              } else if (!containsDiffMarkers(blockContent) && blockContent.trim()) {
-                candidateRepair[fp] = blockContent;
-                repairChanged = true;
-              }
-            }
-            if (repairChanged) {
-              const cleanedRepair = finalizeExtractedFiles(
-                sanitizeVirtualFiles(candidateRepair, effectiveType)
-              );
-              const postVerify = verifyAndRepairCrossFileSymbolsAndDomIds(
-                cleanedRepair,
-                parsedArchContract,
-                callbacks
-              );
-              const bundledRepair = preFlightSanitizeHtml(
-                bundleVirtualFiles(postVerify.files, effectiveType)
-              );
-              if (bundledRepair && !containsDiffMarkers(bundledRepair) && isCompleteHtmlDocument(bundledRepair)) {
-                workingFiles = postVerify.files;
-                workingBundled = bundledRepair;
-              }
-            }
-          }
-        } catch (verifyErr) {
-          if (isAbortError(verifyErr, callbacks?.signal)) throw verifyErr;
-        }
       }
 
       const fileList = Object.keys(workingFiles);
