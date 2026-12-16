@@ -94,9 +94,9 @@ import type {
 
 const BUILD_STEP_DEFINITIONS: { id: BuildStepId; label: string }[] = [
   { id: 'inspect', label: 'Inspecting request & routing engine' },
-  { id: 'design', label: 'Phase 1: Architecture & schema contract' },
-  { id: 'write', label: 'Phase 2: Writing modular files' },
-  { id: 'verify', label: 'Phase 3: Verifying symbols, DOM IDs & bundle' },
+  { id: 'design', label: 'Connecting to fast single-pass AI stream' },
+  { id: 'write', label: 'Writing modular HTML, CSS & JS files' },
+  { id: 'verify', label: 'Verifying syntax & live preview bundle' },
   { id: 'done', label: 'Done' },
 ];
 
@@ -2360,7 +2360,7 @@ export default function App() {
               </div>
             )}
 
-            {/* Free Builds Pill */}
+            {/* Free Builds / Kilo Connection Pill */}
             {byokConfig ? (
               <div className="inline-flex items-center gap-1.5">
                 <span
@@ -2379,10 +2379,26 @@ export default function App() {
                   <span>{byokConfig.name || 'Pro BYOK Active'}</span>
                 </span>
                 <span className="hidden items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 2xl:inline-flex">
-                  <InfinityIcon size={12} className="text-emerald-600" />
-                  <span>{t.credits.byokFreeUnlimited}</span>
+                  {byokConfig.provider === 'kilo' ? (
+                    <Zap size={12} className="text-emerald-600" fill="currentColor" />
+                  ) : (
+                    <InfinityIcon size={12} className="text-emerald-600" />
+                  )}
+                  <span>
+                    {byokConfig.provider === 'kilo'
+                      ? 'Kilo Account Connected (Free Tier Active)'
+                      : t.credits.byokFreeUnlimited}
+                  </span>
                 </span>
               </div>
+            ) : hasKiloToken ? (
+              <span
+                title="Connected to Kilo AI Gateway (Free Tier Active)"
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/85 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 shadow-2xs"
+              >
+                <Zap size={12} className="text-emerald-600" fill="currentColor" />
+                <span>Kilo Account Connected (Free Tier Active)</span>
+              </span>
             ) : (
               <button
                 type="button"

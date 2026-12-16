@@ -1628,6 +1628,7 @@ async function callServerChatProxySingle(
         purpose,
         mode: purpose === 'plan' || purpose === 'brainstorm' ? 'plan' : 'build',
         model: requestedModel,
+        reasoning: { enabled: false, effort: 'none' },
       }),
     });
 
@@ -2876,6 +2877,11 @@ PLAN-FIRST CHECKLIST & CRITICAL OUTPUT FORMAT:
 ===FILE: app.js===
 (Complete modular 60fps game engine wrapped inside document.addEventListener('DOMContentLoaded', () => { ... }); Annotate major sections with // [SECTION: Section Name] comments like // [SECTION: Game Config & State], // [SECTION: Physics & Collision Loop], // [SECTION: Rendering & Particles], // [SECTION: Audio & Input Controls] for Code X-Ray readability!)
 
+CRITICAL LENGTH & COMPLETENESS RULES:
+- Keep total generated code under 450 lines. Be concise, modular, and NEVER write placeholder data arrays or repetitive boilerplate.
+- Rely on pre-loaded helpers (UIHelper, AppHelper, DataHelper, AssetHelper, SoundHelper, EffectsHelper, ControlHelper, GameHelper, JuiceHelper, PeerHelper) instead of writing custom CSS modals, physics engines, or SVG icons from scratch.
+- Always close every function, bracket, and <script> tag cleanly.
+
 DOM & ZERO-CRASH ARCHITECTURE (MANDATORY):
 - STRICT 100% PURE VANILLA JAVASCRIPT RULE (CRITICAL — ZERO TYPESCRIPT SYNTAX IN <script> OR app.js):
   - Strictly forbid ANY TypeScript syntax inside generated <script> tags or app.js!
@@ -2964,6 +2970,11 @@ PLAN-FIRST CHECKLIST & CRITICAL OUTPUT FORMAT:
 (Clean custom CSS variables, glassmorphic card tokens, crisp 1px subtle border styling, smooth hover transitions, custom scrollbar/focus styles, font-family pairing using 'Inter' and 'Cairo' for Arabic/RTL)
 ===FILE: app.js===
 (Complete modular application state, realistic domain starter data, event delegation, search/filter/modal logic, and persistence wrapped inside document.addEventListener('DOMContentLoaded', () => { ... }); Annotate major blocks with // [SECTION: Section Name] comments like // [SECTION: State & DataHelper], // [SECTION: Rendering & UI Components], // [SECTION: Event Handlers & Modals] for Code X-Ray readability!)
+
+CRITICAL LENGTH & COMPLETENESS RULES:
+- Keep total generated code under 450 lines. Be concise, modular, and NEVER write placeholder data arrays or repetitive boilerplate.
+- Rely on pre-loaded helpers (UIHelper, AppHelper, DataHelper, AssetHelper, SoundHelper, EffectsHelper, ControlHelper, GameHelper, JuiceHelper, PeerHelper) instead of writing custom CSS modals, physics engines, or SVG icons from scratch.
+- Always close every function, bracket, and <script> tag cleanly.
 
 PRO SAAS / LOVABLE-GRADE DESIGN SYSTEM (MANDATORY):
 - Typography & Spacing Guardrail (MANDATORY):
@@ -3366,35 +3377,11 @@ export function wrapCallbacksWithFileActivity(
   if (!callbacks) return undefined;
   const seenFiles = new Set<string>();
   let emittedWritePhase = false;
-  let emittedArchLog = false;
-  let emittedBlueprintLog = false;
   let lastPlanSig = '';
   return {
     ...callbacks,
     onStreamChunk: partialText => {
       callbacks.onStreamChunk?.(partialText);
-      const { architecture } = extractArchitectureFromStream(partialText);
-      if (architecture && !emittedArchLog) {
-        emittedArchLog = true;
-        callbacks.onActivity?.({
-          kind: 'plan',
-          text: `🏗️ Phase 1/3 Architecture & Schema locked (${architecture.files.length} modules${
-            architecture.schemaSummary ? ` · schema: ${architecture.schemaSummary}` : ''
-          })`,
-          detail: architecture.files.join(' → '),
-        });
-      }
-      const { blueprint } = extractBlueprintFromStream(partialText);
-      if (blueprint && !emittedBlueprintLog && !emittedArchLog) {
-        emittedBlueprintLog = true;
-        callbacks.onActivity?.({
-          kind: 'plan',
-          text: `📐 Blueprint contract locked (${blueprint.files.length} files${
-            blueprint.globals.length > 0 ? `, ${blueprint.globals.length} shared globals` : ''
-          })`,
-          detail: blueprint.files.join(' → '),
-        });
-      }
       const { items: planItems } = extractPlanFromStream(partialText);
       if (planItems.length > 0) {
         const sig = planItems.join('|');
@@ -3654,12 +3641,12 @@ export function verifyAndRepairCrossFileSymbolsAndDomIds(
   if (fixesApplied.length > 0) {
     callbacks?.onActivity?.({
       kind: 'heal',
-      text: `🔧 Phase 3/3 Verifier auto-patched ${fixesApplied.length} mismatch${fixesApplied.length === 1 ? '' : 'es'}: ${fixesApplied[0]}`,
+      text: `🔧 Quick Verifier auto-patched ${fixesApplied.length} mismatch${fixesApplied.length === 1 ? '' : 'es'}: ${fixesApplied[0]}`,
     });
   } else if (missingSymbols.length === 0) {
     callbacks?.onActivity?.({
       kind: 'heal',
-      text: `✅ Phase 3/3 Cross-File Symbol & DOM ID Verifier passed (${htmlDefinedIds.size} IDs, ${jsFiles.length} JS modules)`,
+      text: `✅ Cross-File Symbol & DOM ID Verifier passed (${htmlDefinedIds.size} IDs, ${jsFiles.length} JS modules)`,
     });
   }
 
@@ -4203,18 +4190,12 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     // SINGLE-PASS FAST STREAMING BUILD MODE
     const effectiveType = resolveEffectiveCreationType(prompt, creationType);
     const isGame = effectiveType === 'game';
-    callbacks?.onStepPhase?.('inspect', isGame ? 'Game pipeline' : 'Multi-file web app pipeline');
+    callbacks?.onStepPhase?.('inspect', isGame ? 'Game pipeline' : 'Single-pass web app pipeline');
     const buildStepText = isGame
-      ? '⚡ Streaming modular 60fps HTML/CSS/JS game...'
-      : '⚡ Streaming modular SaaS HTML/CSS/JS app...';
+      ? '⚡ Streaming fast 60fps HTML/CSS/JS game...'
+      : '⚡ Streaming fast SaaS HTML/CSS/JS app...';
     callbacks?.onStatus?.(buildStepText);
     callbacks?.onActivity?.({ kind: 'plan', text: buildStepText });
-
-    const promptComplexity = calculatePromptCost(prompt, {
-      mode: 'build',
-      hasAttachments: Boolean(attachments?.length),
-    }).cost;
-    const useMultiFileBlueprint = promptComplexity >= 5;
 
     const wantsSharedDbBuild = SHARED_CLOUD_DB_INTENT_REGEX.test(prompt);
     const wantsMultiplayerBuild = MULTIPLAYER_INTENT_REGEX.test(prompt);
@@ -4235,22 +4216,6 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
   * \`window.JuiceHelper.shake(intensity, durationMs)\`, \`hitStop(ms)\`, \`squash(mesh)\`, \`floatingText(text, pos, { camera })\`
   * \`window.GameHelper.setScore(val)\`, \`setHealth(hp, maxHp)\`, \`gameOver({ title, score, bestScore, onRestart })\`, \`showToast(msg, type)\`
 - STRICTLY FORBIDDEN: NEVER fake a 3D game with a flat 2D \`<canvas>\` \`getContext('2d')\` triangle or 2D top-down shapes!`
-      );
-    }
-    if (useMultiFileBlueprint) {
-      extraBuildHints.push(
-        `3-PHASE PRO FULL-STACK ARCHITECT MODE (COMPLEXITY ${promptComplexity}/6 — MANDATORY):
-- PHASE 1 (System Architecture & Schema Contract): At the VERY TOP of your response, emit an <architecture> JSON contract defining the exact 6 file boundaries (index.html, styles.css, db.js, state.js, components.js, app.js), shared global APIs, and DataHelper/EndlockDB/Supabase table schemas, followed by a 3-milestone <plan>:
-<architecture>
-{"files":["index.html","styles.css","db.js","state.js","components.js","app.js"],"globals":["window.AppDB","window.AppState","window.AppUI","window.initApp"],"schema":{"records":["id","title","status","createdAt"]}}
-</architecture>
-<plan>
-1. Architecture contract, schema layer (db.js), state layer (state.js) & complete modular UI shell (completed in this pass)
-2. Deep interactive ${isGame ? 'physics, AI behaviors, combos & responsive 3-mode controls' : 'domain workflows, real-time analytics/charts, search/filtering & interactive forms'}
-3. Telemetry HUD, DataHelper/EndlockDB/Supabase persistence, ${isGame ? 'particle bursts, Web Audio SFX & game-over polish' : 'CSV/export actions, empty states & visual polish'}
-</plan>
-- PHASE 2 (Modular File Implementation — ZERO STUBS): Write COMPLETE, production-grade code for EVERY file using ===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js=== following your <architecture> contract. NEVER leave TODOs, stubs, placeholders, or omitted sections. Every function referenced across files and every DOM element ID used in document.getElementById() / querySelector('#...') MUST be defined cleanly.
-- CRITICAL SCRIPT LOAD ORDER IN index.html: Load <script src="db.js" defer></script>, then <script src="state.js" defer></script>, then <script src="components.js" defer></script>, then <script src="app.js" defer></script> in strict dependency order so ReferenceError can NEVER occur.`
       );
     }
     if (activeVibePreset) {
@@ -4288,8 +4253,8 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
       ? 'REAL 3D WebGL scene powered by Three.js (<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script> in index.html, new THREE.Scene(), new THREE.PerspectiveCamera(), new THREE.WebGLRenderer(), AmbientLight + DirectionalLight, window.AssetHelper.setSkybox(\'cyberpunk\' | \'sunset\' | \'space\' | \'desert\' | \'forest\'), window.AssetHelper, window.SoundHelper.play(...), window.ControlHelper.attachThirdPerson(...), window.JuiceHelper, and window.GameHelper — NEVER a flat 2D canvas triangle!)'
       : 'explicit canvas.width = window.innerWidth; canvas.height = window.innerHeight; + resize listener BEFORE spawning entities, active animated background + player preview on frame 1, reverse loops for (let i = arr.length - 1; i >= 0; i--), glowing procedural Canvas2D graphics';
     const baseUserPrompt = isGame
-      ? `Build a complete, vibrant, immediately playable 60fps ${wants3DGame ? '3D Three.js WebGL' : 'HTML5'} game output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='} (complete <!DOCTYPE html>...</html> in index.html). Expose tunable gameplay constants at the top of ${useMultiFileBlueprint ? 'state.js (or app.js)' : 'app.js'} inside window.GAME_CONFIG = { speed: ..., jumpForce: ..., gravity: ..., spawnRate: ... } and read them dynamically from window.GAME_CONFIG inside the 60fps update loop. Include Google Fonts (Inter/Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), DOMContentLoaded + el?.addEventListener + event delegation, ${gameVisualDesc}, particle bursts, screen shake, zero-asset SFX via window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win'), ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
-      : `Build a polished, production-grade responsive web app output in ONE response using ${useMultiFileBlueprint ? '===FILE: index.html===, ===FILE: styles.css===, ===FILE: db.js===, ===FILE: state.js===, ===FILE: components.js===, and ===FILE: app.js===' : '===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js==='}. Include Google Fonts (Inter + Cairo for Arabic) and Tailwind CDN in index.html, generous spacing (p-6 / gap-6), crisp typography hierarchy, border-white/10 (dark) or border-slate-200/80 (light) glassmorphic depth, inline Lucide SVGs / window.lucide, realistic domain sample data (NEVER "Lorem ipsum" or "Item 1"), pre-injected window.UIHelper (toast, modal, chart, exportCSV) + window.AppHelper (router, authModal) + window.DataHelper persistence, and DOMContentLoaded + el?.addEventListener + container event delegation for: ${prompt}`;
+      ? `Build a complete, vibrant, immediately playable 60fps ${wants3DGame ? '3D Three.js WebGL' : 'HTML5'} game output in ONE response using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (complete <!DOCTYPE html>...</html> in index.html). Expose tunable gameplay constants at the top of app.js inside window.GAME_CONFIG = { speed: ..., jumpForce: ..., gravity: ..., spawnRate: ... } and read them dynamically from window.GAME_CONFIG inside the 60fps update loop. Include Google Fonts (Inter/Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), DOMContentLoaded + el?.addEventListener + event delegation, ${gameVisualDesc}, particle bursts, screen shake, zero-asset SFX via window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win'), ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
+      : `Build a polished, production-grade responsive web app output in ONE response using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js===. Include Google Fonts (Inter + Cairo for Arabic) and Tailwind CDN in index.html, generous spacing (p-6 / gap-6), crisp typography hierarchy, border-white/10 (dark) or border-slate-200/80 (light) glassmorphic depth, inline Lucide SVGs / window.lucide, realistic domain sample data (NEVER "Lorem ipsum" or "Item 1"), pre-injected window.UIHelper (toast, modal, chart, exportCSV) + window.AppHelper (router, authModal) + window.DataHelper persistence, and DOMContentLoaded + el?.addEventListener + container event delegation for: ${prompt}`;
     extraBuildHints.push(suggestionsLangHint);
     const promptWithHints =
       extraBuildHints.length > 0
@@ -4309,10 +4274,9 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
       { maxTokens: 16000, timeoutMs: 240000, modeHint: 'build', purpose: 'build' }
     );
     callbacks?.onStatus?.('');
-    callbacks?.onStepPhase?.('write', 'index.html / styles.css / db.js / state.js / components.js / app.js');
+    callbacks?.onStepPhase?.('write', 'index.html / styles.css / app.js');
 
     let latestRawResponse = raw;
-    const parsedArchContract = extractArchitectureFromStream(raw).architecture;
     const { items: rawPlanItems, cleaned: initialPlanStripped } = extractPlanFromStream(raw);
     const initialBuildSuggestions = extractAndStripSuggestions(initialPlanStripped);
     let activeSuggestions = initialBuildSuggestions.suggestions;
@@ -4375,11 +4339,11 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
         });
       }
 
-      // Instant local Phase 3 verifier (auto-patches missing DOM IDs / symbol stubs without extra AI calls)
-      callbacks?.onStepPhase?.('verify', 'Verifying cross-file symbols & DOM IDs');
+      // Instant local verifier (auto-patches missing DOM IDs / symbol stubs without extra AI calls)
+      callbacks?.onStepPhase?.('verify', 'Verifying DOM IDs & script syntax');
       const verifiedResult = verifyAndRepairCrossFileSymbolsAndDomIds(
         workingFiles,
-        parsedArchContract,
+        null,
         callbacks
       );
       if (verifiedResult.fixesApplied.length > 0) {

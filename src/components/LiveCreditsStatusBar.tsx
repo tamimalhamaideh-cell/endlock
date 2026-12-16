@@ -1,4 +1,4 @@
-import { Sparkles, Zap, Infinity as InfinityIcon } from 'lucide-react';
+import { Sparkles, Zap } from 'lucide-react';
 import { calculatePromptCost, formatCredits } from '@/utils/buildCredits';
 
 interface LiveCreditsStatusBarProps {
@@ -33,10 +33,10 @@ export function LiveCreditsStatusBar({
       {hasByokOrKilo ? (
         <div className="flex items-center gap-2 font-bold text-emerald-800">
           <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xs">
-            <InfinityIcon size={12} />
+            <Zap size={11} fill="currentColor" />
           </span>
           <span className="bg-gradient-to-r from-emerald-700 to-teal-700 bg-clip-text text-transparent">
-            ♾️ Unlimited (Kilo / BYOK Connected)
+            Kilo Account Connected (Free Tier Active)
           </span>
         </div>
       ) : (

@@ -227,20 +227,310 @@ const ERROR_HOOK = `<style>
   });
 })();</script>`;
 
+function ensureBalancedScriptTags(html: string): string {
+  const openMatches = html.match(/<script\b[^>]*>/gi) || [];
+  const closeMatches = html.match(/<\/script>/gi) || [];
+  if (openMatches.length <= closeMatches.length) {
+    return html;
+  }
+  const missingCount = openMatches.length - closeMatches.length;
+  const closingTags = Array(missingCount).fill('</script>').join('\n');
+  if (/<\/body>/i.test(html)) {
+    return html.replace(/<\/body>/i, `${closingTags}\n</body>`);
+  }
+  if (/<\/html>/i.test(html)) {
+    return html.replace(/<\/html>/i, `${closingTags}\n</html>`);
+  }
+  return `${html}\n${closingTags}`;
+}
+
+function balanceTruncatedJavaScript(rawJs: string): string {
+  if (!rawJs || !rawJs.trim()) return rawJs;
+  let src = rawJs.trimEnd();
+
+  type OpenDelim = '{' | '(' | '[' | '${';
+  const scanLexicalState = (code: string) => {
+    const stack: Array<{ ch: OpenDelim; idx: number }> = [];
+    let quote: '"' | "'" | '`' | null = null;
+    let quoteStart = -1;
+    let inLineComment = false;
+    let inBlockComment = false;
+    let blockCommentStart = -1;
+    let inRegex = false;
+    let inRegexClass = false;
+    let regexStart = -1;
+    let canStartRegex = true;
+    let currentIdent = '';
+    const regexKeywords = new Set([
+      'return',
+      'throw',
+      'case',
+      'typeof',
+      'void',
+      'delete',
+      'await',
+      'yield',
+      'else',
+      'do',
+      'in',
+      'of',
+      'instanceof',
+      'new',
+    ]);
+
+    const flushIdent = () => {
+      if (!currentIdent) return;
+      canStartRegex = regexKeywords.has(currentIdent);
+      currentIdent = '';
+    };
+
+    for (let i = 0; i < code.length; i++) {
+      const ch = code[i];
+      const next = code[i + 1];
+
+      if (inLineComment) {
+        if (ch === '\n') {
+          inLineComment = false;
+        }
+        continue;
+      }
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          i++;
+        }
+        continue;
+      }
+      if (inRegex) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (ch === '[') {
+          inRegexClass = true;
+          continue;
+        }
+        if (ch === ']' && inRegexClass) {
+          inRegexClass = false;
+          continue;
+        }
+        if (ch === '/' && !inRegexClass) {
+          inRegex = false;
+          canStartRegex = false;
+          continue;
+        }
+        if (ch === '\n') {
+          inRegex = false;
+        }
+        continue;
+      }
+      if (quote) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (quote === '`' && ch === '$' && next === '{') {
+          quote = null;
+          stack.push({ ch: '${', idx: i });
+          canStartRegex = true;
+          i++;
+          continue;
+        }
+        if (ch === quote) {
+          quote = null;
+          canStartRegex = false;
+          continue;
+        }
+        if ((quote === "'" || quote === '"') && ch === '\n') {
+          quote = null;
+          canStartRegex = true;
+        }
+        continue;
+      }
+
+      if (/[A-Za-z0-9_$]/.test(ch)) {
+        currentIdent += ch;
+        continue;
+      }
+      flushIdent();
+
+      if (ch === '/' && next === '/') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        blockCommentStart = i;
+        i++;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        quote = ch;
+        quoteStart = i;
+        continue;
+      }
+      if (ch === '/' && canStartRegex) {
+        inRegex = true;
+        inRegexClass = false;
+        regexStart = i;
+        continue;
+      }
+
+      if (ch === '{' || ch === '(' || ch === '[') {
+        stack.push({ ch, idx: i });
+        canStartRegex = true;
+        continue;
+      }
+      if (ch === '}' || ch === ')' || ch === ']') {
+        const expected = ch === '}' ? '{' : ch === ')' ? '(' : '[';
+        for (let s = stack.length - 1; s >= 0; s--) {
+          if (stack[s].ch === expected || (ch === '}' && stack[s].ch === '${')) {
+            const popped = stack[s];
+            stack.length = s;
+            if (popped.ch === '${') {
+              quote = '`';
+              quoteStart = i;
+            }
+            break;
+          }
+        }
+        canStartRegex = false;
+        continue;
+      }
+
+      if (',;:(=!?&|^~+-*%<>'.includes(ch) || ch === '/') {
+        canStartRegex = true;
+      } else if (ch === '.') {
+        canStartRegex = false;
+      }
+    }
+    flushIdent();
+
+    return {
+      stack,
+      quote,
+      quoteStart,
+      inBlockComment,
+      blockCommentStart,
+      inRegex,
+      regexStart,
+    };
+  };
+
+  let state = scanLexicalState(src);
+
+  if (state.inBlockComment && state.blockCommentStart >= 0) {
+    src = src.slice(0, state.blockCommentStart).trimEnd();
+    state = scanLexicalState(src);
+  }
+  if (state.inRegex && state.regexStart >= 0) {
+    src = src.slice(0, state.regexStart).trimEnd();
+    state = scanLexicalState(src);
+  }
+  if (state.quote) {
+    // Strip odd trailing backslash so closing quote isn't escaped
+    let trailingBackslashes = 0;
+    for (let k = src.length - 1; k >= 0 && src[k] === '\\'; k--) {
+      trailingBackslashes++;
+    }
+    if (trailingBackslashes % 2 === 1) {
+      src = src.slice(0, -1);
+    }
+    src = `${src}${state.quote}`;
+    state = scanLexicalState(src);
+  }
+
+  // Strip incomplete trailing dangling operators/tokens (up to 4 passes)
+  for (let pass = 0; pass < 4; pass++) {
+    const trimmed = src.trimEnd();
+    if (!trimmed) break;
+    if (trimmed.endsWith('=>')) {
+      src = `${trimmed} {}`;
+      break;
+    }
+    if (trimmed.endsWith(',')) {
+      src = trimmed.slice(0, -1).trimEnd();
+      continue;
+    }
+    if (
+      /(?:\.(?:[A-Za-z_$][\w$]*)?|[=+\-*/%&|^?:<>!~])$/.test(trimmed) &&
+      !/\+\+$|--$/.test(trimmed)
+    ) {
+      if (/\.$/i.test(trimmed) || /(?:[=+\-*/%&|^?:<>!~]|&&|\|\||\?\?)\s*$/.test(trimmed)) {
+        const lastNewline = trimmed.lastIndexOf('\n');
+        if (lastNewline >= 0) {
+          src = trimmed.slice(0, lastNewline).trimEnd();
+          continue;
+        }
+        const lastBoundary = Math.max(trimmed.lastIndexOf(';'), trimmed.lastIndexOf('{'));
+        if (lastBoundary >= 0) {
+          src = trimmed.slice(0, lastBoundary + 1).trimEnd();
+          continue;
+        }
+        src = '';
+        break;
+      }
+    }
+    if (
+      /(?:^|[\s;{}()[\]])(?:return|const|let|var|function|class|if|else|for|while|switch|case|try|catch|finally|typeof|void|delete|new|await|throw|import|export)\s*$/.test(
+        trimmed
+      )
+    ) {
+      const lastNewline = trimmed.lastIndexOf('\n');
+      if (lastNewline >= 0) {
+        src = trimmed.slice(0, lastNewline).trimEnd();
+        continue;
+      }
+      const lastBoundary = Math.max(trimmed.lastIndexOf(';'), trimmed.lastIndexOf('{'));
+      src = lastBoundary >= 0 ? trimmed.slice(0, lastBoundary + 1).trimEnd() : '';
+      break;
+    }
+    break;
+  }
+
+  state = scanLexicalState(src);
+  if (state.stack.length === 0) {
+    return src;
+  }
+
+  const closers: string[] = [];
+  for (let s = state.stack.length - 1; s >= 0; s--) {
+    const open = state.stack[s].ch;
+    if (open === '${') {
+      closers.push('}`');
+    } else if (open === '(') {
+      closers.push(')');
+    } else if (open === '[') {
+      closers.push(']');
+    } else {
+      closers.push('\n}');
+    }
+  }
+  return `${src}${closers.join('')}`;
+}
+
 function injectErrorHook(
   code: string,
   appId: string,
   appSecrets?: Record<string, string>
 ): string {
-  let sanitized = preFlightSanitizeHtml(code);
-  // Sanitize any inline <script> blocks by stripping accidental TypeScript syntax
+  let sanitized = ensureBalancedScriptTags(preFlightSanitizeHtml(code));
+  // Sanitize & balance inline <script> blocks (strip accidental TypeScript + repair truncated brackets)
   sanitized = sanitized.replace(
     /(<script\b[^>]*>)([\s\S]*?)(<\/script>)/gi,
     (m, openTag, body, closeTag) => {
-      if (openTag.includes('peerjs') || body.includes('__gameError') || body.includes('__ENDLOCK_')) {
+      if (
+        /\bsrc\s*=/i.test(openTag) ||
+        /\btype\s*=\s*["'](?:application\/json|importmap|ld\+json)["']/i.test(openTag) ||
+        openTag.includes('peerjs') ||
+        body.includes('__gameError') ||
+        body.includes('__ENDLOCK_')
+      ) {
         return m;
       }
-      return `${openTag}${sanitizeScriptTypeScript(body)}${closeTag}`;
+      const cleanBody = balanceTruncatedJavaScript(sanitizeScriptTypeScript(body));
+      return `${openTag}${cleanBody}${closeTag}`;
     }
   );
   let withDb = injectEndlockDbIntoHtml(sanitized, appId);
@@ -303,10 +593,9 @@ function buildImportMapPreviewHtml(
       }
       preparedFiles[cleanPath] = nextCode;
     } else if (/\.(ts|js)$/i.test(cleanPath)) {
-      const stripped = stripIncompleteTrailingLine(content);
       preparedFiles[cleanPath] = /\.js$/i.test(cleanPath)
-        ? sanitizeScriptTypeScript(stripped)
-        : stripped;
+        ? balanceTruncatedJavaScript(sanitizeScriptTypeScript(content))
+        : balanceTruncatedJavaScript(content);
     } else {
       preparedFiles[cleanPath] = content;
     }
@@ -811,14 +1100,24 @@ export function PreviewFrame({
         return undefined;
       }
       const nextSanitized = sanitizeVirtualFiles(files, creationType);
+      for (const [fp, content] of Object.entries(nextSanitized)) {
+        if (/\.js$/i.test(fp) && typeof content === 'string') {
+          nextSanitized[fp] = balanceTruncatedJavaScript(sanitizeScriptTypeScript(content));
+        }
+      }
       if (nextSanitized['index.html']) {
-        nextSanitized['index.html'] = preFlightSanitizeHtml(nextSanitized['index.html']);
+        nextSanitized['index.html'] = ensureBalancedScriptTags(
+          preFlightSanitizeHtml(nextSanitized['index.html'])
+        );
       }
       return nextSanitized;
     }
     if (code && code.trim()) {
       if (!isCompleteHtmlDocument(code)) return undefined;
-      return sanitizeVirtualFiles({ 'index.html': preFlightSanitizeHtml(code) }, creationType);
+      return sanitizeVirtualFiles(
+        { 'index.html': ensureBalancedScriptTags(preFlightSanitizeHtml(code)) },
+        creationType
+      );
     }
     return undefined;
   }, [files, code, creationType]);

@@ -60,7 +60,10 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   const { t, language, setLanguage } = useLanguage();
   const [buildCredits, setBuildCredits] = useState(() => getStoredBuildCredits());
   const [savedKeys, setSavedKeys] = useState<NamedByokKeyMetadata[]>(() => listNamedByokKeys());
-  const [hasActiveByok, setHasActiveByok] = useState(() => Boolean(getActiveByokConfigSync()));
+  const [activeByokProvider, setActiveByokProvider] = useState<ByokProvider | null>(
+    () => getActiveByokConfigSync()?.provider ?? null
+  );
+  const hasActiveByok = activeByokProvider !== null;
 
   const [kiloAuth, setKiloAuth] = useState<KiloAuthState>(() => getKiloAuthState());
   const [kiloOAuthLoading, setKiloOAuthLoading] = useState(false);
@@ -85,7 +88,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     });
     const unsubVault = subscribeByokVaultUpdates(() => {
       setSavedKeys(listNamedByokKeys());
-      setHasActiveByok(Boolean(getActiveByokConfigSync()));
+      setActiveByokProvider(getActiveByokConfigSync()?.provider ?? null);
     });
     return () => {
       unsubKilo();
@@ -100,7 +103,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     }
     setBuildCredits(getStoredBuildCredits());
     setSavedKeys(listNamedByokKeys());
-    setHasActiveByok(Boolean(getActiveByokConfigSync()));
+    setActiveByokProvider(getActiveByokConfigSync()?.provider ?? null);
     setKiloAuth(getKiloAuthState());
     setKiloAuthError('');
     setKeyNameInput('');
@@ -179,7 +182,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
 
       const updated = await saveNamedByokKey(trimmedName, selectedProvider, trimmedKey, true);
       setSavedKeys(updated);
-      setHasActiveByok(Boolean(getActiveByokConfigSync()));
+      setActiveByokProvider(getActiveByokConfigSync()?.provider ?? null);
       setKeyNameInput('');
       setApiKeyInput('');
       setShowNewKeyInput(false);
@@ -197,7 +200,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     try {
       const updated = await setActiveNamedByokKey(id);
       setSavedKeys(updated);
-      setHasActiveByok(Boolean(getActiveByokConfigSync()));
+      setActiveByokProvider(getActiveByokConfigSync()?.provider ?? null);
     } catch (err) {
       setKeyError(err instanceof Error ? err.message : 'Could not activate saved key.');
     }
@@ -228,7 +231,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     setKeyError('');
     const updated = deleteNamedByokKey(id);
     setSavedKeys(updated);
-    setHasActiveByok(Boolean(getActiveByokConfigSync()));
+    setActiveByokProvider(getActiveByokConfigSync()?.provider ?? null);
     setRevealedSecrets(prev => {
       if (!(id in prev)) return prev;
       const next = { ...prev };
@@ -259,11 +262,13 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
           </div>
           {hasActiveByok ? (
             <span className="shrink-0 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200">
-              {t.credits.byokFreeUnlimited}
+              {activeByokProvider === 'kilo'
+                ? 'Kilo Account Connected (Free Tier Active)'
+                : t.credits.byokFreeUnlimited}
             </span>
           ) : kiloAuth.mode !== 'anonymous' ? (
             <span className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
-              Unlimited • Kilo Connected
+              Kilo Account Connected (Free Tier Active)
             </span>
           ) : (
             <button
@@ -287,12 +292,12 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-xs font-bold text-emerald-950">
-                Connect Your Real Kilo Account (Unlimited Builds)
+                Connect Your Real Kilo Account (Free Tier Active)
               </p>
               <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-900">
                 {kiloAuth.mode === 'oauth'
                   ? `Connected to Kilo account (${maskedKiloAccountLabel || 'OAuth 2.1'}) with scope kilo-gateway:inference.`
-                  : 'Connect via Kilo OAuth 2.1 to unlock unlimited builds and frontier models on your account.'}
+                  : 'Connect via Kilo OAuth 2.1 to use your Kilo account (Free Tier Active) and frontier models.'}
               </p>
             </div>
           </div>
