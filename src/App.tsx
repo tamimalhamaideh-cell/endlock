@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown } from 'lucide-react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
 import { InfoSafetyModal } from '@/components/InfoSafetyModal';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
@@ -50,6 +50,7 @@ import {
   subscribeQuotaUpdates,
   type BuildActivityInput,
   type ByokConfig,
+  type ClarifyingQuestion,
   type FrontierModelId,
 } from '@/services/aiService';
 import { getActiveKiloToken, subscribeKiloAuthUpdates } from '@/services/kiloAuth';
@@ -303,6 +304,16 @@ export default function App() {
   const activePlanBulletsRef = useRef<string[]>([]);
   const [nextStepSuggestions, setNextStepSuggestions] = useState<string[]>([]);
   const [creatorFiles, setCreatorFiles] = useState<PromptAttachment[]>([]);
+  const [pendingClarification, setPendingClarification] = useState<{
+    question: ClarifyingQuestion;
+    attachments?: PromptAttachment[];
+  } | null>(null);
+  const pendingClarificationRef = useRef<{
+    question: ClarifyingQuestion;
+    attachments?: PromptAttachment[];
+  } | null>(null);
+  pendingClarificationRef.current = pendingClarification;
+  const [clarificationCustomReply, setClarificationCustomReply] = useState('');
   // Last prompts sent for follow-up edit context
   const recentPromptsRef = useRef<string[]>([]);
 
@@ -852,6 +863,9 @@ export default function App() {
       setVersionHistory([]);
       setActiveVersionId(null);
       setNextStepSuggestions([]);
+      setPendingClarification(null);
+      pendingClarificationRef.current = null;
+      setClarificationCustomReply('');
       setSelectedEditTarget('');
       setActiveVibe(null);
       setStreamingCode('');
@@ -867,7 +881,11 @@ export default function App() {
   };
 
   const runGeneration = useCallback(
-    async (genPrompt: string, attachments?: PromptAttachment[]) => {
+    async (
+      genPrompt: string,
+      attachments?: PromptAttachment[],
+      options?: { skipClarification?: boolean; displayPrompt?: string }
+    ) => {
       if (!creationType || generationAbortRef.current) return;
 
       const storedByok = getStoredByokConfig();
@@ -896,6 +914,9 @@ export default function App() {
 
       const previousCode = gameCode;
       const previousFiles = virtualFiles;
+      setPendingClarification(null);
+      pendingClarificationRef.current = null;
+      setClarificationCustomReply('');
       setLoading(true);
       setError('');
       setIsTokenErrorBanner(false);
@@ -921,7 +942,7 @@ export default function App() {
       const userMsg: ChatMessage = {
         id: genId(),
         role: 'user',
-        text: genPrompt,
+        text: options?.displayPrompt ?? genPrompt,
         createdAt: Date.now(),
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
       };
@@ -990,6 +1011,7 @@ export default function App() {
             activeFilePath: targetActiveFilePath || undefined,
             selectedTarget: selectedEditTarget || undefined,
             activeVibe,
+            skipClarification: options?.skipClarification,
           }
         );
 
@@ -1051,6 +1073,26 @@ export default function App() {
             ...(typeof totalDurationMs === 'number' ? { buildDurationMs: totalDurationMs } : {}),
           };
           updateChat([...msgsAfterUser, errMsg]);
+        } else if (result.clarifyingQuestion) {
+          setSidebarMode('build');
+          setActiveTab('build');
+          const nextPending = {
+            question: result.clarifyingQuestion,
+            attachments,
+          };
+          pendingClarificationRef.current = nextPending;
+          setPendingClarification(nextPending);
+          setClarificationCustomReply('');
+          updateChat([
+            ...msgsAfterUser,
+            {
+              id: genId(),
+              role: 'assistant',
+              text: result.clarifyingQuestion.question,
+              createdAt: Date.now(),
+            },
+          ]);
+          return;
         } else {
           const hasChangedCode = result.codeChanged !== false;
           const nextFiles: VirtualFiles | null = hasChangedCode
@@ -1298,9 +1340,55 @@ export default function App() {
 
   const handleGenerate = useCallback(
     (genPrompt: string, attachments?: PromptAttachment[]) => {
-      runGeneration(genPrompt, attachments);
+      const pending = pendingClarificationRef.current;
+      const trimmed = genPrompt.trim();
+      if (pending && trimmed) {
+        const merged = `${pending.question.originalPrompt}\n\nCreator's choice (${pending.question.question}): ${trimmed}`;
+        pendingClarificationRef.current = null;
+        setPendingClarification(null);
+        setClarificationCustomReply('');
+        void runGeneration(merged, attachments ?? pending.attachments, {
+          skipClarification: true,
+          displayPrompt: trimmed,
+        });
+        return;
+      }
+      void runGeneration(genPrompt, attachments);
     },
     [runGeneration]
+  );
+
+  const handleAnswerClarification = useCallback(
+    (answer: string) => {
+      const pending = pendingClarificationRef.current;
+      const cleanAnswer = answer.trim();
+      if (!pending || !cleanAnswer || loading) return;
+      const merged = `${pending.question.originalPrompt}\n\nCreator's choice (${pending.question.question}): ${cleanAnswer}`;
+      pendingClarificationRef.current = null;
+      setPendingClarification(null);
+      setClarificationCustomReply('');
+      void runGeneration(merged, pending.attachments, {
+        skipClarification: true,
+        displayPrompt: cleanAnswer,
+      });
+    },
+    [loading, runGeneration]
+  );
+
+  const handleSkipClarification = useCallback(
+    (buildNow: boolean) => {
+      const pending = pendingClarificationRef.current;
+      pendingClarificationRef.current = null;
+      setPendingClarification(null);
+      setClarificationCustomReply('');
+      if (buildNow && pending && !loading) {
+        void runGeneration(pending.question.originalPrompt, pending.attachments, {
+          skipClarification: true,
+          displayPrompt: 'Skip question — build with your best defaults',
+        });
+      }
+    },
+    [loading, runGeneration]
   );
 
   const handleEnhancePrompt = useCallback(() => {
@@ -1314,10 +1402,12 @@ export default function App() {
 
   const handlePolishUI = useCallback(() => {
     if (!gameCode || loading) return;
-    handleGenerate(
-      'Run a targeted design-only Polish UI pass: upgrade layout spacing (p-6 / gap-6), crisp typographic hierarchy, subtle hairline glassmorphic border-white/10 or border-slate-200/80 depth, smooth hover transitions, and realistic copy—while strictly preserving ALL existing JavaScript logic, functions, state, IDs, and window.GAME_CONFIG parameters.'
+    void runGeneration(
+      'Run a targeted design-only Polish UI pass: upgrade layout spacing (p-6 / gap-6), crisp typographic hierarchy, subtle hairline glassmorphic border-white/10 or border-slate-200/80 depth, smooth hover transitions, and realistic copy—while strictly preserving ALL existing JavaScript logic, functions, state, IDs, and window.GAME_CONFIG parameters.',
+      undefined,
+      { skipClarification: true }
     );
-  }, [gameCode, loading, handleGenerate]);
+  }, [gameCode, loading, runGeneration]);
 
   const handleTourStepChange = useCallback(
     (stepId: TourStepId) => {
@@ -1612,7 +1702,7 @@ export default function App() {
       if (!cleanPrompt) return;
       setSidebarMode('build');
       setActiveTab('build');
-      void runGeneration(cleanPrompt);
+      void runGeneration(cleanPrompt, undefined, { skipClarification: true });
     },
     [runGeneration]
   );
@@ -1685,6 +1775,9 @@ export default function App() {
       setActiveVersionId(null);
     }
     setNextStepSuggestions([]);
+    setPendingClarification(null);
+    pendingClarificationRef.current = null;
+    setClarificationCustomReply('');
 
     const savedBuildMessages = project.buildMessages ?? project.messages;
     const restoredChat: ChatMessage[] =
@@ -1732,6 +1825,9 @@ export default function App() {
       setVersionHistory([]);
       setActiveVersionId(null);
       setNextStepSuggestions([]);
+      setPendingClarification(null);
+      pendingClarificationRef.current = null;
+      setClarificationCustomReply('');
       updateChat([]);
       updatePlan([]);
       lastPlanPromptRef.current = '';
@@ -1768,6 +1864,9 @@ export default function App() {
     setVersionHistory([]);
     setActiveVersionId(null);
     setNextStepSuggestions([]);
+    setPendingClarification(null);
+    pendingClarificationRef.current = null;
+    setClarificationCustomReply('');
     setSelectedEditTarget('');
     setActiveVibe(null);
     updateChat([]);
@@ -2262,7 +2361,7 @@ export default function App() {
     <div className={`transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
       <div className="flex h-screen w-screen overflow-hidden bg-[#F1F5F9] text-slate-900">
         {/* Chat panel — left 35% */}
-        <aside className="h-screen w-[35%] shrink-0 border-r border-[#E2E8F0]">
+        <aside className="relative h-screen w-[35%] shrink-0 border-r border-[#E2E8F0]">
           <DashboardSidebar
             creationType={creationType}
             activeTab={activeTab}
@@ -2314,6 +2413,80 @@ export default function App() {
             selectedModel={selectedModel}
             onModelChange={handleModelTierChange}
           />
+
+          {pendingClarification && !loading && sidebarMode === 'build' && activeTab === 'build' && (
+            <div className="absolute inset-x-3 bottom-3 z-30 rounded-2xl border border-slate-200/95 bg-white p-4 shadow-xl shadow-slate-900/10 ring-1 ring-cyan-500/15">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-cyan-700">
+                  <HelpCircle size={13} className="shrink-0" />
+                  <span>Quick question before building</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSkipClarification(true)}
+                    className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                  >
+                    Skip &amp; build
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Dismiss question"
+                    onClick={() => handleSkipClarification(false)}
+                    className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+
+              <p className="mt-2 text-sm font-semibold leading-snug text-slate-900">
+                {pendingClarification.question.question}
+              </p>
+              {pendingClarification.question.hint && (
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                  {pendingClarification.question.hint}
+                </p>
+              )}
+
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {pendingClarification.question.options.map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => handleAnswerClarification(opt)}
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-xs font-medium text-slate-800 transition-all hover:border-cyan-500 hover:bg-cyan-50 hover:text-cyan-900"
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleAnswerClarification(clarificationCustomReply);
+                }}
+                className="mt-3 flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={clarificationCustomReply}
+                  onChange={(e) => setClarificationCustomReply(e.target.value)}
+                  placeholder="Or type your own answer..."
+                  className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-cyan-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+                />
+                <button
+                  type="submit"
+                  disabled={!clarificationCustomReply.trim()}
+                  aria-label="Send answer and build"
+                  className="inline-flex shrink-0 items-center justify-center rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-cyan-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                >
+                  <ArrowRight size={14} />
+                </button>
+              </form>
+            </div>
+          )}
         </aside>
 
         {/* Workspace — right 65% */}
@@ -2689,7 +2862,9 @@ export default function App() {
                         hasError={!!error}
                         prompt={prompt || lastPrompt}
                         projectId={currentProjectId}
-                        onOptimizePrompt={(optPrompt) => handleGenerate(optPrompt)}
+                        onOptimizePrompt={(optPrompt) =>
+                          void runGeneration(optPrompt, undefined, { skipClarification: true })
+                        }
                         onSelect3DMesh={handleSelect3DMesh}
                         activeVibe={activeVibe}
                         onVibeChange={setActiveVibe}
@@ -2708,8 +2883,55 @@ export default function App() {
                             .slice(0, 6)
                             .map((errMsg, idx) => `${idx + 1}. ${errMsg}`)
                             .join('\n');
-                          handleGenerate(
-                            `Fix the following runtime, console, or resource loading errors captured in the live Preview Console cleanly while preserving all existing working features:\n${summary}`
+                          void runGeneration(
+                            `Fix the following runtime, console, or resource loading errors captured in the live Preview Console cleanly while preserving all existing working features:\n${summary}`,
+                            undefined,
+                            { skipClarification: true }
+                          );
+                        }}
+                        onAutoFixPlaytest={(report) => {
+                          if (loading) return;
+                          const isGameReport = report.mode === 'game';
+                          const issueLines =
+                            report.issues.length > 0
+                              ? report.issues
+                                  .map(
+                                    (issue, idx) =>
+                                      `${idx + 1}. [${issue.severity.toUpperCase()} · ${issue.category}] ${issue.message}`
+                                  )
+                                  .join('\n')
+                              : 'No explicit issues listed; polish stability and responsiveness.';
+                          const metricsSummary = isGameReport
+                            ? [
+                                `mode: game`,
+                                `duration: ${report.duration} (${report.durationMs}ms)`,
+                                `avgFps: ${report.avgFps}`,
+                                `canvasActive: ${report.canvasActive}`,
+                                `scoreChanged: ${report.scoreChanged}`,
+                                `instantDeath: ${report.instantDeath}`,
+                                `hudOverflowCount: ${report.hudOverflowCount}`,
+                                `overflowElements: ${report.overflowElements}`,
+                                `runtimeErrors: ${report.runtimeErrors.length}`,
+                              ].join(' | ')
+                            : [
+                                `mode: app`,
+                                `duration: ${report.duration} (${report.durationMs}ms)`,
+                                `elementsTested: ${report.elementsTested}`,
+                                `routesChecked: ${report.routesChecked}`,
+                                `deadButtons: ${report.deadButtons.length}`,
+                                `blankRoutes: ${report.blankRoutes.length}`,
+                                `missingDataItems: ${report.missingDataItems.length}`,
+                                `overflowElements: ${report.overflowElements}`,
+                                `runtimeErrors: ${report.runtimeErrors.length}`,
+                              ].join(' | ');
+                          const reportJson = JSON.stringify(report, null, 2);
+                          const fixInstructions = isGameReport
+                            ? `- Fix EVERY entry in runtimeErrors so the console stays at 0 errors.\n- If instantDeath is true, add safe spawn clearance / brief spawn invulnerability so the player never dies within 1 second of clicking Start.\n- If canvasActive is false, ensure the Start/Play button, full-viewport canvas sizing, and requestAnimationFrame loop launch and render immediately.\n- If avgFps < 45, optimize the render/update loop (avoid per-frame allocations, cap particles/objects, keep smooth 60fps).\n- If scoreChanged is false, verify WASD/Arrows/Space/mouse controls, collision/scoring detection, and live HUD updates work responsively.\n- If hudOverflowCount > 0 or overflowElements > 0, pin HUD controls safely inside the viewport with zero horizontal overflow.`
+                            : `- Fix EVERY entry in runtimeErrors so the console stays at 0 errors.\n- Wire every dead button, tab, modal trigger, filter, and interactive card listed in deadButtons so each produces a visible DOM/state/route change.\n- Populate every route listed in blankRoutes with complete, realistic content.\n- Fix every item in missingDataItems (replace placeholder/Lorem ipsum text, eliminate NaN values, fix broken images, ensure chart canvases have non-zero width/height and real data).\n- If overflowElements > 0, fix horizontal overflow (rect.right > window.innerWidth) across all views, tables, and cards.`;
+                          void runGeneration(
+                            `An autonomous full-coverage AI Test Inspector (${report.mode.toUpperCase()} mode, ${report.duration}) just tested this project.\n\nMetrics: ${metricsSummary}\n\nDetected issues:\n${issueLines}\n\nFull diagnostic report:\n\`\`\`json\n${reportJson}\n\`\`\`\n\nFix EVERY detected issue cleanly while preserving all existing working features:\n${fixInstructions}`,
+                            undefined,
+                            { skipClarification: true }
                           );
                         }}
                       />

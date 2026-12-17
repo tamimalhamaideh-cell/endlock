@@ -25,6 +25,7 @@ import {
   ShieldAlert,
   Terminal,
   Trash2,
+  Bot,
 } from 'lucide-react';
 import type { CreationType, PromptAttachment, VirtualFiles } from '@/types';
 import { BRAND_VIBES, getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
@@ -46,6 +47,7 @@ import {
 import {
   buildPreviewRuntimeHelpersScript,
   buildThreeJsScriptTags,
+  LUCIDE_CDN_URL,
 } from '@/utils/gameRuntimeHelpers';
 import { ENGINE_HELPERS_SOURCE } from '@/utils/engineHelpersTemplate';
 import {
@@ -84,6 +86,44 @@ interface PreviewFrameProps {
   buildHealthIssuesCount?: number;
   buildHealthAllClear?: boolean;
   onFixConsoleIssues?: (errors: string[]) => void;
+  onAutoFixPlaytest?: (report: AiPlaytestReport) => void;
+}
+
+export interface AiTestIssue {
+  severity: 'error' | 'warning';
+  category:
+    | 'runtime'
+    | 'dead-button'
+    | 'blank-route'
+    | 'overflow'
+    | 'missing-data'
+    | 'performance'
+    | 'canvas'
+    | 'controls'
+    | 'instant-death'
+    | 'hud'
+    | 'timeout';
+  message: string;
+}
+
+export interface AiPlaytestReport {
+  mode: 'game' | 'app';
+  duration: string;
+  durationMs: number;
+  avgFps: number;
+  scoreChanged: boolean;
+  canvasActive: boolean;
+  instantDeath: boolean;
+  overflowElements: number;
+  hudOverflowCount: number;
+  elementsTested: number;
+  routesChecked: number;
+  deadButtons: string[];
+  blankRoutes: string[];
+  missingDataItems: string[];
+  runtimeErrors: string[];
+  issues: AiTestIssue[];
+  passedChecks: string[];
 }
 
 interface PreviewConsoleEntry {
@@ -148,6 +188,7 @@ const ERROR_HOOK = `<style>
     if(!clean||sentConsole>=30)return;
     if(/cdn\\.tailwindcss\\.com should not be used in production/i.test(clean))return;
     if(/Download the React DevTools/i.test(clean))return;
+    if(/ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i.test(clean))return;
     sentConsole++;
     try{parent.postMessage({__consoleError:true,level:level||'error',message:clean.slice(0,500)},'*');}catch(e){}
   };
@@ -158,6 +199,7 @@ const ERROR_HOOK = `<style>
     if(sent>=3)return;
     if(/cdn\\.tailwindcss\\.com should not be used in production/i.test(clean))return;
     if(/Download the React DevTools/i.test(clean))return;
+    if(/ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i.test(clean))return;
     sent++;
     try{parent.postMessage({__gameError:true,message:clean.slice(0,500)},'*');}catch(e){}
   };
@@ -224,7 +266,9 @@ const ERROR_HOOK = `<style>
         var origRender = T.WebGLRenderer.prototype.render;
         T.WebGLRenderer.prototype.render = function(scene, camera) {
           try {
-            if (scene && scene.isScene) {
+            if (scene && scene.isScene && !(scene.userData && scene.userData.__endlockSceneBoosted__)) {
+              scene.userData = scene.userData || {};
+              scene.userData.__endlockSceneBoosted__ = true;
               if (!scene.background && window.AssetHelper && typeof window.AssetHelper.setSkybox === 'function') {
                 window.AssetHelper.setSkybox(scene, 'cyberpunk');
               }
@@ -255,10 +299,13 @@ const ERROR_HOOK = `<style>
     if (window.THREE) {
       boostThreeScene();
     } else {
+      var checkTicks = 0;
       var checkT = setInterval(function() {
         if (window.THREE) {
           clearInterval(checkT);
           boostThreeScene();
+        } else if (++checkTicks >= 120) {
+          clearInterval(checkT);
         }
       }, 50);
     }
@@ -291,211 +338,1955 @@ const ERROR_HOOK = `<style>
 })();</script>`;
 
 function ensureBalancedScriptTags(html: string): string {
-  const openMatches = html.match(/<script\b[^>]*>/gi) || [];
-  const closeMatches = html.match(/<\/script>/gi) || [];
+  // Ignore already-closed <script>...</script> blocks so literal "<script" inside JS strings is never double-counted
+  const stripped = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+  const openMatches = stripped.match(/<script\b[^>]*>/gi) || [];
+  const closeMatches = stripped.match(/<\/script>/gi) || [];
   if (openMatches.length <= closeMatches.length) {
     return html;
   }
   const missingCount = openMatches.length - closeMatches.length;
   const closingTags = Array(missingCount).fill('</script>').join('\n');
   if (/<\/body>/i.test(html)) {
-    return html.replace(/<\/body>/i, `${closingTags}\n</body>`);
+    return html.replace(/<\/body>/i, () => `${closingTags}\n</body>`);
   }
   if (/<\/html>/i.test(html)) {
-    return html.replace(/<\/html>/i, `${closingTags}\n</html>`);
+    return html.replace(/<\/html>/i, () => `${closingTags}\n</html>`);
   }
   return `${html}\n${closingTags}`;
+}
+
+type JsStackToken = '(' | '[' | '{' | '${' | '`';
+
+interface JsLexState {
+  stack: JsStackToken[];
+  stackStarts: number[];
+  inLineComment: boolean;
+  inBlockComment: boolean;
+  blockCommentStart: number;
+  inQuote: '"' | "'" | null;
+  quoteStart: number;
+  inRegex: boolean;
+  regexStart: number;
+  lastTokenKind: 'regex' | 'comment' | 'incdec' | 'ident' | 'number' | 'string' | 'punct' | 'none';
+}
+
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'in',
+  'instanceof',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'else',
+  'do',
+  'of',
+  'await',
+  'yield',
+]);
+
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
+function isIdentStart(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+}
+
+function isIdentPart(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return isIdentStart(ch) || (c >= 48 && c <= 57);
+}
+
+function scanJsLexState(code: string): JsLexState {
+  const len = code.length;
+  const stack: JsStackToken[] = [];
+  const stackStarts: number[] = [];
+  const parenIsControl: boolean[] = [];
+  let inLineComment = false;
+  let inBlockComment = false;
+  let blockCommentStart = -1;
+  let inQuote: '"' | "'" | null = null;
+  let quoteStart = -1;
+  let inRegex = false;
+  let inRegexClass = false;
+  let regexStart = -1;
+  let canStartRegex = true;
+  let lastKeyword = '';
+  let lastTokenKind: JsLexState['lastTokenKind'] = 'none';
+
+  let i = 0;
+  while (i < len) {
+    const ch = code[i];
+    const next = i + 1 < len ? code[i + 1] : '';
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      i++;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        blockCommentStart = -1;
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (inQuote) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r') {
+        // Unterminated single/double-quoted string at newline
+        break;
+      }
+      if (ch === inQuote) {
+        inQuote = null;
+        quoteStart = -1;
+        canStartRegex = false;
+        lastKeyword = '';
+        lastTokenKind = 'string';
+      }
+      i++;
+      continue;
+    }
+    if (inRegex) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r') {
+        break;
+      }
+      if (ch === '[') {
+        inRegexClass = true;
+      } else if (ch === ']') {
+        inRegexClass = false;
+      } else if (ch === '/' && !inRegexClass) {
+        inRegex = false;
+        regexStart = -1;
+        i++;
+        while (i < len && /[a-z]/i.test(code[i])) i++;
+        canStartRegex = false;
+        lastKeyword = '';
+        lastTokenKind = 'regex';
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    // Inside a template literal body
+    if (stack.length > 0 && stack[stack.length - 1] === '`') {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        stack.pop();
+        stackStarts.pop();
+        canStartRegex = false;
+        lastKeyword = '';
+        lastTokenKind = 'string';
+        i++;
+        continue;
+      }
+      if (ch === '$' && next === '{') {
+        stack.push('${');
+        stackStarts.push(i);
+        canStartRegex = true;
+        lastKeyword = '';
+        lastTokenKind = 'punct';
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v') {
+      i++;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      lastTokenKind = 'comment';
+      i += 2;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      blockCommentStart = i;
+      lastTokenKind = 'comment';
+      i += 2;
+      continue;
+    }
+    if (ch === '/' && canStartRegex) {
+      inRegex = true;
+      inRegexClass = false;
+      regexStart = i;
+      i++;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      quoteStart = i;
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      stack.push('`');
+      stackStarts.push(i);
+      i++;
+      continue;
+    }
+
+    if (isIdentStart(ch)) {
+      const start = i;
+      i++;
+      while (i < len && isIdentPart(code[i])) i++;
+      const word = code.slice(start, i);
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
+      lastKeyword = word;
+      lastTokenKind = 'ident';
+      continue;
+    }
+
+    if (ch >= '0' && ch <= '9') {
+      i++;
+      while (i < len && /[0-9a-fA-FxXoObBn._eE]/.test(code[i])) i++;
+      canStartRegex = false;
+      lastKeyword = '';
+      lastTokenKind = 'number';
+      continue;
+    }
+
+    if (ch === '(') {
+      stack.push('(');
+      stackStarts.push(i);
+      parenIsControl.push(CONTROL_PAREN_KEYWORDS.has(lastKeyword));
+      canStartRegex = true;
+      lastKeyword = '';
+      lastTokenKind = 'punct';
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      stack.push('[');
+      stackStarts.push(i);
+      canStartRegex = true;
+      lastKeyword = '';
+      lastTokenKind = 'punct';
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      stack.push('{');
+      stackStarts.push(i);
+      canStartRegex = true;
+      lastKeyword = '';
+      lastTokenKind = 'punct';
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      if (stack.length > 0 && stack[stack.length - 1] === '(') {
+        stack.pop();
+        stackStarts.pop();
+      }
+      const wasCtrl = parenIsControl.length > 0 ? Boolean(parenIsControl.pop()) : false;
+      canStartRegex = wasCtrl;
+      lastKeyword = '';
+      lastTokenKind = 'punct';
+      i++;
+      continue;
+    }
+    if (ch === ']') {
+      if (stack.length > 0 && stack[stack.length - 1] === '[') {
+        stack.pop();
+        stackStarts.pop();
+      }
+      canStartRegex = false;
+      lastKeyword = '';
+      lastTokenKind = 'punct';
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      if (stack.length > 0) {
+        const top = stack[stack.length - 1];
+        if (top === '{' || top === '${') {
+          stack.pop();
+          stackStarts.pop();
+        }
+      }
+      canStartRegex = true;
+      lastKeyword = '';
+      lastTokenKind = 'punct';
+      i++;
+      continue;
+    }
+
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      lastKeyword = '';
+      lastTokenKind = 'incdec';
+      i += 2;
+      continue;
+    }
+
+    canStartRegex = true;
+    lastKeyword = '';
+    lastTokenKind = 'punct';
+    i++;
+  }
+
+  return {
+    stack,
+    stackStarts,
+    inLineComment,
+    inBlockComment,
+    blockCommentStart,
+    inQuote,
+    quoteStart,
+    inRegex,
+    regexStart,
+    lastTokenKind,
+  };
+}
+
+function stripDanglingTrailingOperators(code: string): string {
+  let trimmed = code.trimEnd();
+  for (let guard = 0; guard < 32 && trimmed.length > 0; guard++) {
+    if (trimmed.endsWith('*/') || trimmed.endsWith('++') || trimmed.endsWith('--')) break;
+    const lastCh = trimmed[trimmed.length - 1];
+    if (!/[=+\-*/.,(\[?:&|%<>^!~]/.test(lastCh)) break;
+    const st = scanJsLexState(trimmed);
+    if (st.inLineComment || st.inBlockComment || st.inQuote || st.inRegex) break;
+    if (st.stack.length > 0 && st.stack[st.stack.length - 1] === '`') break;
+    if (st.lastTokenKind === 'regex' || st.lastTokenKind === 'comment' || st.lastTokenKind === 'incdec') {
+      break;
+    }
+    trimmed = trimmed.slice(0, -1).trimEnd();
+  }
+  return trimmed;
 }
 
 function balanceTruncatedJavaScript(code: string): string {
   if (!code) return code;
   let trimmed = code.trimEnd();
 
-  // Strip any unclosed trailing string or dangling operator (=, +, -, *, /, ., ,, (, [, ?, :)
-  while (trimmed.length > 0) {
-    const lastChar = trimmed[trimmed.length - 1];
-    if (/[\=\+\-\*\/\.\,\(\[\?\:]/.test(lastChar)) {
-      trimmed = trimmed.slice(0, -1).trimEnd();
-    } else {
-      break;
+  for (let pass = 0; pass < 6 && trimmed.length > 0; pass++) {
+    const st = scanJsLexState(trimmed);
+    if (st.inBlockComment && st.blockCommentStart >= 0) {
+      trimmed = trimmed.slice(0, st.blockCommentStart).trimEnd();
+      continue;
     }
+    if (st.inQuote && st.quoteStart >= 0) {
+      trimmed = trimmed.slice(0, st.quoteStart).trimEnd();
+      continue;
+    }
+    if (st.inRegex && st.regexStart >= 0) {
+      trimmed = trimmed.slice(0, st.regexStart).trimEnd();
+      continue;
+    }
+    if (st.stack.length > 0 && st.stack[st.stack.length - 1] === '`') {
+      const tplStart = st.stackStarts[st.stackStarts.length - 1];
+      const tplTail = trimmed.slice(tplStart);
+      if (!tplTail.includes('\n')) {
+        trimmed = trimmed.slice(0, tplStart).trimEnd();
+        continue;
+      }
+    }
+    const stripped = stripDanglingTrailingOperators(trimmed);
+    if (stripped !== trimmed) {
+      trimmed = stripped;
+      continue;
+    }
+    break;
   }
 
-  // Scan character-by-character skipping strings ('...', "...", `...`) and comments (// ..., /* ... */)
+  const finalState = scanJsLexState(trimmed);
+  if (finalState.stack.length === 0) return trimmed;
+
+  const closers: string[] = [];
+  for (let s = finalState.stack.length - 1; s >= 0; s--) {
+    const open = finalState.stack[s];
+    if (open === '(') closers.push(')');
+    else if (open === '[') closers.push(']');
+    else if (open === '{' || open === '${') closers.push('}');
+    else if (open === '`') closers.push('`');
+  }
+
+  const separator = finalState.inLineComment ? '\n' : '';
+  return `${trimmed}${separator}${closers.join('')}`;
+}
+
+const OPT_CHAIN_ASSIGN_RE =
+  /^([A-Za-z_$][A-Za-z0-9_$]*(?:\[[A-Za-z0-9_$'" ]+\])?(?:(?:\?\.|\.)[A-Za-z_$][A-Za-z0-9_$]*(?:\[[A-Za-z0-9_$'" ]+\])?)+)([ \t]*(?:[+\-*/%&|^]|\?\?)?=(?![=>]))/;
+
+const STATEMENT_START_PREV_KEYWORDS = new Set(['else', 'do']);
+const NO_NEWLINE_STMT_PREV_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'yield',
+  'await',
+  'case',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'const',
+  'let',
+  'var',
+]);
+
+function rewriteOptionalChainingAssignments(code: string): string {
+  if (!code.includes('?.')) return code;
+  const len = code.length;
+  let out = '';
+  const stack: JsStackToken[] = [];
+  const parenIsControl: boolean[] = [];
+  let inLineComment = false;
+  let inBlockComment = false;
+  let inQuote: '"' | "'" | null = null;
+  let inRegex = false;
+  let inRegexClass = false;
+  let canStartRegex = true;
+  let atStatementStart = true;
+  let canNewlineStartStmt = true;
+  let lastKeyword = '';
   let i = 0;
-  const len = trimmed.length;
-  const stack: string[] = [];
-  let inString: string | null = null;
-  let inComment: string | null = null; // '//' or '/*'
 
   while (i < len) {
-    const ch = trimmed[i];
-    const next = trimmed[i + 1] || '';
+    const ch = code[i];
+    const next = i + 1 < len ? code[i + 1] : '';
 
-    if (inComment === '//') {
-      if (ch === '\n') inComment = null;
+    if (inLineComment) {
+      out += ch;
+      if (ch === '\n') {
+        inLineComment = false;
+        if (canNewlineStartStmt) atStatementStart = true;
+      }
       i++;
       continue;
     }
-    if (inComment === '/*') {
+    if (inBlockComment) {
+      out += ch;
       if (ch === '*' && next === '/') {
-        inComment = null;
+        out += '/';
+        inBlockComment = false;
         i += 2;
         continue;
       }
       i++;
       continue;
     }
-    if (inString) {
-      if (ch === '\\') {
+    if (inQuote) {
+      if (ch === '\\' && i + 1 < len) {
+        out += ch + next;
         i += 2;
         continue;
       }
-      if (ch === inString) {
-        inString = null;
+      out += ch;
+      if (ch === inQuote || ch === '\n') {
+        inQuote = null;
+        canStartRegex = false;
+        atStatementStart = false;
+        canNewlineStartStmt = true;
+        lastKeyword = '';
+      }
+      i++;
+      continue;
+    }
+    if (inRegex) {
+      if (ch === '\\' && i + 1 < len) {
+        out += ch + next;
+        i += 2;
+        continue;
+      }
+      out += ch;
+      if (ch === '[') inRegexClass = true;
+      else if (ch === ']') inRegexClass = false;
+      else if ((ch === '/' && !inRegexClass) || ch === '\n') {
+        inRegex = false;
+        inRegexClass = false;
+        i++;
+        while (i < len && /[a-z]/i.test(code[i])) {
+          out += code[i];
+          i++;
+        }
+        canStartRegex = false;
+        atStatementStart = false;
+        canNewlineStartStmt = true;
+        lastKeyword = '';
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    if (stack.length > 0 && stack[stack.length - 1] === '`') {
+      if (ch === '\\' && i + 1 < len) {
+        out += ch + next;
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        stack.pop();
+        out += ch;
+        canStartRegex = false;
+        atStatementStart = false;
+        canNewlineStartStmt = true;
+        lastKeyword = '';
+        i++;
+        continue;
+      }
+      if (ch === '$' && next === '{') {
+        stack.push('${');
+        out += '${';
+        canStartRegex = true;
+        atStatementStart = false;
+        canNewlineStartStmt = false;
+        lastKeyword = '';
+        i += 2;
+        continue;
+      }
+      out += ch;
+      i++;
+      continue;
+    }
+
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\f' || ch === '\v') {
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '\n') {
+      out += ch;
+      const top = stack.length > 0 ? stack[stack.length - 1] : null;
+      if (canNewlineStartStmt && (top === null || top === '{')) {
+        atStatementStart = true;
       }
       i++;
       continue;
     }
 
     if (ch === '/' && next === '/') {
-      inComment = '//';
+      inLineComment = true;
+      out += '//';
       i += 2;
       continue;
     }
     if (ch === '/' && next === '*') {
-      inComment = '/*';
+      inBlockComment = true;
+      out += '/*';
       i += 2;
       continue;
     }
-
-    if (ch === '"' || ch === "'" || ch === '`') {
-      inString = ch;
+    if (ch === '/' && canStartRegex) {
+      inRegex = true;
+      inRegexClass = false;
+      out += '/';
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      stack.push('`');
+      out += ch;
       i++;
       continue;
     }
 
-    if (ch === '(' || ch === '[' || ch === '{') {
-      stack.push(ch);
-    } else if (ch === ')' || ch === ']' || ch === '}') {
-      if (stack.length > 0) {
-        const last = stack[stack.length - 1];
-        if (
-          (ch === ')' && last === '(') ||
-          (ch === ']' && last === '[') ||
-          (ch === '}' && last === '{')
-        ) {
-          stack.pop();
+    if (isIdentStart(ch)) {
+      const m = OPT_CHAIN_ASSIGN_RE.exec(code.slice(i));
+      if (m && m[1].includes('?.')) {
+        const lhs = m[1];
+        const op = m[2];
+        const cleanLhs = lhs.replace(/\?\./g, '.');
+        if (atStatementStart) {
+          const parts = lhs.split('?.');
+          const guards: string[] = [];
+          let acc = parts[0];
+          for (let p = 1; p < parts.length; p++) {
+            guards.push(acc);
+            acc = `${acc}.${parts[p]}`;
+          }
+          out += `if (${guards.join(' && ')}) ${cleanLhs}${op}`;
+        } else {
+          out += `${cleanLhs}${op}`;
         }
+        i += m[0].length;
+        canStartRegex = true;
+        atStatementStart = false;
+        canNewlineStartStmt = false;
+        lastKeyword = '';
+        continue;
       }
+
+      const start = i;
+      i++;
+      while (i < len && isIdentPart(code[i])) i++;
+      const word = code.slice(start, i);
+      out += word;
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
+      atStatementStart = STATEMENT_START_PREV_KEYWORDS.has(word);
+      canNewlineStartStmt = !NO_NEWLINE_STMT_PREV_KEYWORDS.has(word);
+      lastKeyword = word;
+      continue;
     }
+
+    if (ch === '(') {
+      stack.push('(');
+      parenIsControl.push(CONTROL_PAREN_KEYWORDS.has(lastKeyword));
+      out += ch;
+      canStartRegex = true;
+      atStatementStart = false;
+      canNewlineStartStmt = false;
+      lastKeyword = '';
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      stack.push('[');
+      out += ch;
+      canStartRegex = true;
+      atStatementStart = false;
+      canNewlineStartStmt = false;
+      lastKeyword = '';
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      stack.push('{');
+      out += ch;
+      canStartRegex = true;
+      atStatementStart = true;
+      canNewlineStartStmt = true;
+      lastKeyword = '';
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      if (stack.length > 0 && stack[stack.length - 1] === '(') stack.pop();
+      const wasCtrl = parenIsControl.length > 0 ? Boolean(parenIsControl.pop()) : false;
+      out += ch;
+      canStartRegex = wasCtrl;
+      atStatementStart = wasCtrl;
+      canNewlineStartStmt = true;
+      lastKeyword = '';
+      i++;
+      continue;
+    }
+    if (ch === ']') {
+      if (stack.length > 0 && stack[stack.length - 1] === '[') stack.pop();
+      out += ch;
+      canStartRegex = false;
+      atStatementStart = false;
+      canNewlineStartStmt = true;
+      lastKeyword = '';
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      const top = stack.length > 0 ? stack.pop() : null;
+      out += ch;
+      canStartRegex = true;
+      atStatementStart = top === '{';
+      canNewlineStartStmt = top === '{';
+      lastKeyword = '';
+      i++;
+      continue;
+    }
+    if (ch === ';') {
+      out += ch;
+      canStartRegex = true;
+      const top = stack.length > 0 ? stack[stack.length - 1] : null;
+      atStatementStart = top === null || top === '{';
+      canNewlineStartStmt = true;
+      lastKeyword = '';
+      i++;
+      continue;
+    }
+
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      out += ch + next;
+      atStatementStart = false;
+      canNewlineStartStmt = true;
+      lastKeyword = '';
+      i += 2;
+      continue;
+    }
+
+    out += ch;
+    canStartRegex = true;
+    atStatementStart = false;
+    canNewlineStartStmt = false;
+    lastKeyword = '';
     i++;
   }
 
-  // If unclosed string was left, trim back to before the string start
-  if (inString) {
-    const lastStrIdx = Math.max(trimmed.lastIndexOf('"'), trimmed.lastIndexOf("'"), trimmed.lastIndexOf("`"));
-    if (lastStrIdx >= 0) {
-      trimmed = trimmed.slice(0, lastStrIdx).trimEnd();
+  return out;
+}
+
+function stripIncompleteTrailingLines(code: string): string {
+  const lines = code.split(/\r?\n/);
+  while (lines.length > 0) {
+    const rawLast = lines[lines.length - 1];
+    const lastLine = rawLast.trim();
+    if (!lastLine) {
+      lines.pop();
+      continue;
     }
-  }
-
-  // Re-scan stack on trimmed code
-  i = 0;
-  const newStack: string[] = [];
-  inString = null;
-  inComment = null;
-  const tLen = trimmed.length;
-  while (i < tLen) {
-    const ch = trimmed[i];
-    const next = trimmed[i + 1] || '';
-    if (inComment === '//') { if (ch === '\n') inComment = null; i++; continue; }
-    if (inComment === '/*') { if (ch === '*' && next === '/') { inComment = null; i += 2; continue; } i++; continue; }
-    if (inString) { if (ch === '\\') { i += 2; continue; } if (ch === inString) { inString = null; } i++; continue; }
-    if (ch === '/' && next === '/') { inComment = '//'; i += 2; continue; }
-    if (ch === '/' && next === '*') { inComment = '/*'; i += 2; continue; }
-    if (ch === '"' || ch === "'" || ch === '`') { inString = ch; i++; continue; }
-    if (ch === '(' || ch === '[' || ch === '{') {
-      newStack.push(ch);
-    } else if (ch === ')' || ch === ']' || ch === '}') {
-      if (newStack.length > 0) newStack.pop();
+    if (lastLine.endsWith('*/') || lastLine.endsWith('++') || lastLine.endsWith('--')) break;
+    if (/^[ \t]*\/\//.test(rawLast)) break;
+    if (!/[=+\-*/.,(\[?:&|%<>^!~]$/.test(lastLine)) break;
+    const joined = lines.join('\n');
+    const st = scanJsLexState(joined);
+    if (st.inLineComment || st.lastTokenKind === 'regex' || st.lastTokenKind === 'comment' || st.lastTokenKind === 'incdec') {
+      break;
     }
-    i++;
+    if (st.stack.length > 0 && st.stack[st.stack.length - 1] === '`') break;
+    lines.pop();
   }
+  return lines.join('\n');
+}
 
-  const closers: string[] = [];
-  for (let s = newStack.length - 1; s >= 0; s--) {
-    const open = newStack[s];
-    if (open === '(') closers.push(')');
-    else if (open === '[') closers.push(']');
-    else if (open === '{') closers.push('}');
+function canParseAsClassicScript(source: string): boolean {
+  try {
+    new Function(source);
+    return true;
+  } catch (err) {
+    return !(err instanceof SyntaxError);
   }
+}
 
-  return `${trimmed}${closers.join('')}`;
+function stripOuterScriptWrappersAndFences(code: string): string {
+  let out = String(code || '').replace(/^\uFEFF/, '');
+  // Strip accidental markdown fences wrapping generated JS
+  out = out.replace(/^\s*```(?:[a-zA-Z0-9_-]+)?\s*\r?\n/, '');
+  out = out.replace(/\r?\n?\s*```\s*$/, '');
+  // Strip accidental <script ...> / </script> wrapper tags nested inside a JS block
+  out = out.replace(/^\s*<script\b[^>]*>\s*/i, '');
+  out = out.replace(/\s*<\/script>\s*$/i, '');
+  // Strip accidental HTML comment wrapper
+  out = out.replace(/^\s*<!--\s*\r?\n/, '');
+  out = out.replace(/\r?\n?\s*-->\s*$/, '');
+  // Strip accidental <style>...</style> block pasted inside JS
+  out = out.replace(/^\s*<style\b[^>]*>[\s\S]*?<\/style>\s*/i, '');
+  return out;
+}
+
+function sanitizeInlineCssBlock(css: string): string {
+  let out = stripStyleTagsFromCss(String(css || '').replace(/^\uFEFF/, ''));
+  out = out.replace(/^\s*```(?:css|scss|less)?\s*\r?\n/i, '');
+  out = out.replace(/\r?\n?\s*```\s*$/, '');
+  // Escape any embedded </style or </script so inline CSS can never close out of its tag prematurely
+  out = out.replace(/<\/style/gi, '<\\/style').replace(/<\/script/gi, '<\\/script');
+  // Balance unclosed CSS braces if truncated
+  let depth = 0;
+  let inQuote: string | null = null;
+  let inComment = false;
+  for (let i = 0; i < out.length; i++) {
+    const ch = out[i];
+    const next = out[i + 1] || '';
+    if (inComment) {
+      if (ch === '*' && next === '/') {
+        inComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (inQuote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === inQuote) inQuote = null;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      continue;
+    }
+    if (ch === '{') depth++;
+    else if (ch === '}' && depth > 0) depth--;
+  }
+  if (inComment) out += ' */';
+  if (inQuote) out += inQuote;
+  if (depth > 0) out += '\n' + '}'.repeat(depth);
+  return out;
 }
 
 function sanitizeGeneratedJS(code: string, isModule = false): string {
   if (!code || !code.trim()) return code;
-  let cleaned = String(code);
+  let raw = stripOuterScriptWrappersAndFences(String(code));
 
-  // 1. Fix any single or chained optional-chaining left-hand assignments (e.g. a?.b = 1 or a?.b?.c = 1)
-  // Replace expressions containing ?. before single = with safe guards or strip ?. to .
-  cleaned = cleaned.replace(
-    /([a-zA-Z0-9_\.\?\(\)]+\?\.?[a-zA-Z0-9_\.\?\(\)]+)\s*=(?!=)/g,
-    function(match, lhs) {
-      if (lhs.indexOf('?.') === -1) return match;
-      var safeObj = lhs.split('?.')[0];
-      var cleanLhs = lhs.replace(/\?\./g, '.');
-      return 'if (' + safeObj + ') ' + cleanLhs + ' =';
+  // If a classic (non-module) script accidentally writes "export ..." with no imports, strip export statements safely
+  const hasImportStmt = /^\s*import\s+(?:[\s\S]*?\s+from\s+|['"])/m.test(raw);
+  if (!isModule && !hasImportStmt) {
+    if (/^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|const|let|var|class)\b/m.test(raw)) {
+      raw = raw.replace(/^([ \t]*)export\s+(?:default\s+)?(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm, '$1');
     }
-  );
-
-  // 2. Before auto-closing unclosed {, (, or [ brackets, strip any incomplete trailing line ending in operators (=, +, -, *, /, ., ,, (, [, ?, :, &, |)
-  var lines = cleaned.split(/\r?\n/);
-  while (lines.length > 0) {
-    var lastLine = lines[lines.length - 1].trim();
-    if (/[\+\-\*\/\.\,\(\[\?\:\&\|]$|=$/.test(lastLine)) {
-      lines.pop();
-    } else {
-      break;
+    if (/^\s*export\s+default\s+[A-Za-z_$][\w$.]*\s*;?[ \t]*$/m.test(raw)) {
+      raw = raw.replace(/^[ \t]*export\s+default\s+[A-Za-z_$][\w$.]*\s*;?[ \t]*\r?\n?/gm, '');
+    }
+    if (/^\s*export\s*\{[^}]*\}\s*;?[ \t]*$/m.test(raw)) {
+      raw = raw.replace(/^[ \t]*export\s*\{[^}]*\}\s*;?[ \t]*\r?\n?/gm, '');
     }
   }
-  cleaned = lines.join('\n');
 
-  // Balance truncated brackets
-  cleaned = balanceTruncatedJavaScript(cleaned);
+  const looksLikeModule = isModule || /^\s*(?:import|export)\s+/m.test(raw);
 
-  if (isModule || /^\s*(?:import|export)\s+/m.test(cleaned)) return cleaned;
+  // Never mutate scripts that already parse cleanly with zero SyntaxError
+  if (!looksLikeModule && canParseAsClassicScript(raw)) {
+    return raw;
+  }
 
-  // 3. Test new Function(cleaned) in try/catch; progressively pop trailing lines until it succeeds
-  try {
-    new Function(cleaned);
-    return cleaned;
-  } catch (err) {
-    if (!(err instanceof SyntaxError)) {
-      return cleaned;
-    }
-    var attemptLines = cleaned.split(/\r?\n/);
-    for (var i = 0; i < 10; i++) {
-      if (attemptLines.length <= 1) break;
-      attemptLines.pop();
-      var attempt = balanceTruncatedJavaScript(attemptLines.join('\n').trimEnd());
-      if (!attempt.trim()) break;
-      try {
-        new Function(attempt);
-        return attempt;
-      } catch (innerErr) {
-        if (!(innerErr instanceof SyntaxError)) {
-          return attempt;
-        }
-      }
+  // 1. Lexically fix optional-chaining left-hand assignments (skipping strings/comments/regexes, never touching =>, ==, ===)
+  const rewritten = rewriteOptionalChainingAssignments(raw);
+  if (!looksLikeModule && rewritten !== raw && canParseAsClassicScript(rewritten)) {
+    return rewritten;
+  }
+
+  // 2. Strip incomplete trailing operator lines & LIFO-balance any unclosed brackets/strings
+  const preBalanced = stripIncompleteTrailingLines(rewritten);
+  const balanced = balanceTruncatedJavaScript(preBalanced);
+
+  if (looksLikeModule) return balanced;
+
+  // 3. Validate with new Function(); if still invalid, pop trailing lines from preBalanced and re-balance
+  if (canParseAsClassicScript(balanced)) {
+    return balanced;
+  }
+
+  const attemptLines = preBalanced.split(/\r?\n/);
+  const maxDrops = Math.min(60, Math.max(0, attemptLines.length - 1));
+  for (let i = 0; i < maxDrops; i++) {
+    attemptLines.pop();
+    const candidate = balanceTruncatedJavaScript(stripIncompleteTrailingLines(attemptLines.join('\n')));
+    if (!candidate.trim()) break;
+    if (canParseAsClassicScript(candidate)) {
+      return candidate;
     }
   }
-  return cleaned;
+
+  return balanced;
 }
 
 function verifyAndRepairJavaScriptSyntax(rawJs: string, isModule = false): string {
   return sanitizeGeneratedJS(rawJs, isModule);
+}
+
+// Universal Three.js r128 compatibility polyfills & safe Proxy fallbacks for all window.*Helper objects
+const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
+(function(){
+  if (window.__ENDLOCK_RUNTIME_HARDENING_INSTALLED__) return;
+  window.__ENDLOCK_RUNTIME_HARDENING_INSTALLED__ = true;
+
+  function patchThreeR128() {
+    try {
+      var T = window.THREE;
+      if (!T) return false;
+      if (T.__ENDLOCK_R128_PATCHED__) return true;
+      T.__ENDLOCK_R128_PATCHED__ = true;
+
+      if (T.Object3D && T.Object3D.prototype && !T.Object3D.prototype.forEach) {
+        T.Object3D.prototype.forEach = function(fn, thisArg) {
+          if (typeof fn !== 'function') return;
+          var list = Array.isArray(this.children) ? this.children.slice() : [];
+          for (var i = 0; i < list.length; i++) fn.call(thisArg, list[i], i, list);
+        };
+      }
+      if (!T.CapsuleGeometry && T.CylinderGeometry) {
+        T.CapsuleGeometry = class CapsuleGeometry extends T.CylinderGeometry {
+          constructor(radius, length, capSubdivisions, radialSegments) {
+            var r = typeof radius === 'number' && isFinite(radius) ? radius : 0.5;
+            var l = typeof length === 'number' && isFinite(length) ? length : 1;
+            super(r, r, l + r * 2, radialSegments || 8);
+            this.type = 'CapsuleGeometry';
+          }
+        };
+      }
+      if (!T.RoundedBoxGeometry && T.BoxGeometry) {
+        T.RoundedBoxGeometry = T.BoxGeometry;
+      }
+      if (!T.SRGBColorSpace) T.SRGBColorSpace = 'srgb';
+      if (!T.LinearSRGBColorSpace) T.LinearSRGBColorSpace = 'srgb-linear';
+      if (T.NoColorSpace === undefined) T.NoColorSpace = '';
+      if (!T.ColorManagement) {
+        T.ColorManagement = {
+          enabled: true,
+          legacyMode: false,
+          convertSRGBToLinear: function(c) { return c; },
+          convertLinearToSRGB: function(c) { return c; }
+        };
+      }
+      if (!T.MathUtils) {
+        T.MathUtils = {
+          clamp: function(v, min, max) { return Math.max(min, Math.min(max, v)); },
+          lerp: function(a, b, t) { return a + (b - a) * t; },
+          degToRad: function(d) { return d * Math.PI / 180; },
+          radToDeg: function(r) { return r * 180 / Math.PI; },
+          randFloat: function(lo, hi) { return lo + Math.random() * (hi - lo); },
+          randInt: function(lo, hi) { return lo + Math.floor(Math.random() * (hi - lo + 1)); }
+        };
+      }
+      if (T.WebGLRenderer && T.WebGLRenderer.prototype && !Object.getOwnPropertyDescriptor(T.WebGLRenderer.prototype, 'outputColorSpace')) {
+        try {
+          Object.defineProperty(T.WebGLRenderer.prototype, 'outputColorSpace', {
+            configurable: true,
+            get: function() { return this.outputEncoding === (T.sRGBEncoding || 3001) ? 'srgb' : 'srgb-linear'; },
+            set: function(val) { this.outputEncoding = val === 'srgb' ? (T.sRGBEncoding || 3001) : (T.LinearEncoding || 3000); }
+          });
+        } catch (e) {}
+      }
+      if (T.WebGLRenderer && T.WebGLRenderer.prototype && !Object.getOwnPropertyDescriptor(T.WebGLRenderer.prototype, 'useLegacyLights')) {
+        try {
+          Object.defineProperty(T.WebGLRenderer.prototype, 'useLegacyLights', {
+            configurable: true,
+            get: function() { return !this.physicallyCorrectLights; },
+            set: function(val) { this.physicallyCorrectLights = !val; }
+          });
+        } catch (e) {}
+      }
+      if (T.Texture && T.Texture.prototype && !Object.getOwnPropertyDescriptor(T.Texture.prototype, 'colorSpace')) {
+        try {
+          Object.defineProperty(T.Texture.prototype, 'colorSpace', {
+            configurable: true,
+            get: function() { return this.encoding === (T.sRGBEncoding || 3001) ? 'srgb' : ''; },
+            set: function(val) { this.encoding = val === 'srgb' ? (T.sRGBEncoding || 3001) : (T.LinearEncoding || 3000); }
+          });
+        } catch (e) {}
+      }
+      if (!T.OrbitControls) {
+        T.OrbitControls = function OrbitControls(cam) {
+          this.object = cam;
+          this.target = T.Vector3 ? new T.Vector3() : { x: 0, y: 0, z: 0, set: function(){} };
+          this.enableDamping = true;
+          this.dampingFactor = 0.05;
+          this.enablePan = true;
+          this.enableZoom = true;
+          this.minDistance = 2;
+          this.maxDistance = 500;
+          this.update = function() { if (cam && typeof cam.lookAt === 'function') cam.lookAt(this.target); };
+          this.dispose = function() {};
+          this.addEventListener = function() {};
+          this.removeEventListener = function() {};
+        };
+      }
+      return true;
+    } catch (e) { return false; }
+  }
+
+  var ALIAS_MAP = {
+    SoundHelper: { playSound: 'play', playSfx: 'play', sfx: 'play', trigger: 'play', mute: 'setMuted', toggleMute: 'setMuted' },
+    AssetHelper: { createTerrain: 'createLowPolyTerrain', createPlayer: 'createCharacter', createHero: 'createCharacter', createEnemy: 'createCharacter', createSky: 'setSkybox', setSky: 'setSkybox', createGround: 'createArena', createFloor: 'createArena', createMap: 'createArena', createVehicle: 'createCar' },
+    EffectsHelper: { particles: 'spawnParticles', createParticles: 'spawnParticles', burst: 'spawnParticles', explode: 'spawnParticles', spawn: 'spawnParticles', bloom: 'addBloom' },
+    GameHelper: { updateScore: 'setScore', addScore: 'setScore', score: 'setScore', updateHealth: 'setHealth', setHP: 'setHealth', toast: 'showToast', notify: 'showToast', createMiniMap: 'initMiniMap', endGame: 'gameOver' },
+    SportsHelper: { createMatch: 'createCompleteMatch', startMatch: 'createCompleteMatch', createPitch: 'createStadium', createField: 'createStadium' },
+    ControlHelper: { attachCamera: 'attachThirdPerson', attach: 'attachThirdPerson', createThirdPerson: 'attachThirdPerson', createFirstPerson: 'attachFirstPerson' },
+    UIHelper: { showToast: 'toast', notify: 'toast', alert: 'toast', showModal: 'modal', openModal: 'modal', createChart: 'chart', renderChart: 'chart', downloadCSV: 'exportCSV' },
+    DataHelper: { load: 'getAll', list: 'getAll', fetch: 'getAll', get: 'getAll', set: 'save', add: 'save', insert: 'save', create: 'save', delete: 'remove', del: 'remove' },
+    AppHelper: { go: 'navigate', push: 'navigate', goto: 'navigate', initRouter: 'router' },
+    CombatHelper: { fire: 'shoot', createCrosshair: 'initCrosshair', healthBar: 'attachHealthBar' },
+    StoryHelper: { dialogue: 'say', showDialogue: 'say', hide: 'close', showCards: 'showRoguelikeCards' }
+  };
+
+  var ASYNC_HELPERS = { DataHelper: 1, EndlockDB: 1, EndlockAI: 1, PeerHelper: 1, FileHelper: 1 };
+  var IGNORED_PROPS = { then: 1, catch: 1, finally: 1, toJSON: 1, valueOf: 1, toString: 1, constructor: 1, prototype: 1, $$typeof: 1, __esModule: 1, __endlockProxied__: 1 };
+
+  function editDist(a, b) {
+    var m = a.length, n = b.length;
+    if (Math.abs(m - n) > 3) return 99;
+    var dp = [];
+    for (var i = 0; i <= m; i++) dp[i] = [i];
+    for (var j = 0; j <= n; j++) dp[0][j] = j;
+    for (var r = 1; r <= m; r++) {
+      for (var c = 1; c <= n; c++) {
+        dp[r][c] = Math.min(
+          dp[r - 1][c] + 1,
+          dp[r][c - 1] + 1,
+          dp[r - 1][c - 1] + (a[r - 1] === b[c - 1] ? 0 : 1)
+        );
+      }
+    }
+    return dp[m][n];
+  }
+
+  function makeSafeStub(helperName, prop) {
+    if (ASYNC_HELPERS[helperName]) {
+      var low = prop.toLowerCase();
+      if (low.indexOf('all') !== -1 || low.indexOf('list') !== -1 || low.indexOf('fetch') !== -1) return Promise.resolve([]);
+      if (low.indexOf('ask') !== -1 || low.indexOf('text') !== -1 || low.indexOf('url') !== -1 || low.indexOf('host') !== -1) return Promise.resolve('');
+      return Promise.resolve(null);
+    }
+    if (helperName === 'AssetHelper' && /^(?:create|make|build|spawn)/i.test(prop) && window.THREE && window.THREE.Group) {
+      return new window.THREE.Group();
+    }
+    var base = {
+      update: function(){},
+      destroy: function(){},
+      dispose: function(){},
+      reset: function(){},
+      close: function(){},
+      remove: function(){},
+      clear: function(){},
+      on: function(){},
+      off: function(){},
+      add: function(){ return base; },
+      forEach: function(){},
+      getInput: function(){ return { forward: 0, right: 0, jump: false, sprint: false }; },
+      length: 0
+    };
+    if (typeof Proxy === 'function') {
+      return new Proxy(base, {
+        get: function(t, k) {
+          if (k in t) return t[k];
+          if (typeof k !== 'string' || IGNORED_PROPS[k] || k[0] === '_') return undefined;
+          return function() { return undefined; };
+        }
+      });
+    }
+    return base;
+  }
+
+  function wrapHelper(name) {
+    try {
+      var target = window[name];
+      if (!target || (typeof target !== 'object' && typeof target !== 'function')) return;
+      if (target.__endlockProxied__ || typeof Proxy !== 'function') return;
+      var wrapped = new Proxy(target, {
+        get: function(t, prop, receiver) {
+          if (prop === '__endlockProxied__') return true;
+          if (prop in t) {
+            var val = Reflect.get(t, prop, t);
+            if (typeof val === 'function') return val.bind(t);
+            return val;
+          }
+          if (typeof prop !== 'string' || IGNORED_PROPS[prop] || prop[0] === '_') {
+            return Reflect.get(t, prop, receiver);
+          }
+          var aliases = ALIAS_MAP[name];
+          if (aliases && aliases[prop] && typeof t[aliases[prop]] === 'function') {
+            return t[aliases[prop]].bind(t);
+          }
+          var keys = Object.keys(t).filter(function(k) { return typeof t[k] === 'function'; });
+          var lowProp = prop.toLowerCase();
+          var bestKey = null;
+          var bestScore = 99;
+          for (var i = 0; i < keys.length; i++) {
+            var lk = keys[i].toLowerCase();
+            if (lk === lowProp) { bestKey = keys[i]; bestScore = 0; break; }
+            var d = editDist(lowProp, lk);
+            if (d <= 2 && d < bestScore) { bestScore = d; bestKey = keys[i]; }
+          }
+          if (bestKey) return t[bestKey].bind(t);
+          return function() {
+            if (/^(?:create|make|build|get|init|attach|spawn|add|load|fetch|list|ask|host|join|read)/i.test(prop)) {
+              return makeSafeStub(name, prop);
+            }
+            return undefined;
+          };
+        }
+      });
+      window[name] = wrapped;
+    } catch (e) {}
+  }
+
+  var HELPER_NAMES = [
+    'AssetHelper','SoundHelper','EffectsHelper','JuiceHelper','ControlHelper',
+    'GameHelper','GameMaster','PeerHelper','CombatHelper','PlatformerHelper',
+    'VehicleHelper','StrategyHelper','StoryHelper','VoxelHelper','WorldHelper',
+    'PuzzleHelper','TycoonHelper','SportsHelper','RhythmHelper','PartyHelper',
+    'UIHelper','AppHelper','DataHelper','MediaHelper','FileHelper',
+    'BusinessHelper','AIToolHelper','CommerceHelper','ProductivityHelper',
+    'CommunityHelper','EndlockAI','EndlockDB'
+  ];
+
+  function wrapAllHelpers() {
+    for (var i = 0; i < HELPER_NAMES.length; i++) wrapHelper(HELPER_NAMES[i]);
+  }
+
+  if (!patchThreeR128()) {
+    var ticks = 0;
+    var tId = setInterval(function() {
+      if (patchThreeR128() || ++ticks >= 160) clearInterval(tId);
+    }, 50);
+  }
+  wrapAllHelpers();
+  window.addEventListener('DOMContentLoaded', function() { patchThreeR128(); wrapAllHelpers(); }, { once: true });
+  window.addEventListener('load', function() { patchThreeR128(); wrapAllHelpers(); }, { once: true });
+})();
+<\/script>\n`;
+
+// 100% Autonomous Full-Coverage AI Test Inspector (Game Mode + App Mode, finishes when done, max 45s)
+const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
+(function(){
+  if (window.__ENDLOCK_AI_TEST_INSPECTOR_INSTALLED__) return;
+  window.__ENDLOCK_AI_TEST_INSPECTOR_INSTALLED__ = true;
+
+  var activeStop = null;
+  var origRAF = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : function(cb){ return setTimeout(cb, 16); };
+
+  function sleep(ms) {
+    return new Promise(function(resolve) { setTimeout(resolve, ms); });
+  }
+
+  function startInspector(runId, requestedMode, maxDurationMs) {
+    if (typeof activeStop === 'function') {
+      try { activeStop(false); } catch (e) {}
+    }
+    var mode = requestedMode === 'app' ? 'app' : 'game';
+    var maxMs = typeof maxDurationMs === 'number' && maxDurationMs >= 8000 ? Math.min(45000, maxDurationMs) : 45000;
+    var startedAt = performance.now();
+    var stopped = false;
+    var heldKeys = {};
+    var runtimeErrors = [];
+    var rafFrames = 0;
+    var hardTimer = 0;
+
+    function isIgnoredError(txt) {
+      return /cdn\\.tailwindcss\\.com should not be used|Download the React DevTools|ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i.test(txt);
+    }
+    function pushError(raw) {
+      var clean = String(raw || '').trim();
+      if (!clean || isIgnoredError(clean)) return;
+      if (runtimeErrors.indexOf(clean) === -1 && runtimeErrors.length < 25) {
+        runtimeErrors.push(clean.slice(0, 320));
+      }
+    }
+    function onWinError(ev) { if (ev && ev.message) pushError(ev.message); }
+    function onRej(ev) { var r = ev && ev.reason; pushError(r && r.message ? r.message : String(r || 'Unhandled rejection')); }
+    var prevConsoleErr = console.error;
+    console.error = function() {
+      try {
+        var txt = Array.prototype.slice.call(arguments).map(function(a) {
+          return a && typeof a === 'object' && a.message ? String(a.message) : String(a || '');
+        }).filter(Boolean).join(' ');
+        if (txt && !/^Warning:/i.test(txt)) pushError(txt);
+      } catch (e) {}
+      if (prevConsoleErr) return prevConsoleErr.apply(console, arguments);
+    };
+    window.addEventListener('error', onWinError);
+    window.addEventListener('unhandledrejection', onRej);
+
+    // Prevent blocking browser dialogs during automated clicking
+    var prevAlert = window.alert;
+    var prevConfirm = window.confirm;
+    var prevPrompt = window.prompt;
+    var prevOpen = window.open;
+    try {
+      window.alert = function() {};
+      window.confirm = function() { return false; };
+      window.prompt = function() { return null; };
+      window.open = function() { return null; };
+    } catch (e) {}
+
+    function countFrame() {
+      if (stopped) return;
+      rafFrames++;
+      origRAF(countFrame);
+    }
+    origRAF(countFrame);
+
+    function elapsed() { return Math.round(performance.now() - startedAt); }
+    function timeLeft() { return maxMs - (performance.now() - startedAt); }
+
+    function emitProgress(action, checked, total, pct) {
+      if (stopped) return;
+      try {
+        window.parent.postMessage({
+          __aiTestProgress: true,
+          runId: runId,
+          mode: mode,
+          elapsedMs: elapsed(),
+          maxDurationMs: maxMs,
+          action: action,
+          checked: checked || 0,
+          total: total || 0,
+          progressPct: Math.min(99, Math.max(2, Math.round(pct || 0)))
+        }, '*');
+      } catch (e) {}
+    }
+
+    function isVisible(el) {
+      if (!el || !el.getBoundingClientRect || !document.contains(el)) return false;
+      var st = window.getComputedStyle(el);
+      if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0 || st.pointerEvents === 'none') return false;
+      var r = el.getBoundingClientRect();
+      return r.width > 4 && r.height > 4;
+    }
+
+    function isEndlockOwnUi(el) {
+      return Boolean(el && (el.id === '__endlock_gm_toggle__' || el.id === '__endlock_gm_banner__' || (el.closest && el.closest('[data-endlock-ui]'))));
+    }
+
+    function getLabel(el) {
+      if (!el) return 'element';
+      var raw = el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.textContent || el.getAttribute('placeholder') || el.getAttribute('name') || el.id || el.tagName || 'element';
+      return String(raw).replace(/\\s+/g, ' ').trim().slice(0, 36) || (el.tagName || 'element').toLowerCase();
+    }
+
+    function isSafeLink(el) {
+      if (!el || (el.tagName || '').toUpperCase() !== 'A') return true;
+      var href = (el.getAttribute('href') || '').trim();
+      if (!href || href === '#' || href[0] === '#' || href.indexOf('javascript:') === 0) return true;
+      if (el.hasAttribute('download')) return false;
+      if (/^(?:https?:|mailto:|tel:)/i.test(href)) return false;
+      return true;
+    }
+
+    function isDestructiveLabel(label) {
+      return /^(?:log ?out|sign ?out|delete all|clear all|reset all|export|download|print|remove account|buy now|pay now)/i.test(label);
+    }
+
+    function scanOverflows(onlyHud) {
+      var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+      var found = [];
+      if (!vw) return found;
+      try {
+        var selector = onlyHud ? 'button, [role="button"], a, [style*="fixed"], [class*="fixed"]' : 'body *';
+        var all = document.querySelectorAll(selector);
+        var limit = Math.min(all.length, 450);
+        for (var i = 0; i < limit; i++) {
+          var el = all[i];
+          var tag = (el.tagName || '').toUpperCase();
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'META' || tag === 'BR' || tag === 'OPTION' || tag === 'CANVAS' || tag === 'SVG' || tag === 'PATH') continue;
+          if (isEndlockOwnUi(el) || !isVisible(el)) continue;
+          var r = el.getBoundingClientRect();
+          if (r.right <= vw + 2 && r.left >= -2) continue;
+          var clipped = false;
+          var p = el.parentElement;
+          while (p && p !== document.body && p !== document.documentElement) {
+            var ps = window.getComputedStyle(p);
+            if (ps && (ps.overflowX === 'hidden' || ps.overflowX === 'auto' || ps.overflowX === 'scroll' || ps.overflowX === 'clip')) {
+              clipped = true;
+              break;
+            }
+            p = p.parentElement;
+          }
+          if (!clipped) {
+            var lbl = getLabel(el);
+            var key = tag + ':' + lbl;
+            if (found.indexOf(key) === -1 && found.length < 20) found.push(key);
+          }
+        }
+      } catch (e) {}
+      return found;
+    }
+
+    function clickEl(el) {
+      if (!el) return;
+      try {
+        if (typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+        var r = el.getBoundingClientRect();
+        var cx = r.left + r.width * 0.5;
+        var cy = r.top + r.height * 0.5;
+        el.dispatchEvent(new PointerEvent('pointerdown', { clientX: cx, clientY: cy, bubbles: true, cancelable: true, button: 0 }));
+        el.dispatchEvent(new MouseEvent('mousedown', { clientX: cx, clientY: cy, bubbles: true, cancelable: true, button: 0 }));
+        el.dispatchEvent(new PointerEvent('pointerup', { clientX: cx, clientY: cy, bubbles: true, cancelable: true, button: 0 }));
+        el.dispatchEvent(new MouseEvent('mouseup', { clientX: cx, clientY: cy, bubbles: true, cancelable: true, button: 0 }));
+        if (typeof el.click === 'function') el.click();
+      } catch (e) {}
+    }
+
+    function sendKey(type, code, key) {
+      try {
+        var ev = new KeyboardEvent(type, { code: code, key: key, bubbles: true, cancelable: true });
+        window.dispatchEvent(ev);
+        document.dispatchEvent(ev);
+        var t = document.activeElement || document.body;
+        if (t && t !== window && t !== document) t.dispatchEvent(ev);
+      } catch (e) {}
+    }
+    function pressKey(code, key) {
+      if (heldKeys[code]) return;
+      heldKeys[code] = key;
+      sendKey('keydown', code, key);
+    }
+    function releaseKey(code) {
+      if (!heldKeys[code]) return;
+      var k = heldKeys[code];
+      delete heldKeys[code];
+      sendKey('keyup', code, k);
+    }
+    function releaseAllKeys() {
+      var ks = Object.keys(heldKeys);
+      for (var i = 0; i < ks.length; i++) releaseKey(ks[i]);
+    }
+
+    function findPrimaryCanvas() {
+      var cs = document.querySelectorAll('canvas');
+      var best = null, bestArea = 0;
+      for (var i = 0; i < cs.length; i++) {
+        var c = cs[i];
+        if (c.id === '__endlock_minimap_canvas__') continue;
+        var r = c.getBoundingClientRect();
+        var area = Math.max(c.width * c.height, r.width * r.height);
+        if (area > bestArea && (r.width >= 32 || c.width >= 32) && (r.height >= 32 || c.height >= 32)) {
+          bestArea = area;
+          best = c;
+        }
+      }
+      return best;
+    }
+
+    function sampleCanvasSig(c) {
+      if (!c) return null;
+      try {
+        var probe = document.createElement('canvas');
+        probe.width = 16; probe.height = 16;
+        var ctx = probe.getContext('2d');
+        if (!ctx) return null;
+        ctx.drawImage(c, 0, 0, 16, 16);
+        var d = ctx.getImageData(0, 0, 16, 16).data;
+        var s = '';
+        for (var i = 0; i < d.length; i += 32) s += d[i] + ',' + d[i + 1] + ',' + d[i + 2] + ';';
+        return s;
+      } catch (e) { return null; }
+    }
+
+    function readScoreSnapshot() {
+      var parts = [];
+      try {
+        if (typeof window.__ENDLOCK_GET_METRICS__ === 'function') {
+          var m = window.__ENDLOCK_GET_METRICS__();
+          if (m && typeof m.score !== 'undefined') parts.push('m:' + m.score);
+        }
+        var mh = document.getElementById('__endlock_match_hud__');
+        if (mh) parts.push('mh:' + (mh.textContent || '').trim());
+        var nodes = document.querySelectorAll('[id*="score" i],[class*="score" i],[id*="point" i],[id*="coin" i],[id*="kill" i],[id*="wave" i],[id*="level" i],[id*="goal" i],[data-score]');
+        for (var i = 0; i < Math.min(nodes.length, 16); i++) {
+          var n = nodes[i];
+          if (isEndlockOwnUi(n)) continue;
+          var txt = (n.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (txt && txt.length <= 48) parts.push(txt);
+        }
+        if (typeof window.score === 'number') parts.push('ws:' + window.score);
+      } catch (e) {}
+      return parts.join('|');
+    }
+
+    function hasVisibleGameOver() {
+      try {
+        var rx = /\\b(?:game over|you died|you lose|defeat|wasted|mission failed|try again|play again|restart game)\\b/i;
+        var els = document.querySelectorAll('h1, h2, h3, [role="dialog"], [class*="modal" i], [class*="overlay" i], [id*="gameover" i], [id*="game-over" i], button');
+        for (var i = 0; i < Math.min(els.length, 120); i++) {
+          var el = els[i];
+          if (isEndlockOwnUi(el) || !isVisible(el)) continue;
+          var txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (txt && txt.length <= 140 && rx.test(txt)) return true;
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    function tryClickStart(includeRetry) {
+      var rx = includeRetry
+        ? /^(?:(?:start|play|play now|start game|begin|continue|launch|kick off|new game|play again|try again|retry|restart|go)\\b|ابدا|ابدأ|العب|إعادة)/i
+        : /^(?:(?:start|play|play now|start game|begin|launch|kick off|new game|go)\\b|ابدا|ابدأ|العب)/i;
+      var cands = document.querySelectorAll('button, [role="button"], a');
+      var best = null, bestArea = 0;
+      for (var i = 0; i < cands.length; i++) {
+        var el = cands[i];
+        if (isEndlockOwnUi(el) || !isVisible(el) || !isSafeLink(el)) continue;
+        var txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (txt && txt.length <= 36 && rx.test(txt)) {
+          var r = el.getBoundingClientRect();
+          var area = r.width * r.height;
+          if (area > bestArea) { bestArea = area; best = el; }
+        }
+      }
+      if (best) { clickEl(best); return getLabel(best); }
+      return null;
+    }
+
+    function domFingerprint(focusEl) {
+      var text = (document.body && document.body.innerText ? document.body.innerText : '').trim();
+      var dialogs = document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]').length;
+      var elSig = focusEl && document.contains(focusEl)
+        ? (focusEl.className + '|' + focusEl.getAttribute('aria-expanded') + '|' + focusEl.getAttribute('aria-pressed') + '|' + focusEl.getAttribute('aria-selected') + '|' + (focusEl.value || ''))
+        : 'gone';
+      return location.hash + '|' + text.length + '|' + text.slice(0, 260) + '|' + text.slice(-140) + '|' + document.querySelectorAll('*').length + '|' + dialogs + '|' + window.scrollY + '|' + elSig;
+    }
+
+    function findOpenModal() {
+      var m = document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]');
+      for (var i = m.length - 1; i >= 0; i--) {
+        if (isVisible(m[i]) && !isEndlockOwnUi(m[i])) return m[i];
+      }
+      return null;
+    }
+
+    function closeModal(modal) {
+      if (!modal) return;
+      try {
+        var btns = modal.querySelectorAll('button, [role="button"]');
+        for (var i = 0; i < btns.length; i++) {
+          var lbl = getLabel(btns[i]);
+          if (/^(?:close|cancel|dismiss|done|x|×|✕|back)$/i.test(lbl)) {
+            clickEl(btns[i]);
+            return;
+          }
+        }
+        sendKey('keydown', 'Escape', 'Escape');
+        sendKey('keyup', 'Escape', 'Escape');
+      } catch (e) {}
+    }
+
+    function setNativeInputValue(el, val) {
+      try {
+        var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+        var desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) desc.set.call(el, val);
+        else el.value = val;
+      } catch (e) { el.value = val; }
+    }
+
+    var state = {
+      elementsTested: 0,
+      routesChecked: 0,
+      deadButtons: [],
+      blankRoutes: [],
+      missingDataItems: [],
+      overflowKeys: [],
+      hudOverflowKeys: [],
+      scoreChanged: false,
+      canvasActive: false,
+      instantDeath: false
+    };
+
+    function addUnique(arr, val, cap) {
+      if (!val || arr.indexOf(val) !== -1 || arr.length >= (cap || 20)) return;
+      arr.push(val);
+    }
+
+    function checkMissingData(contextLabel) {
+      try {
+        var canvases = document.querySelectorAll('canvas');
+        for (var i = 0; i < canvases.length; i++) {
+          var c = canvases[i];
+          if (c.id === '__endlock_minimap_canvas__' || isEndlockOwnUi(c)) continue;
+          var st = window.getComputedStyle(c);
+          if (st.display === 'none' || st.visibility === 'hidden') continue;
+          var r = c.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0 || c.width === 0 || c.height === 0) {
+            addUnique(state.missingDataItems, 'Empty 0x0 chart/canvas in ' + contextLabel, 10);
+          }
+        }
+        var imgs = document.querySelectorAll('img');
+        for (var j = 0; j < imgs.length; j++) {
+          var img = imgs[j];
+          if (isVisible(img) && img.complete && img.naturalWidth === 0) {
+            addUnique(state.missingDataItems, 'Broken image in ' + contextLabel + ' (' + (img.alt || 'unnamed') + ')', 10);
+          }
+        }
+        var bodyTxt = (document.body && document.body.innerText) || '';
+        if (/\\blorem ipsum\\b/i.test(bodyTxt)) {
+          addUnique(state.missingDataItems, 'Placeholder "Lorem ipsum" text in ' + contextLabel, 10);
+        }
+        if (/\\bNaN\\b/.test(bodyTxt)) {
+          addUnique(state.missingDataItems, 'Rendered "NaN" value in ' + contextLabel, 10);
+        }
+      } catch (e) {}
+    }
+
+    function finish(shouldReport) {
+      if (stopped) return;
+      stopped = true;
+      activeStop = null;
+      if (hardTimer) clearTimeout(hardTimer);
+      releaseAllKeys();
+      window.removeEventListener('error', onWinError);
+      window.removeEventListener('unhandledrejection', onRej);
+      console.error = prevConsoleErr;
+      try {
+        window.alert = prevAlert;
+        window.confirm = prevConfirm;
+        window.prompt = prevPrompt;
+        window.open = prevOpen;
+      } catch (e) {}
+      if (!shouldReport) return;
+
+      var durMs = Math.max(250, Math.round(performance.now() - startedAt));
+      var durSec = Math.max(1, Math.round(durMs / 1000));
+      var avgFps = Math.max(0, Math.round((rafFrames * 1000) / durMs));
+
+      var issues = [];
+      var passed = [];
+
+      if (runtimeErrors.length > 0) {
+        issues.push({ severity: 'error', category: 'runtime', message: runtimeErrors.length + ' console/runtime error' + (runtimeErrors.length === 1 ? '' : 's') + ' caught: ' + runtimeErrors[0].slice(0, 140) });
+        for (var eIdx = 1; eIdx < Math.min(runtimeErrors.length, 4); eIdx++) {
+          issues.push({ severity: 'error', category: 'runtime', message: runtimeErrors[eIdx].slice(0, 160) });
+        }
+      } else {
+        passed.push('Zero console or runtime errors detected');
+      }
+
+      if (mode === 'game') {
+        if (!state.canvasActive) {
+          issues.push({ severity: 'error', category: 'canvas', message: 'Primary game canvas appeared idle — verify Start/Play launches the render loop and fills the viewport.' });
+        } else {
+          passed.push('Game canvas rendered actively across movement & action inputs');
+        }
+        if (state.instantDeath) {
+          issues.push({ severity: 'error', category: 'instant-death', message: 'Instant player death detected (< 1s after pressing Start) — check spawn position and obstacle/hazard spacing.' });
+        } else {
+          passed.push('No instant player death (< 1s) after starting');
+        }
+        if (avgFps < 25) {
+          issues.push({ severity: 'error', category: 'performance', message: 'Low frame rate (' + avgFps + ' FPS) — optimize render loop and cap active particles/objects.' });
+        } else if (avgFps < 45) {
+          issues.push({ severity: 'warning', category: 'performance', message: 'Moderate frame rate (' + avgFps + ' FPS) — light optimization recommended for smoother motion.' });
+        } else {
+          passed.push('Smooth frame rate (' + avgFps + ' FPS average)');
+        }
+        if (!state.scoreChanged) {
+          issues.push({ severity: 'warning', category: 'controls', message: 'Score/HUD did not change during simulated inputs — double-check collisions, pickups, or score display updates.' });
+        } else {
+          passed.push('Score/HUD updated live during gameplay');
+        }
+        if (state.hudOverflowKeys.length > 0) {
+          issues.push({ severity: 'warning', category: 'hud', message: state.hudOverflowKeys.length + ' HUD/control button' + (state.hudOverflowKeys.length === 1 ? '' : 's') + ' overflowed the viewport (' + state.hudOverflowKeys.slice(0, 3).join(', ') + ').' });
+        } else if (state.overflowKeys.length > 0) {
+          issues.push({ severity: 'warning', category: 'overflow', message: state.overflowKeys.length + ' element' + (state.overflowKeys.length === 1 ? '' : 's') + ' overflowed the viewport horizontally.' });
+        } else {
+          passed.push('All HUD buttons and overlays fit cleanly inside the viewport');
+        }
+      } else {
+        if (state.blankRoutes.length > 0) {
+          issues.push({ severity: 'error', category: 'blank-route', message: 'Blank view after navigating to: ' + state.blankRoutes.join(', ') });
+        } else if (state.routesChecked > 0) {
+          passed.push('All ' + state.routesChecked + ' navigation tabs/routes rendered visible content');
+        }
+        if (state.deadButtons.length > 0) {
+          issues.push({ severity: 'warning', category: 'dead-button', message: state.deadButtons.length + ' unresponsive button' + (state.deadButtons.length === 1 ? '' : 's') + ': ' + state.deadButtons.slice(0, 5).join(', ') });
+        } else {
+          passed.push('All ' + state.elementsTested + ' interactive controls responded cleanly');
+        }
+        if (state.missingDataItems.length > 0) {
+          for (var mIdx = 0; mIdx < Math.min(state.missingDataItems.length, 4); mIdx++) {
+            issues.push({ severity: 'warning', category: 'missing-data', message: state.missingDataItems[mIdx] });
+          }
+        } else {
+          passed.push('No missing charts, broken images, NaN, or Lorem ipsum placeholders');
+        }
+        if (state.overflowKeys.length > 0) {
+          issues.push({ severity: 'warning', category: 'overflow', message: state.overflowKeys.length + ' element' + (state.overflowKeys.length === 1 ? '' : 's') + ' overflowed viewport width (' + state.overflowKeys.slice(0, 3).join(', ') + ').' });
+        } else {
+          passed.push('Zero horizontal viewport overflows across all checked views');
+        }
+      }
+
+      try {
+        window.parent.postMessage({
+          __aiTestResult: true,
+          runId: runId,
+          report: {
+            mode: mode,
+            duration: durSec + 's',
+            durationMs: durMs,
+            avgFps: avgFps,
+            scoreChanged: state.scoreChanged,
+            canvasActive: state.canvasActive,
+            instantDeath: state.instantDeath,
+            overflowElements: state.overflowKeys.length,
+            hudOverflowCount: state.hudOverflowKeys.length,
+            elementsTested: state.elementsTested,
+            routesChecked: state.routesChecked,
+            deadButtons: state.deadButtons,
+            blankRoutes: state.blankRoutes,
+            missingDataItems: state.missingDataItems,
+            runtimeErrors: runtimeErrors,
+            issues: issues,
+            passedChecks: passed
+          }
+        }, '*');
+      } catch (e) {}
+    }
+
+    activeStop = finish;
+    hardTimer = setTimeout(function() { finish(true); }, maxMs);
+
+    async function runAppCrawl() {
+      var initialHash = location.hash;
+      var visited = new WeakSet();
+      var ov0 = scanOverflows(false);
+      for (var i = 0; i < ov0.length; i++) addUnique(state.overflowKeys, ov0[i], 25);
+      checkMissingData('initial view');
+
+      // Pass A: Navigation tabs & sidebar links
+      var navEls = Array.prototype.slice.call(document.querySelectorAll('nav a, nav button, aside a, aside button, [role="tab"], [data-route], header a, header button, a[href^="#"]'))
+        .filter(function(el) { return isVisible(el) && !isEndlockOwnUi(el) && isSafeLink(el) && !el.disabled; });
+      var uniqueNav = [];
+      for (var n = 0; n < navEls.length && uniqueNav.length < 16; n++) {
+        if (!visited.has(navEls[n]) && !isDestructiveLabel(getLabel(navEls[n]))) {
+          visited.add(navEls[n]);
+          uniqueNav.push(navEls[n]);
+        }
+      }
+
+      var inputs = Array.prototype.slice.call(document.querySelectorAll('input:not([type="hidden"]):not([type="file"]):not([type="submit"]):not([type="button"]), textarea, select'))
+        .filter(function(el) { return isVisible(el) && !isEndlockOwnUi(el) && !el.disabled && !el.readOnly; }).slice(0, 10);
+
+      var btnEls = Array.prototype.slice.call(document.querySelectorAll('button, [role="button"], [data-tab], [data-filter], .cursor-pointer'))
+        .filter(function(el) { return isVisible(el) && !isEndlockOwnUi(el) && !el.disabled && !visited.has(el) && !isDestructiveLabel(getLabel(el)); }).slice(0, 22);
+
+      var totalSteps = Math.max(1, uniqueNav.length + inputs.length + btnEls.length);
+      var done = 0;
+
+      for (var a = 0; a < uniqueNav.length; a++) {
+        if (stopped || timeLeft() < 1500) break;
+        var navEl = uniqueNav[a];
+        if (!isVisible(navEl)) { done++; continue; }
+        var lbl = getLabel(navEl);
+        emitProgress('Checking nav: ' + lbl, done, totalSteps, (done / totalSteps) * 90);
+        var wasActive = navEl.getAttribute('aria-current') === 'page' || navEl.getAttribute('aria-selected') === 'true' || /active/i.test(String(navEl.className || ''));
+        var before = domFingerprint(navEl);
+        var errBefore = runtimeErrors.length;
+        clickEl(navEl);
+        state.elementsTested++;
+        state.routesChecked++;
+        await sleep(300);
+        if (stopped) return;
+        var after = domFingerprint(navEl);
+        var bodyTxt = (document.body && document.body.innerText ? document.body.innerText : '').trim();
+        var hasVisual = Boolean(findPrimaryCanvas() || document.querySelector('svg, img'));
+        if (bodyTxt.length < 20 && !hasVisual) {
+          addUnique(state.blankRoutes, lbl, 10);
+        } else if (after === before && runtimeErrors.length === errBefore && !wasActive && a > 0) {
+          var href = navEl.getAttribute('href') || '';
+          if (!(href && href === location.hash && href !== '#')) {
+            addUnique(state.deadButtons, lbl, 10);
+          }
+        }
+        checkMissingData('"' + lbl + '"');
+        var ovA = scanOverflows(false);
+        for (var k = 0; k < ovA.length; k++) addUnique(state.overflowKeys, ovA[k], 25);
+        done++;
+      }
+
+      // Pass B: Form inputs, textareas, selects
+      for (var b = 0; b < inputs.length; b++) {
+        if (stopped || timeLeft() < 1500) break;
+        var inp = inputs[b];
+        if (!isVisible(inp)) { done++; continue; }
+        var iLbl = getLabel(inp);
+        emitProgress('Testing input: ' + iLbl, done, totalSteps, (done / totalSteps) * 90);
+        try {
+          var tag = inp.tagName.toUpperCase();
+          var type = (inp.getAttribute('type') || 'text').toLowerCase();
+          if (tag === 'SELECT' && inp.options && inp.options.length > 1) {
+            var origIdx = inp.selectedIndex;
+            setNativeInputValue(inp, inp.options[(origIdx + 1) % inp.options.length].value);
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
+            await sleep(110);
+            setNativeInputValue(inp, inp.options[origIdx] ? inp.options[origIdx].value : '');
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
+          } else if (type === 'checkbox' || type === 'radio') {
+            clickEl(inp);
+            await sleep(100);
+            if (type === 'checkbox') clickEl(inp);
+          } else {
+            var origVal = inp.value;
+            var sample = type === 'email' ? 'test@example.com' : type === 'number' || type === 'range' ? '12' : type === 'date' ? '2026-05-01' : type === 'color' ? '#6366f1' : 'Sample';
+            inp.focus();
+            setNativeInputValue(inp, sample);
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
+            await sleep(110);
+            setNativeInputValue(inp, origVal);
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          state.elementsTested++;
+        } catch (e) {}
+        done++;
+      }
+
+      // Pass C: Buttons, filters, interactive cards & modal triggers
+      for (var c = 0; c < btnEls.length; c++) {
+        if (stopped || timeLeft() < 1200) break;
+        var btn = btnEls[c];
+        if (!isVisible(btn)) { done++; continue; }
+        var bLbl = getLabel(btn);
+        emitProgress('Testing control: ' + bLbl, done, totalSteps, (done / totalSteps) * 95);
+        var beforeBtn = domFingerprint(btn);
+        var errBtnBefore = runtimeErrors.length;
+        var isSubmit = (btn.getAttribute('type') || '').toLowerCase() === 'submit';
+        clickEl(btn);
+        state.elementsTested++;
+        await sleep(240);
+        if (stopped) return;
+        var modal = findOpenModal();
+        if (modal) {
+          var mInp = modal.querySelector('input:not([type="hidden"]):not([type="file"]):not([type="submit"]), textarea');
+          if (mInp && isVisible(mInp)) {
+            setNativeInputValue(mInp, 'Test item');
+            mInp.dispatchEvent(new Event('input', { bubbles: true }));
+            await sleep(90);
+          }
+          var ovM = scanOverflows(false);
+          for (var om = 0; om < ovM.length; om++) addUnique(state.overflowKeys, ovM[om], 25);
+          closeModal(modal);
+          await sleep(160);
+        } else {
+          var afterBtn = domFingerprint(btn);
+          if (afterBtn === beforeBtn && runtimeErrors.length === errBtnBefore && !isSubmit) {
+            // Skip tiny unlabeled icon-only cards that might just toggle canvas/audio
+            if (bLbl && bLbl !== 'div' && bLbl !== 'span' && bLbl !== 'element') {
+              addUnique(state.deadButtons, bLbl, 10);
+            }
+          }
+        }
+        var ovC = scanOverflows(false);
+        for (var oc = 0; oc < ovC.length; oc++) addUnique(state.overflowKeys, ovC[oc], 25);
+        done++;
+      }
+
+      if (!stopped && initialHash !== location.hash) {
+        try { location.hash = initialHash; } catch (e) {}
+        await sleep(120);
+      }
+      emitProgress('Finalizing QA report…', totalSteps, totalSteps, 99);
+      finish(true);
+    }
+
+    async function runGameTest() {
+      var canvas = findPrimaryCanvas();
+      var startMetrics = typeof window.__ENDLOCK_GET_METRICS__ === 'function' ? window.__ENDLOCK_GET_METRICS__() : null;
+      var startRaf = startMetrics && typeof startMetrics.userRafCalls === 'number' ? startMetrics.userRafCalls : 0;
+      var initSig = sampleCanvasSig(canvas);
+      var initScore = readScoreSnapshot();
+      var hadGameOverBeforeStart = hasVisibleGameOver();
+
+      emitProgress('Launching game (Start / Play)…', 1, 16, 4);
+      try { window.focus(); } catch (e) {}
+      var clickedLbl = tryClickStart(true);
+      if (clickedLbl) state.elementsTested++;
+      canvas = findPrimaryCanvas() || canvas;
+      if (canvas) {
+        try { canvas.focus(); } catch (e) {}
+        if (!clickedLbl) clickEl(canvas);
+      }
+      if (!clickedLbl) {
+        sendKey('keydown', 'Enter', 'Enter');
+        await sleep(80);
+        sendKey('keyup', 'Enter', 'Enter');
+      }
+      var playStartAt = performance.now();
+
+      // Check for instant player death (< 1s after Start)
+      await sleep(450);
+      if (stopped) return;
+      if (!hadGameOverBeforeStart && hasVisibleGameOver() && (performance.now() - playStartAt) < 1000) {
+        state.instantDeath = true;
+      }
+      await sleep(420);
+      if (stopped) return;
+      if (!hadGameOverBeforeStart && hasVisibleGameOver() && (performance.now() - playStartAt) < 1000) {
+        state.instantDeath = true;
+      }
+      if (state.instantDeath) {
+        tryClickStart(true);
+        await sleep(250);
+      }
+
+      var postStartScore = readScoreSnapshot();
+      if (postStartScore !== initScore) state.scoreChanged = true;
+
+      var steps = [
+        { keys: [['KeyW','w'],['ArrowUp','ArrowUp']], action: 'Testing forward movement (W / Up)…' },
+        { keys: [['KeyD','d'],['ArrowRight','ArrowRight']], action: 'Testing right movement (D / Right)…' },
+        { keys: [['KeyW','w'],['KeyD','d']], space: true, action: 'Testing diagonal + Space action…' },
+        { keys: [['KeyA','a'],['ArrowLeft','ArrowLeft']], action: 'Testing left movement (A / Left)…' },
+        { keys: [['KeyS','s'],['ArrowDown','ArrowDown']], action: 'Testing backward movement (S / Down)…' },
+        { keys: [['KeyW','w'],['KeyA','a']], click: true, action: 'Testing maneuver + primary click…' },
+        { drag: true, action: 'Testing mouse drag / camera orbit…' },
+        { keys: [['KeyD','d']], space: true, click: true, action: 'Testing strafe + fire/jump combo…' },
+        { keys: [['KeyW','w']], space: true, action: 'Testing sprint/advance + action…' },
+        { keys: [['KeyA','a']], click: true, action: 'Testing evade + click input…' },
+        { drag: true, action: 'Testing pointer sweep & steering…' },
+        { keys: [['KeyW','w'],['ArrowUp','ArrowUp']], space: true, action: 'Testing sustained movement & score…' },
+        { keys: [['KeyD','d'],['KeyS','s']], click: true, action: 'Testing reverse-right & physics…' },
+        { keys: [['KeyW','w']], space: true, action: 'Checking HUD, FPS & stability…' }
+      ];
+
+      for (var s = 0; s < steps.length; s++) {
+        if (stopped || timeLeft() < 1500) break;
+        var st = steps[s];
+        releaseAllKeys();
+        emitProgress(st.action, s + 2, steps.length + 2, ((s + 2) / (steps.length + 2)) * 92);
+
+        if (st.keys) {
+          for (var ki = 0; ki < st.keys.length; ki++) pressKey(st.keys[ki][0], st.keys[ki][1]);
+        }
+        if (st.space) {
+          pressKey('Space', ' ');
+          setTimeout(function() { if (!stopped) releaseKey('Space'); }, 180);
+        }
+
+        var target = findPrimaryCanvas() || document.body;
+        if (target && target.getBoundingClientRect) {
+          var r = target.getBoundingClientRect();
+          if (st.drag) {
+            var sx = r.left + r.width * 0.35;
+            var sy = r.top + r.height * 0.5;
+            try {
+              target.dispatchEvent(new PointerEvent('pointerdown', { clientX: sx, clientY: sy, bubbles: true, button: 0 }));
+              target.dispatchEvent(new MouseEvent('mousedown', { clientX: sx, clientY: sy, bubbles: true, button: 0 }));
+              for (var d = 1; d <= 4; d++) {
+                await sleep(110);
+                if (stopped) return;
+                var nx = r.left + r.width * (0.35 + d * 0.08);
+                var ny = r.top + r.height * (0.5 + Math.sin(d) * 0.08);
+                target.dispatchEvent(new PointerEvent('pointermove', { clientX: nx, clientY: ny, bubbles: true }));
+                target.dispatchEvent(new MouseEvent('mousemove', { clientX: nx, clientY: ny, bubbles: true }));
+              }
+              target.dispatchEvent(new PointerEvent('pointerup', { clientX: r.left + r.width * 0.67, clientY: sy, bubbles: true, button: 0 }));
+              target.dispatchEvent(new MouseEvent('mouseup', { clientX: r.left + r.width * 0.67, clientY: sy, bubbles: true, button: 0 }));
+            } catch (e) {}
+            await sleep(420);
+          } else {
+            var ang = s * 0.85;
+            var mx = r.left + r.width * (0.5 + Math.cos(ang) * 0.24);
+            var my = r.top + r.height * (0.5 + Math.sin(ang) * 0.18);
+            try {
+              target.dispatchEvent(new PointerEvent('pointermove', { clientX: mx, clientY: my, bubbles: true }));
+              target.dispatchEvent(new MouseEvent('mousemove', { clientX: mx, clientY: my, bubbles: true }));
+              if (st.click) {
+                target.dispatchEvent(new PointerEvent('pointerdown', { clientX: mx, clientY: my, bubbles: true, button: 0 }));
+                target.dispatchEvent(new MouseEvent('mousedown', { clientX: mx, clientY: my, bubbles: true, button: 0 }));
+                setTimeout(function() {
+                  if (stopped) return;
+                  try {
+                    target.dispatchEvent(new PointerEvent('pointerup', { clientX: mx, clientY: my, bubbles: true, button: 0 }));
+                    target.dispatchEvent(new MouseEvent('mouseup', { clientX: mx, clientY: my, bubbles: true, button: 0 }));
+                    target.dispatchEvent(new MouseEvent('click', { clientX: mx, clientY: my, bubbles: true, button: 0 }));
+                  } catch (e) {}
+                }, 110);
+              }
+            } catch (e) {}
+            await sleep(920);
+          }
+        } else {
+          await sleep(800);
+        }
+        if (stopped) return;
+
+        var curScore = readScoreSnapshot();
+        if (curScore !== initScore || curScore !== postStartScore) state.scoreChanged = true;
+
+        canvas = findPrimaryCanvas() || canvas;
+        if (!state.canvasActive && canvas) {
+          var curSig = sampleCanvasSig(canvas);
+          if (initSig && curSig && curSig !== initSig) state.canvasActive = true;
+          else if (!initSig && curSig) initSig = curSig;
+        }
+        if (!state.canvasActive && canvas) {
+          var curMetrics = typeof window.__ENDLOCK_GET_METRICS__ === 'function' ? window.__ENDLOCK_GET_METRICS__() : null;
+          if (curMetrics && typeof curMetrics.userRafCalls === 'number' && (curMetrics.userRafCalls - startRaf) >= 18) {
+            state.canvasActive = true;
+          }
+        }
+
+        // Check overflowing HUD buttons & elements
+        var hudOv = scanOverflows(true);
+        for (var h = 0; h < hudOv.length; h++) addUnique(state.hudOverflowKeys, hudOv[h], 15);
+        var allOv = scanOverflows(false);
+        for (var ao = 0; ao < allOv.length; ao++) addUnique(state.overflowKeys, allOv[ao], 25);
+
+        // If game over happened mid-run, restart to keep testing
+        if (hasVisibleGameOver()) {
+          tryClickStart(true);
+          await sleep(220);
+        }
+        state.elementsTested++;
+      }
+
+      releaseAllKeys();
+      // Final active canvas check for WebGL canvases
+      canvas = findPrimaryCanvas() || canvas;
+      if (canvas && !state.canvasActive) {
+        var endMetrics = typeof window.__ENDLOCK_GET_METRICS__ === 'function' ? window.__ENDLOCK_GET_METRICS__() : null;
+        if (endMetrics && typeof endMetrics.userRafCalls === 'number' && (endMetrics.userRafCalls - startRaf) >= 12) {
+          state.canvasActive = true;
+        }
+      }
+      emitProgress('Finalizing game QA report…', steps.length + 2, steps.length + 2, 99);
+      finish(true);
+    }
+
+    (mode === 'app' ? runAppCrawl() : runGameTest()).catch(function(err) {
+      pushError(err && err.message ? err.message : String(err || 'Inspector error'));
+      finish(true);
+    });
+  }
+
+  window.addEventListener('message', function(ev) {
+    if (!ev || !ev.data || typeof ev.data !== 'object') return;
+    if (ev.data.__runAiTestInspector) {
+      startInspector(ev.data.runId || String(Date.now()), ev.data.mode || 'game', ev.data.maxDurationMs || 45000);
+    }
+    if (ev.data.__stopAiTestInspector && typeof activeStop === 'function') {
+      activeStop(false);
+    }
+  });
+})();
+<\/script>\n`;
+
+const DESIGN_SYSTEM_TOKENS_CSS = `:root{--el-font-sans:'Inter',system-ui,-apple-system,sans-serif;--el-font-display:'Plus Jakarta Sans','Inter',system-ui,sans-serif;--el-bg-dark:#0b0f19;--el-surface-dark:rgba(15,23,42,0.72);--el-border-dark:rgba(255,255,255,0.1);--el-bg-light:#f8fafc;--el-surface-light:rgba(255,255,255,0.85);--el-border-light:rgba(226,232,240,0.8);--el-accent:#6366f1;--el-radius:0.875rem}*,*::before,*::after{box-sizing:border-box}:where(html){-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}:where(body){font-family:var(--el-font-sans)}:where(h1,h2,h3,h4){font-family:var(--el-font-display);letter-spacing:-0.02em}:where(button,input,select,textarea){font-family:inherit;transition:background-color .18s ease,border-color .18s ease,color .18s ease,box-shadow .18s ease,transform .15s ease}:where(button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible){outline:2px solid var(--el-accent);outline-offset:2px}`;
+
+function buildDesignSystemHeadTags(existingHtml: string, alreadyHasLucide: boolean): string {
+  const parts: string[] = [];
+  const hasPlusJakarta = /Plus\+Jakarta\+Sans|Plus Jakarta Sans/i.test(existingHtml);
+  const hasInter = /family=Inter\b/i.test(existingHtml);
+  if (!hasPlusJakarta || !hasInter) {
+    if (!/fonts\.googleapis\.com/i.test(existingHtml)) {
+      parts.push('<link rel="preconnect" href="https://fonts.googleapis.com" />');
+    }
+    if (!/fonts\.gstatic\.com/i.test(existingHtml)) {
+      parts.push('<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />');
+    }
+    const families: string[] = [];
+    if (!hasPlusJakarta) families.push('family=Plus+Jakarta+Sans:wght@400;500;600;700;800');
+    if (!hasInter) families.push('family=Inter:wght@400;500;600;700;800');
+    parts.push(`<link href="https://fonts.googleapis.com/css2?${families.join('&')}&display=swap" rel="stylesheet" />`);
+  }
+  if (!/cdn\.tailwindcss\.com|tailwindcss/i.test(existingHtml)) {
+    parts.push('<script src="https://cdn.tailwindcss.com"></script>');
+  }
+  if (!alreadyHasLucide && !/unpkg\.com\/lucide|lucide\.min\.js|lucide@latest/i.test(existingHtml)) {
+    parts.push(`<script src="${LUCIDE_CDN_URL}"></script>`);
+  }
+  if (!existingHtml.includes('__endlock_design_tokens__')) {
+    parts.push(`<style id="__endlock_design_tokens__">${DESIGN_SYSTEM_TOKENS_CSS}</style>`);
+  }
+  return parts.length > 0 ? `${parts.join('\n')}\n` : '';
 }
 
 function injectErrorHook(
@@ -505,6 +2296,14 @@ function injectErrorHook(
   creatorFiles?: PromptAttachment[]
 ): string {
   let sanitized = ensureBalancedScriptTags(preFlightSanitizeHtml(code));
+  // Sanitize inline <style> blocks (strip accidental nested <style> tags/fences & balance braces)
+  sanitized = sanitized.replace(
+    /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
+    (m, openTag, body, closeTag) => {
+      if (openTag.includes('__endlock_design_tokens__')) return m;
+      return `${openTag}${sanitizeInlineCssBlock(body)}${closeTag}`;
+    }
+  );
   // Sanitize, verify syntax cleanly, and balance inline <script> blocks (strip accidental TypeScript + repair truncated brackets)
   sanitized = sanitized.replace(
     /(<script\b[^>]*>)([\s\S]*?)(<\/script>)/gi,
@@ -514,13 +2313,17 @@ function injectErrorHook(
         /\btype\s*=\s*["'](?:application\/json|importmap|ld\+json)["']/i.test(openTag) ||
         openTag.includes('peerjs') ||
         body.includes('__gameError') ||
-        body.includes('__ENDLOCK_')
+        body.includes('__ENDLOCK_') ||
+        body.includes('__ENDLOCK_THREE_POLYFILL__') ||
+        body.includes('CapsuleGeometry') ||
+        body.includes('__threeJsFailed')
       ) {
         return m;
       }
       const isModule = /\btype\s*=\s*["']module["']/i.test(openTag);
       const cleanBody = verifyAndRepairJavaScriptSyntax(sanitizeScriptTypeScript(body), isModule);
-      return `${openTag}${cleanBody}${closeTag}`;
+      const safeBody = cleanBody.replace(/<\/script/gi, '<\\/script');
+      return `${openTag}${safeBody}${closeTag}`;
     }
   );
   let withDb = injectEndlockDbIntoHtml(sanitized, appId);
@@ -536,15 +2339,18 @@ function injectErrorHook(
   );
   const needsThreeScript =
     !replacedExistingThree &&
-    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createArena|createCharacter|animateCharacter|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|CombatHelper\.(?:shoot|attachHealthBar|createShrinkingZone)|VehicleHelper\.(?:createCarPhysics|createFlightPhysics|createDestructibleArena)|VoxelHelper\.createWorld|WorldHelper\.createOpenWorld|SportsHelper\.createStadium|WebGLRenderer|PerspectiveCamera)\b/.test(
+    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createArena|createCharacter|animateCharacter|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|CombatHelper\.(?:shoot|attachHealthBar|createShrinkingZone)|EffectsHelper\.(?:addBloom|spawnParticles)|VehicleHelper\.(?:createCarPhysics|createFlightPhysics|createDestructibleArena)|VoxelHelper\.createWorld|WorldHelper\.createOpenWorld|SportsHelper\.(?:createStadium|createCompleteMatch|createBall)|WebGLRenderer|PerspectiveCamera)\b/.test(
       withDb
     );
   const threeScriptTag = needsThreeScript ? buildThreeJsScriptTags() : '';
   const helpersScript = withDb.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')
     ? ''
     : buildPreviewRuntimeHelpersScript(appSecrets, creatorFiles);
+  const hardeningScript = withDb.includes('__ENDLOCK_RUNTIME_HARDENING__') ? '' : RUNTIME_HARDENING_SCRIPT;
+  const inspectorScript = withDb.includes('__ENDLOCK_AI_TEST_INSPECTOR__') ? '' : AI_TEST_INSPECTOR_SCRIPT;
+  const designSystemTags = buildDesignSystemHeadTags(withDb, Boolean(helpersScript));
   const errorHook = withDb.includes('__gameError') ? '' : ERROR_HOOK;
-  const headPayload = `${errorHook}${threeScriptTag}${helpersScript}`;
+  const headPayload = `${errorHook}${designSystemTags}${threeScriptTag}${helpersScript}${hardeningScript}${inspectorScript}`;
   if (!headPayload) return withDb;
   if (/<head[^>]*>/i.test(withDb)) {
     return withDb.replace(/<head[^>]*>/i, (m) => `${m}${headPayload}`);
@@ -584,9 +2390,13 @@ function buildImportMapPreviewHtml(
       }
       preparedFiles[cleanPath] = nextCode;
     } else if (/\.(ts|js)$/i.test(cleanPath)) {
-      preparedFiles[cleanPath] = /\.js$/i.test(cleanPath)
-        ? balanceTruncatedJavaScript(sanitizeScriptTypeScript(content))
-        : balanceTruncatedJavaScript(content);
+      if (/\.js$/i.test(cleanPath)) {
+        const strippedJs = sanitizeScriptTypeScript(content);
+        const isMod = /^\s*(?:import|export)\s+/m.test(strippedJs);
+        preparedFiles[cleanPath] = sanitizeGeneratedJS(strippedJs, isMod);
+      } else {
+        preparedFiles[cleanPath] = balanceTruncatedJavaScript(content);
+      }
     } else {
       preparedFiles[cleanPath] = content;
     }
@@ -614,9 +2424,14 @@ function buildImportMapPreviewHtml(
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Endlock Preview</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     ${dbScriptTag}
     ${threeHeadScript}
     ${runtimeHelpersScript}
+    ${RUNTIME_HARDENING_SCRIPT}
+    ${AI_TEST_INSPECTOR_SCRIPT}
     <script>
       (function () {
         var reported = 0;
@@ -632,6 +2447,7 @@ function buildImportMapPreviewHtml(
           if (!clean || reportedConsole >= 30) return;
           if (/cdn\\.tailwindcss\\.com should not be used in production/i.test(clean)) return;
           if (/Download the React DevTools/i.test(clean)) return;
+          if (/ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i.test(clean)) return;
           reportedConsole++;
           try {
             window.parent.postMessage(
@@ -707,6 +2523,7 @@ function buildImportMapPreviewHtml(
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
     <style>
+      ${DESIGN_SYSTEM_TOKENS_CSS}
       html, body, #root {
         margin: 0 !important;
         padding: 0 !important;
@@ -1005,6 +2822,7 @@ export function PreviewFrame({
   buildHealthIssuesCount = 0,
   buildHealthAllClear = true,
   onFixConsoleIssues,
+  onAutoFixPlaytest,
 }: PreviewFrameProps) {
   const { t } = useLanguage();
   const [internalVibe, setInternalVibe] = useState<BrandVibeId | null>(null);
@@ -1060,6 +2878,16 @@ export function PreviewFrame({
   const [runtimeSecrets, setRuntimeSecrets] = useState<Record<string, string>>({});
   const [consoleErrors, setConsoleErrors] = useState<PreviewConsoleEntry[]>([]);
   const [showConsoleDrawer, setShowConsoleDrawer] = useState(false);
+  const [playtestRunning, setPlaytestRunning] = useState(false);
+  const [playtestElapsedMs, setPlaytestElapsedMs] = useState(0);
+  const [playtestProgressPct, setPlaytestProgressPct] = useState(0);
+  const [playtestChecked, setPlaytestChecked] = useState({ done: 0, total: 0 });
+  const [playtestAction, setPlaytestAction] = useState('Starting inspection…');
+  const [playtestReport, setPlaytestReport] = useState<AiPlaytestReport | null>(null);
+  const playtestRunIdRef = useRef<string | null>(null);
+  const playtestTimeoutRef = useRef<number | null>(null);
+  const consoleErrorsRef = useRef<PreviewConsoleEntry[]>([]);
+  consoleErrorsRef.current = consoleErrors;
   const revealTimerRef = useRef<number | null>(null);
   const onSelect3DMeshRef = useRef(onSelect3DMesh);
   onSelect3DMeshRef.current = onSelect3DMesh;
@@ -1094,7 +2922,11 @@ export function PreviewFrame({
       const nextSanitized = sanitizeVirtualFiles(files, creationType);
       for (const [fp, content] of Object.entries(nextSanitized)) {
         if (/\.js$/i.test(fp) && typeof content === 'string') {
-          nextSanitized[fp] = balanceTruncatedJavaScript(sanitizeScriptTypeScript(content));
+          const stripped = sanitizeScriptTypeScript(content);
+          const isMod = /^\s*(?:import|export)\s+/m.test(stripped);
+          nextSanitized[fp] = sanitizeGeneratedJS(stripped, isMod).replace(/<\/script/gi, '<\\/script');
+        } else if (/\.css$/i.test(fp) && typeof content === 'string') {
+          nextSanitized[fp] = sanitizeInlineCssBlock(content);
         }
       }
       if (nextSanitized['index.html']) {
@@ -1155,9 +2987,88 @@ export function PreviewFrame({
     [clearRevealTimer]
   );
 
+  const clearPlaytestTimeout = useCallback(() => {
+    if (playtestTimeoutRef.current !== null) {
+      window.clearTimeout(playtestTimeoutRef.current);
+      playtestTimeoutRef.current = null;
+    }
+  }, []);
+
+  const handleStopPlaytest = useCallback(() => {
+    clearPlaytestTimeout();
+    playtestRunIdRef.current = null;
+    setPlaytestRunning(false);
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ __stopAiTestInspector: true, __stopAiPlaytest: true }, '*');
+    } catch {
+      // ignore cross-origin postMessage
+    }
+  }, [clearPlaytestTimeout]);
+
+  const handleStartPlaytest = useCallback(() => {
+    if (playtestRunning) {
+      handleStopPlaytest();
+      return;
+    }
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    clearPlaytestTimeout();
+    const runId = `aitest-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const mode: 'game' | 'app' = isGame ? 'game' : 'app';
+    playtestRunIdRef.current = runId;
+    setPlaytestReport(null);
+    setPlaytestElapsedMs(0);
+    setPlaytestProgressPct(4);
+    setPlaytestChecked({ done: 0, total: 0 });
+    setPlaytestAction(mode === 'game' ? 'Launching game (Start / Play)…' : 'Discovering tabs, links & controls…');
+    setPlaytestRunning(true);
+    try {
+      iframeRef.current?.focus();
+      win.postMessage({ __runAiTestInspector: true, runId, mode, maxDurationMs: 45000 }, '*');
+    } catch {
+      playtestRunIdRef.current = null;
+      setPlaytestRunning(false);
+      return;
+    }
+    playtestTimeoutRef.current = window.setTimeout(() => {
+      if (playtestRunIdRef.current !== runId) return;
+      playtestRunIdRef.current = null;
+      playtestTimeoutRef.current = null;
+      setPlaytestRunning(false);
+      const mergedErrors = Array.from(
+        new Set([...consoleErrorsRef.current.map(e => e.message), 'AI Test timed out waiting for the preview iframe to finish.'])
+      ).slice(0, 20);
+      setPlaytestReport({
+        mode,
+        duration: '45s',
+        durationMs: 45000,
+        avgFps: 0,
+        scoreChanged: false,
+        canvasActive: false,
+        instantDeath: false,
+        overflowElements: 0,
+        hudOverflowCount: 0,
+        elementsTested: 0,
+        routesChecked: 0,
+        deadButtons: [],
+        blankRoutes: [],
+        missingDataItems: [],
+        runtimeErrors: mergedErrors,
+        issues: [{ severity: 'error', category: 'timeout', message: 'Preview did not finish reporting within 45 seconds — check for infinite loops or blocking scripts.' }],
+        passedChecks: [],
+      });
+    }, 50000);
+  }, [playtestRunning, handleStopPlaytest, clearPlaytestTimeout, isGame]);
+
+  useEffect(() => clearPlaytestTimeout, [clearPlaytestTimeout]);
+
   useEffect(() => {
     setLagWarning(null);
     setConsoleErrors([]);
+    clearPlaytestTimeout();
+    playtestRunIdRef.current = null;
+    setPlaytestRunning(false);
+    setPlaytestReport(null);
     if (!displayedCode) {
       setGameConfigEntries([]);
       setShowTweakPanel(false);
@@ -1170,7 +3081,7 @@ export function PreviewFrame({
     setGameConfigEntries([]);
     setSelectedMeshName(null);
     setSelectedHtmlTarget(null);
-  }, [displayedCode, sanitizedIncomingFiles]);
+  }, [displayedCode, sanitizedIncomingFiles, clearPlaytestTimeout]);
 
   useEffect(() => {
     try {
@@ -1253,6 +3164,16 @@ export function PreviewFrame({
         fps?: number;
         bodies?: number;
         reason?: string;
+        __aiTestProgress?: boolean;
+        __aiTestResult?: boolean;
+        runId?: string;
+        elapsedMs?: number;
+        maxDurationMs?: number;
+        progressPct?: number;
+        checked?: number;
+        total?: number;
+        action?: string;
+        report?: Partial<AiPlaytestReport>;
       };
       if (payload.__previewReady) {
         scheduleReveal(150);
@@ -1359,10 +3280,93 @@ export function PreviewFrame({
         });
         onSelect3DMeshRef.current?.(selector);
       }
+      if (payload.__aiTestProgress && payload.runId && payload.runId === playtestRunIdRef.current) {
+        if (typeof payload.elapsedMs === 'number' && Number.isFinite(payload.elapsedMs)) {
+          setPlaytestElapsedMs(Math.max(0, payload.elapsedMs));
+        }
+        if (typeof payload.progressPct === 'number' && Number.isFinite(payload.progressPct)) {
+          setPlaytestProgressPct(Math.min(99, Math.max(2, payload.progressPct)));
+        }
+        if (typeof payload.checked === 'number' && typeof payload.total === 'number') {
+          setPlaytestChecked({ done: payload.checked, total: payload.total });
+        }
+        if (typeof payload.action === 'string' && payload.action.trim()) {
+          setPlaytestAction(payload.action.trim());
+        }
+      }
+      if (payload.__aiTestResult && payload.runId && payload.runId === playtestRunIdRef.current) {
+        clearPlaytestTimeout();
+        playtestRunIdRef.current = null;
+        setPlaytestRunning(false);
+        setPlaytestProgressPct(100);
+        const rawReport = payload.report || {};
+        const botErrors = Array.isArray(rawReport.runtimeErrors)
+          ? rawReport.runtimeErrors.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          : [];
+        const mergedErrors = Array.from(
+          new Set([...botErrors, ...consoleErrorsRef.current.map(entry => entry.message)])
+        ).slice(0, 25);
+        const baseIssues: AiTestIssue[] = Array.isArray(rawReport.issues)
+          ? rawReport.issues.filter(
+              (item): item is AiTestIssue =>
+                Boolean(item) &&
+                (item.severity === 'error' || item.severity === 'warning') &&
+                typeof item.message === 'string' &&
+                item.message.trim().length > 0
+            )
+          : [];
+        if (mergedErrors.length > 0 && !baseIssues.some(i => i.category === 'runtime')) {
+          baseIssues.unshift({
+            severity: 'error',
+            category: 'runtime',
+            message: `${mergedErrors.length} console/runtime ${mergedErrors.length === 1 ? 'error' : 'errors'} detected: ${mergedErrors[0].slice(0, 140)}`,
+          });
+        }
+        const passedChecks = Array.isArray(rawReport.passedChecks)
+          ? rawReport.passedChecks.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : [];
+        const durMs =
+          typeof rawReport.durationMs === 'number' && Number.isFinite(rawReport.durationMs)
+            ? Math.max(250, Math.round(rawReport.durationMs))
+            : 1000;
+        const filterStrs = (arr: unknown): string[] =>
+          Array.isArray(arr) ? arr.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : [];
+        setPlaytestReport({
+          mode: rawReport.mode === 'app' ? 'app' : 'game',
+          duration: typeof rawReport.duration === 'string' && rawReport.duration ? rawReport.duration : `${Math.max(1, Math.round(durMs / 1000))}s`,
+          durationMs: durMs,
+          avgFps: typeof rawReport.avgFps === 'number' && Number.isFinite(rawReport.avgFps) ? Math.max(0, Math.round(rawReport.avgFps)) : 0,
+          scoreChanged: Boolean(rawReport.scoreChanged),
+          canvasActive: Boolean(rawReport.canvasActive),
+          instantDeath: Boolean(rawReport.instantDeath),
+          overflowElements:
+            typeof rawReport.overflowElements === 'number' && Number.isFinite(rawReport.overflowElements)
+              ? Math.max(0, Math.round(rawReport.overflowElements))
+              : 0,
+          hudOverflowCount:
+            typeof rawReport.hudOverflowCount === 'number' && Number.isFinite(rawReport.hudOverflowCount)
+              ? Math.max(0, Math.round(rawReport.hudOverflowCount))
+              : 0,
+          elementsTested:
+            typeof rawReport.elementsTested === 'number' && Number.isFinite(rawReport.elementsTested)
+              ? Math.max(0, Math.round(rawReport.elementsTested))
+              : 0,
+          routesChecked:
+            typeof rawReport.routesChecked === 'number' && Number.isFinite(rawReport.routesChecked)
+              ? Math.max(0, Math.round(rawReport.routesChecked))
+              : 0,
+          deadButtons: filterStrs(rawReport.deadButtons),
+          blankRoutes: filterStrs(rawReport.blankRoutes),
+          missingDataItems: filterStrs(rawReport.missingDataItems),
+          runtimeErrors: mergedErrors,
+          issues: baseIssues,
+          passedChecks: mergedErrors.length > 0 ? passedChecks.filter(p => !/zero console/i.test(p)) : passedChecks,
+        });
+      }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [scheduleReveal, clearRevealTimer, inspect3D, activeVibe]);
+  }, [scheduleReveal, clearRevealTimer, clearPlaytestTimeout, inspect3D, activeVibe]);
 
   const handleUpdateSelectedHtmlElement = useCallback(
     (patch: { text?: string; color?: string; backgroundColor?: string; padding?: string }) => {
@@ -1518,6 +3522,36 @@ export function PreviewFrame({
               {consoleErrors.length === 0
                 ? '🖥️ Console (0 errors)'
                 : `🖥️ Console (${consoleErrors.length})`}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={handleStartPlaytest}
+            disabled={isIframeRendering}
+            title={
+              isGame
+                ? 'Run autonomous full-coverage AI Test (clicks Start, tests WASD/Arrows/Space/mouse drag, checks FPS, instant death, score, HUD overflow & console errors)'
+                : 'Run autonomous full-coverage AI Test (clicks every tab, link, button, input, filter & modal; checks dead buttons, blank routes, overflow, missing charts & console errors)'
+            }
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-all disabled:opacity-50 ${
+              playtestRunning
+                ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                : playtestReport
+                  ? playtestReport.issues.length > 0
+                    ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            {playtestRunning ? (
+              <Loader2 size={12} className="animate-spin text-indigo-600" />
+            ) : (
+              <Bot size={12} className={playtestReport ? 'text-current' : 'text-indigo-500'} />
+            )}
+            <span className="tabular-nums">
+              {playtestRunning
+                ? `🤖 Testing… ${Math.max(1, Math.round(playtestElapsedMs / 1000))}s`
+                : '🤖 AI Test'}
             </span>
           </button>
           {onPolishUI && (
@@ -1975,6 +4009,217 @@ export function PreviewFrame({
                   </div>
                 </div>
               )}
+              {playtestRunning && (
+                <div className="pointer-events-none absolute top-3 left-3 right-3 z-40 flex justify-center">
+                  <div className="pointer-events-auto w-full max-w-md rounded-xl border border-slate-200/90 bg-white/[0.97] px-3.5 py-2.5 text-slate-900 shadow-lg shadow-slate-900/10">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Loader2 size={13} className="shrink-0 animate-spin text-indigo-600" />
+                        <span className="shrink-0 font-semibold text-slate-900">
+                          AI Test · {isGame ? 'Game' : 'App'}
+                        </span>
+                        <span className="truncate text-[11px] text-slate-500">{playtestAction}</span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {playtestChecked.total > 0 && (
+                          <span className="text-[10.5px] font-medium tabular-nums text-slate-500">
+                            {playtestChecked.done}/{playtestChecked.total}
+                          </span>
+                        )}
+                        <span className="text-[11px] font-semibold tabular-nums text-indigo-600">
+                          {Math.max(1, Math.round(playtestElapsedMs / 1000))}s
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleStopPlaytest}
+                          className="rounded-md border border-slate-200 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          Stop
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className="h-full rounded-full bg-indigo-600 transition-[width] duration-300 ease-out"
+                        style={{ width: `${Math.min(100, Math.max(4, Math.round(playtestProgressPct)))}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+              {playtestReport && !playtestRunning && (() => {
+                const errorCount = playtestReport.issues.filter(i => i.severity === 'error').length;
+                const issueCount = playtestReport.issues.length;
+                const isGameReport = playtestReport.mode === 'game';
+                return (
+                  <div className="absolute top-3 right-3 z-40 flex max-h-[calc(100%-1.5rem)] w-96 max-w-[calc(100%-1.5rem)] flex-col rounded-xl border border-slate-200/90 bg-white/[0.97] text-slate-900 shadow-xl shadow-slate-900/15">
+                    <div className="flex shrink-0 items-start justify-between gap-2 px-4 pt-3.5 pb-2.5">
+                      <div className="flex items-center gap-2">
+                        {issueCount > 0 ? (
+                          <ShieldAlert size={17} className={`shrink-0 ${errorCount > 0 ? 'text-red-600' : 'text-amber-600'}`} />
+                        ) : (
+                          <ShieldCheck size={17} className="shrink-0 text-emerald-600" />
+                        )}
+                        <div>
+                          <div className="text-xs font-bold text-slate-900">
+                            AI Test Report · {isGameReport ? 'Game' : 'App'}
+                          </div>
+                          <div className={`text-[11px] font-medium ${issueCount === 0 ? 'text-emerald-700' : errorCount > 0 ? 'text-red-700' : 'text-amber-700'}`}>
+                            {issueCount === 0
+                              ? `All checks passed in ${playtestReport.duration}`
+                              : `${issueCount} ${issueCount === 1 ? 'issue' : 'issues'} found in ${playtestReport.duration}`}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={handleStartPlaytest}
+                          title="Re-run autonomous AI Test"
+                          aria-label="Re-run AI Test"
+                          className="rounded-md p-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
+                        >
+                          <RotateCcw size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPlaytestReport(null)}
+                          aria-label="Close AI Test report"
+                          className="rounded-md p-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isGameReport ? (
+                      <>
+                        <div className="grid shrink-0 grid-cols-3 divide-x divide-slate-200/80 border-y border-slate-200/80 py-2 text-center">
+                          <div className="px-1">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Avg FPS</div>
+                            <div className={`mt-0.5 text-sm font-bold tabular-nums ${playtestReport.avgFps < 30 ? 'text-amber-700' : 'text-slate-900'}`}>
+                              {playtestReport.avgFps}
+                            </div>
+                          </div>
+                          <div className="px-1">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Canvas</div>
+                            <div className={`mt-0.5 text-xs font-bold ${playtestReport.canvasActive ? 'text-emerald-700' : 'text-red-600'}`}>
+                              {playtestReport.canvasActive ? 'Active' : 'Idle'}
+                            </div>
+                          </div>
+                          <div className="px-1">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Errors</div>
+                            <div className={`mt-0.5 text-sm font-bold tabular-nums ${playtestReport.runtimeErrors.length > 0 ? 'text-red-600' : 'text-slate-900'}`}>
+                              {playtestReport.runtimeErrors.length}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="grid shrink-0 grid-cols-3 divide-x divide-slate-200/80 border-b border-slate-200/80 py-1.5 text-center text-[11px]">
+                          <div className="px-1 text-slate-600">
+                            <span className="text-slate-400">Score </span>
+                            <span className={`font-semibold ${playtestReport.scoreChanged ? 'text-emerald-700' : 'text-slate-700'}`}>
+                              {playtestReport.scoreChanged ? 'Updated' : 'Static'}
+                            </span>
+                          </div>
+                          <div className="px-1 text-slate-600">
+                            <span className="text-slate-400">Spawn </span>
+                            <span className={`font-semibold ${playtestReport.instantDeath ? 'text-red-600' : 'text-emerald-700'}`}>
+                              {playtestReport.instantDeath ? 'Died <1s' : 'Safe'}
+                            </span>
+                          </div>
+                          <div className="px-1 text-slate-600">
+                            <span className="text-slate-400">Overflow </span>
+                            <span className={`font-semibold tabular-nums ${(playtestReport.hudOverflowCount + playtestReport.overflowElements) > 0 ? 'text-amber-700' : 'text-slate-800'}`}>
+                              {Math.max(playtestReport.hudOverflowCount, playtestReport.overflowElements)}
+                            </span>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="grid shrink-0 grid-cols-3 divide-x divide-slate-200/80 border-y border-slate-200/80 py-2 text-center">
+                          <div className="px-1">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Checked</div>
+                            <div className="mt-0.5 text-sm font-bold tabular-nums text-slate-900">
+                              {playtestReport.elementsTested}
+                            </div>
+                          </div>
+                          <div className="px-1">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Routes</div>
+                            <div className="mt-0.5 text-sm font-bold tabular-nums text-slate-900">
+                              {playtestReport.routesChecked}
+                            </div>
+                          </div>
+                          <div className="px-1">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Errors</div>
+                            <div className={`mt-0.5 text-sm font-bold tabular-nums ${playtestReport.runtimeErrors.length > 0 ? 'text-red-600' : 'text-slate-900'}`}>
+                              {playtestReport.runtimeErrors.length}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="grid shrink-0 grid-cols-3 divide-x divide-slate-200/80 border-b border-slate-200/80 py-1.5 text-center text-[11px]">
+                          <div className="px-1 text-slate-600">
+                            <span className="text-slate-400">Dead </span>
+                            <span className={`font-semibold tabular-nums ${playtestReport.deadButtons.length > 0 ? 'text-amber-700' : 'text-slate-800'}`}>
+                              {playtestReport.deadButtons.length}
+                            </span>
+                          </div>
+                          <div className="px-1 text-slate-600">
+                            <span className="text-slate-400">Blank </span>
+                            <span className={`font-semibold tabular-nums ${playtestReport.blankRoutes.length > 0 ? 'text-red-600' : 'text-slate-800'}`}>
+                              {playtestReport.blankRoutes.length}
+                            </span>
+                          </div>
+                          <div className="px-1 text-slate-600">
+                            <span className="text-slate-400">Overflow </span>
+                            <span className={`font-semibold tabular-nums ${playtestReport.overflowElements > 0 ? 'text-amber-700' : 'text-slate-800'}`}>
+                              {playtestReport.overflowElements}
+                            </span>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+                      <ul className="space-y-1.5 text-[11.5px] leading-snug">
+                        {playtestReport.issues.map((issue, idx) => (
+                          <li key={`iss-${idx}`} className="flex items-start gap-2 text-slate-800">
+                            {issue.severity === 'error' ? (
+                              <AlertCircle size={13} className="mt-0.5 shrink-0 text-red-600" />
+                            ) : (
+                              <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-600" />
+                            )}
+                            <span className="break-words">{issue.message}</span>
+                          </li>
+                        ))}
+                        {playtestReport.passedChecks.map((checkText, idx) => (
+                          <li key={`ok-${idx}`} className="flex items-start gap-2 text-slate-600">
+                            <Check size={13} className="mt-0.5 shrink-0 text-emerald-600" />
+                            <span className="break-words">{checkText}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    {onAutoFixPlaytest && (
+                      <div className="shrink-0 border-t border-slate-200/80 px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const snapshot = playtestReport;
+                            setPlaytestReport(null);
+                            onAutoFixPlaytest(snapshot);
+                          }}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition-all hover:bg-indigo-600 active:scale-[0.99]"
+                        >
+                          <Sparkles size={13} />
+                          <span>✨ Auto-Fix All Issues</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               <iframe
                 ref={iframeRef}
                 title={isGame ? t.preview.liveGamePreview : t.preview.liveAppPreview}

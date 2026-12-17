@@ -25,7 +25,7 @@ export const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase
 export const CHARTJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js';
 
 export function buildThreeJsScriptTags(): string {
-  return `<script src="${THREEJS_CDN_URL}" onerror="window.__threeJsFailed=true"></script>\n<script>if(!window.THREE){document.write('<script src="${THREEJS_FALLBACK_CDN_URL}"><\\/script>');}</script>\n<script>${THREE_CAPSULE_GEOMETRY_POLYFILL_SCRIPT}</script>\n`;
+  return `<script src="${THREEJS_CDN_URL}" onerror="window.__threeJsFailed=true"></script>\n<script>/* __ENDLOCK_THREE_POLYFILL__ */if(!window.THREE){document.write('<scr'+'ipt src="${THREEJS_FALLBACK_CDN_URL}"><\\/scr'+'ipt>');}</script>\n<script>/* __ENDLOCK_THREE_POLYFILL__ */${THREE_CAPSULE_GEOMETRY_POLYFILL_SCRIPT}</script>\n`;
 }
 
 const SAFE_RUNTIME_SECRET_KEYS = new Set([
@@ -210,8 +210,10 @@ export function buildPreviewRuntimeHelpersScript(
   });
 
   var nextFakeRafId = 900000;
+  var userRafCalls = 0;
   window.requestAnimationFrame = function(cb) {
     lastUserRafAt = performance.now();
+    userRafCalls++;
     if (watchdogPaused) {
       queuedRafs.push(cb);
       return ++nextFakeRafId;
@@ -1221,6 +1223,8 @@ export function buildPreviewRuntimeHelpersScript(
     }
 
     function onKeyDown(e) {
+      var activeTag = document.activeElement && document.activeElement.tagName ? String(document.activeElement.tagName).toUpperCase() : '';
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
       var code = e.code || e.key;
       keys[code] = true;
       keys[String(e.key || '').toLowerCase()] = true;
@@ -1433,6 +1437,7 @@ export function buildPreviewRuntimeHelpersScript(
         }
       },
       getVelocity: function() { return { x: velX, z: velZ }; },
+      get isMoving() { return (velX * velX + velZ * velZ) > 0.25; },
       setPosition: function(x, y, z) {
         var anchor = target || camera;
         if (anchor && anchor.position) anchor.position.set(x, y, z);
@@ -1453,9 +1458,19 @@ export function buildPreviewRuntimeHelpersScript(
 
   window.ControlHelper = {
     attachThirdPerson: function(camera, targetMesh, opts) {
+      if (camera && !camera.isCamera && targetMesh && targetMesh.isCamera) {
+        var tmp = camera;
+        camera = targetMesh;
+        targetMesh = tmp;
+      }
       return createControllerBase(camera, targetMesh, 'third', opts);
     },
     attachFirstPerson: function(camera, playerObj, opts) {
+      if (camera && !camera.isCamera && playerObj && playerObj.isCamera) {
+        var tmp = camera;
+        camera = playerObj;
+        playerObj = tmp;
+      }
       return createControllerBase(camera, playerObj, 'first', opts);
     }
   };
@@ -1469,6 +1484,15 @@ export function buildPreviewRuntimeHelpersScript(
   var healthBarEl = null;
   var healthTextEl = null;
   var currentScore = 0;
+
+  window.__ENDLOCK_GET_METRICS__ = function() {
+    return {
+      fps: Math.round(currentFps),
+      userRafCalls: userRafCalls,
+      score: currentScore,
+      watchdogPaused: watchdogPaused
+    };
+  };
 
   function ensureHud() {
     if (hudRoot) return;
@@ -3653,11 +3677,746 @@ export function buildPreviewRuntimeHelpersScript(
     }
   };
 
+  // -------------------------------------------------------------------------
+  // 12b) window.GameMaster (Live AI Game Master / Chaos Director)
+  // -------------------------------------------------------------------------
+  window.GameMaster = (function() {
+    var gmTimer = 0;
+    var gmBannerTimer = 0;
+    var gmToggleEl = null;
+    var gmBannerEl = null;
+    var gmEnabled = false;
+    var gmInFlight = false;
+    var gmEventCount = 0;
+    var gmLastFallbackIdx = -1;
+    var gmOpts = {};
+    var gmManualStats = {};
+    var gmRestoreTimers = [];
+    var gmSavedConfig = {};
+
+    var FALLBACK_TWISTS = [
+      { type: 'LOW_GRAVITY', title: 'Low Gravity Anomaly', message: 'Gravity weakens — soar higher on every leap!', durationSec: 8 },
+      { type: 'SPEED_SURGE', title: 'Hyper Speed Surge', message: 'Adrenaline overdrive! Movement speed boosted.', durationSec: 7 },
+      { type: 'SHIELD_DROP', title: 'Aegis Shield Drop', message: 'Emergency energy barrier online — press the advantage!', durationSec: 8 },
+      { type: 'BOSS_TAUNT', title: 'Rival Broadcast', message: '"Impressive reflex. Let us see how you handle the next wave."', durationSec: 6 },
+      { type: 'TRIVIA_TWIST', title: 'Director Challenge', message: 'Bonus pulse: keep moving without stopping for 5 seconds!', durationSec: 7 },
+      { type: 'NPC_WHISPER', title: 'Scout Transmission', message: '"Stay sharp near the edges — momentum wins close rounds."', durationSec: 6 }
+    ];
+
+    var ACCENT_BY_TYPE = {
+      LOW_GRAVITY: '#38bdf8',
+      SPEED_SURGE: '#f59e0b',
+      SHIELD_DROP: '#10b981',
+      BOSS_TAUNT: '#f43f5e',
+      TRIVIA_TWIST: '#a855f7',
+      NPC_WHISPER: '#6366f1'
+    };
+
+    function clearConfigRestores() {
+      for (var i = 0; i < gmRestoreTimers.length; i++) {
+        clearTimeout(gmRestoreTimers[i]);
+      }
+      gmRestoreTimers = [];
+      if (window.GAME_CONFIG && typeof window.GAME_CONFIG === 'object') {
+        var keys = Object.keys(gmSavedConfig);
+        for (var j = 0; j < keys.length; j++) {
+          window.GAME_CONFIG[keys[j]] = gmSavedConfig[keys[j]];
+        }
+      }
+      gmSavedConfig = {};
+    }
+
+    function applyConfigMod(key, multiplier, durationSec) {
+      if (gmOpts.autoApplyConfig === false) return;
+      var cfg = window.GAME_CONFIG;
+      if (!cfg || typeof cfg !== 'object' || typeof cfg[key] !== 'number' || !isFinite(cfg[key])) return;
+      if (!(key in gmSavedConfig)) {
+        gmSavedConfig[key] = cfg[key];
+      }
+      var base = gmSavedConfig[key];
+      cfg[key] = Number((base * multiplier).toFixed(3));
+      var tid = setTimeout(function() {
+        if (window.GAME_CONFIG && key in gmSavedConfig) {
+          window.GAME_CONFIG[key] = gmSavedConfig[key];
+          delete gmSavedConfig[key];
+        }
+      }, Math.max(3, Math.min(14, durationSec || 8)) * 1000);
+      gmRestoreTimers.push(tid);
+    }
+
+    function updateToggleAppearance() {
+      if (!gmToggleEl) return;
+      var hasMiniMap = Boolean(document.getElementById('__endlock_minimap_wrap__'));
+      gmToggleEl.style.right = hasMiniMap ? '152px' : '14px';
+      gmToggleEl.textContent = gmEnabled ? '🎭 AI Director: ON' : '🎭 AI Director: OFF';
+      gmToggleEl.setAttribute('aria-pressed', gmEnabled ? 'true' : 'false');
+      gmToggleEl.style.background = gmEnabled ? 'rgba(30,27,75,0.92)' : 'rgba(15,23,42,0.82)';
+      gmToggleEl.style.borderColor = gmEnabled ? 'rgba(129,140,248,0.65)' : 'rgba(148,163,184,0.28)';
+      gmToggleEl.style.color = gmEnabled ? '#e0e7ff' : '#cbd5e1';
+    }
+
+    function ensureTogglePill() {
+      if (gmOpts.showToggle === false) return;
+      if (gmToggleEl && gmToggleEl.parentNode) {
+        updateToggleAppearance();
+        return;
+      }
+      var old = document.getElementById('__endlock_gm_toggle__');
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      var btn = document.createElement('button');
+      btn.id = '__endlock_gm_toggle__';
+      btn.type = 'button';
+      btn.setAttribute('data-endlock-ui', 'gamemaster');
+      btn.style.cssText = 'position:fixed;top:14px;right:14px;z-index:9945;display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:9999px;border:1px solid rgba(129,140,248,0.65);font-family:"Plus Jakarta Sans",Inter,system-ui,sans-serif;font-size:11.5px;font-weight:700;letter-spacing:0.01em;cursor:pointer;box-shadow:0 8px 24px rgba(2,6,23,0.42);transition:background-color 160ms ease,border-color 160ms ease,transform 120ms ease;pointer-events:auto;user-select:none;';
+      btn.addEventListener('click', function(ev) {
+        ev.stopPropagation();
+        setEnabled(!gmEnabled);
+      });
+      (document.body || document.documentElement).appendChild(btn);
+      gmToggleEl = btn;
+      updateToggleAppearance();
+    }
+
+    function showBanner(twist) {
+      if (!twist) return;
+      if (gmBannerTimer) {
+        clearTimeout(gmBannerTimer);
+        gmBannerTimer = 0;
+      }
+      if (gmBannerEl && gmBannerEl.parentNode) {
+        gmBannerEl.parentNode.removeChild(gmBannerEl);
+      }
+      var accent = ACCENT_BY_TYPE[twist.type] || '#6366f1';
+      var banner = document.createElement('div');
+      banner.id = '__endlock_gm_banner__';
+      banner.setAttribute('data-endlock-ui', 'gamemaster');
+      banner.setAttribute('role', 'status');
+      banner.style.cssText = 'position:fixed;top:62px;left:50%;transform:translate(-50%,-10px);opacity:0;z-index:9946;width:min(420px,calc(100vw - 28px));border-radius:14px;background:rgba(9,13,26,0.95);border:1px solid ' + accent + ';box-shadow:0 18px 42px rgba(2,6,23,0.65);overflow:hidden;pointer-events:none;font-family:"Plus Jakarta Sans",Inter,system-ui,sans-serif;transition:opacity 240ms ease,transform 240ms ease;';
+
+      var inner = document.createElement('div');
+      inner.style.cssText = 'padding:11px 16px 10px;';
+
+      var kicker = document.createElement('div');
+      kicker.textContent = '🎭 AI DIRECTOR · ' + String(twist.type || 'EVENT').replace(/_/g, ' ');
+      kicker.style.cssText = 'font-size:10px;font-weight:800;letter-spacing:0.08em;color:' + accent + ';margin-bottom:2px;';
+
+      var titleEl = document.createElement('div');
+      titleEl.textContent = String(twist.title || 'Dynamic Twist');
+      titleEl.style.cssText = 'font-size:15px;font-weight:800;color:#f8fafc;line-height:1.25;';
+
+      var msgEl = document.createElement('div');
+      msgEl.textContent = String(twist.message || '');
+      msgEl.style.cssText = 'margin-top:3px;font-size:12.5px;font-weight:500;color:#cbd5e1;line-height:1.4;';
+
+      var barTrack = document.createElement('div');
+      barTrack.style.cssText = 'height:3px;width:100%;background:rgba(255,255,255,0.08);';
+      var barFill = document.createElement('div');
+      barFill.style.cssText = 'height:100%;width:100%;background:' + accent + ';transition:width 4400ms linear;';
+      barTrack.appendChild(barFill);
+
+      inner.appendChild(kicker);
+      inner.appendChild(titleEl);
+      if (msgEl.textContent) inner.appendChild(msgEl);
+      banner.appendChild(inner);
+      banner.appendChild(barTrack);
+      (document.body || document.documentElement).appendChild(banner);
+      gmBannerEl = banner;
+
+      origRAF(function() {
+        if (!gmBannerEl) return;
+        gmBannerEl.style.opacity = '1';
+        gmBannerEl.style.transform = 'translate(-50%,0)';
+        origRAF(function() {
+          barFill.style.width = '0%';
+        });
+      });
+
+      gmBannerTimer = setTimeout(function() {
+        if (!gmBannerEl) return;
+        gmBannerEl.style.opacity = '0';
+        gmBannerEl.style.transform = 'translate(-50%,-8px)';
+        var targetEl = gmBannerEl;
+        setTimeout(function() {
+          if (targetEl && targetEl.parentNode) targetEl.parentNode.removeChild(targetEl);
+          if (gmBannerEl === targetEl) gmBannerEl = null;
+        }, 260);
+      }, 4500);
+    }
+
+    function pickFallbackTwist() {
+      var idx = Math.floor(Math.random() * FALLBACK_TWISTS.length);
+      if (idx === gmLastFallbackIdx) {
+        idx = (idx + 1) % FALLBACK_TWISTS.length;
+      }
+      gmLastFallbackIdx = idx;
+      var base = FALLBACK_TWISTS[idx];
+      return {
+        type: base.type,
+        title: base.title,
+        message: base.message,
+        durationSec: base.durationSec,
+        source: 'fallback'
+      };
+    }
+
+    function collectStats() {
+      var stats = {
+        score: currentScore,
+        wave: (window.GAME_CONFIG && typeof window.GAME_CONFIG.wave === 'number') ? window.GAME_CONFIG.wave : 1,
+        eventCount: gmEventCount
+      };
+      try {
+        var keys = Object.keys(gmManualStats);
+        for (var i = 0; i < keys.length; i++) stats[keys[i]] = gmManualStats[keys[i]];
+        if (typeof gmOpts.getStats === 'function') {
+          var custom = gmOpts.getStats();
+          if (custom && typeof custom === 'object') {
+            var ck = Object.keys(custom);
+            for (var j = 0; j < ck.length; j++) stats[ck[j]] = custom[ck[j]];
+          }
+        }
+      } catch (e) {}
+      return stats;
+    }
+
+    function parseAiTwist(rawText) {
+      if (!rawText || typeof rawText !== 'string') return null;
+      var start = rawText.indexOf('{');
+      var end = rawText.lastIndexOf('}');
+      if (start === -1 || end <= start) return null;
+      try {
+        var obj = JSON.parse(rawText.slice(start, end + 1));
+        var allowed = ['LOW_GRAVITY', 'SPEED_SURGE', 'SHIELD_DROP', 'BOSS_TAUNT', 'TRIVIA_TWIST', 'NPC_WHISPER'];
+        var type = String(obj.type || '').toUpperCase().trim();
+        if (allowed.indexOf(type) === -1) type = allowed[Math.floor(Math.random() * allowed.length)];
+        var title = String(obj.title || '').trim().slice(0, 44);
+        var message = String(obj.message || '').trim().slice(0, 120);
+        if (!title || !message) return null;
+        var dur = Number(obj.durationSec);
+        return {
+          type: type,
+          title: title,
+          message: message,
+          durationSec: isFinite(dur) ? Math.max(4, Math.min(12, Math.round(dur))) : 8,
+          source: 'ai'
+        };
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function dispatchTwist(twist) {
+      if (!twist) return;
+      gmEventCount++;
+      if (twist.type === 'LOW_GRAVITY') applyConfigMod('gravity', 0.55, twist.durationSec);
+      else if (twist.type === 'SPEED_SURGE') applyConfigMod('speed', 1.35, twist.durationSec);
+      showBanner(twist);
+      try {
+        if (window.SoundHelper && typeof window.SoundHelper.play === 'function') {
+          window.SoundHelper.play('win');
+        }
+      } catch (e) {}
+      try {
+        if (typeof gmOpts.onTwist === 'function') {
+          gmOpts.onTwist(twist);
+        }
+      } catch (e) {}
+    }
+
+    function triggerNow() {
+      if (gmInFlight) return Promise.resolve(null);
+      gmInFlight = true;
+      updateToggleAppearance();
+      var stats = collectStats();
+      var promptText = 'Current game stats: ' + JSON.stringify(stats) +
+        (gmOpts.genre ? ' | Genre: ' + String(gmOpts.genre).slice(0, 40) : '') +
+        (gmOpts.gameTitle ? ' | Title: ' + String(gmOpts.gameTitle).slice(0, 50) : '') +
+        '. Generate ONE exciting, family-friendly mid-game twist as strict JSON ONLY: {"type":"LOW_GRAVITY|SPEED_SURGE|SHIELD_DROP|BOSS_TAUNT|TRIVIA_TWIST|NPC_WHISPER","title":"2-4 words","message":"one punchy sentence under 100 chars","durationSec":8}.';
+
+      var useAi = window.EndlockAI && typeof window.EndlockAI.ask === 'function' &&
+        !(typeof window.location === 'object' && window.location.protocol === 'file:');
+
+      var fetchPromise = useAi
+        ? Promise.race([
+            window.EndlockAI.ask(promptText, {
+              system: 'You are a witty live arcade Game Master. Return valid minified JSON only, zero markdown fences, zero prose.',
+              maxTokens: 140
+            }),
+            new Promise(function(_, reject) { setTimeout(function() { reject(new Error('timeout')); }, 5500); })
+          ])
+        : Promise.reject(new Error('offline'));
+
+      return fetchPromise.then(function(raw) {
+        gmInFlight = false;
+        var twist = parseAiTwist(raw) || pickFallbackTwist();
+        if (gmEnabled || gmOpts._manualTrigger) {
+          dispatchTwist(twist);
+        }
+        return twist;
+      }).catch(function() {
+        gmInFlight = false;
+        var fallback = pickFallbackTwist();
+        if (gmEnabled || gmOpts._manualTrigger) {
+          dispatchTwist(fallback);
+        }
+        return fallback;
+      });
+    }
+
+    function scheduleLoop() {
+      if (gmTimer) {
+        clearInterval(gmTimer);
+        gmTimer = 0;
+      }
+      if (!gmEnabled) return;
+      var intervalMs = typeof gmOpts.intervalMs === 'number' ? Math.max(5000, gmOpts.intervalMs) : 15000;
+      gmTimer = setInterval(function() {
+        if (!gmEnabled || watchdogPaused || document.hidden || gmInFlight) return;
+        triggerNow();
+      }, intervalMs);
+    }
+
+    function setEnabled(next) {
+      gmEnabled = Boolean(next);
+      updateToggleAppearance();
+      if (gmEnabled) {
+        scheduleLoop();
+      } else {
+        if (gmTimer) {
+          clearInterval(gmTimer);
+          gmTimer = 0;
+        }
+        clearConfigRestores();
+      }
+    }
+
+    function destroy() {
+      gmEnabled = false;
+      gmInFlight = false;
+      if (gmTimer) { clearInterval(gmTimer); gmTimer = 0; }
+      if (gmBannerTimer) { clearTimeout(gmBannerTimer); gmBannerTimer = 0; }
+      clearConfigRestores();
+      if (gmToggleEl && gmToggleEl.parentNode) gmToggleEl.parentNode.removeChild(gmToggleEl);
+      if (gmBannerEl && gmBannerEl.parentNode) gmBannerEl.parentNode.removeChild(gmBannerEl);
+      gmToggleEl = null;
+      gmBannerEl = null;
+    }
+
+    return {
+      init: function(optsOrFn) {
+        destroy();
+        gmOpts = typeof optsOrFn === 'function' ? { onTwist: optsOrFn } : (optsOrFn && typeof optsOrFn === 'object' ? Object.assign({}, optsOrFn) : {});
+        gmEventCount = 0;
+        gmEnabled = gmOpts.enabled !== false;
+        if (document.body) {
+          ensureTogglePill();
+        } else {
+          window.addEventListener('DOMContentLoaded', ensureTogglePill, { once: true });
+        }
+        if (gmEnabled) scheduleLoop();
+        return {
+          setEnabled: setEnabled,
+          isEnabled: function() { return gmEnabled; },
+          triggerNow: function() {
+            gmOpts._manualTrigger = true;
+            return triggerNow().finally(function() { gmOpts._manualTrigger = false; });
+          },
+          destroy: destroy
+        };
+      },
+      setEnabled: setEnabled,
+      isEnabled: function() { return gmEnabled; },
+      setStats: function(patch) {
+        if (patch && typeof patch === 'object') {
+          Object.assign(gmManualStats, patch);
+        }
+      },
+      triggerNow: function() {
+        gmOpts._manualTrigger = true;
+        return triggerNow().finally(function() { gmOpts._manualTrigger = false; });
+      },
+      showBanner: showBanner,
+      destroy: destroy
+    };
+  })();
+
+  // -------------------------------------------------------------------------
+  // 12c) Autonomous 8-Second AI Playtest Bot (triggered by PreviewFrame)
+  // -------------------------------------------------------------------------
+  var activePlaytestStop = null;
+
+  function startAutonomousPlaytest(runId, durationMs) {
+    if (typeof activePlaytestStop === 'function') {
+      try { activePlaytestStop(false); } catch (e) {}
+    }
+    var totalMs = typeof durationMs === 'number' && durationMs >= 2000 ? Math.min(15000, durationMs) : 8000;
+    var startedAt = performance.now();
+    var startRafCalls = userRafCalls;
+    var rafFrames = 0;
+    var stopped = false;
+    var heldKeys = {};
+    var capturedErrors = [];
+    var stepTimer = 0;
+    var endTimer = 0;
+    var recheckStartTimer = 0;
+    var postStartScoreTimer = 0;
+
+    function pushErr(msg) {
+      var clean = String(msg || '').trim();
+      if (!clean) return;
+      if (clean.indexOf('cdn.tailwindcss.com should not be used') !== -1) return;
+      if (capturedErrors.indexOf(clean) === -1 && capturedErrors.length < 20) {
+        capturedErrors.push(clean.slice(0, 300));
+      }
+    }
+
+    function onBotError(ev) {
+      if (ev && ev.message) pushErr(ev.message);
+    }
+    function onBotRejection(ev) {
+      var r = ev && ev.reason;
+      pushErr(r && r.message ? r.message : String(r || 'Unhandled rejection'));
+    }
+    window.addEventListener('error', onBotError);
+    window.addEventListener('unhandledrejection', onBotRejection);
+
+    function emitProgress(action) {
+      try {
+        window.parent.postMessage({
+          __aiPlaytestProgress: true,
+          runId: runId,
+          elapsedMs: Math.round(performance.now() - startedAt),
+          totalMs: totalMs,
+          action: action
+        }, '*');
+      } catch (e) {}
+    }
+
+    function isVisibleEl(el) {
+      if (!el || !el.getBoundingClientRect) return false;
+      var style = window.getComputedStyle(el);
+      if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+      var r = el.getBoundingClientRect();
+      return r.width > 4 && r.height > 4;
+    }
+
+    function findPrimaryCanvas() {
+      var canvases = document.querySelectorAll('canvas');
+      var best = null;
+      var bestArea = 0;
+      for (var i = 0; i < canvases.length; i++) {
+        var c = canvases[i];
+        if (c.id === '__endlock_minimap_canvas__') continue;
+        var r = c.getBoundingClientRect();
+        var area = Math.max(c.width * c.height, r.width * r.height);
+        if (area > bestArea && (r.width >= 32 || c.width >= 32) && (r.height >= 32 || c.height >= 32)) {
+          bestArea = area;
+          best = c;
+        }
+      }
+      return best;
+    }
+
+    function sampleCanvasSignature() {
+      var c = findPrimaryCanvas();
+      if (!c) return null;
+      try {
+        var probe = document.createElement('canvas');
+        probe.width = 16;
+        probe.height = 16;
+        var pctx = probe.getContext('2d');
+        if (!pctx) return null;
+        pctx.drawImage(c, 0, 0, 16, 16);
+        var data = pctx.getImageData(0, 0, 16, 16).data;
+        var sig = '';
+        for (var i = 0; i < data.length; i += 32) {
+          sig += data[i] + ',' + data[i + 1] + ',' + data[i + 2] + ';';
+        }
+        return sig;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function readScoreSnapshot() {
+      var parts = ['gh:' + currentScore];
+      try {
+        var matchHud = document.getElementById('__endlock_match_hud__');
+        if (matchHud) parts.push('mh:' + (matchHud.textContent || '').trim());
+        var nodes = document.querySelectorAll('[id*="score" i],[class*="score" i],[id*="point" i],[id*="coin" i],[id*="kill" i],[id*="wave" i],[id*="level" i],[data-score]');
+        for (var i = 0; i < Math.min(nodes.length, 16); i++) {
+          var n = nodes[i];
+          if (n.closest && n.closest('[data-endlock-ui="gamemaster"]')) continue;
+          var txt = (n.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (txt && txt.length <= 48) parts.push(txt);
+        }
+        if (typeof window.score === 'number') parts.push('ws:' + window.score);
+      } catch (e) {}
+      return parts.join('|');
+    }
+
+    function sendKey(type, code, key) {
+      try {
+        var ev = new KeyboardEvent(type, { code: code, key: key, bubbles: true, cancelable: true });
+        window.dispatchEvent(ev);
+        document.dispatchEvent(ev);
+        var target = document.activeElement || findPrimaryCanvas() || document.body;
+        if (target && target !== window && target !== document) target.dispatchEvent(ev);
+      } catch (e) {}
+    }
+
+    function pressKey(code, key) {
+      if (heldKeys[code]) return;
+      heldKeys[code] = key;
+      sendKey('keydown', code, key);
+    }
+
+    function releaseKey(code) {
+      if (!heldKeys[code]) return;
+      var k = heldKeys[code];
+      delete heldKeys[code];
+      sendKey('keyup', code, k);
+    }
+
+    function releaseAllKeys() {
+      var codes = Object.keys(heldKeys);
+      for (var i = 0; i < codes.length; i++) releaseKey(codes[i]);
+    }
+
+    function clickElement(el) {
+      if (!el) return;
+      try {
+        var r = el.getBoundingClientRect();
+        var cx = r.left + r.width * 0.5;
+        var cy = r.top + r.height * 0.5;
+        el.dispatchEvent(new PointerEvent('pointerdown', { clientX: cx, clientY: cy, bubbles: true, cancelable: true, button: 0 }));
+        el.dispatchEvent(new MouseEvent('mousedown', { clientX: cx, clientY: cy, bubbles: true, cancelable: true, button: 0 }));
+        el.dispatchEvent(new PointerEvent('pointerup', { clientX: cx, clientY: cy, bubbles: true, cancelable: true, button: 0 }));
+        el.dispatchEvent(new MouseEvent('mouseup', { clientX: cx, clientY: cy, bubbles: true, cancelable: true, button: 0 }));
+        if (typeof el.click === 'function') el.click();
+      } catch (e) {}
+    }
+
+    function tryClickStartButton() {
+      var startRegex = /^(?:(?:start|play|play now|start game|begin|continue|launch|kick off|new game|play again|retry|go|enter)\\b|ابدا|ابدأ|العب)/i;
+      var candidates = document.querySelectorAll('button, [role="button"], a');
+      var best = null;
+      var bestArea = 0;
+      for (var i = 0; i < candidates.length; i++) {
+        var el = candidates[i];
+        if (el.id === '__endlock_gm_toggle__' || (el.closest && el.closest('[data-endlock-ui="gamemaster"]'))) continue;
+        if (!isVisibleEl(el)) continue;
+        var txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (txt && txt.length <= 36 && startRegex.test(txt)) {
+          var r = el.getBoundingClientRect();
+          var area = r.width * r.height;
+          if (area > bestArea) {
+            bestArea = area;
+            best = el;
+          }
+        }
+      }
+      if (best) {
+        clickElement(best);
+        return true;
+      }
+      return false;
+    }
+
+    function countOverflowElements() {
+      var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+      if (!vw) return 0;
+      var count = 0;
+      try {
+        var all = document.querySelectorAll('body *');
+        var limit = Math.min(all.length, 400);
+        for (var i = 0; i < limit; i++) {
+          var el = all[i];
+          var tag = (el.tagName || '').toUpperCase();
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'META' || tag === 'BR' || tag === 'OPTION' || tag === 'CANVAS' || tag === 'SVG' || tag === 'PATH') continue;
+          if (el.closest && el.closest('[data-endlock-ui="gamemaster"]')) continue;
+          if (!isVisibleEl(el)) continue;
+          var r = el.getBoundingClientRect();
+          if (r.right <= vw + 2 && r.left >= -2) continue;
+          // Ignore elements properly clipped by a scrollable/hidden ancestor
+          var clipped = false;
+          var p = el.parentElement;
+          while (p && p !== document.body && p !== document.documentElement) {
+            var ps = window.getComputedStyle(p);
+            if (ps && (ps.overflowX === 'hidden' || ps.overflowX === 'auto' || ps.overflowX === 'scroll' || ps.overflowX === 'clip')) {
+              clipped = true;
+              break;
+            }
+            p = p.parentElement;
+          }
+          if (!clipped) count++;
+        }
+      } catch (e) {}
+      return count;
+    }
+
+    var initialScoreSnap = readScoreSnapshot();
+    var postStartScoreSnap = initialScoreSnap;
+    var initialCanvasSig = sampleCanvasSignature();
+    var canvasPixelsChanged = false;
+    var scoreChanged = false;
+
+    function countFrame() {
+      if (stopped) return;
+      rafFrames++;
+      origRAF(countFrame);
+    }
+    origRAF(countFrame);
+
+    emitProgress('Clicking Start / Play…');
+    try { window.focus(); } catch (e) {}
+    var clickedStart = tryClickStartButton();
+    var primaryCanvas = findPrimaryCanvas();
+    if (primaryCanvas) {
+      try { primaryCanvas.focus(); } catch (e) {}
+      if (!clickedStart) clickElement(primaryCanvas);
+    }
+    if (!clickedStart) {
+      sendKey('keydown', 'Enter', 'Enter');
+      setTimeout(function() { if (!stopped) sendKey('keyup', 'Enter', 'Enter'); }, 80);
+    }
+
+    recheckStartTimer = setTimeout(function() {
+      if (!stopped) {
+        tryClickStartButton();
+        postStartScoreSnap = readScoreSnapshot();
+      }
+    }, 1100);
+
+    postStartScoreTimer = setTimeout(function() {
+      if (!stopped) {
+        var nowSnap = readScoreSnapshot();
+        if (nowSnap !== initialScoreSnap) scoreChanged = true;
+        var sig = sampleCanvasSignature();
+        if (initialCanvasSig && sig && sig !== initialCanvasSig) canvasPixelsChanged = true;
+      }
+    }, 600);
+
+    var patterns = [
+      { keys: [['KeyW', 'w'], ['ArrowUp', 'ArrowUp']], label: 'Testing forward movement…' },
+      { keys: [['KeyD', 'd'], ['ArrowRight', 'ArrowRight']], label: 'Testing strafe / steer right…' },
+      { keys: [['KeyW', 'w'], ['KeyD', 'd']], label: 'Testing diagonal movement…' },
+      { keys: [['KeyA', 'a'], ['ArrowLeft', 'ArrowLeft']], label: 'Testing strafe / steer left…' },
+      { keys: [['KeyS', 's'], ['ArrowDown', 'ArrowDown']], label: 'Testing reverse movement…' },
+      { keys: [['KeyW', 'w'], ['KeyA', 'a']], label: 'Testing maneuver & action…' }
+    ];
+    var stepIdx = 0;
+
+    function runStep() {
+      if (stopped) return;
+      releaseAllKeys();
+      var pat = patterns[stepIdx % patterns.length];
+      for (var i = 0; i < pat.keys.length; i++) {
+        pressKey(pat.keys[i][0], pat.keys[i][1]);
+      }
+      if (stepIdx % 2 === 1) {
+        pressKey('Space', ' ');
+        setTimeout(function() { if (!stopped) releaseKey('Space'); }, 140);
+      }
+
+      var c = findPrimaryCanvas() || document.body;
+      if (c && c.getBoundingClientRect) {
+        var r = c.getBoundingClientRect();
+        var angle = stepIdx * 0.9;
+        var mx = r.left + r.width * (0.5 + Math.cos(angle) * 0.24);
+        var my = r.top + r.height * (0.5 + Math.sin(angle) * 0.18);
+        try {
+          c.dispatchEvent(new PointerEvent('pointermove', { clientX: mx, clientY: my, bubbles: true }));
+          c.dispatchEvent(new MouseEvent('mousemove', { clientX: mx, clientY: my, bubbles: true }));
+          if (stepIdx % 3 === 0) {
+            c.dispatchEvent(new PointerEvent('pointerdown', { clientX: mx, clientY: my, bubbles: true, button: 0 }));
+            c.dispatchEvent(new MouseEvent('mousedown', { clientX: mx, clientY: my, bubbles: true, button: 0 }));
+            setTimeout(function() {
+              if (stopped) return;
+              try {
+                c.dispatchEvent(new PointerEvent('pointerup', { clientX: mx, clientY: my, bubbles: true, button: 0 }));
+                c.dispatchEvent(new MouseEvent('mouseup', { clientX: mx, clientY: my, bubbles: true, button: 0 }));
+                c.dispatchEvent(new MouseEvent('click', { clientX: mx, clientY: my, bubbles: true, button: 0 }));
+              } catch (e) {}
+            }, 90);
+          }
+        } catch (e) {}
+      }
+
+      var curSnap = readScoreSnapshot();
+      if (curSnap !== initialScoreSnap || curSnap !== postStartScoreSnap) {
+        scoreChanged = true;
+      }
+      if (!canvasPixelsChanged) {
+        var curSig = sampleCanvasSignature();
+        if (initialCanvasSig && curSig && curSig !== initialCanvasSig) {
+          canvasPixelsChanged = true;
+        }
+      }
+
+      emitProgress(pat.label);
+      stepIdx++;
+      stepTimer = setTimeout(runStep, 420);
+    }
+
+    stepTimer = setTimeout(runStep, 350);
+
+    function finish(shouldReport) {
+      if (stopped) return;
+      stopped = true;
+      activePlaytestStop = null;
+      if (stepTimer) clearTimeout(stepTimer);
+      if (endTimer) clearTimeout(endTimer);
+      if (recheckStartTimer) clearTimeout(recheckStartTimer);
+      if (postStartScoreTimer) clearTimeout(postStartScoreTimer);
+      releaseAllKeys();
+      window.removeEventListener('error', onBotError);
+      window.removeEventListener('unhandledrejection', onBotRejection);
+      if (!shouldReport) return;
+
+      var elapsedMs = Math.max(250, performance.now() - startedAt);
+      var avgFps = Math.max(0, Math.round((rafFrames * 1000) / elapsedMs));
+      var rafDelta = userRafCalls - startRafCalls;
+      var hasCanvas = Boolean(findPrimaryCanvas());
+      var canvasActive = hasCanvas && (canvasPixelsChanged || rafDelta >= 12);
+      var finalSnap = readScoreSnapshot();
+      if (finalSnap !== initialScoreSnap || finalSnap !== postStartScoreSnap) scoreChanged = true;
+      var overflowElements = countOverflowElements();
+
+      try {
+        window.parent.postMessage({
+          __aiPlaytestResult: true,
+          runId: runId,
+          report: {
+            duration: '8s',
+            avgFps: avgFps,
+            scoreChanged: scoreChanged,
+            canvasActive: canvasActive,
+            overflowElements: overflowElements,
+            runtimeErrors: capturedErrors
+          }
+        }, '*');
+      } catch (e) {}
+    }
+
+    activePlaytestStop = finish;
+    endTimer = setTimeout(function() { finish(true); }, totalMs);
+  }
+
 ${GENRE_AND_FILE_HELPERS_SCRIPT}
 ${APP_ENGINE_HELPERS_SCRIPT}
 
   window.addEventListener('message', function(ev) {
     if (!ev || !ev.data || typeof ev.data !== 'object') return;
+    if (ev.data.__runAiPlaytest) {
+      startAutonomousPlaytest(ev.data.runId || String(Date.now()), ev.data.durationMs || 8000);
+    }
+    if (ev.data.__stopAiPlaytest && typeof activePlaytestStop === 'function') {
+      activePlaytestStop(false);
+    }
+    if (typeof ev.data.__toggleGameMaster === 'boolean' && window.GameMaster) {
+      window.GameMaster.setEnabled(ev.data.__toggleGameMaster);
+    }
     if ('__setBrandVibe' in ev.data) {
       applyBrandVibeLive(ev.data.__setBrandVibe || null);
     }
