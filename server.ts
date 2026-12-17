@@ -3,6 +3,7 @@ import path from 'node:path';
 import express from 'express';
 import { config as loadEnv } from 'dotenv';
 import chatHandler from './api/chat.ts';
+import { handleMultiplayerRequest } from './functions/api/chat.ts';
 
 loadEnv();
 
@@ -16,6 +17,49 @@ async function startServer(): Promise<void> {
 
   app.all(['/api/chat', '/api/chat/{*path}', '/api/completions'], async (req, res) => {
     await chatHandler(req, res);
+  });
+
+  app.all(['/api/multiplayer', '/api/multiplayer/'], async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    if (method === 'OPTIONS') {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.status(204).end();
+      return;
+    }
+    try {
+      const origin = `http://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/api/multiplayer', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (k.toLowerCase() === 'content-length') continue;
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      if (req.ip && !headers.has('x-forwarded-for')) {
+        headers.set('x-forwarded-for', req.ip);
+      }
+      const hasBody = method !== 'GET' && method !== 'HEAD';
+      const bodyStr = hasBody
+        ? (typeof req.body === 'string' ? req.body : JSON.stringify(req.body ?? {}))
+        : undefined;
+      const webReq = new Request(targetUrl.toString(), {
+        method,
+        headers,
+        body: bodyStr,
+      });
+      const workerRes = await handleMultiplayerRequest(
+        webReq,
+        { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } },
+        targetUrl
+      );
+      workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+      const text = await workerRes.text();
+      res.status(workerRes.status).send(text);
+    } catch {
+      res.status(500).json({ ok: false, error: 'Multiplayer service error.' });
+    }
   });
 
   if (!IS_PROD) {

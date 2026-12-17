@@ -44,7 +44,18 @@ interface ChatRequestBody {
 
 export interface KVNamespaceLike {
   get: (key: string, type?: 'text') => Promise<string | null>;
-  put: (key: string, value: string) => Promise<void>;
+  put: (key: string, value: string, options?: { expirationTtl?: number }) => Promise<void>;
+}
+
+export interface D1PreparedStatementLike {
+  bind: (...values: unknown[]) => D1PreparedStatementLike;
+  first: <T = Record<string, unknown>>() => Promise<T | null>;
+  all: <T = Record<string, unknown>>() => Promise<{ results?: T[] }>;
+  run: () => Promise<unknown>;
+}
+
+export interface D1DatabaseLike {
+  prepare: (query: string) => D1PreparedStatementLike;
 }
 
 export interface Env {
@@ -52,6 +63,7 @@ export interface Env {
     fetch: (request: Request) => Promise<Response>;
   };
   ENDLOCK_KV?: KVNamespaceLike;
+  DB?: D1DatabaseLike;
   ADMIN_PIN?: string;
 }
 
@@ -1667,6 +1679,359 @@ async function handleFeedbackRequest(request: Request, env: Env, url: URL): Prom
   );
 }
 
+// ---------------------------------------------------------------------------
+// Hosted Multiplayer Rooms & Global Top-10 Leaderboard (/api/multiplayer)
+// Storage priority: ENDLOCK_KV -> D1 (env.DB) -> capped in-memory Map
+// ---------------------------------------------------------------------------
+const MP_MAX_BODY_BYTES = 32768;
+const MP_MAX_STATE_BYTES = 8192;
+const MP_PLAYER_IDLE_MS = 30000;
+const MP_MAX_PLAYERS_PER_ROOM = 32;
+const MP_MAX_MEMORY_ROOMS = 200;
+const MP_MAX_MEMORY_LEADERBOARDS = 200;
+const MP_MAX_RATE_BUCKETS = 2000;
+const MP_RATE_LIMIT_MAX = 180;
+const MP_RATE_LIMIT_WINDOW_MS = 60000;
+const MP_ROOM_REGEX = /^[A-Z0-9_-]{2,24}$/;
+const MP_ID_REGEX = /^[a-zA-Z0-9._:-]{1,64}$/;
+const MP_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+interface MultiplayerPlayerRecord {
+  id: string;
+  name: string;
+  state: unknown;
+  lastSeen: number;
+}
+
+interface MultiplayerScoreRecord {
+  playerId: string;
+  name: string;
+  score: number;
+  updatedAt: number;
+}
+
+const memoryMpRooms = new Map<string, MultiplayerPlayerRecord[]>();
+const memoryMpLeaderboards = new Map<string, MultiplayerScoreRecord[]>();
+const mpRateBuckets = new Map<string, { count: number; resetAt: number }>();
+const d1TableReady = new WeakSet<object>();
+
+function checkMpRateLimit(clientKey: string): { limited: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  let bucket = mpRateBuckets.get(clientKey);
+  if (!bucket || now >= bucket.resetAt) {
+    if (!bucket && mpRateBuckets.size >= MP_MAX_RATE_BUCKETS) {
+      const oldestKey = mpRateBuckets.keys().next().value;
+      if (oldestKey !== undefined) mpRateBuckets.delete(oldestKey);
+    }
+    bucket = { count: 1, resetAt: now + MP_RATE_LIMIT_WINDOW_MS };
+    mpRateBuckets.set(clientKey, bucket);
+    return { limited: false, retryAfterSec: 0 };
+  }
+  if (bucket.count >= MP_RATE_LIMIT_MAX) {
+    return { limited: true, retryAfterSec: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)) };
+  }
+  bucket.count += 1;
+  return { limited: false, retryAfterSec: 0 };
+}
+
+function sanitizeMpName(raw: unknown): string {
+  if (typeof raw !== 'string') return 'Player';
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 32);
+  return cleaned || 'Player';
+}
+
+function sanitizeMpStateValue(value: unknown, depth = 0): unknown {
+  if (depth > 6) return null;
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (typeof value === 'string') return value.slice(0, 1024);
+  if (Array.isArray(value)) {
+    return value.slice(0, 64).map(item => sanitizeMpStateValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    const entries = Object.entries(value as Record<string, unknown>);
+    let count = 0;
+    for (const [k, v] of entries) {
+      if (count >= 64) break;
+      if (MP_FORBIDDEN_KEYS.has(k) || k.length > 64) continue;
+      out[k] = sanitizeMpStateValue(v, depth + 1);
+      count += 1;
+    }
+    return out;
+  }
+  return null;
+}
+
+async function ensureMpD1Table(db: D1DatabaseLike): Promise<void> {
+  if (d1TableReady.has(db)) return;
+  await db
+    .prepare(
+      'CREATE TABLE IF NOT EXISTS endlock_multiplayer_store (k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at INTEGER NOT NULL)'
+    )
+    .run();
+  d1TableReady.add(db);
+}
+
+async function mpStoreGet(env: Env, key: string): Promise<string | null> {
+  if (env.ENDLOCK_KV) {
+    try {
+      return await env.ENDLOCK_KV.get(key, 'text');
+    } catch {
+      return null;
+    }
+  }
+  if (env.DB) {
+    try {
+      await ensureMpD1Table(env.DB);
+      const row = await env.DB.prepare('SELECT v FROM endlock_multiplayer_store WHERE k = ?1')
+        .bind(key)
+        .first<{ v?: string }>();
+      return typeof row?.v === 'string' ? row.v : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function mpStorePut(env: Env, key: string, value: string, ttlSec?: number): Promise<boolean> {
+  if (env.ENDLOCK_KV) {
+    try {
+      await env.ENDLOCK_KV.put(key, value, ttlSec ? { expirationTtl: ttlSec } : undefined);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (env.DB) {
+    try {
+      await ensureMpD1Table(env.DB);
+      await env.DB.prepare(
+        'INSERT INTO endlock_multiplayer_store (k, v, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at'
+      )
+        .bind(key, value, Date.now())
+        .run();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function setCappedMap<T>(map: Map<string, T>, key: string, value: T, maxSize: number): void {
+  if (map.has(key)) map.delete(key);
+  while (map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+async function readMpRoom(env: Env, roomCode: string): Promise<MultiplayerPlayerRecord[]> {
+  const storageKey = `mp:room:${roomCode}`;
+  if (env.ENDLOCK_KV || env.DB) {
+    const raw = await mpStoreGet(env, storageKey);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as MultiplayerPlayerRecord[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return memoryMpRooms.get(roomCode) ?? [];
+}
+
+async function writeMpRoom(env: Env, roomCode: string, players: MultiplayerPlayerRecord[]): Promise<void> {
+  const storageKey = `mp:room:${roomCode}`;
+  if (env.ENDLOCK_KV || env.DB) {
+    const saved = await mpStorePut(env, storageKey, JSON.stringify(players), 3600);
+    if (saved) return;
+  }
+  setCappedMap(memoryMpRooms, roomCode, players, MP_MAX_MEMORY_ROOMS);
+}
+
+async function readMpLeaderboard(env: Env, gameId: string): Promise<MultiplayerScoreRecord[]> {
+  const storageKey = `mp:lb:${gameId}`;
+  if (env.ENDLOCK_KV || env.DB) {
+    const raw = await mpStoreGet(env, storageKey);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as MultiplayerScoreRecord[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return memoryMpLeaderboards.get(gameId) ?? [];
+}
+
+async function writeMpLeaderboard(env: Env, gameId: string, scores: MultiplayerScoreRecord[]): Promise<void> {
+  const storageKey = `mp:lb:${gameId}`;
+  if (env.ENDLOCK_KV || env.DB) {
+    const saved = await mpStorePut(env, storageKey, JSON.stringify(scores.slice(0, 10)));
+    if (saved) return;
+  }
+  setCappedMap(memoryMpLeaderboards, gameId, scores.slice(0, 10), MP_MAX_MEMORY_LEADERBOARDS);
+}
+
+export async function handleMultiplayerRequest(
+  request: Request,
+  env: Env,
+  url: URL
+): Promise<Response> {
+  const noStore = { 'Cache-Control': 'no-store' };
+  const clientKey = getClientRateLimitKey(request);
+  const rate = checkMpRateLimit(clientKey);
+  if (rate.limited) {
+    return jsonResponse(
+      429,
+      { ok: false, error: 'Too many multiplayer requests. Please slow down.' },
+      { ...noStore, 'Retry-After': String(rate.retryAfterSec) }
+    );
+  }
+
+  const method = request.method.toUpperCase();
+  if (method === 'GET') {
+    const reqType = (url.searchParams.get('type') || '').trim().toLowerCase();
+    const rawGameId = (url.searchParams.get('gameId') || '').trim();
+    const rawRoom = (url.searchParams.get('roomCode') || '').trim().toUpperCase();
+
+    if (reqType === 'leaderboard' || (rawGameId && !rawRoom)) {
+      if (!MP_ID_REGEX.test(rawGameId)) {
+        return jsonResponse(400, { ok: false, error: 'Invalid gameId.' }, noStore);
+      }
+      const rawLimit = Number(url.searchParams.get('limit') || 10);
+      const limit = Math.max(1, Math.min(10, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 10));
+      const scores = await readMpLeaderboard(env, rawGameId);
+      return jsonResponse(200, { ok: true, gameId: rawGameId, scores: scores.slice(0, limit) }, noStore);
+    }
+
+    if (rawRoom) {
+      if (!MP_ROOM_REGEX.test(rawRoom)) {
+        return jsonResponse(400, { ok: false, error: 'Invalid roomCode.' }, noStore);
+      }
+      const now = Date.now();
+      const players = (await readMpRoom(env, rawRoom)).filter(
+        p => p && typeof p.lastSeen === 'number' && now - p.lastSeen <= MP_PLAYER_IDLE_MS
+      );
+      return jsonResponse(200, { ok: true, roomCode: rawRoom, players, serverTime: now }, noStore);
+    }
+
+    return jsonResponse(400, { ok: false, error: 'Provide roomCode or gameId.' }, noStore);
+  }
+
+  if (method === 'POST') {
+    let body: Record<string, unknown>;
+    try {
+      const rawText = await request.text();
+      if (new TextEncoder().encode(rawText).byteLength > MP_MAX_BODY_BYTES) {
+        return jsonResponse(413, { ok: false, error: 'Payload too large.' }, noStore);
+      }
+      const parsed = rawText.trim() ? JSON.parse(rawText) : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return jsonResponse(400, { ok: false, error: 'Invalid JSON body.' }, noStore);
+      }
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return jsonResponse(400, { ok: false, error: 'Invalid JSON body.' }, noStore);
+    }
+
+    const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : '';
+    const now = Date.now();
+
+    if (action === 'submit' || action === 'score') {
+      const gameId = typeof body.gameId === 'string' ? body.gameId.trim() : '';
+      if (!MP_ID_REGEX.test(gameId)) {
+        return jsonResponse(400, { ok: false, error: 'Invalid gameId.' }, noStore);
+      }
+      const rawPid = typeof body.playerId === 'string' ? body.playerId.trim() : '';
+      const playerId = rawPid ? rawPid : `p_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      if (!MP_ID_REGEX.test(playerId)) {
+        return jsonResponse(400, { ok: false, error: 'Invalid playerId.' }, noStore);
+      }
+      if (typeof body.score !== 'number' || !Number.isFinite(body.score)) {
+        return jsonResponse(400, { ok: false, error: 'Score must be a finite number.' }, noStore);
+      }
+      const score = Math.max(-1e12, Math.min(1e12, body.score));
+      const name = sanitizeMpName(body.name);
+      const current = await readMpLeaderboard(env, gameId);
+      const next: MultiplayerScoreRecord[] = [];
+      let updatedExisting = false;
+      for (const item of current) {
+        if (item.playerId === playerId) {
+          updatedExisting = true;
+          next.push(score >= item.score ? { playerId, name, score, updatedAt: now } : item);
+        } else {
+          next.push(item);
+        }
+      }
+      if (!updatedExisting) {
+        next.push({ playerId, name, score, updatedAt: now });
+      }
+      next.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.updatedAt - b.updatedAt));
+      const topTen = next.slice(0, 10);
+      await writeMpLeaderboard(env, gameId, topTen);
+      return jsonResponse(200, { ok: true, gameId, scores: topTen }, noStore);
+    }
+
+    if (action === 'join' || action === 'sync') {
+      const roomCode = typeof body.roomCode === 'string' ? body.roomCode.trim().toUpperCase() : '';
+      const playerId = typeof body.playerId === 'string' ? body.playerId.trim() : '';
+      if (!MP_ROOM_REGEX.test(roomCode)) {
+        return jsonResponse(400, { ok: false, error: 'Invalid roomCode.' }, noStore);
+      }
+      if (!MP_ID_REGEX.test(playerId)) {
+        return jsonResponse(400, { ok: false, error: 'Invalid playerId.' }, noStore);
+      }
+      const cleanState = sanitizeMpStateValue(body.state ?? {});
+      if (new TextEncoder().encode(JSON.stringify(cleanState)).byteLength > MP_MAX_STATE_BYTES) {
+        return jsonResponse(413, { ok: false, error: 'Player state exceeds 8KB limit.' }, noStore);
+      }
+      const name = sanitizeMpName(body.name);
+      const active = (await readMpRoom(env, roomCode)).filter(
+        p => p && typeof p.lastSeen === 'number' && now - p.lastSeen <= MP_PLAYER_IDLE_MS
+      );
+      const idx = active.findIndex(p => p.id === playerId);
+      if (idx === -1) {
+        if (active.length >= MP_MAX_PLAYERS_PER_ROOM) {
+          return jsonResponse(409, { ok: false, error: 'Room is full (max 32 players).' }, noStore);
+        }
+        active.push({ id: playerId, name, state: cleanState, lastSeen: now });
+      } else {
+        active[idx] = { id: playerId, name, state: cleanState, lastSeen: now };
+      }
+      await writeMpRoom(env, roomCode, active);
+      return jsonResponse(200, { ok: true, roomCode, players: active, serverTime: now }, noStore);
+    }
+
+    if (action === 'leave') {
+      const roomCode = typeof body.roomCode === 'string' ? body.roomCode.trim().toUpperCase() : '';
+      const playerId = typeof body.playerId === 'string' ? body.playerId.trim() : '';
+      if (!MP_ROOM_REGEX.test(roomCode) || !MP_ID_REGEX.test(playerId)) {
+        return jsonResponse(400, { ok: false, error: 'Invalid roomCode or playerId.' }, noStore);
+      }
+      const active = (await readMpRoom(env, roomCode)).filter(
+        p => p && p.id !== playerId && typeof p.lastSeen === 'number' && now - p.lastSeen <= MP_PLAYER_IDLE_MS
+      );
+      await writeMpRoom(env, roomCode, active);
+      return jsonResponse(200, { ok: true, roomCode, players: active, serverTime: now }, noStore);
+    }
+
+    return jsonResponse(400, { ok: false, error: 'Unsupported multiplayer action.' }, noStore);
+  }
+
+  return jsonResponse(
+    405,
+    { ok: false, error: 'Method not allowed' },
+    { Allow: 'GET, POST, OPTIONS', ...noStore }
+  );
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method.toUpperCase() === 'OPTIONS') {
@@ -1680,6 +2045,9 @@ export default {
     }
 
     const url = new URL(request.url);
+    if (url.pathname === '/api/multiplayer' || url.pathname === '/api/multiplayer/') {
+      return handleMultiplayerRequest(request, env, url);
+    }
     if (url.pathname === '/api/db' || url.pathname === '/api/db/') {
       return handleDbRequest(request, env, url);
     }

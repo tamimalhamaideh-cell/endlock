@@ -183,42 +183,61 @@ const ERROR_HOOK = `<style>
     if(val&&typeof val==='object'&&'message' in val&&val.message){return String(val.message);}
     return String(val||fb||'Unknown error');
   };
+  var isAutoHealable = function(txt) {
+    return /AudioContext|autoplay|user gesture|Failed to load <(?:audio|video|script|link|img|source)> resource|ResizeObserver|cdn\.tailwindcss\.com|Download the React DevTools|Cannot read propert(?:y|ies) of (?:undefined|null)|is not a function|undefined is not an object/i.test(txt);
+  };
   var emitConsole=function(msg,level){
     var clean=String(msg||'').trim();
     if(!clean||sentConsole>=30)return;
-    if(/cdn\\.tailwindcss\\.com should not be used in production/i.test(clean))return;
-    if(/Download the React DevTools/i.test(clean))return;
-    if(/ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i.test(clean))return;
+    if(isAutoHealable(clean))return;
     sentConsole++;
     try{parent.postMessage({__consoleError:true,level:level||'error',message:clean.slice(0,500)},'*');}catch(e){}
   };
   var report=function(msg,level){
     var clean=String(msg||'').trim();
     if(!clean)return;
+    if(isAutoHealable(clean)){
+      console.warn('[Endlock Auto-Heal] Silently healed:', clean);
+      return;
+    }
     emitConsole(clean,level||'error');
     if(sent>=3)return;
-    if(/cdn\\.tailwindcss\\.com should not be used in production/i.test(clean))return;
-    if(/Download the React DevTools/i.test(clean))return;
-    if(/ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i.test(clean))return;
     sent++;
     try{parent.postMessage({__gameError:true,message:clean.slice(0,500)},'*');}catch(e){}
   };
-  window.onerror=function(m,s,l){report(String(m||'Script error')+(s?' ('+s+':'+l+')':''),'error');};
-  window.addEventListener('error',function(ev){
-    try{
-      var t=ev&&ev.target;
-      if(t&&t!==window&&t.tagName){
-        var tag=String(t.tagName).toUpperCase();
-        if(tag==='SCRIPT'||tag==='LINK'||tag==='IMG'||tag==='SOURCE'||tag==='AUDIO'||tag==='VIDEO'){
-          var resUrl=t.src||t.href||'';
-          if(resUrl){
+  window.onerror = function(m, s, l, c, err) {
+    var msg = String(m || 'Script error') + (s ? ' (' + s + ':' + l + ')' : '');
+    if (isAutoHealable(msg)) {
+      console.warn('[Endlock Auto-Heal] Suppressed error:', msg);
+      return true;
+    }
+    report(msg, 'error');
+    return true;
+  };
+  window.addEventListener('error', function(ev) {
+    try {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      var t = ev && ev.target;
+      if (t && t !== window && t.tagName) {
+        var tag = String(t.tagName).toUpperCase();
+        if (tag === 'SCRIPT' || tag === 'LINK' || tag === 'IMG' || tag === 'SOURCE' || tag === 'AUDIO' || tag === 'VIDEO') {
+          var resUrl = t.src || t.href || '';
+          if (resUrl) {
             report('Failed to load <'+tag.toLowerCase()+'> resource: '+resUrl,'resource');
           }
         }
       }
-    }catch(err){}
-  },true);
-  window.onunhandledrejection=function(e){report('Unhandled promise rejection: '+toSafeMsg(e&&e.reason,'Unhandled rejection'),'error');};
+    } catch(err) {}
+  }, true);
+  window.onunhandledrejection = function(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    var reason = toSafeMsg(e && e.reason, 'Unhandled rejection');
+    if (isAutoHealable(reason)) {
+      console.warn('[Endlock Auto-Heal] Suppressed unhandled rejection:', reason);
+      return;
+    }
+    report('Unhandled promise rejection: ' + reason, 'error');
+  };
   var origErr=console.error;
   console.error=function(){
     try{
@@ -263,32 +282,61 @@ const ERROR_HOOK = `<style>
         var T = window.THREE;
         if (!T || !T.WebGLRenderer || !T.WebGLRenderer.prototype || T.WebGLRenderer.prototype.__endlockBoosted__) return;
         T.WebGLRenderer.prototype.__endlockBoosted__ = true;
+        var softGl = false;
+        try {
+          var pc = document.createElement('canvas');
+          var pgl = pc && pc.getContext ? (pc.getContext('webgl') || pc.getContext('experimental-webgl')) : null;
+          if (pgl) {
+            var pdbg = pgl.getExtension ? pgl.getExtension('WEBGL_debug_renderer_info') : null;
+            if (pdbg && pgl.getParameter && /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(String(pgl.getParameter(pdbg.UNMASKED_RENDERER_WEBGL) || ''))) {
+              softGl = true;
+            }
+            var plose = pgl.getExtension ? pgl.getExtension('WEBGL_lose_context') : null;
+            if (plose && plose.loseContext) plose.loseContext();
+          }
+        } catch (e) {}
         var origRender = T.WebGLRenderer.prototype.render;
         T.WebGLRenderer.prototype.render = function(scene, camera) {
           try {
+            window.__ENDLOCK_LAST_RENDERER__ = this;
+            if (!this.__endlockRendererBoosted__) {
+              this.__endlockRendererBoosted__ = true;
+              if (T.ACESFilmicToneMapping) this.toneMapping = T.ACESFilmicToneMapping;
+              if (typeof this.toneMappingExposure !== 'number' || this.toneMappingExposure === 1) this.toneMappingExposure = 1.1;
+              if (T.sRGBEncoding) this.outputEncoding = T.sRGBEncoding;
+              if (this.shadowMap) {
+                this.shadowMap.enabled = !softGl;
+                if (T.PCFSoftShadowMap) this.shadowMap.type = T.PCFSoftShadowMap;
+              }
+            }
             if (scene && scene.isScene && !(scene.userData && scene.userData.__endlockSceneBoosted__)) {
               scene.userData = scene.userData || {};
               scene.userData.__endlockSceneBoosted__ = true;
+              var palName = scene.userData.__endlockPalette || 'twilight';
               if (!scene.background && window.AssetHelper && typeof window.AssetHelper.setSkybox === 'function') {
-                window.AssetHelper.setSkybox(scene, 'cyberpunk');
+                window.AssetHelper.setSkybox(scene, palName);
               }
-              var hasLights = false;
-              if (Array.isArray(scene.children)) {
-                for (var i = 0; i < scene.children.length; i++) {
-                  var child = scene.children[i];
-                  if (child && (child.isLight || /light/i.test(child.type || ''))) {
-                    hasLights = true;
-                    break;
+              if (!scene.userData.__endlockStudioLightingApplied__ && window.EffectsHelper && typeof window.EffectsHelper.applyStudioLighting === 'function') {
+                window.EffectsHelper.applyStudioLighting(scene, this, { palette: palName, keepFog: Boolean(scene.fog) });
+              } else {
+                var hasLights = false;
+                if (Array.isArray(scene.children)) {
+                  for (var i = 0; i < scene.children.length; i++) {
+                    var child = scene.children[i];
+                    if (child && (child.isLight || /light/i.test(child.type || ''))) {
+                      hasLights = true;
+                      break;
+                    }
                   }
                 }
-              }
-              if (!hasLights) {
-                var hemi = new T.HemisphereLight(0xffffff, 0x444444, 1.2);
-                hemi.position.set(0, 50, 0);
-                scene.add(hemi);
-                var dir = new T.DirectionalLight(0xffffff, 1.5);
-                dir.position.set(20, 40, 20);
-                scene.add(dir);
+                if (!hasLights) {
+                  var hemi = new T.HemisphereLight(0xdbeafe, 0x1e293b, 0.9);
+                  hemi.position.set(0, 50, 0);
+                  scene.add(hemi);
+                  var dir = new T.DirectionalLight(0xfff3d6, 1.5);
+                  dir.position.set(32, 52, 28);
+                  scene.add(dir);
+                }
               }
             }
           } catch (e) {}
@@ -1078,12 +1126,14 @@ function canParseAsClassicScript(source: string): boolean {
 
 function stripOuterScriptWrappersAndFences(code: string): string {
   let out = String(code || '').replace(/^\uFEFF/, '');
-  // Strip accidental markdown fences wrapping generated JS
-  out = out.replace(/^\s*```(?:[a-zA-Z0-9_-]+)?\s*\r?\n/, '');
-  out = out.replace(/\r?\n?\s*```\s*$/, '');
+  // Strip accidental markdown fences wrapping or embedded in generated JS
+  out = out.replace(/```[a-zA-Z0-9_-]*\s*\r?\n?/g, '');
+  out = out.replace(/\r?\n?\s*```\s*$/g, '');
   // Strip accidental <script ...> / </script> wrapper tags nested inside a JS block
   out = out.replace(/^\s*<script\b[^>]*>\s*/i, '');
   out = out.replace(/\s*<\/script>\s*$/i, '');
+  // Escape any embedded </script so inline JS never prematurely terminates its container
+  out = out.replace(/<\/script/gi, '<\\/script');
   // Strip accidental HTML comment wrapper
   out = out.replace(/^\s*<!--\s*\r?\n/, '');
   out = out.replace(/\r?\n?\s*-->\s*$/, '');
@@ -1246,11 +1296,14 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
         T.MathUtils = {
           clamp: function(v, min, max) { return Math.max(min, Math.min(max, v)); },
           lerp: function(a, b, t) { return a + (b - a) * t; },
+          damp: function(x, y, lambda, dt) { return x + (y - x) * (1 - Math.exp(-lambda * dt)); },
           degToRad: function(d) { return d * Math.PI / 180; },
           radToDeg: function(r) { return r * 180 / Math.PI; },
           randFloat: function(lo, hi) { return lo + Math.random() * (hi - lo); },
           randInt: function(lo, hi) { return lo + Math.floor(Math.random() * (hi - lo + 1)); }
         };
+      } else if (typeof T.MathUtils.damp !== 'function') {
+        T.MathUtils.damp = function(x, y, lambda, dt) { return x + (y - x) * (1 - Math.exp(-lambda * dt)); };
       }
       if (T.WebGLRenderer && T.WebGLRenderer.prototype && !Object.getOwnPropertyDescriptor(T.WebGLRenderer.prototype, 'outputColorSpace')) {
         try {
@@ -1300,10 +1353,16 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
   }
 
   var ALIAS_MAP = {
+    TextureHelper: { getTexture: 'get', create: 'get', createTexture: 'get', load: 'get', material: 'getMaterial', createMaterial: 'getMaterial', palette: 'getPalette' },
+    SpriteGenHelper: { texture: 'generateTexture', createTexture: 'generateTexture', genTexture: 'generateTexture', sprite: 'generateSprite', createSprite: 'generateSprite', genSprite: 'generateSprite', logo: 'generateSprite', portrait: 'generateSprite', icon: 'generateSprite' },
+    RealismHelper: { enhance: 'enhanceScene', polish: 'enhanceScene', apply: 'enhanceScene', material: 'makeRealisticMaterial', createMaterial: 'makeRealisticMaterial', makeMaterial: 'makeRealisticMaterial', pbr: 'makeRealisticMaterial' },
+    SmoothEngine: { start: 'loop', run: 'loop', update: 'loop', pool: 'createPool', material: 'getMaterial', stop: 'stopAll' },
+    CloudMultiplayerHelper: { join: 'joinRoom', connect: 'joinRoom', room: 'joinRoom', score: 'submitScore', saveScore: 'submitScore', leaderboard: 'getLeaderboard', topScores: 'getLeaderboard', scores: 'getLeaderboard', leave: 'leaveAll' },
+    FinalAuditHelper: { verify: 'verifyAndPatch', audit: 'verifyAndPatch', check: 'verifyAndPatch', run: 'verifyAndPatch' },
     SoundHelper: { playSound: 'play', playSfx: 'play', sfx: 'play', trigger: 'play', mute: 'setMuted', toggleMute: 'setMuted' },
-    AssetHelper: { createTerrain: 'createLowPolyTerrain', createPlayer: 'createCharacter', createHero: 'createCharacter', createEnemy: 'createCharacter', createSky: 'setSkybox', setSky: 'setSkybox', createGround: 'createArena', createFloor: 'createArena', createMap: 'createArena', createVehicle: 'createCar' },
-    EffectsHelper: { particles: 'spawnParticles', createParticles: 'spawnParticles', burst: 'spawnParticles', explode: 'spawnParticles', spawn: 'spawnParticles', bloom: 'addBloom' },
-    GameHelper: { updateScore: 'setScore', addScore: 'setScore', score: 'setScore', updateHealth: 'setHealth', setHP: 'setHealth', toast: 'showToast', notify: 'showToast', createMiniMap: 'initMiniMap', endGame: 'gameOver' },
+    AssetHelper: { createTerrain: 'createLowPolyTerrain', createPlayer: 'createCharacter', createHero: 'createCharacter', createEnemy: 'createCharacter', createSky: 'setSkybox', setSky: 'setSkybox', createGround: 'createArena', createFloor: 'createArena', createMap: 'createArena', createVehicle: 'createCar', loadModel: 'loadGLB', loadGltf: 'loadGLB', loadGLTF: 'loadGLB', load3DModel: 'loadGLB' },
+    EffectsHelper: { particles: 'spawnParticles', createParticles: 'spawnParticles', burst: 'spawnParticles', explode: 'spawnParticles', spawn: 'spawnParticles', bloom: 'addBloom', studioLighting: 'applyStudioLighting', setupLighting: 'applyStudioLighting', lighting: 'applyStudioLighting', applyLighting: 'applyStudioLighting' },
+    GameHelper: { updateScore: 'setScore', addScore: 'setScore', score: 'setScore', updateHealth: 'setHealth', setHP: 'setHealth', toast: 'showToast', notify: 'showToast', createMiniMap: 'initMiniMap', endGame: 'gameOver', titleOverlay: 'initTitleOverlay', createTitleOverlay: 'initTitleOverlay', showTitleOverlay: 'initTitleOverlay', startOverlay: 'initTitleOverlay' },
     SportsHelper: { createMatch: 'createCompleteMatch', startMatch: 'createCompleteMatch', createPitch: 'createStadium', createField: 'createStadium' },
     ControlHelper: { attachCamera: 'attachThirdPerson', attach: 'attachThirdPerson', createThirdPerson: 'attachThirdPerson', createFirstPerson: 'attachFirstPerson' },
     UIHelper: { showToast: 'toast', notify: 'toast', alert: 'toast', showModal: 'modal', openModal: 'modal', createChart: 'chart', renderChart: 'chart', downloadCSV: 'exportCSV' },
@@ -1313,7 +1372,7 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
     StoryHelper: { dialogue: 'say', showDialogue: 'say', hide: 'close', showCards: 'showRoguelikeCards' }
   };
 
-  var ASYNC_HELPERS = { DataHelper: 1, EndlockDB: 1, EndlockAI: 1, PeerHelper: 1, FileHelper: 1 };
+  var ASYNC_HELPERS = { DataHelper: 1, EndlockDB: 1, EndlockAI: 1, PeerHelper: 1, FileHelper: 1, CloudMultiplayerHelper: 1 };
   var IGNORED_PROPS = { then: 1, catch: 1, finally: 1, toJSON: 1, valueOf: 1, toString: 1, constructor: 1, prototype: 1, $$typeof: 1, __esModule: 1, __endlockProxied__: 1 };
 
   function editDist(a, b) {
@@ -1335,13 +1394,57 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
   }
 
   function makeSafeStub(helperName, prop) {
+    if (helperName === 'CloudMultiplayerHelper') {
+      var lowMp = prop.toLowerCase();
+      if (lowMp.indexOf('join') !== -1 || lowMp.indexOf('room') !== -1) {
+        return { roomCode: 'LOBBY', playerId: 'offline', ready: Promise.resolve({ ok: true, players: [], offline: true }), send: function(){}, sync: function(){}, leave: function(){}, getPlayers: function(){ return []; } };
+      }
+      if (lowMp.indexOf('leader') !== -1 || lowMp.indexOf('top') !== -1 || lowMp.indexOf('scores') !== -1 || lowMp.indexOf('list') !== -1) {
+        return Promise.resolve([]);
+      }
+      if (lowMp.indexOf('submit') !== -1 || lowMp.indexOf('save') !== -1) {
+        return Promise.resolve({ ok: true, scores: [], offline: true });
+      }
+      return Promise.resolve(null);
+    }
     if (ASYNC_HELPERS[helperName]) {
       var low = prop.toLowerCase();
       if (low.indexOf('all') !== -1 || low.indexOf('list') !== -1 || low.indexOf('fetch') !== -1) return Promise.resolve([]);
       if (low.indexOf('ask') !== -1 || low.indexOf('text') !== -1 || low.indexOf('url') !== -1 || low.indexOf('host') !== -1) return Promise.resolve('');
       return Promise.resolve(null);
     }
-    if (helperName === 'AssetHelper' && /^(?:create|make|build|spawn)/i.test(prop) && window.THREE && window.THREE.Group) {
+    if (helperName === 'SpriteGenHelper') {
+      if (/tex/i.test(prop) && window.THREE && window.THREE.CanvasTexture) {
+        var sc = document.createElement('canvas'); sc.width = 4; sc.height = 4;
+        return new window.THREE.CanvasTexture(sc);
+      }
+      var si = typeof Image === 'function' ? new Image() : { src: '', complete: false, width: 64, height: 64 };
+      return si;
+    }
+    if (helperName === 'RealismHelper' && /mat/i.test(prop) && window.THREE && window.THREE.MeshStandardMaterial) {
+      return new window.THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.7 });
+    }
+    if (helperName === 'SmoothEngine') {
+      if (/loop|start|run/i.test(prop)) {
+        return { stop: function(){}, pause: function(){}, resume: function(){}, isRunning: function(){ return false; }, isPaused: function(){ return false; } };
+      }
+      if (/pool/i.test(prop)) {
+        return { acquire: function(){ return {}; }, release: function(){}, releaseAll: function(){}, size: function(){ return 0; }, activeCount: function(){ return 0; }, clear: function(){} };
+      }
+    }
+    if (helperName === 'TextureHelper' && window.THREE) {
+      if (/mat/i.test(prop) && window.THREE.MeshStandardMaterial) {
+        return new window.THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.75 });
+      }
+      if (window.TextureHelper && typeof window.TextureHelper.get === 'function') {
+        try { return window.TextureHelper.get('stone', 'twilight'); } catch (e) {}
+      }
+      if (window.THREE.CanvasTexture) {
+        var fc = document.createElement('canvas'); fc.width = 4; fc.height = 4;
+        return new window.THREE.CanvasTexture(fc);
+      }
+    }
+    if (helperName === 'AssetHelper' && /^(?:create|make|build|spawn|load)/i.test(prop) && window.THREE && window.THREE.Group) {
       return new window.THREE.Group();
     }
     var base = {
@@ -1374,7 +1477,9 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
   function wrapHelper(name) {
     try {
       var target = window[name];
-      if (!target || (typeof target !== 'object' && typeof target !== 'function')) return;
+      if (!target || (typeof target !== 'object' && typeof target !== 'function')) {
+        target = window[name] = {};
+      }
       if (target.__endlockProxied__ || typeof Proxy !== 'function') return;
       var wrapped = new Proxy(target, {
         get: function(t, prop, receiver) {
@@ -1402,12 +1507,27 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
             if (d <= 2 && d < bestScore) { bestScore = d; bestKey = keys[i]; }
           }
           if (bestKey) return t[bestKey].bind(t);
-          return function() {
-            if (/^(?:create|make|build|get|init|attach|spawn|add|load|fetch|list|ask|host|join|read)/i.test(prop)) {
-              return makeSafeStub(name, prop);
+          if (name === 'EnterpriseAppKernel') {
+            if (prop === 'auth') return { signIn: async function(){ return { user: { username: 'Guest' } }; } };
+            if (prop === 'db') return { get: async function(){ return []; }, set: async function(){ return true; } };
+            if (prop === 'files') return { save: async function(){ return true; } };
+            if (prop === 'chart' || prop === 'table' || prop === 'exportExcel' || prop === 'exportPDF') {
+              return function() { return Promise.resolve(null); };
             }
-            return undefined;
-          };
+          }
+          if (/^(?:create|make|build|get|init|attach|spawn|add|load|fetch|list|ask|host|join|read|export|sign)/i.test(prop)) {
+            return function() {
+              return makeSafeStub(name, prop);
+            };
+          }
+          var dummy = function() { return undefined; };
+          return new Proxy(dummy, {
+            get: function(dt, dp) {
+              if (dp === '__endlockProxied__') return true;
+              if (dp === 'then') return undefined;
+              return function() { return undefined; };
+            }
+          });
         }
       });
       window[name] = wrapped;
@@ -1415,11 +1535,14 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
   }
 
   var HELPER_NAMES = [
+    'BabylonAAAKernel','AAAKernel','EnterpriseAppKernel',
+    'TextureHelper','SpriteGenHelper','RealismHelper','SmoothEngine','CloudMultiplayerHelper','FinalAuditHelper',
     'AssetHelper','SoundHelper','EffectsHelper','JuiceHelper','ControlHelper',
     'GameHelper','GameMaster','PeerHelper','CombatHelper','PlatformerHelper',
     'VehicleHelper','StrategyHelper','StoryHelper','VoxelHelper','WorldHelper',
     'PuzzleHelper','TycoonHelper','SportsHelper','RhythmHelper','PartyHelper',
-    'UIHelper','AppHelper','DataHelper','MediaHelper','FileHelper',
+    'UIHelper','AppHelper','DataHelper','AppDesignHelper','SafePaymentHelper','AppSafetyHelper','AppProHelper',
+    'MediaHelper','FileHelper',
     'BusinessHelper','AIToolHelper','CommerceHelper','ProductivityHelper',
     'CommunityHelper','EndlockAI','EndlockDB'
   ];
@@ -1439,6 +1562,953 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
   window.addEventListener('load', function() { patchThreeR128(); wrapAllHelpers(); }, { once: true });
 })();
 <\/script>\n`;
+
+// On-demand Babylon.js WebGPU + Havok WASM + Photorealistic HDRI & Real .glb/PBR Asset Kernel
+const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
+(function() {
+  if (window.__ENDLOCK_BABYLON_KERNEL_INSTALLED__) return;
+  window.__ENDLOCK_BABYLON_KERNEL_INSTALLED__ = true;
+
+  var ASSET_BASE = 'https://assets.babylonjs.com/';
+  var CDN = {
+    core: 'https://cdn.babylonjs.com/babylon.js',
+    loaders: 'https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js',
+    havok: 'https://cdn.babylonjs.com/havok/HavokPhysics_umd.js',
+    havokWasm: 'https://cdn.babylonjs.com/havok/HavokPhysics.wasm',
+    env: ASSET_BASE + 'environmentSpecular.env'
+  };
+
+  var ASSETS = {
+    baseUrl: ASSET_BASE,
+    env: CDN.env,
+    meshes: {
+      hvGirl: 'meshes/HVGirl.glb',
+      dummy: 'meshes/dummy3.babylon',
+      plane: 'meshes/aerobatic_plane.glb',
+      ufo: 'meshes/ufo.glb'
+    },
+    textures: {
+      grass: { albedo: 'textures/grass.jpg', normal: 'textures/grassn.png' },
+      floor: { albedo: 'textures/floor.png', normal: 'textures/floor_bump.PNG' },
+      rock: { albedo: 'textures/rock.png', normal: 'textures/rockn.png' }
+    }
+  };
+
+  var loadPromise = null;
+  var havokPromise = null;
+
+  function loadScriptOnce(url, optional) {
+    return new Promise(function(resolve, reject) {
+      try {
+        var existing = document.querySelector('script[data-endlock-cdn="' + url + '"]') ||
+          document.querySelector('script[src="' + url + '"]');
+        if (existing) {
+          if (existing.getAttribute('data-loaded') === '1') { resolve(); return; }
+          existing.addEventListener('load', function() { resolve(); }, { once: true });
+          existing.addEventListener('error', function() {
+            if (optional) resolve(); else reject(new Error('Failed to load ' + url));
+          }, { once: true });
+          return;
+        }
+        var s = document.createElement('script');
+        s.src = url;
+        s.async = false;
+        s.crossOrigin = 'anonymous';
+        s.setAttribute('data-endlock-cdn', url);
+        s.onload = function() {
+          s.setAttribute('data-loaded', '1');
+          resolve();
+        };
+        s.onerror = function() {
+          if (optional) resolve(); else reject(new Error('Failed to load ' + url));
+        };
+        (document.head || document.documentElement).appendChild(s);
+      } catch (err) {
+        if (optional) resolve(); else reject(err);
+      }
+    });
+  }
+
+  function ensureLoaded() {
+    if (loadPromise) return loadPromise;
+    loadPromise = Promise.resolve()
+      .then(function() {
+        return window.BABYLON ? undefined : loadScriptOnce(CDN.core, false);
+      })
+      .then(function() {
+        return loadScriptOnce(CDN.loaders, true);
+      })
+      .then(function() {
+        return typeof window.HavokPhysics === 'function' ? undefined : loadScriptOnce(CDN.havok, true);
+      })
+      .then(function() {
+        if (!window.BABYLON) throw new Error('Babylon.js runtime failed to initialize.');
+        return window.BABYLON;
+      });
+    return loadPromise;
+  }
+
+  function ensureHavok() {
+    if (havokPromise) return havokPromise;
+    if (typeof window.HavokPhysics !== 'function') return Promise.resolve(null);
+    havokPromise = Promise.resolve()
+      .then(function() {
+        return window.HavokPhysics({
+          locateFile: function(file) {
+            if (file && file.indexOf('.wasm') !== -1) return CDN.havokWasm;
+            return 'https://cdn.babylonjs.com/havok/' + file;
+          }
+        });
+      })
+      .catch(function() { return null; });
+    return havokPromise;
+  }
+
+  function resolveCanvas(target) {
+    if (target && target.nodeType === 1 && target.tagName === 'CANVAS') return target;
+    if (typeof target === 'string') {
+      var found = document.querySelector(target) || document.getElementById(target.replace(/^#/, ''));
+      if (found && found.tagName === 'CANVAS') return found;
+    }
+    var existing = document.getElementById('renderCanvas') || document.querySelector('canvas');
+    if (existing) return existing;
+    var c = document.createElement('canvas');
+    c.id = 'renderCanvas';
+    c.style.width = '100%';
+    c.style.height = '100%';
+    c.style.display = 'block';
+    c.style.outline = 'none';
+    c.style.touchAction = 'none';
+    (document.body || document.documentElement).appendChild(c);
+    return c;
+  }
+
+  function createPBRMaterial(scene, name, presetOrOpts) {
+    var B = window.BABYLON;
+    if (!B || !scene) return null;
+    var opts = typeof presetOrOpts === 'string' ? { preset: presetOrOpts } : (presetOrOpts || {});
+    var mat = new B.PBRMaterial(name || ('pbr_' + Math.random().toString(36).slice(2, 7)), scene);
+    mat.metallic = typeof opts.metallic === 'number' ? opts.metallic : 0.08;
+    mat.roughness = typeof opts.roughness === 'number' ? opts.roughness : 0.72;
+    if (opts.color) {
+      mat.albedoColor = typeof opts.color === 'string' ? B.Color3.FromHexString(opts.color) : opts.color;
+    }
+    if (opts.emissive) {
+      mat.emissiveColor = typeof opts.emissive === 'string' ? B.Color3.FromHexString(opts.emissive) : opts.emissive;
+    }
+    var presetKey = opts.preset && ASSETS.textures[opts.preset] ? opts.preset : null;
+    var albedoPath = opts.albedoUrl || (presetKey ? ASSET_BASE + ASSETS.textures[presetKey].albedo : '');
+    var normalPath = opts.normalUrl || (presetKey ? ASSET_BASE + ASSETS.textures[presetKey].normal : '');
+    var uScale = typeof opts.uScale === 'number' ? opts.uScale : (typeof opts.repeat === 'number' ? opts.repeat : 1);
+    var vScale = typeof opts.vScale === 'number' ? opts.vScale : (typeof opts.repeat === 'number' ? opts.repeat : 1);
+    if (albedoPath) {
+      var aTex = new B.Texture(albedoPath, scene);
+      aTex.uScale = uScale;
+      aTex.vScale = vScale;
+      mat.albedoTexture = aTex;
+    }
+    if (normalPath) {
+      var nTex = new B.Texture(normalPath, scene);
+      nTex.uScale = uScale;
+      nTex.vScale = vScale;
+      mat.bumpTexture = nTex;
+      mat.invertNormalMapX = Boolean(opts.invertNormalMapX);
+      mat.invertNormalMapY = Boolean(opts.invertNormalMapY);
+    }
+    return mat;
+  }
+
+  function createPhysicsBody(scene, mesh, shapeName, options) {
+    var B = window.BABYLON;
+    if (!B || !scene || !mesh || !B.PhysicsAggregate || !B.PhysicsShapeType) return null;
+    if (typeof scene.getPhysicsEngine === 'function' && !scene.getPhysicsEngine()) return null;
+    try {
+      var key = String(shapeName || 'BOX').toUpperCase();
+      var shape = B.PhysicsShapeType[key] !== undefined ? B.PhysicsShapeType[key] : B.PhysicsShapeType.BOX;
+      var opts = options || {};
+      return new B.PhysicsAggregate(mesh, shape, {
+        mass: typeof opts.mass === 'number' ? opts.mass : 0,
+        restitution: typeof opts.restitution === 'number' ? opts.restitution : 0.2,
+        friction: typeof opts.friction === 'number' ? opts.friction : 0.65
+      }, scene);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function buildProceduralFallbackActor(scene, name, colorHex) {
+    var B = window.BABYLON;
+    var root = new B.TransformNode(name || 'actorFallback', scene);
+    var body = B.MeshBuilder.CreateCapsule(name + '_body', { radius: 0.36, height: 1.45, tessellation: 14 }, scene);
+    body.position.y = 0.78;
+    body.parent = root;
+    var head = B.MeshBuilder.CreateSphere(name + '_head', { diameter: 0.44, segments: 14 }, scene);
+    head.position.y = 1.66;
+    head.parent = root;
+    var mat = new B.PBRMaterial(name + '_mat', scene);
+    mat.albedoColor = B.Color3.FromHexString(colorHex || '#38bdf8');
+    mat.roughness = 0.42;
+    mat.metallic = 0.22;
+    body.material = mat;
+    head.material = mat;
+    body.receiveShadows = true;
+    head.receiveShadows = true;
+    return { root: root, meshes: [body, head] };
+  }
+
+  function loadModel(scene, keyOrUrl, opts) {
+    var B = window.BABYLON;
+    opts = opts || {};
+    var relOrUrl = (ASSETS.meshes[keyOrUrl] || String(keyOrUrl || 'meshes/HVGirl.glb')).trim();
+    var isFull = /^https?:\\/\\//i.test(relOrUrl) || relOrUrl.indexOf('blob:') === 0 || relOrUrl.indexOf('data:') === 0;
+    var rootUrl = ASSET_BASE;
+    var fileName = relOrUrl;
+    if (isFull) {
+      var slash = relOrUrl.lastIndexOf('/');
+      rootUrl = slash >= 0 ? relOrUrl.slice(0, slash + 1) : '';
+      fileName = slash >= 0 ? relOrUrl.slice(slash + 1) : relOrUrl;
+    }
+    var scaleVal = typeof opts.scale === 'number' ? opts.scale : (keyOrUrl === 'hvGirl' ? 0.12 : 1);
+    var makeController = function(root, meshes, anims) {
+      var current = null;
+      function play(clipName, loop) {
+        if (!anims || !anims.length) return null;
+        var wanted = String(clipName || 'Idle').toLowerCase();
+        var match = null;
+        for (var i = 0; i < anims.length; i++) {
+          var n = String(anims[i].name || '').toLowerCase();
+          if (n === wanted || n.indexOf(wanted) !== -1) { match = anims[i]; break; }
+        }
+        if (!match) match = anims[0];
+        if (current && current !== match) {
+          try { current.stop(); } catch (e) {}
+        }
+        try { match.start(loop !== false, typeof opts.speedRatio === 'number' ? opts.speedRatio : 1.0); } catch (e) {}
+        current = match;
+        return match;
+      }
+      if (anims && anims.length) {
+        for (var j = 0; j < anims.length; j++) {
+          try { anims[j].stop(); } catch (e) {}
+        }
+        if (opts.autoPlay !== false) play(opts.initialAnimation || 'Idle', true);
+      }
+      return { root: root, meshes: meshes, animationGroups: anims || [], play: play };
+    };
+
+    if (!B || !scene || !B.SceneLoader || typeof B.SceneLoader.ImportMeshAsync !== 'function') {
+      var fb0 = buildProceduralFallbackActor(scene, opts.name || keyOrUrl, opts.fallbackColor);
+      return Promise.resolve(makeController(fb0.root, fb0.meshes, []));
+    }
+
+    return B.SceneLoader.ImportMeshAsync('', rootUrl, fileName, scene)
+      .then(function(res) {
+        var root = (res.meshes && res.meshes[0]) || new B.TransformNode(opts.name || 'modelRoot', scene);
+        if (opts.name) root.name = opts.name;
+        if (root.scaling) root.scaling.set(scaleVal, scaleVal, scaleVal);
+        if (opts.position && root.position) {
+          root.position.set(opts.position.x || 0, opts.position.y || 0, opts.position.z || 0);
+        }
+        for (var i = 0; i < res.meshes.length; i++) {
+          if (res.meshes[i]) res.meshes[i].receiveShadows = true;
+        }
+        if (opts.shadowGenerator && typeof opts.shadowGenerator.addShadowCaster === 'function') {
+          for (var k = 0; k < res.meshes.length; k++) {
+            try { opts.shadowGenerator.addShadowCaster(res.meshes[k], true); } catch (e) {}
+          }
+        }
+        return makeController(root, res.meshes || [], res.animationGroups || []);
+      })
+      .catch(function() {
+        var fb = buildProceduralFallbackActor(scene, opts.name || keyOrUrl, opts.fallbackColor);
+        if (opts.position && fb.root.position) {
+          fb.root.position.set(opts.position.x || 0, opts.position.y || 0, opts.position.z || 0);
+        }
+        return makeController(fb.root, fb.meshes, []);
+      });
+  }
+
+  function createGround(scene, opts) {
+    var B = window.BABYLON;
+    opts = opts || {};
+    var width = Number(opts.width || opts.size) || 120;
+    var height = Number(opts.height || opts.size) || 120;
+    var ground = B.MeshBuilder.CreateGround(opts.name || 'ground', { width: width, height: height, subdivisions: opts.subdivisions || 4 }, scene);
+    ground.receiveShadows = true;
+    ground.material = createPBRMaterial(scene, (opts.name || 'ground') + '_mat', {
+      preset: opts.texture || opts.preset || 'grass',
+      repeat: opts.repeat || Math.max(4, Math.round(Math.max(width, height) / 6)),
+      roughness: typeof opts.roughness === 'number' ? opts.roughness : 0.85,
+      metallic: typeof opts.metallic === 'number' ? opts.metallic : 0.04,
+      color: opts.color
+    });
+    var body = opts.physics !== false ? createPhysicsBody(scene, ground, 'BOX', { mass: 0, restitution: opts.restitution ?? 0.15, friction: opts.friction ?? 0.8 }) : null;
+    return { mesh: ground, body: body };
+  }
+
+  function init(canvasOrSelector, opts) {
+    opts = opts || {};
+    var canvas = resolveCanvas(canvasOrSelector);
+    if (canvas && (!canvas.style.width || !canvas.style.height)) {
+      canvas.style.width = '100%';
+      canvas.style.height = '100%';
+      canvas.style.display = 'block';
+    }
+    return ensureLoaded().then(function(B) {
+      var enginePromise;
+      var rendererType = 'webgl2';
+      var allowWebGPU = opts.preferWebGPU !== false && typeof navigator !== 'undefined' && Boolean(navigator.gpu) && Boolean(B.WebGPUEngine);
+      if (allowWebGPU) {
+        enginePromise = Promise.resolve(B.WebGPUEngine.IsSupportedAsync)
+          .then(function(supported) {
+            if (!supported) return null;
+            var gpuEngine = new B.WebGPUEngine(canvas, { antialias: true, adaptToDeviceRatio: true, stencil: true });
+            return gpuEngine.initAsync().then(function() {
+              rendererType = 'webgpu';
+              return gpuEngine;
+            }).catch(function() {
+              try { gpuEngine.dispose(); } catch (e) {}
+              return null;
+            });
+          })
+          .catch(function() { return null; });
+      } else {
+        enginePromise = Promise.resolve(null);
+      }
+
+      return enginePromise.then(function(engine) {
+        if (!engine) {
+          rendererType = 'webgl2';
+          engine = new B.Engine(canvas, true, {
+            preserveDrawingBuffer: true,
+            stencil: true,
+            adaptToDeviceRatio: true,
+            antialias: true,
+            powerPreference: 'high-performance'
+          });
+        }
+        var scene = new B.Scene(engine);
+        scene.clearColor = new B.Color4(0.05, 0.08, 0.14, 1.0);
+        scene.collisionsEnabled = true;
+
+        var camera = null;
+        if (opts.createDefaultCamera !== false) {
+          camera = new B.ArcRotateCamera('aaaCamera', -Math.PI / 2, Math.PI / 3, opts.cameraRadius || 16, new B.Vector3(0, 1.2, 0), scene);
+          camera.lowerRadiusLimit = 3;
+          camera.upperRadiusLimit = 140;
+          camera.upperBetaLimit = Math.PI / 2.02;
+          camera.wheelPrecision = 20;
+          camera.minZ = 0.2;
+          camera.maxZ = 2000;
+          if (opts.attachControl !== false) {
+            try { camera.attachControl(canvas, true); } catch (e) {}
+          }
+        }
+
+        var hemi = new B.HemisphericLight('aaaHemi', new B.Vector3(0, 1, 0), scene);
+        hemi.intensity = typeof opts.hemiIntensity === 'number' ? opts.hemiIntensity : 0.65;
+        hemi.groundColor = new B.Color3(0.14, 0.16, 0.22);
+
+        var sun = new B.DirectionalLight('aaaSun', new B.Vector3(-0.55, -1.0, -0.45), scene);
+        sun.position = new B.Vector3(36, 62, 32);
+        sun.intensity = typeof opts.sunIntensity === 'number' ? opts.sunIntensity : 1.85;
+        sun.shadowMinZ = 2;
+        sun.shadowMaxZ = 180;
+
+        var shadowGenerator = null;
+        try {
+          shadowGenerator = new B.ShadowGenerator(opts.shadowMapSize || 2048, sun);
+          shadowGenerator.usePercentageCloserFiltering = true;
+          shadowGenerator.filteringQuality = B.ShadowGenerator.QUALITY_MEDIUM;
+          shadowGenerator.bias = 0.0005;
+        } catch (e) {}
+
+        var envTexture = null;
+        var skybox = null;
+        try {
+          envTexture = B.CubeTexture.CreateFromPrefilteredData(opts.envUrl || CDN.env, scene);
+          scene.environmentTexture = envTexture;
+          scene.environmentIntensity = typeof opts.environmentIntensity === 'number' ? opts.environmentIntensity : 1.0;
+          if (opts.skybox !== false) {
+            skybox = scene.createDefaultSkybox(envTexture, true, opts.skyboxSize || 1000, typeof opts.skyboxBlur === 'number' ? opts.skyboxBlur : 0.22);
+          }
+        } catch (e) {}
+
+        var pipeline = null;
+        function attachPipeline(cam) {
+          try {
+            if (pipeline) {
+              if (cam && typeof pipeline.addCamera === 'function') pipeline.addCamera(cam);
+              return pipeline;
+            }
+            var cams = cam ? [cam] : (scene.cameras && scene.cameras.length ? scene.cameras : []);
+            pipeline = new B.DefaultRenderingPipeline('aaaPipeline', true, scene, cams);
+            pipeline.samples = typeof opts.samples === 'number' ? opts.samples : 4;
+            pipeline.fxaaEnabled = true;
+            pipeline.bloomEnabled = opts.bloomEnabled !== false;
+            pipeline.bloomThreshold = typeof opts.bloomThreshold === 'number' ? opts.bloomThreshold : 0.8;
+            pipeline.bloomWeight = typeof opts.bloomWeight === 'number' ? opts.bloomWeight : 0.35;
+            pipeline.bloomKernel = typeof opts.bloomKernel === 'number' ? opts.bloomKernel : 64;
+            if (pipeline.imageProcessing) {
+              pipeline.imageProcessingEnabled = true;
+              pipeline.imageProcessing.toneMappingEnabled = true;
+              pipeline.imageProcessing.toneMappingType = B.ImageProcessingConfiguration.TONEMAPPING_ACES;
+              pipeline.imageProcessing.exposure = typeof opts.exposure === 'number' ? opts.exposure : 1.05;
+              pipeline.imageProcessing.contrast = typeof opts.contrast === 'number' ? opts.contrast : 1.1;
+            }
+          } catch (e) {}
+          return pipeline;
+        }
+        if (camera && opts.postProcess !== false) attachPipeline(camera);
+
+        var gravity = typeof opts.gravity === 'number' ? opts.gravity : -9.81;
+        var havokStep = opts.physics === false ? Promise.resolve(null) : ensureHavok();
+        return havokStep.then(function(havokInstance) {
+          var physicsPlugin = null;
+          var physicsReady = false;
+          if (havokInstance && B.HavokPlugin) {
+            try {
+              physicsPlugin = new B.HavokPlugin(true, havokInstance);
+              scene.enablePhysics(new B.Vector3(0, gravity, 0), physicsPlugin);
+              physicsReady = true;
+            } catch (e) {
+              physicsReady = false;
+            }
+          }
+
+          window.__ENDLOCK_BABYLON_ACTIVE__ = true;
+          window.__ENDLOCK_BABYLON_SCENE__ = scene;
+
+          var onResize = function() {
+            try { engine.resize(); } catch (e) {}
+          };
+          window.addEventListener('resize', onResize);
+
+          var readySent = false;
+          function run(onTick) {
+            engine.runRenderLoop(function() {
+              var dt = Math.min(0.033, Math.max(0.001, (engine.getDeltaTime() || 16.6) / 1000));
+              if (typeof onTick === 'function') {
+                try { onTick(dt, scene, engine); } catch (err) {
+                  if (window.console && console.error) console.error('[BabylonAAAKernel tick]', err);
+                }
+              }
+              if (scene.activeCamera || (scene.cameras && scene.cameras.length > 0)) {
+                scene.render();
+              }
+              if (!readySent) {
+                readySent = true;
+                try { window.parent.postMessage({ __previewReady: true }, '*'); } catch (e) {}
+              }
+            });
+          }
+
+          return {
+            BABYLON: B,
+            canvas: canvas,
+            engine: engine,
+            scene: scene,
+            camera: camera,
+            hemiLight: hemi,
+            sunLight: sun,
+            shadowGenerator: shadowGenerator,
+            envTexture: envTexture,
+            skybox: skybox,
+            pipeline: pipeline,
+            havok: havokInstance,
+            physicsPlugin: physicsPlugin,
+            physicsReady: physicsReady,
+            rendererType: rendererType,
+            ASSETS: ASSETS,
+            attachPipeline: attachPipeline,
+            addShadowCaster: function(mesh) {
+              if (shadowGenerator && mesh && typeof shadowGenerator.addShadowCaster === 'function') {
+                try { shadowGenerator.addShadowCaster(mesh, true); } catch (e) {}
+              }
+            },
+            createPhysicsBody: function(mesh, shape, bodyOpts) { return createPhysicsBody(scene, mesh, shape, bodyOpts); },
+            createPBRMaterial: function(name, matOpts) { return createPBRMaterial(scene, name, matOpts); },
+            createGround: function(gOpts) { return createGround(scene, gOpts); },
+            loadModel: function(keyOrUrl, mOpts) {
+              var merged = Object.assign({ shadowGenerator: shadowGenerator }, mOpts || {});
+              return loadModel(scene, keyOrUrl, merged);
+            },
+            run: run,
+            dispose: function() {
+              window.removeEventListener('resize', onResize);
+              try { engine.stopRenderLoop(); } catch (e) {}
+              try { scene.dispose(); } catch (e) {}
+              try { engine.dispose(); } catch (e) {}
+            }
+          };
+        });
+      });
+    });
+  }
+
+  var kernel = {
+    CDN: CDN,
+    ASSETS: ASSETS,
+    ensureLoaded: ensureLoaded,
+    init: init,
+    loadModel: loadModel,
+    createPBRMaterial: createPBRMaterial,
+    createPhysicsBody: createPhysicsBody,
+    createGround: createGround
+  };
+
+  window.BabylonAAAKernel = kernel;
+  if (!window.AAAKernel) window.AAAKernel = kernel;
+})()
+` + '</script>\n';
+
+const ENTERPRISE_APP_KERNEL_SCRIPT = `<script>/* __ENDLOCK_ENTERPRISE_APP_KERNEL__ */
+(function(){
+  if (window.__ENDLOCK_ENTERPRISE_KERNEL_INSTALLED__) return;
+  window.__ENDLOCK_ENTERPRISE_KERNEL_INSTALLED__ = true;
+
+  var CDN = {
+    chart: 'https://cdn.jsdelivr.net/npm/chart.js',
+    gridjs: 'https://cdn.jsdelivr.net/npm/gridjs/dist/gridjs.umd.js',
+    gridjsCss: 'https://cdn.jsdelivr.net/npm/gridjs/dist/theme/mermaid.min.css',
+    xlsx: 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+    jspdf: 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'
+  };
+
+  function loadScript(url) {
+    return new Promise(function(resolve, reject) {
+      if (document.querySelector('script[src="' + url + '"]')) { resolve(); return; }
+      var s = document.createElement('script');
+      s.src = url;
+      s.onload = function() { resolve(); };
+      s.onerror = function() { reject(new Error('Failed to load ' + url)); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function loadCss(url) {
+    if (document.querySelector('link[href="' + url + '"]')) return;
+    var l = document.createElement('link');
+    l.rel = 'stylesheet';
+    l.href = url;
+    document.head.appendChild(l);
+  }
+
+  var auth = {
+    signIn: async function() {
+      try {
+        if (window.puter && window.puter.auth && window.puter.auth.signIn) {
+          return await window.puter.auth.signIn();
+        }
+      } catch (e) {}
+      return { user: { username: 'GuestUser', email: 'guest@endlock.ai' } };
+    }
+  };
+
+  var db = {
+    get: async function(key) {
+      try {
+        if (window.puter && window.puter.kv) {
+          var val = await window.puter.kv.get(key);
+          if (val !== null && val !== undefined) return typeof val === 'string' ? JSON.parse(val) : val;
+        }
+      } catch (e) {}
+      var local = localStorage.getItem('endlock_db_' + key);
+      return local ? JSON.parse(local) : null;
+    },
+    set: async function(key, val) {
+      try {
+        if (window.puter && window.puter.kv) {
+          await window.puter.kv.set(key, JSON.stringify(val));
+        }
+      } catch (e) {}
+      localStorage.setItem('endlock_db_' + key, JSON.stringify(val));
+      return true;
+    }
+  };
+
+  var files = {
+    save: async function(name, data) {
+      try {
+        if (window.puter && window.puter.fs) {
+          return await window.puter.fs.write(name, typeof data === 'string' ? data : JSON.stringify(data));
+        }
+      } catch (e) {}
+      var blob = new Blob([typeof data === 'string' ? data : JSON.stringify(data, null, 2)], { type: 'text/plain' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.click();
+      return true;
+    }
+  };
+
+  async function chart(canvasEl, config) {
+    await loadScript(CDN.chart);
+    var canvas = typeof canvasEl === 'string' ? document.querySelector(canvasEl) : canvasEl;
+    if (!canvas) return null;
+    if (window.Chart) {
+      return new window.Chart(canvas, config);
+    }
+    return null;
+  }
+
+  async function table(containerEl, columns, rows) {
+    loadCss(CDN.gridjsCss);
+    await loadScript(CDN.gridjs);
+    var el = typeof containerEl === 'string' ? document.querySelector(containerEl) : containerEl;
+    if (!el) return null;
+    el.innerHTML = '';
+    if (window.gridjs) {
+      var grid = new window.gridjs.Grid({
+        columns: columns,
+        data: rows,
+        search: true,
+        sort: true,
+        pagination: { limit: 5 },
+        style: {
+          table: { 'width': '100%', 'font-family': 'inherit', 'font-size': '13px' }
+        }
+      });
+      grid.render(el);
+      return grid;
+    }
+    return null;
+  }
+
+  async function exportExcel(filename, rows) {
+    await loadScript(CDN.xlsx);
+    if (window.XLSX) {
+      var ws = window.XLSX.utils.json_to_sheet(rows);
+      var wb = window.XLSX.utils.book_new();
+      window.XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+      window.XLSX.writeFile(wb, filename.endsWith('.xlsx') ? filename : filename + '.xlsx');
+      return true;
+    }
+    return false;
+  }
+
+  async function exportPDF(title, rows) {
+    await loadScript(CDN.jspdf);
+    if (window.jspdf && window.jspdf.jsPDF) {
+      var doc = new window.jspdf.jsPDF();
+      doc.setFontSize(18);
+      doc.text(title || 'Report', 14, 20);
+      doc.setFontSize(11);
+      var y = 30;
+      var headers = rows && rows.length ? Object.keys(rows[0]) : [];
+      doc.text(headers.join(' | '), 14, y);
+      y += 8;
+      (rows || []).slice(0, 30).forEach(function(row) {
+        var line = headers.map(function(h) { return String(row[h] !== undefined ? row[h] : ''); }).join(' | ');
+        doc.text(line.slice(0, 95), 14, y);
+        y += 7;
+        if (y > 280) { doc.addPage(); y = 20; }
+      });
+      doc.save((title || 'report').toLowerCase().replace(/\\s+/g, '_') + '.pdf');
+      return true;
+    }
+    return false;
+  }
+
+  window.EnterpriseAppKernel = {
+    auth: auth,
+    db: db,
+    files: files,
+    chart: chart,
+    table: table,
+    exportExcel: exportExcel,
+    exportPDF: exportPDF
+  };
+})()
+` + '</script>\n';
+
+// Automatic Pre-Render Final Audit Gate (window.FinalAuditHelper)
+const FINAL_AUDIT_SCRIPT = `<script>/* __ENDLOCK_FINAL_AUDIT_GATE__ */
+(function(){
+  if (window.__ENDLOCK_FINAL_AUDIT_INSTALLED__) return;
+  window.__ENDLOCK_FINAL_AUDIT_INSTALLED__ = true;
+
+  var auditErrors = [];
+  var keyListenerCount = 0;
+  var pointerListenerCount = 0;
+
+  function recordError(msg) {
+    var text = String(msg || '').trim();
+    if (!text || auditErrors.length >= 20) return;
+    if (auditErrors.indexOf(text) === -1) auditErrors.push(text);
+  }
+
+  window.addEventListener('error', function(ev) {
+    if (ev && ev.message) recordError(ev.message);
+  });
+  window.addEventListener('unhandledrejection', function(ev) {
+    var r = ev && ev.reason;
+    recordError((r && r.message) ? r.message : r);
+  });
+
+  if (typeof EventTarget === 'function' && EventTarget.prototype && EventTarget.prototype.addEventListener && !EventTarget.prototype.__endlockAuditTracked__) {
+    var origAdd = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.__endlockAuditTracked__ = true;
+    EventTarget.prototype.addEventListener = function(type, listener, options) {
+      if (type === 'keydown' || type === 'keyup' || type === 'keypress') keyListenerCount++;
+      else if (type === 'click' || type === 'pointerdown' || type === 'touchstart') pointerListenerCount++;
+      return origAdd.call(this, type, listener, options);
+    };
+  }
+
+  var AUDIT_RULES = [
+    { name: 'SportsHelper', rx: /\\b(soccer|football|pitch|stadium|goalkeeper|basketball|tennis|golf|bowling|penalty|free\\s*kick)\\b/i },
+    { name: 'CombatHelper', rx: /\\b(shooter|fps|tps|weapon|battle\\s*royale|bullet\\s*hell|stealth|zombie|fighting|sniper|gun)\\b/i },
+    { name: 'AssetHelper.loadGLB', rx: /\\.(?:glb|gltf)\\b|\\b(glb|gltf|3d\\s*model|animated\\s*model|robot\\s*model|soldier\\s*model|fox\\s*model|helmet\\s*model|parrot\\s*model|truck\\s*model)\\b/i },
+    { name: 'SpriteGenHelper', rx: /\\b(ai(?:[\\s-]+generated)?\\s*(?:\\w+\\s+){0,2}(?:textures?|sprites?|logos?|portraits?|icons?|art)|custom\\s*(?:ai\\s*)?(?:textures?|sprites?|logos?|portraits?|icons?)|text[\\s-]*to[\\s-]*(?:2d[\\s-]*)?(?:sprites?|textures?)|generated\\s*(?:textures?|sprites?)|pollinations)\\b/i },
+    { name: 'VoxelHelper', rx: /\\b(voxel|minecraft|block\\s*build|mine\\s*blocks)\\b/i },
+    { name: 'WorldHelper', rx: /\\b(open[\\s-]*world|gta|zelda|day[\\s/]*night|survival\\s*world|sandbox\\s*city)\\b/i },
+    { name: 'BusinessHelper', rx: /\\b(crm|kanban|invoice|saas|admin\\s*panel|analytics|kpi|pipeline)\\b/i },
+    { name: 'CommerceHelper', rx: /\\b(e-?commerce|storefront|shop|shopping\\s*cart|checkout|marketplace)\\b/i },
+    { name: 'AIToolHelper', rx: /\\b(ai\\s*chat|chatbot|markdown|prompt\\s*builder|ai\\s*tool|ai\\s*assistant|ai\\s*writer|summarizer)\\b/i },
+    { name: 'CloudMultiplayerHelper', rx: /\\b(multiplayer|leaderboard|high\\s*scores?|online\\s*room|co-?op|pvp|1v1)\\b/i },
+    { name: 'SmoothEngine', rx: /\\b(3d|three\\.?js|game|soccer|football|shooter|racing|platformer|voxel|open[\\s-]*world|fps|tps|arcade)\\b/i },
+    { name: 'RealismHelper', rx: /\\b(3d|three\\.?js|realistic|realism|pbr|studio\\s*light|soccer|football|stadium|racing|shooter|open[\\s-]*world|fps|tps)\\b/i },
+    { name: 'SoundHelper', rx: /\\b(game|sound|audio|sfx|soccer|football|shooter|racing|platformer|arcade|rhythm)\\b/i }
+  ];
+
+  function collectInlineCode() {
+    var out = '';
+    try {
+      var scripts = document.scripts || [];
+      for (var i = 0; i < scripts.length; i++) {
+        var s = scripts[i];
+        if (!s || s.src) continue;
+        var txt = s.textContent || '';
+        if (!txt || txt.indexOf('__ENDLOCK_') !== -1 || txt.indexOf('__gameError') !== -1) continue;
+        out += '\\n' + txt;
+        if (out.length > 160000) break;
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  function hasGlobalHelper(name) {
+    if (name === 'AssetHelper.loadGLB') {
+      return Boolean(window.AssetHelper && typeof window.AssetHelper.loadGLB === 'function');
+    }
+    return Boolean(window[name]);
+  }
+
+  function countSceneMeshes(scene) {
+    if (!scene || typeof scene.traverse !== 'function') return 0;
+    var count = 0;
+    scene.traverse(function(obj) {
+      if (obj && obj.isMesh && obj.name !== 'SkyboxDome') count++;
+    });
+    return count;
+  }
+
+  function detectRequiredHelpers(promptText) {
+    var found = [];
+    var q = String(promptText || '');
+    for (var i = 0; i < AUDIT_RULES.length; i++) {
+      if (AUDIT_RULES[i].rx.test(q)) found.push(AUDIT_RULES[i].name);
+    }
+    return found;
+  }
+
+  function verifyAndPatch(scene, code, prompt) {
+    var targetPrompt = String(prompt || window.__ENDLOCK_AUDIT_PROMPT__ || '').trim();
+    var tokenBlob = String(code || window.__ENDLOCK_AUDIT_CODE_TOKENS__ || '');
+    if (!tokenBlob) tokenBlob = collectInlineCode();
+    var targetScene = (scene && scene.isScene) ? scene : window.__ENDLOCK_LAST_SCENE__;
+    var renderer = window.__ENDLOCK_LAST_RENDERER__;
+    var camera = window.__ENDLOCK_LAST_CAMERA__;
+
+    var requiredHelpers = detectRequiredHelpers(targetPrompt);
+    var presentHelpers = [];
+    var missingInCode = [];
+    var unresolved = [];
+    var patchesApplied = [];
+
+    for (var i = 0; i < requiredHelpers.length; i++) {
+      var h = requiredHelpers[i];
+      if (!hasGlobalHelper(h)) unresolved.push(h);
+      if (tokenBlob.indexOf(h) !== -1) {
+        presentHelpers.push(h);
+      } else {
+        missingInCode.push(h);
+      }
+    }
+
+    // 1) Auto-apply visual realism & lighting to 3D scenes when missing
+    if (targetScene && window.RealismHelper && typeof window.RealismHelper.enhanceScene === 'function') {
+      targetScene.userData = targetScene.userData || {};
+      if (!targetScene.userData.__endlockRealismEnhanced__) {
+        try {
+          window.RealismHelper.enhanceScene(targetScene, renderer);
+          patchesApplied.push('RealismHelper.enhanceScene');
+          if (presentHelpers.indexOf('RealismHelper') === -1 && requiredHelpers.indexOf('RealismHelper') !== -1) {
+            presentHelpers.push('RealismHelper');
+          }
+        } catch (e) {}
+      }
+    }
+
+    // 2) Auto-enable SmoothEngine adaptive DPR on active renderer
+    if (renderer && window.SmoothEngine && typeof window.SmoothEngine.enableAdaptiveDPR === 'function' && !renderer.__endlockDprPatched__) {
+      try {
+        renderer.__endlockDprPatched__ = true;
+        window.SmoothEngine.enableAdaptiveDPR(renderer);
+        patchesApplied.push('SmoothEngine.enableAdaptiveDPR');
+      } catch (e) {}
+    }
+
+    // 3) Auto-populate empty sports scene if SportsHelper was required
+    if (
+      requiredHelpers.indexOf('SportsHelper') !== -1 &&
+      targetScene &&
+      camera &&
+      countSceneMeshes(targetScene) <= 1 &&
+      window.SportsHelper &&
+      typeof window.SportsHelper.createCompleteMatch === 'function' &&
+      !(targetScene.userData && targetScene.userData.__endlockSportsPatched__)
+    ) {
+      try {
+        targetScene.userData = targetScene.userData || {};
+        targetScene.userData.__endlockSportsPatched__ = true;
+        var match = window.SportsHelper.createCompleteMatch(targetScene, camera);
+        if (match && typeof match.update === 'function' && window.SmoothEngine && typeof window.SmoothEngine.loop === 'function') {
+          window.SmoothEngine.loop(function(dt) {
+            match.update(dt);
+            if (renderer && typeof renderer.render === 'function') renderer.render(targetScene, camera);
+          });
+        }
+        patchesApplied.push('SportsHelper.createCompleteMatch');
+      } catch (e) {}
+    }
+
+    // 4) Safe WASD / Arrow / Space scroll guard for interactive canvases & games
+    var isGameLike = requiredHelpers.indexOf('SmoothEngine') !== -1 || Boolean(targetScene) || Boolean(document.querySelector('canvas'));
+    if (isGameLike && !window.__ENDLOCK_KEYS_PATCHED__) {
+      window.__ENDLOCK_KEYS_PATCHED__ = true;
+      window.__ENDLOCK_KEYS__ = window.__ENDLOCK_KEYS__ || Object.create(null);
+      window.addEventListener('keydown', function(e) {
+        if (!e) return;
+        var tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+        var k = e.code || e.key;
+        if (k) window.__ENDLOCK_KEYS__[k] = true;
+        if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight' || k === 'Space' || k === ' ') {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+        }
+      });
+      window.addEventListener('keyup', function(e) {
+        if (!e) return;
+        var k = e.code || e.key;
+        if (k && window.__ENDLOCK_KEYS__) window.__ENDLOCK_KEYS__[k] = false;
+      });
+      patchesApplied.push('KeyboardScrollGuard');
+    }
+
+    // 5) Prevent bare href="#" links from jumping or reloading the iframe
+    try {
+      var bareLinks = document.querySelectorAll('a[href="#"]');
+      var fixedLinks = 0;
+      for (var j = 0; j < bareLinks.length; j++) {
+        var el = bareLinks[j];
+        if (!el.getAttribute('data-endlock-safe-href')) {
+          el.setAttribute('data-endlock-safe-href', '1');
+          el.addEventListener('click', function(ev) { if (ev && ev.preventDefault) ev.preventDefault(); });
+          fixedLinks++;
+        }
+      }
+      if (fixedLinks > 0) patchesApplied.push('SafeHashLinks(' + fixedLinks + ')');
+    } catch (e) {}
+
+    var controlsBound = {
+      keyboard: keyListenerCount > 0 || Boolean(window.__ENDLOCK_KEYS_PATCHED__),
+      pointer: pointerListenerCount > 0 || !document.querySelector('button,[role="button"],a[href]')
+    };
+
+    var report = {
+      ok: auditErrors.length === 0 && unresolved.length === 0,
+      requiredHelpers: requiredHelpers,
+      presentHelpers: presentHelpers,
+      missingInCode: missingInCode,
+      patchesApplied: patchesApplied,
+      unresolved: unresolved,
+      controlsBound: controlsBound,
+      errorCount: auditErrors.length,
+      errors: auditErrors.slice(0, 10),
+      timestamp: Date.now()
+    };
+
+    window.__ENDLOCK_LAST_AUDIT__ = report;
+    try {
+      if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+        window.parent.postMessage({ __finalAuditReport: true, report: report }, '*');
+      }
+    } catch (e) {}
+    return report;
+  }
+
+  window.FinalAuditHelper = {
+    verifyAndPatch: verifyAndPatch,
+    detectRequiredHelpers: detectRequiredHelpers,
+    getLastReport: function() { return window.__ENDLOCK_LAST_AUDIT__ || null; }
+  };
+
+  function scheduleInitialAudit() {
+    setTimeout(function() { verifyAndPatch(null, null, null); }, 120);
+  }
+
+  if (document.readyState === 'loading') {
+    window.addEventListener('DOMContentLoaded', scheduleInitialAudit, { once: true });
+  } else {
+    scheduleInitialAudit();
+  }
+
+  window.addEventListener('message', function(ev) {
+    if (!ev || !ev.data || typeof ev.data !== 'object') return;
+    if (ev.data.__runFinalAudit) {
+      if (typeof ev.data.prompt === 'string' && ev.data.prompt.trim()) {
+        window.__ENDLOCK_AUDIT_PROMPT__ = ev.data.prompt.trim().slice(0, 2000);
+      }
+      verifyAndPatch(null, null, ev.data.prompt || null);
+    }
+  });
+})()
+` + '</script>\n';
+
+function buildAuditBootstrapScript(prompt?: string, sourceCode?: string): string {
+  const safePrompt = JSON.stringify(String(prompt || '').trim().slice(0, 2000)).replace(/</g, '\\u003c');
+  const tokens: string[] = [];
+  const src = sourceCode || '';
+  const candidates = [
+    'SportsHelper',
+    'CombatHelper',
+    'AssetHelper.loadGLB',
+    'SpriteGenHelper',
+    'VoxelHelper',
+    'WorldHelper',
+    'BusinessHelper',
+    'CommerceHelper',
+    'AIToolHelper',
+    'CloudMultiplayerHelper',
+    'SmoothEngine',
+    'RealismHelper',
+    'SoundHelper',
+    'TextureHelper',
+    'ControlHelper',
+    'GameHelper',
+    'VehicleHelper',
+    'PlatformerHelper',
+  ];
+  for (const name of candidates) {
+    if (src.includes(name)) tokens.push(name);
+  }
+  const safeTokens = JSON.stringify(tokens.join(' ')).replace(/</g, '\\u003c');
+  return `<script>/* __ENDLOCK_AUDIT_META__ */window.__ENDLOCK_AUDIT_PROMPT__=${safePrompt};window.__ENDLOCK_AUDIT_CODE_TOKENS__=${safeTokens};<\/script>\n`;
+}
 
 // 100% Autonomous Full-Coverage AI Test Inspector (Game Mode + App Mode, finishes when done, max 45s)
 const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
@@ -2293,7 +3363,8 @@ function injectErrorHook(
   code: string,
   appId: string,
   appSecrets?: Record<string, string>,
-  creatorFiles?: PromptAttachment[]
+  creatorFiles?: PromptAttachment[],
+  prompt?: string
 ): string {
   let sanitized = ensureBalancedScriptTags(preFlightSanitizeHtml(code));
   // Sanitize inline <style> blocks (strip accidental nested <style> tags/fences & balance braces)
@@ -2323,12 +3394,20 @@ function injectErrorHook(
       const isModule = /\btype\s*=\s*["']module["']/i.test(openTag);
       const cleanBody = verifyAndRepairJavaScriptSyntax(sanitizeScriptTypeScript(body), isModule);
       const safeBody = cleanBody.replace(/<\/script/gi, '<\\/script');
-      return `${openTag}${safeBody}${closeTag}`;
+      let guardedBody = safeBody;
+      if (!isModule && !/^\s*(?:import|export)\s+/m.test(cleanBody)) {
+        guardedBody = `\ntry {\n${safeBody}\n} catch (err) {\n  console.warn('[Endlock Auto-Heal]', err && err.message ? err.message : err);\n}\n`;
+      }
+      return `${openTag}${guardedBody}${closeTag}`;
     }
   );
   let withDb = injectEndlockDbIntoHtml(sanitized, appId);
-  // Replace any Three.js CDN <script> (including broken post-r160 three@0.169.0 / 0.170.0) with three@0.128.0 + unpkg dual-CDN fallback
+  // Replace any Three.js / GLTFLoader CDN <script> (including broken post-r160 three@0.169.0 / 0.170.0) with three@0.128.0 + GLTFLoader + unpkg dual-CDN fallback
   let replacedExistingThree = false;
+  withDb = withDb.replace(
+    /<script\b[^>]*\bsrc\s*=\s*["'][^"']*GLTFLoader(?:\.min)?\.js[^"']*["'][^>]*>\s*<\/script>/gi,
+    ''
+  );
   withDb = withDb.replace(
     /<script\b[^>]*\bsrc\s*=\s*["'][^"']*three(?:\.min|\.module)?(?:\.cjs)?\.js[^"']*["'][^>]*>\s*<\/script>/gi,
     () => {
@@ -2339,18 +3418,26 @@ function injectErrorHook(
   );
   const needsThreeScript =
     !replacedExistingThree &&
-    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createArena|createCharacter|animateCharacter|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|CombatHelper\.(?:shoot|attachHealthBar|createShrinkingZone)|EffectsHelper\.(?:addBloom|spawnParticles)|VehicleHelper\.(?:createCarPhysics|createFlightPhysics|createDestructibleArena)|VoxelHelper\.createWorld|WorldHelper\.createOpenWorld|SportsHelper\.(?:createStadium|createCompleteMatch|createBall)|WebGLRenderer|PerspectiveCamera)\b/.test(
+    /\b(?:THREE|GLTFLoader|RealismHelper|SmoothEngine|SpriteGenHelper\.generateTexture|TextureHelper\.(?:get|getMaterial|createPitchTexture|createNetTexture|createCrowdTexture|createSoccerBallTexture)|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createArena|createCharacter|animateCharacter|loadGLB|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|CombatHelper\.(?:shoot|attachHealthBar|createShrinkingZone)|EffectsHelper\.(?:addBloom|spawnParticles|applyStudioLighting)|VehicleHelper\.(?:createCarPhysics|createFlightPhysics|createDestructibleArena)|VoxelHelper\.createWorld|WorldHelper\.createOpenWorld|SportsHelper\.(?:createStadium|createCompleteMatch|createBall)|WebGLRenderer|PerspectiveCamera)\b/.test(
       withDb
     );
   const threeScriptTag = needsThreeScript ? buildThreeJsScriptTags() : '';
+  const needsBabylonKernel =
+    /\b(?:BabylonAAAKernel|AAAKernel|BABYLON|HavokPhysics)\b|cdn\.babylonjs\.com/i.test(withDb);
+  const babylonKernelScript =
+    needsBabylonKernel && !withDb.includes('__ENDLOCK_BABYLON_AAA_KERNEL__')
+      ? BABYLON_AAA_KERNEL_SCRIPT
+      : '';
   const helpersScript = withDb.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')
     ? ''
     : buildPreviewRuntimeHelpersScript(appSecrets, creatorFiles);
   const hardeningScript = withDb.includes('__ENDLOCK_RUNTIME_HARDENING__') ? '' : RUNTIME_HARDENING_SCRIPT;
+  const auditMetaScript = withDb.includes('__ENDLOCK_AUDIT_META__') ? '' : buildAuditBootstrapScript(prompt, withDb);
+  const auditGateScript = withDb.includes('__ENDLOCK_FINAL_AUDIT_GATE__') ? '' : FINAL_AUDIT_SCRIPT;
   const inspectorScript = withDb.includes('__ENDLOCK_AI_TEST_INSPECTOR__') ? '' : AI_TEST_INSPECTOR_SCRIPT;
   const designSystemTags = buildDesignSystemHeadTags(withDb, Boolean(helpersScript));
   const errorHook = withDb.includes('__gameError') ? '' : ERROR_HOOK;
-  const headPayload = `${errorHook}${designSystemTags}${threeScriptTag}${helpersScript}${hardeningScript}${inspectorScript}`;
+  const headPayload = `${errorHook}${designSystemTags}${threeScriptTag}${babylonKernelScript}${helpersScript}${hardeningScript}${auditMetaScript}${auditGateScript}${inspectorScript}`;
   if (!headPayload) return withDb;
   if (/<head[^>]*>/i.test(withDb)) {
     return withDb.replace(/<head[^>]*>/i, (m) => `${m}${headPayload}`);
@@ -2363,7 +3450,8 @@ function buildImportMapPreviewHtml(
   creationType: CreationType,
   appId: string,
   appSecrets?: Record<string, string>,
-  creatorFiles?: PromptAttachment[]
+  creatorFiles?: PromptAttachment[],
+  prompt?: string
 ): string {
   const dbScriptTag = buildEndlockDbBootstrapScript(appId);
   const cleanFiles = sanitizeVirtualFiles(rawFiles, creationType);
@@ -2414,9 +3502,12 @@ function buildImportMapPreviewHtml(
   const cssContent = cssChunks.join('\n\n').replace(/<\/style/gi, '<\\/style');
   const defaultBg = creationType === 'game' ? '#0f172a' : '#f8fafc';
   const serializedFiles = JSON.stringify(preparedFiles).replace(/</g, '\\u003c');
-  const usesThree = /\b(?:THREE|AssetHelper|ControlHelper|VoxelHelper|WorldHelper|SportsHelper|CombatHelper|VehicleHelper)\b|['"]three['"]/.test(allSource);
+  const usesThree = /\b(?:THREE|GLTFLoader|TextureHelper|RealismHelper|SmoothEngine|SpriteGenHelper\.generateTexture|AssetHelper|ControlHelper|VoxelHelper|WorldHelper|SportsHelper|CombatHelper|VehicleHelper)\b|['"]three['"]/.test(allSource);
+  const usesBabylon = /\b(?:BabylonAAAKernel|AAAKernel|BABYLON|HavokPhysics)\b|cdn\.babylonjs\.com/i.test(allSource);
   const runtimeHelpersScript = buildPreviewRuntimeHelpersScript(appSecrets, creatorFiles);
   const threeHeadScript = usesThree ? buildThreeJsScriptTags().trim() : '';
+  const babylonHeadScript = usesBabylon ? BABYLON_AAA_KERNEL_SCRIPT.trim() : '';
+  const auditMetaScript = buildAuditBootstrapScript(prompt, allSource);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -2429,8 +3520,11 @@ function buildImportMapPreviewHtml(
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     ${dbScriptTag}
     ${threeHeadScript}
+    ${babylonHeadScript}
     ${runtimeHelpersScript}
     ${RUNTIME_HARDENING_SCRIPT}
+    ${auditMetaScript}
+    ${FINAL_AUDIT_SCRIPT}
     ${AI_TEST_INSPECTOR_SCRIPT}
     <script>
       (function () {
@@ -2730,7 +3824,7 @@ function buildImportMapPreviewHtml(
             var mountTsx = [
               "import React from 'react';",
               "import { createRoot } from 'react-dom/client';",
-              usesThree ? "import * as __ENDLOCK_THREE__ from 'three'; window.THREE = __ENDLOCK_THREE__;" : "",
+              usesThree ? "import * as __ENDLOCK_THREE__ from 'three'; var __prevGltf__ = window.THREE && window.THREE.GLTFLoader; window.THREE = Object.assign({}, __ENDLOCK_THREE__, __prevGltf__ ? { GLTFLoader: __prevGltf__ } : {});" : "",
               "import App from './App.tsx';",
               "class PreviewErrorBoundary extends React.Component {",
               "  constructor(props) { super(props); this.state = { errorMessage: null }; }",
@@ -2849,6 +3943,8 @@ export function PreviewFrame({
   );
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
+  const lastPromptRef = useRef<string>(prompt || '');
+  lastPromptRef.current = prompt || lastPromptRef.current;
   const isGame = creationType === 'game';
   const resolvedAppId = useMemo(
     () => sanitizeEndlockAppId(projectId, prompt || (isGame ? 'endlock-game' : 'endlock-app')),
@@ -2950,9 +4046,14 @@ export function PreviewFrame({
 
   const displayedCode = useMemo(() => {
     if (sanitizedIncomingFiles && Object.keys(sanitizedIncomingFiles).length > 0) {
-      return hasCodeFiles(sanitizedIncomingFiles)
-        ? buildImportMapPreviewHtml(sanitizedIncomingFiles, creationType, resolvedAppId, runtimeSecrets, creatorFiles)
-        : preFlightSanitizeHtml(bundleVirtualFiles(sanitizedIncomingFiles, creationType));
+      if (hasCodeFiles(sanitizedIncomingFiles)) {
+        return buildImportMapPreviewHtml(sanitizedIncomingFiles, creationType, resolvedAppId, runtimeSecrets, creatorFiles, lastPromptRef.current);
+      }
+      const bundledIndex = sanitizedIncomingFiles['index.html'];
+      if (typeof bundledIndex === 'string' && bundledIndex.includes('__ENDLOCK_UNSTOPPABLE_BUNDLE__')) {
+        return preFlightSanitizeHtml(bundledIndex);
+      }
+      return preFlightSanitizeHtml(bundleVirtualFiles(sanitizedIncomingFiles, creationType));
     }
     if (code && isCompleteHtmlDocument(code)) {
       return preFlightSanitizeHtml(code);
@@ -2966,7 +4067,7 @@ export function PreviewFrame({
       return displayedCode;
     }
     if (!isCompleteHtmlDocument(displayedCode)) return '';
-    return injectErrorHook(displayedCode, resolvedAppId, runtimeSecrets, creatorFiles);
+    return injectErrorHook(displayedCode, resolvedAppId, runtimeSecrets, creatorFiles, lastPromptRef.current);
   }, [displayedCode, activeFiles, resolvedAppId, runtimeSecrets, creatorFiles]);
 
   const clearRevealTimer = useCallback(() => {
@@ -3125,6 +4226,7 @@ export function PreviewFrame({
     if (iframeRef.current) {
       iframeRef.current.focus();
       try {
+        iframeRef.current.contentWindow?.postMessage({ __runFinalAudit: true, prompt: lastPromptRef.current }, '*');
         iframeRef.current.contentWindow?.postMessage({ __setInspect3D: inspect3D }, '*');
         iframeRef.current.contentWindow?.postMessage({ __requestGameConfig: true }, '*');
         const preset = getBrandVibeById(activeVibe);

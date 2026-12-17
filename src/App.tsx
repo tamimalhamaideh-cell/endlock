@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight } from 'lucide-react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight, Flame, Square, Copy, FileCode2, SlidersHorizontal, CheckCircle2, Loader2, ExternalLink, Clock } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
 import { InfoSafetyModal } from '@/components/InfoSafetyModal';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
@@ -54,6 +54,17 @@ import {
   type FrontierModelId,
 } from '@/services/aiService';
 import { getActiveKiloToken, subscribeKiloAuthUpdates } from '@/services/kiloAuth';
+import {
+  createDailyChallengeForDate,
+  runUnstoppablePipeline,
+  UNSTOPPABLE_FILES,
+  UNSTOPPABLE_GENRE_PRESETS,
+  UNSTOPPABLE_STAGE_DEFS,
+  type FileVerificationMeta,
+  type PipelineStageState,
+  type QALoopReport,
+  type UnstoppableFileName,
+} from '@/services/unstoppableEngine';
 import {
   calculatePromptCost,
   checkAndApplyDailyCreditReset,
@@ -121,6 +132,47 @@ function createInitialBuildSteps(now = Date.now()): BuildChecklistStep[] {
 const CREATION_KEY = 'endlock_creation_type';
 const VERSION_HISTORY_KEY = 'endlock_version_history_v1';
 const MAX_VERSION_SNAPSHOTS = 15;
+
+const LOBBY_VIBES: Record<'game' | 'app', string[]> = {
+  game: ['Cyberpunk', 'Realistic 3D', 'Twilight', 'Emerald', 'Desert', 'Retro Arcade'],
+  app: ['Clean SaaS', 'Dark Glass', 'Minimalist', 'Editorial', 'Warm Craft', 'Playful'],
+};
+
+const LOBBY_FEATURES: Record<'game' | 'app', string[]> = {
+  game: ['Online Multiplayer', 'Global Leaderboard', 'AI Textures', '3D GLB Models', 'Realistic Lighting', 'Sound Effects'],
+  app: ['Live Charts', 'AI Assistant', 'Cloud Database', 'Custom AI Logos', 'CSV Export', 'Global Leaderboard'],
+};
+
+const LOBBY_STARTERS: Record<'game' | 'app', Array<{ label: string; prompt: string }>> = {
+  game: [
+    {
+      label: '3D Night Stadium Soccer',
+      prompt: 'Build a 3D night stadium football game with realistic lighting, smooth WASD controls, Space power-shot, diving goalkeepers, and a global leaderboard.',
+    },
+    {
+      label: 'Cyberpunk Arena Shooter',
+      prompt: 'Build a 3D cyberpunk third-person arena shooter with AI-generated neon textures, robot GLB enemy models, crosshair, waves, and online multiplayer rooms.',
+    },
+    {
+      label: 'Sunset Drift Racer',
+      prompt: 'Build a 3D sunset drift racing game with realistic PBR asphalt, nitro boost, checkpoints, lap timer, sound effects, and a top-10 global leaderboard.',
+    },
+  ],
+  app: [
+    {
+      label: 'Revenue & CRM Dashboard',
+      prompt: 'Build a clean SaaS revenue and CRM dashboard with KPI cards, interactive charts, a Kanban deal pipeline, search filters, and CSV export.',
+    },
+    {
+      label: 'Boutique Storefront',
+      prompt: 'Build a modern e-commerce storefront with custom AI-generated product logos, category filters, quick-view modal, and a working slide-over cart.',
+    },
+    {
+      label: 'AI Study Workspace',
+      prompt: 'Build a sleek AI study workspace with markdown notes, an AI tutor assistant, interactive flashcards, and a live streak leaderboard.',
+    },
+  ],
+};
 
 function genId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -197,7 +249,33 @@ export default function App() {
 
   const [creationType, setCreationType] = useState<CreationType | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('build');
+  const [studioSection, setStudioSection] = useState<'fast' | 'unstoppable' | 'challenge'>('fast');
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('build');
+
+  // Dedicated Unstoppable Engine (6-stage AAA 3D Game Studio) state
+  const [unstoppablePrompt, setUnstoppablePrompt] = useState<string>(UNSTOPPABLE_GENRE_PRESETS[0].prompt);
+  const [unstoppablePresetId, setUnstoppablePresetId] = useState<string>(UNSTOPPABLE_GENRE_PRESETS[0].id);
+  const [unstoppableRunning, setUnstoppableRunning] = useState(false);
+  const [unstoppableElapsedMs, setUnstoppableElapsedMs] = useState(0);
+  const [unstoppableStages, setUnstoppableStages] = useState<PipelineStageState[]>(() =>
+    UNSTOPPABLE_STAGE_DEFS.map(d => ({ id: d.id, status: 'pending', detail: d.outputs }))
+  );
+  const [unstoppableFiles, setUnstoppableFiles] = useState<Partial<Record<UnstoppableFileName, string>>>({});
+  const [unstoppableFileMeta, setUnstoppableFileMeta] = useState<Partial<Record<UnstoppableFileName, FileVerificationMeta>>>({});
+  const [unstoppableSelectedFile, setUnstoppableSelectedFile] = useState<UnstoppableFileName>('GDD.json');
+  const [unstoppableView, setUnstoppableView] = useState<'preview' | 'files'>('files');
+  const [unstoppableBundledHtml, setUnstoppableBundledHtml] = useState('');
+  const [unstoppableIsFinal, setUnstoppableIsFinal] = useState(false);
+  const [unstoppablePreviewKey, setUnstoppablePreviewKey] = useState(0);
+  const [unstoppableShowTools, setUnstoppableShowTools] = useState(false);
+  const [unstoppableQaLoops, setUnstoppableQaLoops] = useState<QALoopReport[]>([]);
+  const [unstoppableProvider, setUnstoppableProvider] = useState('');
+  const [unstoppableError, setUnstoppableError] = useState('');
+  const [unstoppableCopiedFile, setUnstoppableCopiedFile] = useState(false);
+  const unstoppableAbortRef = useRef<AbortController | null>(null);
+  const unstoppableStartRef = useRef<number>(0);
+  const unstoppablePreviewWrapRef = useRef<HTMLDivElement>(null);
+  const dailyChallenge = useMemo(() => createDailyChallengeForDate(), []);
   const [showSettings, setShowSettings] = useState(false);
   const [showInfoSafetyModal, setShowInfoSafetyModal] = useState(false);
   const [showPublish, setShowPublish] = useState(false);
@@ -260,6 +338,8 @@ export default function App() {
   const [selectedEditTarget, setSelectedEditTarget] = useState<string>('');
   const [showBuildHealthModal, setShowBuildHealthModal] = useState(false);
   const [buildHealthFixSummary, setBuildHealthFixSummary] = useState<string[]>([]);
+  const [lobbyVibes, setLobbyVibes] = useState<string[]>([]);
+  const [lobbyFeatures, setLobbyFeatures] = useState<string[]>([]);
   const [tourOpen, setTourOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
@@ -745,6 +825,8 @@ export default function App() {
       setError('');
       setPrompt('');
       setLastPrompt('');
+      setLobbyVibes([]);
+      setLobbyFeatures([]);
       setCurrentProjectId(null);
       currentProjectIdRef.current = null;
       setSaveStatus('idle');
@@ -855,6 +937,8 @@ export default function App() {
       setActiveTab('build');
       setPrompt('');
       setLastPrompt('');
+      setLobbyVibes([]);
+      setLobbyFeatures([]);
       setCurrentProjectId(null);
       currentProjectIdRef.current = null;
       setSaveStatus('idle');
@@ -2136,6 +2220,198 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  // Live elapsed timer for Unstoppable Engine builds
+  useEffect(() => {
+    if (!unstoppableRunning) return;
+    const id = window.setInterval(() => {
+      setUnstoppableElapsedMs(Date.now() - unstoppableStartRef.current);
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [unstoppableRunning]);
+
+  useEffect(() => {
+    return () => {
+      unstoppableAbortRef.current?.abort();
+    };
+  }, []);
+
+  const unstoppableVirtualFiles = useMemo<VirtualFiles | undefined>(() => {
+    if (!unstoppableIsFinal || !unstoppableBundledHtml) return undefined;
+    const out: VirtualFiles = {};
+    for (const fname of UNSTOPPABLE_FILES) {
+      const content = unstoppableFiles[fname];
+      if (typeof content === 'string') out[fname] = content;
+    }
+    out['index.html'] = unstoppableBundledHtml;
+    return out;
+  }, [unstoppableIsFinal, unstoppableBundledHtml, unstoppableFiles]);
+
+  const formatElapsed = useCallback((ms: number) => {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }, []);
+
+  const syncUnstoppableToStudio = useCallback(
+    async (
+      bundled: string,
+      filesMap: Partial<Record<UnstoppableFileName, string>>,
+      visionPrompt: string,
+      openInFast: boolean
+    ) => {
+      if (!bundled) return;
+      const virtual: VirtualFiles = {};
+      for (const fname of UNSTOPPABLE_FILES) {
+        if (typeof filesMap[fname] === 'string' && filesMap[fname]) {
+          virtual[fname] = filesMap[fname] as string;
+        }
+      }
+      virtual['index.html'] = bundled;
+      setCreationType('game');
+      localStorage.setItem(CREATION_KEY, 'game');
+      setGameCode(bundled);
+      setVirtualFiles(virtual);
+      setLastPrompt(visionPrompt);
+      setPrompt(visionPrompt);
+      setHasGenerated(true);
+      setError('');
+      setSelectedFilePath('index.html');
+      setReloadKey(k => k + 1);
+      try {
+        setSaveStatus('saving');
+        const saved = await saveProject({
+          prompt: visionPrompt,
+          code: bundled,
+          files: virtual,
+          creationType: 'game',
+          existingId: currentProjectIdRef.current ?? undefined,
+          messages: chatMessages,
+          buildMessages: chatMessages,
+          planMessages: planMessagesRef.current,
+        });
+        if (saved) {
+          setCurrentProjectId(saved.id);
+          currentProjectIdRef.current = saved.id;
+          setSaveStatus('saved');
+        } else {
+          setSaveStatus('idle');
+        }
+      } catch {
+        setSaveStatus('error');
+      }
+      if (openInFast) {
+        setStudioSection('fast');
+        setActiveTab('build');
+        setWorkspaceView('preview');
+      }
+    },
+    [chatMessages, saveProject]
+  );
+
+  const handleRunUnstoppable = useCallback(async () => {
+    const vision = unstoppablePrompt.trim();
+    if (!vision || unstoppableRunning) return;
+    if (unstoppableAbortRef.current) unstoppableAbortRef.current.abort();
+    const controller = new AbortController();
+    unstoppableAbortRef.current = controller;
+    unstoppableStartRef.current = Date.now();
+    setUnstoppableRunning(true);
+    setUnstoppableElapsedMs(0);
+    setUnstoppableError('');
+    setUnstoppableProvider('');
+    setUnstoppableIsFinal(false);
+    setUnstoppableBundledHtml('');
+    setUnstoppableQaLoops([]);
+    setUnstoppableFiles({});
+    setUnstoppableFileMeta({});
+    setUnstoppableSelectedFile('GDD.json');
+    setUnstoppableView('files');
+    setUnstoppableStages(UNSTOPPABLE_STAGE_DEFS.map(d => ({ id: d.id, status: 'pending', detail: d.outputs })));
+
+    try {
+      const result = await runUnstoppablePipeline({
+        prompt: vision,
+        presetId: unstoppablePresetId,
+        signal: controller.signal,
+        cooldownMs: 3500,
+        onStageChange: nextStages => setUnstoppableStages(nextStages),
+        onFileUpdate: (meta, allFiles) => {
+          setUnstoppableFiles(allFiles);
+          setUnstoppableFileMeta(prev => ({ ...prev, [meta.name]: meta }));
+          if (meta.status === 'verified' || meta.status === 'repaired') {
+            setUnstoppableSelectedFile(meta.name);
+          }
+        },
+        onPreviewReady: (bundled, isFinal) => {
+          setUnstoppableBundledHtml(bundled);
+          setUnstoppableIsFinal(isFinal);
+          setUnstoppablePreviewKey(k => k + 1);
+          setUnstoppableView('preview');
+        },
+        onQALoop: report => setUnstoppableQaLoops(prev => [...prev, report]),
+        onProviderChange: label => setUnstoppableProvider(label),
+      });
+      setUnstoppableElapsedMs(result.elapsedMs);
+      await syncUnstoppableToStudio(result.bundledHtml, result.files, vision, false);
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        setUnstoppableError('Build cancelled.');
+      } else {
+        setUnstoppableError(err instanceof Error ? err.message : 'Unstoppable Engine build failed.');
+      }
+    } finally {
+      if (unstoppableAbortRef.current === controller) {
+        unstoppableAbortRef.current = null;
+      }
+      setUnstoppableRunning(false);
+    }
+  }, [unstoppablePrompt, unstoppablePresetId, unstoppableRunning, syncUnstoppableToStudio]);
+
+  const handleStopUnstoppable = useCallback(() => {
+    unstoppableAbortRef.current?.abort();
+  }, []);
+
+  const handleTriggerUnstoppableAiTest = useCallback(() => {
+    setUnstoppableView('preview');
+    window.setTimeout(() => {
+      const wrap = unstoppablePreviewWrapRef.current;
+      if (!wrap) return;
+      const btns = Array.from(wrap.querySelectorAll('button'));
+      const aiBtn = btns.find(b => /AI Test|Stop Test/i.test(b.textContent || ''));
+      if (aiBtn) aiBtn.click();
+    }, 80);
+  }, []);
+
+  const handleToggleUnstoppableTweakPhysics = useCallback(() => {
+    setUnstoppableView('preview');
+    setUnstoppableShowTools(true);
+    window.setTimeout(() => {
+      const wrap = unstoppablePreviewWrapRef.current;
+      if (!wrap) return;
+      const tweakBtn = wrap.querySelector('button[data-tour="tweak-physics"]') as HTMLButtonElement | null;
+      if (tweakBtn) tweakBtn.click();
+    }, 100);
+  }, []);
+
+  const handleSwitchStudioSection = useCallback((next: 'fast' | 'unstoppable' | 'challenge') => {
+    setStudioSection(next);
+    if (next === 'unstoppable') {
+      if (!creationType) {
+        setCreationType('game');
+        localStorage.setItem(CREATION_KEY, 'game');
+      }
+    } else if (next === 'challenge') {
+      if (!creationType) {
+        setCreationType('game');
+        localStorage.setItem(CREATION_KEY, 'game');
+      }
+      setActiveTab('feed');
+    } else if (activeTab === 'feed') {
+      setActiveTab('build');
+    }
+  }, [creationType, activeTab]);
+
   if (resolvingSharedApp) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-slate-950 text-white">
@@ -2191,10 +2467,92 @@ export default function App() {
     );
   }
 
+  const renderMainNavHeader = (dark: boolean) => (
+    <header
+      className={`z-30 flex h-12 shrink-0 items-center justify-between gap-4 border-b px-4 ${
+        dark
+          ? 'border-slate-800 bg-slate-950 text-slate-100'
+          : 'border-slate-200 bg-white text-slate-900'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => handleSwitchStudioSection('fast')}
+        className={`whitespace-nowrap shrink-0 text-sm font-extrabold tracking-tight ${
+          dark ? 'text-white' : 'text-slate-900'
+        }`}
+      >
+        Endlock AI
+      </button>
+
+      <nav
+        aria-label="Primary studio workspace"
+        className={`flex items-center gap-1 rounded-lg p-1 overflow-x-auto ${
+          dark ? 'bg-slate-900 border border-slate-800' : 'bg-slate-100'
+        }`}
+      >
+        {(
+          [
+            { id: 'fast', label: '⚡ Fast Studio' },
+            { id: 'unstoppable', label: '🔥 Unstoppable Engine' },
+            { id: 'challenge', label: '🗳️ Daily Challenge & Vote' },
+          ] as const
+        ).map(tab => {
+          const isActive = studioSection === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => handleSwitchStudioSection(tab.id)}
+              className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+                isActive
+                  ? dark
+                    ? 'bg-slate-800 text-amber-300 shadow-xs'
+                    : 'bg-white text-slate-900 shadow-xs'
+                  : dark
+                    ? 'text-slate-400 hover:text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="flex shrink-0 items-center gap-2">
+        {studioSection === 'unstoppable' && unstoppableBundledHtml ? (
+          <button
+            type="button"
+            onClick={() => void syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, true)}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-900 transition-colors hover:bg-white"
+          >
+            <ExternalLink size={12} />
+            <span>Open in Fast Studio</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowByokModal(true)}
+            className={`whitespace-nowrap shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              dark
+                ? 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500 hover:text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            API Keys
+          </button>
+        )}
+      </div>
+    </header>
+  );
+
   // Landing page
-  if (!creationType) {
+  if (!creationType && studioSection === 'fast') {
     return (
-      <div className={`transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
+      <div className={`min-h-screen flex flex-col transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
+        {renderMainNavHeader(false)}
+        <div className="flex-1 min-h-0">
         <LandingPage
           onBuild={handleBuildFromLanding}
           onNewProject={handleNewProjectFromLanding}
@@ -2252,6 +2610,7 @@ export default function App() {
           selectedModel={selectedModel}
           onModelChange={handleModelTierChange}
         />
+        </div>
         <ByokApiKeyModal open={showByokModal} onClose={() => setShowByokModal(false)} />
         <SettingsModal
           open={showSettings}
@@ -2357,15 +2716,443 @@ export default function App() {
   }
 
   // Dashboard
+  const effectiveCreationType: CreationType = creationType ?? 'game';
+  const completedUnstoppableCount = UNSTOPPABLE_FILES.filter(
+    f => unstoppableFileMeta[f]?.status === 'verified' || unstoppableFileMeta[f]?.status === 'repaired'
+  ).length;
+
   return (
-    <div className={`transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
-      <div className="flex h-screen w-screen overflow-hidden bg-[#F1F5F9] text-slate-900">
+    <div className={`flex h-screen w-screen flex-col overflow-hidden transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
+      {renderMainNavHeader(studioSection === 'unstoppable')}
+
+      {studioSection === 'unstoppable' ? (
+        <section
+          aria-label="The Unstoppable Engine AAA 3D Game Studio"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-950 text-slate-100 lg:flex-row"
+        >
+          {/* Left Director & Pipeline Rail */}
+          <div className="w-full shrink-0 space-y-6 overflow-y-auto border-b border-slate-800 bg-slate-900/75 p-5 lg:w-[410px] lg:border-b-0 lg:border-r xl:w-[440px]">
+            <div>
+              <h1 className="flex items-center gap-2 text-xl font-bold tracking-tight text-white">
+                <Flame size={19} className="text-orange-400 shrink-0" />
+                <span>The Unstoppable Engine</span>
+              </h1>
+              <p className="mt-1 text-xs text-slate-400">
+                Babylon.js WebGPU · Havok WASM · HDRI · 9-file autonomous build
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label htmlFor="unstoppable-concept" className="block text-xs font-semibold text-slate-200">
+                Game Concept
+              </label>
+              <textarea
+                id="unstoppable-concept"
+                rows={4}
+                value={unstoppablePrompt}
+                onChange={e => setUnstoppablePrompt(e.target.value)}
+                disabled={unstoppableRunning}
+                placeholder="Describe your AAA 3D game world, camera feel, mechanics, AI tactics, progression, and HUD..."
+                className="w-full resize-none rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-orange-400 focus:outline-none focus:ring-2 focus:ring-orange-400/20 disabled:opacity-60"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-200">AAA Genre Presets</div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {UNSTOPPABLE_GENRE_PRESETS.map(preset => {
+                  const selected = unstoppablePresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={unstoppableRunning}
+                      onClick={() => {
+                        setUnstoppablePresetId(preset.id);
+                        setUnstoppablePrompt(preset.prompt);
+                      }}
+                      className={`rounded-xl border px-3 py-2 text-left transition-colors disabled:opacity-60 ${
+                        selected
+                          ? 'border-orange-400/80 bg-orange-500/10 text-white'
+                          : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      <div className="truncate text-xs font-semibold">
+                        {preset.emoji} {preset.label}
+                      </div>
+                      <div className="mt-0.5 line-clamp-1 text-[11px] text-slate-400">
+                        {preset.summary}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleRunUnstoppable()}
+                disabled={unstoppableRunning || !unstoppablePrompt.trim()}
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-orange-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+              >
+                {unstoppableRunning ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
+                <span>{unstoppableRunning ? 'Building 9-File AAA Game…' : 'Launch 6-Stage Build'}</span>
+              </button>
+              {unstoppableRunning && (
+                <button
+                  type="button"
+                  onClick={handleStopUnstoppable}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-500/10 px-3.5 py-2.5 text-xs font-semibold text-rose-300 transition-colors hover:bg-rose-500/20"
+                >
+                  <Square size={12} />
+                  <span>Stop / Cancel</span>
+                </button>
+              )}
+            </div>
+
+            {(unstoppableRunning || unstoppableElapsedMs > 0 || unstoppableProvider) && (
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400 tabular-nums">
+                <span className="inline-flex items-center gap-1 text-slate-200 font-mono">
+                  <Clock size={12} className="text-slate-400" />
+                  {formatElapsed(unstoppableElapsedMs)}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{completedUnstoppableCount}/{UNSTOPPABLE_FILES.length} files</span>
+                {unstoppableProvider && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate max-w-[190px]" title={unstoppableProvider}>
+                      {unstoppableProvider}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+
+            {unstoppableError && (
+              <div className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200">
+                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-400" />
+                <span>{unstoppableError}</span>
+              </div>
+            )}
+
+            {/* 6-Stage Pipeline Tracker */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-200">6-Stage Studio Pipeline</span>
+                <span className="text-slate-400 tabular-nums">3 Waves · 5 QA Loops</span>
+              </div>
+              <ol className="divide-y divide-slate-800/80 border-y border-slate-800">
+                {UNSTOPPABLE_STAGE_DEFS.map(def => {
+                  const st = unstoppableStages.find(s => s.id === def.id);
+                  const status = st?.status || 'pending';
+                  const durSec =
+                    st?.startedAt && st?.completedAt
+                      ? `${((st.completedAt - st.startedAt) / 1000).toFixed(1)}s`
+                      : null;
+                  return (
+                    <li key={def.id} className="flex items-start justify-between gap-3 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
+                          <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                            0{def.id}.
+                          </span>
+                          <span className="truncate">{def.title}</span>
+                          <span className="text-[11px] font-normal text-slate-500">
+                            Wave {def.wave}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate pl-6 text-[11px] text-slate-400">
+                          {st?.detail || def.outputs}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums">
+                        {durSec && <span className="font-mono text-slate-500">{durSec}</span>}
+                        {status === 'running' && (
+                          <span className="inline-flex items-center gap-1 font-medium text-amber-300">
+                            <Loader2 size={12} className="animate-spin" />
+                            Running
+                          </span>
+                        )}
+                        {status === 'done' && (
+                          <span className="inline-flex items-center gap-1 font-medium text-emerald-400">
+                            <CheckCircle2 size={12} />
+                            Done
+                          </span>
+                        )}
+                        {status === 'error' && (
+                          <span className="inline-flex items-center gap-1 font-medium text-rose-400">
+                            <AlertCircle size={12} />
+                            Error
+                          </span>
+                        )}
+                        {status === 'pending' && <span className="text-slate-500">Pending</span>}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+
+            {unstoppableQaLoops.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-slate-200">QA &amp; Juice Critic Loops</div>
+                <ul className="space-y-1.5 text-[11px] text-slate-400">
+                  {unstoppableQaLoops.map(loop => (
+                    <li key={loop.loop} className="leading-snug">
+                      <span className="font-mono text-slate-300 tabular-nums">Loop {loop.loop}/5</span>
+                      <span aria-hidden="true"> · </span>
+                      <span className={loop.passed ? 'text-emerald-400' : 'text-amber-300'}>
+                        {loop.passed ? 'Verified' : 'Patched'}
+                      </span>
+                      <span aria-hidden="true"> · </span>
+                      <span>{loop.findings[loop.findings.length - 1] || loop.focus}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {/* Right Live Preview & 9-File Explorer */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-slate-950">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2.5">
+              <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-1">
+                <button
+                  type="button"
+                  onClick={() => setUnstoppableView('preview')}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+                    unstoppableView === 'preview'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Monitor size={13} />
+                  <span>3D Preview</span>
+                  {unstoppableBundledHtml && (
+                    <span className="text-[11px] text-emerald-400">
+                      {unstoppableIsFinal ? 'Final' : 'Live'}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUnstoppableView('files')}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-xs font-semibold tabular-nums transition-colors ${
+                    unstoppableView === 'files'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <FileCode2 size={13} />
+                  <span>9 Files ({completedUnstoppableCount}/9)</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!unstoppableBundledHtml}
+                  onClick={handleTriggerUnstoppableAiTest}
+                  className="whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:text-white disabled:opacity-40"
+                >
+                  🤖 AI Test
+                </button>
+                <button
+                  type="button"
+                  disabled={!unstoppableBundledHtml}
+                  onClick={handleToggleUnstoppableTweakPhysics}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:text-white disabled:opacity-40"
+                >
+                  <SlidersHorizontal size={12} />
+                  <span>🎛️ Tweak Physics</span>
+                </button>
+                <PWAInstallButton />
+                <button
+                  type="button"
+                  disabled={!unstoppableBundledHtml}
+                  onClick={async () => {
+                    await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                    setShowPublish(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-400 disabled:opacity-40"
+                >
+                  <Rocket size={12} />
+                  <span>🚀 Share</span>
+                </button>
+              </div>
+            </div>
+
+            {unstoppableView === 'preview' ? (
+              <div ref={unstoppablePreviewWrapRef} className="relative min-h-0 flex-1 bg-slate-950">
+                {unstoppableBundledHtml ? (
+                  <PreviewFrame
+                    key={`unstoppable-${unstoppablePreviewKey}`}
+                    code={unstoppableBundledHtml}
+                    files={unstoppableVirtualFiles}
+                    creatorFiles={creatorFiles}
+                    loading={false}
+                    hasGenerated={true}
+                    creationType="game"
+                    onPublish={async () => {
+                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                      setShowPublish(true);
+                    }}
+                    onRetry={() => void handleRunUnstoppable()}
+                    hasError={false}
+                    prompt={unstoppablePrompt}
+                    projectId={currentProjectId}
+                    showStudioTools={unstoppableShowTools}
+                    onToggleStudioTools={() => setUnstoppableShowTools(v => !v)}
+                    onFixConsoleIssues={async errs => {
+                      if (!errs.length) return;
+                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, true);
+                      void runGeneration(
+                        `Fix these runtime console errors in the 9-file BabylonAAAKernel game:\n${errs.slice(0, 6).join('\n')}`,
+                        undefined,
+                        { skipClarification: true }
+                      );
+                    }}
+                    onAutoFixPlaytest={async report => {
+                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, true);
+                      const summary = report.issues.map((i, idx) => `${idx + 1}. [${i.severity}] ${i.message}`).join('\n');
+                      void runGeneration(
+                        `Fix these AI Test issues in the 3D game cleanly while keeping BabylonAAAKernel and all controls working:\n${summary || 'Polish stability and controls.'}`,
+                        undefined,
+                        { skipClarification: true }
+                      );
+                    }}
+                  />
+                ) : (
+                  <div className="flex h-full flex-col items-center justify-center px-8 text-center">
+                    <div className="max-w-lg space-y-4">
+                      <h2 className="text-2xl font-bold tracking-tight text-white" style={{ textWrap: 'balance' }}>
+                        Pick a genre preset or describe your 3D world to launch
+                      </h2>
+                      <p className="text-sm leading-relaxed text-slate-400">
+                        Wave 1 locks GDD.json and hydrates the Babylon.js WebGPU + Havok WASM kernel. Wave 2 mounts a live 3D preview with HDRI reflections, PBR materials, and HUD while Wave 3 builds rigged characters, tactical AI bots, and runs 5 QA polish loops.
+                      </p>
+                      <div className="pt-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleRunUnstoppable()}
+                          disabled={unstoppableRunning || !unstoppablePrompt.trim()}
+                          className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-orange-400 disabled:opacity-50"
+                        >
+                          <Play size={14} />
+                          <span>{unstoppableRunning ? 'Mounting preview after Wave 2…' : 'Start 6-Stage Build'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex min-h-0 flex-1 overflow-hidden">
+                <aside className="w-52 shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-900/50 py-2">
+                  {UNSTOPPABLE_FILES.map((fname, idx) => {
+                    const meta = unstoppableFileMeta[fname];
+                    const active = unstoppableSelectedFile === fname;
+                    const statusLabel =
+                      meta?.status === 'verified'
+                        ? 'Verified'
+                        : meta?.status === 'repaired'
+                          ? 'Repaired'
+                          : meta?.status === 'generating'
+                            ? 'Building'
+                            : meta?.status === 'error'
+                              ? 'Error'
+                              : 'Pending';
+                    return (
+                      <button
+                        key={fname}
+                        type="button"
+                        onClick={() => setUnstoppableSelectedFile(fname)}
+                        className={`flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs transition-colors ${
+                          active
+                            ? 'bg-slate-800 text-white font-semibold'
+                            : 'text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'
+                        }`}
+                      >
+                        <span className="truncate font-mono text-[11.5px]">
+                          <span className="mr-1.5 text-slate-600 tabular-nums">{idx + 1}.</span>
+                          {fname}
+                        </span>
+                        <span
+                          className={`shrink-0 text-[10.5px] ${
+                            meta?.status === 'verified'
+                              ? 'text-emerald-400'
+                              : meta?.status === 'repaired'
+                                ? 'text-amber-300'
+                                : meta?.status === 'generating'
+                                  ? 'text-sky-300'
+                                  : 'text-slate-600'
+                          }`}
+                        >
+                          {statusLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </aside>
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-slate-950">
+                  <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-4 py-2 text-xs text-slate-400">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="font-mono font-semibold text-slate-100">{unstoppableSelectedFile}</span>
+                      {unstoppableFileMeta[unstoppableSelectedFile]?.lines ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">
+                            {unstoppableFileMeta[unstoppableSelectedFile]?.lines} lines
+                          </span>
+                        </>
+                      ) : null}
+                      {unstoppableFileMeta[unstoppableSelectedFile]?.source && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">{unstoppableFileMeta[unstoppableSelectedFile]?.source}</span>
+                        </>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!unstoppableFiles[unstoppableSelectedFile]}
+                      onClick={() => {
+                        const txt = unstoppableFiles[unstoppableSelectedFile] || '';
+                        if (!txt) return;
+                        void copyTextToClipboard(txt);
+                        setUnstoppableCopiedFile(true);
+                        window.setTimeout(() => setUnstoppableCopiedFile(false), 1600);
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:text-white disabled:opacity-40"
+                    >
+                      {unstoppableCopiedFile ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                      <span>{unstoppableCopiedFile ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                  <pre className="min-h-0 flex-1 overflow-auto p-4 font-mono text-[12px] leading-relaxed text-slate-200 whitespace-pre">
+                    <code>
+                      {unstoppableFiles[unstoppableSelectedFile] ||
+                        `// ${unstoppableSelectedFile} will stream here once its pipeline stage completes.`}
+                    </code>
+                  </pre>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      ) : (
+      <div className="flex min-h-0 w-screen flex-1 overflow-hidden bg-[#F1F5F9] text-slate-900">
         {/* Chat panel — left 35% */}
-        <aside className="relative h-screen w-[35%] shrink-0 border-r border-[#E2E8F0]">
+        <aside className="relative h-full w-[35%] shrink-0 border-r border-[#E2E8F0]">
           <DashboardSidebar
-            creationType={creationType}
+            creationType={effectiveCreationType}
             activeTab={activeTab}
-            onTabChange={setActiveTab}
+            onTabChange={nextTab => {
+              setActiveTab(nextTab);
+              setStudioSection(nextTab === 'feed' ? 'challenge' : 'fast');
+            }}
             sidebarMode={sidebarMode}
             onSidebarModeChange={handleSidebarModeChange}
             onGenerate={handleGenerate}
@@ -2490,7 +3277,7 @@ export default function App() {
         </aside>
 
         {/* Workspace — right 65% */}
-        <main ref={workspaceRef} className="flex h-screen w-[65%] flex-col overflow-hidden bg-[#F8FAFC]">
+        <main ref={workspaceRef} className="flex h-full w-[65%] flex-col overflow-hidden bg-[#F8FAFC]">
           {/* Workspace toolbar */}
           <div className="relative z-20 flex flex-wrap shrink-0 items-center gap-2 border-b border-slate-200/90 bg-white/95 px-3 py-2 backdrop-blur-sm">
             <div className="flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-50/80 p-0.5">
@@ -2849,6 +3636,197 @@ export default function App() {
                           : 'w-[390px] max-w-full overflow-hidden rounded-[26px] border-4 border-slate-800/90 bg-white shadow-2xl shadow-slate-900/20'
                       }`}
                     >
+                      {!hasGenerated && !loading && !error && !gameCode && Object.keys(virtualFiles).length === 0 ? (() => {
+                        const lobbyMode: 'game' | 'app' = creationType === 'game' ? 'game' : 'app';
+                        const vibes = LOBBY_VIBES[lobbyMode];
+                        const features = LOBBY_FEATURES[lobbyMode];
+                        const starters = LOBBY_STARTERS[lobbyMode];
+                        const toggleChip = (list: string[], setter: (next: string[]) => void, value: string) => {
+                          setter(list.includes(value) ? list.filter(v => v !== value) : [...list, value]);
+                        };
+                        const launchLobbyBuild = () => {
+                          const base = prompt.trim();
+                          if (!base || loading) return;
+                          const extras: string[] = [];
+                          if (lobbyVibes.length > 0) extras.push(`Visual vibe: ${lobbyVibes.join(', ')}`);
+                          if (lobbyFeatures.length > 0) extras.push(`Include features: ${lobbyFeatures.join(', ')}`);
+                          const composed = extras.length > 0 ? `${base}\n\n${extras.join('.\n')}.` : base;
+                          handleGenerate(composed, creatorFiles.length > 0 ? creatorFiles : undefined);
+                        };
+                        return (
+                          <div className="flex h-full w-full flex-1 flex-col items-center justify-center overflow-y-auto bg-[#F1F5F9] px-5 py-10 sm:px-8">
+                            <div className="w-full max-w-2xl">
+                              <div className="mb-6 flex flex-col items-center text-center">
+                                <p className="mb-2 text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
+                                  Studio Creation Lobby
+                                </p>
+                                <h1 className="text-balance text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+                                  What are we building today?
+                                </h1>
+                                <p className="mt-2 max-w-lg text-sm text-slate-600">
+                                  Choose a track, pick your visual vibe and built-in features, and launch straight into a live build.
+                                </p>
+
+                                <div
+                                  role="group"
+                                  aria-label="Creation mode"
+                                  className="mt-5 inline-flex items-center gap-1 rounded-full border border-slate-200/90 bg-white p-1 shadow-xs"
+                                >
+                                  <button
+                                    type="button"
+                                    aria-pressed={lobbyMode === 'game'}
+                                    onClick={() => {
+                                      setCreationType('game');
+                                      localStorage.setItem(CREATION_KEY, 'game');
+                                      setLobbyVibes([]);
+                                      setLobbyFeatures([]);
+                                    }}
+                                    className={`inline-flex items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
+                                      lobbyMode === 'game'
+                                        ? 'bg-slate-900 text-white shadow-xs'
+                                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    <span aria-hidden="true">🎮</span>
+                                    <span>Build a Game</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={lobbyMode === 'app'}
+                                    onClick={() => {
+                                      setCreationType('app');
+                                      localStorage.setItem(CREATION_KEY, 'app');
+                                      setLobbyVibes([]);
+                                      setLobbyFeatures([]);
+                                    }}
+                                    className={`inline-flex items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
+                                      lobbyMode === 'app'
+                                        ? 'bg-slate-900 text-white shadow-xs'
+                                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    <span aria-hidden="true">💻</span>
+                                    <span>Build an App</span>
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm sm:p-7">
+                                <label htmlFor="creation-lobby-prompt" className="block text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">
+                                  {lobbyMode === 'game' ? 'Describe your game' : 'Describe your app'}
+                                </label>
+                                <textarea
+                                  id="creation-lobby-prompt"
+                                  rows={3}
+                                  value={prompt}
+                                  onChange={e => setPrompt(e.target.value)}
+                                  onKeyDown={e => {
+                                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                                      e.preventDefault();
+                                      launchLobbyBuild();
+                                    }
+                                  }}
+                                  placeholder={
+                                    lobbyMode === 'game'
+                                      ? 'e.g. A 3D night stadium soccer game with diving keepers, realistic grass, and a global leaderboard...'
+                                      : 'e.g. A clean SaaS revenue dashboard with live charts, Kanban deal board, and CSV export...'
+                                  }
+                                  className="mt-2 w-full resize-none rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none"
+                                />
+
+                                <div className="mt-5">
+                                  <span className="block text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">
+                                    Vibe
+                                  </span>
+                                  <div className="mt-2 flex flex-wrap gap-2">
+                                    {vibes.map(vibe => {
+                                      const active = lobbyVibes.includes(vibe);
+                                      return (
+                                        <button
+                                          key={vibe}
+                                          type="button"
+                                          aria-pressed={active}
+                                          onClick={() => toggleChip(lobbyVibes, setLobbyVibes, vibe)}
+                                          className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                                            active
+                                              ? 'border-slate-900 bg-slate-900 text-white'
+                                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                                          }`}
+                                        >
+                                          {vibe}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                <div className="mt-4">
+                                  <span className="block text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">
+                                    Features
+                                  </span>
+                                  <div className="mt-2 flex flex-wrap gap-2">
+                                    {features.map(feature => {
+                                      const active = lobbyFeatures.includes(feature);
+                                      return (
+                                        <button
+                                          key={feature}
+                                          type="button"
+                                          aria-pressed={active}
+                                          onClick={() => toggleChip(lobbyFeatures, setLobbyFeatures, feature)}
+                                          className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                                            active
+                                              ? 'border-slate-900 bg-slate-900 text-white'
+                                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                                          }`}
+                                        >
+                                          {feature}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
+                                  <p className="text-xs text-slate-500 tabular-nums">
+                                    {lobbyVibes.length + lobbyFeatures.length > 0
+                                      ? `${lobbyVibes.length + lobbyFeatures.length} selected · Press Ctrl+Enter to build`
+                                      : 'Mix any vibe or feature chips · Press Ctrl+Enter to build'}
+                                  </p>
+                                  <button
+                                    type="button"
+                                    disabled={!prompt.trim() || loading}
+                                    onClick={launchLobbyBuild}
+                                    className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                                  >
+                                    <Sparkles className="h-4 w-4" />
+                                    <span>Start Building</span>
+                                    <ArrowRight className="h-4 w-4" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="mt-5">
+                                <span className="block text-center text-xs font-medium text-slate-500">
+                                  Or start from a template idea
+                                </span>
+                                <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                  {starters.map(item => (
+                                    <button
+                                      key={item.label}
+                                      type="button"
+                                      onClick={() => setPrompt(item.prompt)}
+                                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white hover:text-slate-900"
+                                    >
+                                      <span className="truncate">{item.label}</span>
+                                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })() : (
                       <PreviewFrame
                         key={reloadKey}
                         code={gameCode}
@@ -2856,7 +3834,7 @@ export default function App() {
                         creatorFiles={creatorFiles}
                         loading={loading}
                         hasGenerated={hasGenerated}
-                        creationType={creationType}
+                        creationType={effectiveCreationType}
                         onPublish={() => setShowPublish(true)}
                         onRetry={handleRetry}
                         hasError={!!error}
@@ -2935,6 +3913,7 @@ export default function App() {
                           );
                         }}
                       />
+                      )}
                     </div>
                   </div>
 
@@ -3019,7 +3998,7 @@ export default function App() {
             )}
             {activeTab === 'plan' && (
               <PlanTab
-                creationType={creationType}
+                creationType={effectiveCreationType}
                 planMessages={planMessages}
                 onPlanMessagesChange={nextPlan => {
                   updatePlan(nextPlan);
@@ -3032,16 +4011,47 @@ export default function App() {
               />
             )}
             {activeTab === 'feed' && (
-              <SocialFeed
-                creationType={creationType}
-                publishedProjects={publishedProjects}
-                projectVotes={projectVotes}
-                onAddComment={addPublishedComment}
-                onPlayProject={recordPlay}
-                onRateProject={rateProject}
-                onShareProject={recordShare}
-                onLaunchFullScreenPlayer={setActiveShowcaseProject}
-              />
+              <div className="flex h-full flex-col overflow-hidden">
+                {studioSection === 'challenge' && (
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-white px-5 py-3.5">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-500 tabular-nums">
+                        Daily Challenge · {dailyChallenge.dateKey} · {dailyChallenge.theme}
+                      </div>
+                      <div className="mt-0.5 text-sm font-bold text-slate-900">
+                        {dailyChallenge.title}
+                      </div>
+                      <p className="mt-0.5 max-w-2xl text-xs text-slate-600 line-clamp-1">
+                        {dailyChallenge.prompt}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnstoppablePresetId(dailyChallenge.presetId);
+                        setUnstoppablePrompt(dailyChallenge.prompt);
+                        setStudioSection('unstoppable');
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
+                    >
+                      <Flame size={13} className="text-orange-400" />
+                      <span>Build in Unstoppable Engine</span>
+                    </button>
+                  </div>
+                )}
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  <SocialFeed
+                    creationType={effectiveCreationType}
+                    publishedProjects={publishedProjects}
+                    projectVotes={projectVotes}
+                    onAddComment={addPublishedComment}
+                    onPlayProject={recordPlay}
+                    onRateProject={rateProject}
+                    onShareProject={recordShare}
+                    onLaunchFullScreenPlayer={setActiveShowcaseProject}
+                  />
+                </div>
+              </div>
             )}
             {activeTab === 'channel' && (
               <ChannelView
@@ -3084,7 +4094,7 @@ export default function App() {
             )}
             {activeTab === 'projects' && (
               <ProjectsTab
-                creationType={creationType}
+                creationType={effectiveCreationType}
                 projects={projects}
                 activeProjectId={currentProjectId}
                 loading={projectsLoading}
@@ -3101,6 +4111,7 @@ export default function App() {
           <BannerAdSlot />
         </main>
       </div>
+      )}
 
       {/* Modals */}
       <ByokApiKeyModal open={showByokModal} onClose={() => setShowByokModal(false)} />
@@ -3163,7 +4174,7 @@ export default function App() {
         open={showPublish}
         onClose={() => setShowPublish(false)}
         onPublish={handlePublish}
-        creationType={creationType}
+        creationType={effectiveCreationType}
         defaultCreator={channelProfile.name}
         defaultDesc={lastPrompt || prompt}
         previewCode={gameCode}
@@ -3176,7 +4187,7 @@ export default function App() {
         virtualFiles={virtualFiles}
         bundledHtml={gameCode}
         projectTitle={lastPrompt || 'endlock-project'}
-        creationType={creationType}
+        creationType={effectiveCreationType}
       />
       <SecretsModal
         open={showSecretsModal}

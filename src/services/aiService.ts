@@ -1563,6 +1563,30 @@ async function callOpenAiByokSingle(
 // Unified AI Router (Optional Browser BYOK -> Default /api/chat Kilo Gateway)
 // ---------------------------------------------------------------------------
 
+export async function callUnifiedAiPrompt(
+  systemPrompt: string,
+  userPrompt: string,
+  options?: {
+    maxTokens?: number;
+    timeoutMs?: number;
+    purpose?: ChatPurpose;
+    signal?: AbortSignal;
+  }
+): Promise<{ text: string; modelUsed?: string }> {
+  const messages: ChatMsg[] = [];
+  if (systemPrompt && systemPrompt.trim()) {
+    messages.push({ role: 'system', content: systemPrompt });
+  }
+  messages.push({ role: 'user', content: userPrompt });
+  return callServerChatProxySingle(
+    messages,
+    options?.maxTokens ?? 8192,
+    options?.timeoutMs ?? 90000,
+    options?.purpose ?? 'build',
+    options?.signal ? { signal: options.signal } : undefined
+  );
+}
+
 async function callServerChatProxySingle(
   messages: ChatMsg[],
   maxTokens: number,
@@ -2171,7 +2195,11 @@ function wrapInlineScriptWithDomReady(scriptBody: string, htmlOutsideScripts: st
   return `
 (function () {
   var __endlockRun = function () {
+    try {
 ${safeBody}${windowExports}
+    } catch (err) {
+      console.warn('[Endlock Auto-Heal]', err && err.message ? err.message : err);
+    }
   };
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', __endlockRun);
@@ -2423,13 +2451,24 @@ export function extractPlanFromStream(raw: string): {
     return { items: [], cleaned: raw || '', hasPlanBlock: false };
   }
   const bpStripped = extractBlueprintFromStream(raw).cleaned;
-  const completeMatches = [...bpStripped.matchAll(/<plan\b[^>]*>([\s\S]*?)<\/plan>/gi)];
-  const remainderAfterComplete = bpStripped.replace(/<plan\b[^>]*>[\s\S]*?<\/plan>/gi, '');
+  const bp3dComplete = [...bpStripped.matchAll(/<blueprint3d\b[^>]*>([\s\S]*?)<\/blueprint3d>/gi)];
+  const afterBp3dComplete = bpStripped.replace(/<blueprint3d\b[^>]*>[\s\S]*?<\/blueprint3d>\s*/gi, '');
+  const bp3dPartial = afterBp3dComplete.match(/<blueprint3d\b[^>]*>([\s\S]*)$/i);
+  const withoutBp3d = bp3dPartial
+    ? afterBp3dComplete.replace(/<blueprint3d\b[^>]*>[\s\S]*$/gi, '')
+    : afterBp3dComplete;
+
+  const completeMatches = [...withoutBp3d.matchAll(/<plan\b[^>]*>([\s\S]*?)<\/plan>/gi)];
+  const remainderAfterComplete = withoutBp3d.replace(/<plan\b[^>]*>[\s\S]*?<\/plan>/gi, '');
   const partialMatch = remainderAfterComplete.match(/<plan\b[^>]*>([\s\S]*)$/i);
-  const hasPlanBlock = completeMatches.length > 0 || Boolean(partialMatch);
+  const hasPlanBlock =
+    bp3dComplete.length > 0 ||
+    Boolean(bp3dPartial) ||
+    completeMatches.length > 0 ||
+    Boolean(partialMatch);
 
   const rawItems: string[] = [];
-  const collectPlanLines = (planBody: string, isComplete: boolean) => {
+  const collectPlanLines = (planBody: string, isComplete: boolean, prefix = '') => {
     if (!planBody) return;
     const lines = planBody.split(/\r?\n/);
     for (const line of lines) {
@@ -2438,16 +2477,24 @@ export function extractPlanFromStream(raw: string): {
       if (!isComplete && line === lines[lines.length - 1] && !/\r?\n$/.test(planBody)) {
         continue;
       }
+      if (/^📐\s*3d\s*blueprint:?$/i.test(trimmed)) continue;
       const cleanItem = trimmed
         .replace(/^[-*•]\s*/, '')
         .replace(/^\d+[.)]\s*/, '')
         .trim();
       if (cleanItem.length >= 3) {
-        rawItems.push(cleanItem);
+        const finalItem = prefix && !cleanItem.startsWith(prefix.trim()) ? `${prefix}${cleanItem}` : cleanItem;
+        rawItems.push(finalItem);
       }
     }
   };
 
+  for (const m of bp3dComplete) {
+    collectPlanLines(m[1] || '', true, '📐 ');
+  }
+  if (bp3dPartial) {
+    collectPlanLines(bp3dPartial[1] || '', false, '📐 ');
+  }
   for (const m of completeMatches) {
     collectPlanLines(m[1] || '', true);
   }
@@ -2457,7 +2504,7 @@ export function extractPlanFromStream(raw: string): {
 
   const items = mergePlanBullets([], rawItems);
 
-  let cleaned = bpStripped.replace(/<plan\b[^>]*>[\s\S]*?<\/plan>\s*/gi, '').trim();
+  let cleaned = withoutBp3d.replace(/<plan\b[^>]*>[\s\S]*?<\/plan>\s*/gi, '').trim();
   if (partialMatch) {
     cleaned = cleaned.replace(/<plan\b[^>]*>[\s\S]*$/gi, '').trim();
   }
@@ -2871,7 +2918,7 @@ function findDanglingRemovedSymbols(
 
 const HIGH_GRAPHICS_GAME_SYSTEM_PROMPT = `You are an elite Web Game Engineer.
 PLAN-FIRST CHECKLIST & CRITICAL OUTPUT FORMAT:
-1) First, emit ONE concise 3–4 bullet <plan>...</plan> checklist summarizing what you are building:
+1) First, emit ONE concise 3–4 bullet <plan>...</plan> checklist summarizing what you are building (and whenever building ANY 3D game or when a reference image is attached, ALSO emit a concise 3-bullet <blueprint3d>...</blueprint3d> block labeled 📐 3D Blueprint analyzing exact real-world architecture/proportions/landmarks, multi-part silhouettes using THREE.LatheGeometry/ExtrudeGeometry/TubeGeometry, and a harmonious TextureHelper color palette BEFORE writing code):
 <plan>
 - Core mechanics & rendering setup
 - Controls, audio & visual juice
@@ -2887,10 +2934,15 @@ PLAN-FIRST CHECKLIST & CRITICAL OUTPUT FORMAT:
 
 CRITICAL LENGTH & COMPLETENESS RULES:
 - Keep total generated code under 450 lines. Be concise, modular, and NEVER write placeholder data arrays or repetitive boilerplate.
-- Rely on pre-loaded helpers (UIHelper, AppHelper, DataHelper, AssetHelper, EffectsHelper, JuiceHelper, SoundHelper, ControlHelper, GameHelper, GameMaster, PeerHelper, CombatHelper, PlatformerHelper, VehicleHelper, StrategyHelper, StoryHelper, VoxelHelper, WorldHelper, PuzzleHelper, TycoonHelper, SportsHelper, RhythmHelper, PartyHelper, FileHelper) instead of writing custom CSS modals, physics engines, or boilerplate from scratch.
+- Rely on pre-loaded helpers (BabylonAAAKernel, UIHelper, AppHelper, DataHelper, TextureHelper, SpriteGenHelper, RealismHelper, SmoothEngine, CloudMultiplayerHelper, FinalAuditHelper, AssetHelper, EffectsHelper, JuiceHelper, SoundHelper, ControlHelper, GameHelper, GameMaster, PeerHelper, CombatHelper, PlatformerHelper, VehicleHelper, StrategyHelper, StoryHelper, VoxelHelper, WorldHelper, PuzzleHelper, TycoonHelper, SportsHelper, RhythmHelper, PartyHelper, FileHelper) instead of writing custom CSS modals, physics engines, or boilerplate from scratch.
 - Always close every function, bracket, and <script> tag cleanly.
 
 DOM & ZERO-CRASH ARCHITECTURE (MANDATORY):
+- STRICT ZERO CONSOLE ERROR RULE (MANDATORY — 100% ZERO ERRORS):
+  - ALWAYS check existence of any DOM element or external library before calling methods on it: e.g., if (canvas), if (el), if (window.THREE), if (window.BABYLON), if (window.Chart), if (window.SoundHelper).
+  - NEVER reference undeclared variables or uninitialized state.
+  - ALWAYS use optional chaining (?.) for querying elements and attaching listeners, or verify if (el) el.addEventListener(...).
+  - NEVER write code that throws Uncaught TypeError: Cannot read properties of undefined or null.
 - STRICT 100% PURE VANILLA JAVASCRIPT RULE (CRITICAL — ZERO TYPESCRIPT SYNTAX IN <script> OR app.js):
   - Strictly forbid ANY TypeScript syntax inside generated <script> tags or app.js!
   - NEVER write type assertions like "as HTMLElement", "as HTMLCanvasElement", "as any", or "as const"!
@@ -2932,9 +2984,10 @@ PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
 - Smooth 60fps requestAnimationFrame(loop) with clamped delta-time (Canvas 2D for 2D games, or REAL Three.js WebGL via https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js whenever ANY 3D game is requested). Note: window.THREE is r128 and includes an automatic window.THREE.CapsuleGeometry polyfill so new THREE.CapsuleGeometry(...) works out of the box.
 - MANDATORY REAL 3D GAME ENGINE RULE (WHENEVER ANY 3D GAME IS REQUESTED — e.g. 3D tank battle, car racer, arena game, shooter, FPS, third-person, open world, football, soccer):
   - \`index.html\` MUST load \`<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>\` in \`<head>\` BEFORE \`app.js\` (Endlock automatically polyfills THREE.CapsuleGeometry for r128).
-  - \`app.js\` MUST create a real \`new THREE.Scene()\`, \`new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000)\`, \`new THREE.WebGLRenderer({ antialias: true })\` (appended/mounted full-viewport), real \`THREE.AmbientLight\` + \`THREE.DirectionalLight\`, call \`window.AssetHelper.setSkybox('cyberpunk' | 'sunset' | 'space' | 'desert' | 'forest')\` so the world NEVER renders against an empty black void, and set \`window.THREE = THREE;\`.
-  - CONCRETE MANDATORY 35-LINE 3D GAME STARTER SKELETON (EVERY 3D GAME MUST FOLLOW THIS EXACT INITIALIZATION PATTERN):
-    * For Football / Soccer Games:
+  - \`app.js\` MUST create a real \`new THREE.Scene()\`, \`new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000)\`, \`new THREE.WebGLRenderer({ antialias: true })\` (appended/mounted full-viewport), call \`window.AssetHelper.setSkybox(scene, 'cyberpunk' | 'twilight' | 'emerald' | 'desert')\` and \`window.EffectsHelper.applyStudioLighting(scene, renderer, { palette })\` (enabling ACESFilmicToneMapping, PCFSoftShadowMap, 3-point key/hemi/rim lighting, and depth fog), texture surfaces with \`window.TextureHelper.get('turf'|'asphalt'|'neon_grid'|'brick'|'wood'|'metal'|'stone', palette)\` / \`getMaterial(...)\`, build custom landmarks with \`THREE.LatheGeometry\`, \`THREE.ExtrudeGeometry\`, \`THREE.TubeGeometry\`, and multi-part articulated \`THREE.Group\`s (NEVER flat primitive boxes or harsh unshaded \`#FF0000\`/\`#0000FF\` primaries), and set \`window.THREE = THREE;\`.
+  - LIVE ROTATING 3D TITLE OVERLAY (MANDATORY FOR EVERY 3D GAME): Open with \`window.GameHelper.initTitleOverlay({ title, subtitle, controls, onPlay, camera })\` floating over a live animated orbiting camera sweep of the lit 3D world until the player clicks \`PLAY\` (note: \`SportsHelper.createCompleteMatch(scene, camera)\` already mounts its own rotating stadium title overlay automatically).
+  - CONCRETE MANDATORY 3D GAME STARTER SKELETON (EVERY 3D GAME MUST FOLLOW THIS EXACT INITIALIZATION PATTERN):
+    * For Football / Soccer Games (includes curved stadium bowl, roof canopy, 4 floodlights, 3D netted goals, 10 articulated players + 2 diving goalkeepers, dribble-on-touch, Space power-shot, C camera toggle, 2.5s goal-reset lock, and live rotating title overlay):
       \`\`\`js
       var scene = new THREE.Scene();
       var camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
@@ -2942,14 +2995,11 @@ PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
       renderer.setSize(window.innerWidth, window.innerHeight);
       document.body.appendChild(renderer.domElement);
       var match = window.SportsHelper.createCompleteMatch(scene, camera);
-      var clock = new THREE.Clock();
-      function loop() {
-        requestAnimationFrame(loop);
-        var dt = Math.min(clock.getDelta(), 0.05);
+      window.RealismHelper.enhanceScene(scene, renderer, { palette: 'emerald' });
+      window.SmoothEngine.loop(function(dt) {
         match.update(dt);
         renderer.render(scene, camera);
-      }
-      loop();
+      });
       \`\`\`
     * For All Other 3D Games (Shooters, Racing, Open-World, Voxel, Platformers):
       \`\`\`js
@@ -2959,26 +3009,24 @@ PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
       renderer.setSize(window.innerWidth, window.innerHeight);
       document.body.appendChild(renderer.domElement);
       window.AssetHelper.setSkybox(scene, 'cyberpunk');
-      var arena = window.AssetHelper.createArena(scene, { size: 80 });
-      var player = window.AssetHelper.createCharacter({ color: 0x00f0ff });
-      scene.add(player);
+      var arena = window.AssetHelper.createArena(scene, { size: 80, texture: 'neon_grid', palette: 'cyberpunk' });
+      var player = window.AssetHelper.createCharacter(scene, { color: 0x06b6d4 });
+      window.RealismHelper.enhanceScene(scene, renderer, { palette: 'cyberpunk' });
       var controls = window.ControlHelper.attachThirdPerson(player, camera, { speed: 14 });
       if (window.CombatHelper) window.CombatHelper.initCrosshair();
-      var clock = new THREE.Clock();
-      function loop() {
-        requestAnimationFrame(loop);
-        var dt = Math.min(clock.getDelta(), 0.05);
-        controls.update(dt);
-        window.AssetHelper.animateCharacter(player, controls.getInput().forward !== 0 ? 'run' : 'idle', dt);
+      var gameStarted = false;
+      var titleOverlay = window.GameHelper.initTitleOverlay({ title: 'ARENA OPS', subtitle: 'Tactical 3D Action', controls: ['WASD / Arrows — Move', 'Space / Click — Action'], camera: camera, onPlay: function() { gameStarted = true; } });
+      window.SmoothEngine.loop(function(dt) {
+        if (!gameStarted && titleOverlay.isActive()) { titleOverlay.updateCamera(camera, dt); }
+        else { controls.update(dt); window.AssetHelper.animateCharacter(player, controls.getInput().forward !== 0 ? 'run' : 'idle', dt); }
         renderer.render(scene, camera);
-      }
-      loop();
+      });
       \`\`\`
   - NEVER fake a 3D game with a flat 2D \`<canvas>\` \`getContext('2d')\` triangle or top-down 2D shapes!
   - NEVER block gameplay behind a fake email login/sign-in wall unless authentication is explicitly requested!
 - Glowing procedural graphics, particle bursts, screen shake on hits, and zero-asset synthesized SFX via \`window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win')\` (with Mute toggle via \`window.SoundHelper.setMuted(bool)\`).
 - ALWAYS iterate bullets, enemies, pickups, and particles using reverse loops: for (let i = arr.length - 1; i >= 0; i--) { ... } when updating/splicing so array mutations never skip items or crash.
-- LocalStorage Best Score persistence (plus \`await window.DataHelper?.save('leaderboard', ...)\` / \`await window.DataHelper?.getAll('leaderboard')\` or \`window.EndlockDB\` whenever a shared/global leaderboard or multi-user score table is requested—NEVER redeclare \`window.DataHelper\` or \`window.EndlockDB\`) and crisp MENU / PLAYING / GAMEOVER state transitions.
+- LocalStorage Best Score persistence (plus \`window.CloudMultiplayerHelper.submitScore(gameId, name, score)\` / \`window.CloudMultiplayerHelper.getLeaderboard(gameId, 10)\` for free hosted global top-10 leaderboards and \`window.CloudMultiplayerHelper.joinRoom(roomCode, onSync)\` for hosted online multiplayer rooms — NEVER redeclare \`window.CloudMultiplayerHelper\`, \`window.DataHelper\`, or \`window.EndlockDB\`) and crisp MENU / PLAYING / GAMEOVER state transitions.
 - MANDATORY GENRE-BY-GENRE CODE SEQUENCE DIRECTORY (WHENEVER ANY GAME GENRE IS REQUESTED, BUILD MODE MUST COPY AND USE THE EXACT HELPER SEQUENCE BELOW INSTEAD OF WRITING RAW BOXGEOMETRY OR BROKEN CONTROLS):
   1. Football / Soccer & Arcade Sports (SportsHelper): MUST call \`const match = SportsHelper.createCompleteMatch(scene, camera);\` on init and \`match.update(dt);\` inside requestAnimationFrame (for basketball/golf/bowling/tennis, use \`SportsHelper.createStadium(scene) + SportsHelper.createBall(scene, { onGoal }) + SportsHelper.initMatchHUD(...)\`).
   2. Shooters (FPS, TPS, Battle Royale, Bullet Hell, Stealth & Fighting — CombatHelper + ControlHelper): MUST call:
@@ -2999,7 +3047,7 @@ PRO-GRADE 60FPS GAME ENGINE REQUIREMENTS (MANDATORY):
   9. Puzzles, Tycoon, Rhythm & Party/Card Classics (PuzzleHelper, TycoonHelper, RhythmHelper, PartyHelper): MUST call the matching helper (\`PuzzleHelper.createTileGrid\` / \`generateMaze\`, \`TycoonHelper.createEconomy\` / \`createZoneGrid\`, \`RhythmHelper.createLanes\`, or \`PartyHelper.createBoardOrDeck\`) + \`SoundHelper.play(...)\` + \`GameHelper.setScore(...)\`.
   - STRICT RULE: NEVER skip these helper sequences to build raw BoxGeometry primitives from scratch, and keep every game concise under ~450 lines with 0 console errors.
 - MASTER 9-GENRE GAME DIRECTORY (PRE-LOADED ON \`window\` — PICK THE MATCHING GENRE SUITE SO CODE STAYS CLEAN UNDER ~450 LINES):
-  - Core Engine: \`AssetHelper\` (\`setSkybox\`, \`createArena\`, \`createLowPolyTerrain\`, \`createCar\`, \`createTree\`, \`createCharacter\`, \`animateCharacter(mesh,state,dt)\`), \`EffectsHelper\` (\`addBloom\`, \`spawnParticles\`), \`JuiceHelper\` (\`shake\`, \`hitStop\`, \`squash\`, \`floatingText\`), \`SoundHelper\` (\`play('laser'|'explosion'|'coin'|'jump'|'hit'|'win')\`, \`setMuted\`), \`ControlHelper\` (\`attachThirdPerson\`, \`attachFirstPerson\`), \`GameHelper\` (\`setScore\`, \`setHealth\`, \`initMiniMap\`, \`updateMiniMap\`, \`gameOver\`, \`showToast\`), \`GameMaster\` (\`init({ onTwist })\` — optional 15s live AI Chaos Director with \`🎭 AI Director: ON/OFF\` toggle triggering \`LOW_GRAVITY\`, \`SPEED_SURGE\`, \`SHIELD_DROP\`, \`BOSS_TAUNT\`, \`TRIVIA_TWIST\`, \`NPC_WHISPER\`), \`PeerHelper\` (\`host\`, \`join\`, \`sync\`), \`FileHelper\` (\`getUrl(name)\`, \`readText(name)\`, \`readJson(name)\`, \`readCsv(name)\`, \`loadAudio(name)\`, \`loadImage(name)\` from \`window.CREATOR_FILES\`).
+  - Core Engine: \`BabylonAAAKernel\` (AAA WebGPU with silent WebGL2 fallback, Havok WASM physics, HDRI reflections + skybox, ACES bloom pipeline: \`const k = await window.BabylonAAAKernel.init(canvas); k.createGround({ texture: 'grass' }); const hero = await k.loadModel('hvGirl'); k.createPhysicsBody(mesh, 'BOX', { mass: 1 }); k.run(dt => ...);\`; verified assets: \`hvGirl\`, \`dummy\`, \`plane\`, \`ufo\`; PBR textures: \`grass\`, \`floor\`, \`rock\`), \`SmoothEngine\` (\`loop(dt => ...)\` clamped \`<= 0.033s\` with adaptive DPR & auto GLB mixer updates, \`createPool(factory, reset, size)\`, \`getMaterial(key, factory)\`, \`vec3(x,y,z)\`, \`stopAll()\`), \`RealismHelper\` (\`enhanceScene(scene, renderer, { palette })\` with ACESFilmic tone mapping, PCFSoft shadows, 3-point lighting, fog & PMREM studio env; \`makeRealisticMaterial('grass'|'metal'|'asphalt'|'fabric'|'skin'|'glass'|'stone'|'neon', color)\`), \`SpriteGenHelper\` (\`generateTexture(prompt, { repeat })\` instant CanvasTexture hot-swapping to Pollinations AI texture; \`generateSprite(prompt)\` for 2D sprites/portraits/icons/logos), \`TextureHelper\` (\`get('turf'|'asphalt'|'neon_grid'|'brick'|'wood'|'metal'|'stone', 'cyberpunk'|'twilight'|'emerald'|'desert')\`, \`getMaterial\`, \`getPalette\`, \`sanitizeColor\`), \`AssetHelper\` (\`loadGLB('robot'|'soldier'|'fox'|'truck'|'helmet'|'parrot'|urlOrUploadedName, { scale, onLoad })\` with auto AnimationMixer + Box3 bottom-center normalization + procedural fallback, \`setSkybox\`, \`createArena\`, \`createLowPolyTerrain\`, \`createCar\`, \`createTree\`, \`createCharacter\`, \`animateCharacter(mesh,state,dt)\`), \`CloudMultiplayerHelper\` (\`joinRoom(roomCode, (players, selfId) => ...)\`, \`submitScore(gameId, name, score)\`, \`getLeaderboard(gameId, 10)\` with offline fallback), \`EffectsHelper\` (\`applyStudioLighting(scene,renderer,{palette})\`, \`addBloom\`, \`spawnParticles\`), \`JuiceHelper\` (\`shake\`, \`hitStop\`, \`squash\`, \`floatingText\`), \`SoundHelper\` (\`play('laser'|'explosion'|'coin'|'jump'|'hit'|'win')\`, \`setMuted\`), \`ControlHelper\` (\`attachThirdPerson\`, \`attachFirstPerson\`), \`GameHelper\` (\`initTitleOverlay({title,subtitle,controls,onPlay,camera})\`, \`setScore\`, \`setHealth\`, \`initMiniMap\`, \`updateMiniMap\`, \`gameOver\`, \`showToast\`), \`GameMaster\` (\`init({ onTwist })\`), \`PeerHelper\` (\`host\`, \`join\`, \`sync\`), \`FileHelper\` (\`getUrl(name)\`, \`readText\`, \`readJson\`, \`readCsv\`, \`loadAudio\`, \`loadImage\`), \`FinalAuditHelper\` (auto pre-render verification gate).
   - 1) Action / FPS / TPS / Royale / Stealth: \`CombatHelper\` (\`initCrosshair()\`, \`shoot({scene,origin,direction,targets,speed,damage,onHit})\`, \`attachHealthBar(mesh,maxHp)\`, \`createShrinkingZone(scene,opts)\`, \`meleeCombo(opts)\`, \`checkStealthCone(guard,player,opts)\`).
   - 2) Platformer / Obby / Runner / Grapple: \`PlatformerHelper\` (\`createController({body,gravity,jumpForce,doubleJump:true,coyoteMs:120,jumpBufferMs:120})\`, \`createCheckpoint(pos)\`, \`createRunnerTrack({lanes:3,speed})\`, \`attachGrapple(player,anchorPos,dt)\`).
   - 3) Racing / Stunt / Flight / Derby: \`VehicleHelper\` (\`createCarPhysics({mesh,maxSpeed,driftGrip,nitroBoost,checkpoints,onLap})\`, \`createFlightPhysics({mesh,pitchSpeed,rollSpeed,thrust})\`, \`createDestructibleArena(scene)\`).
@@ -3037,7 +3085,7 @@ PLAN-FIRST CHECKLIST & CRITICAL OUTPUT FORMAT:
 
 CRITICAL LENGTH & COMPLETENESS RULES:
 - Keep total generated code under 450 lines. Be concise, modular, and NEVER write placeholder data arrays or repetitive boilerplate.
-- Rely on pre-loaded helpers (BusinessHelper, AIToolHelper, CommerceHelper, ProductivityHelper, CommunityHelper, UIHelper, AppHelper, DataHelper, PeerHelper, FileHelper, EndlockAI) instead of writing custom CSS modals, Kanban drag-drop, cart drawers, markdown parsers, or boilerplate from scratch.
+- Rely on pre-loaded helpers (AppDesignHelper, SafePaymentHelper, AppSafetyHelper, AppProHelper, BusinessHelper, AIToolHelper, CommerceHelper, ProductivityHelper, CommunityHelper, UIHelper, AppHelper, DataHelper, SpriteGenHelper, CloudMultiplayerHelper, PeerHelper, FileHelper, EndlockAI) instead of writing custom CSS modals, sidebars, Bento grids, Kanban drag-drop, cart drawers, markdown parsers, or boilerplate from scratch. Use \`AppDesignHelper\` (shell, Bento grid, hero waves, skeletons), \`AppSafetyHelper\` (sanitize inputs, rate-limit submits, audit badge, safety footer), and \`AppProHelper\` (toasts, confirm dialogs, undo/redo history, CSV/JSON export, empty states) on EVERY web/SaaS app, and use \`SafePaymentHelper\` (PCI-safe hosted checkout + transaction ledger — NEVER raw credit card/CVV inputs) on any store, booking, or SaaS app. Use \`window.SpriteGenHelper.generateSprite(prompt)\` for crisp $0 custom app logos/illustrations/avatars, and \`window.CloudMultiplayerHelper.submitScore(gameId, name, score)\` / \`getLeaderboard(gameId, 10)\` / \`joinRoom(roomCode, onSync)\` whenever a global leaderboard or live shared room is requested.
 - Always close every function, bracket, and <script> tag cleanly.
 
 HIGH-TASTE V0 / LOVABLE DESIGN SYSTEM & ANTI-SLOP STANDARD (MANDATORY):
@@ -3063,6 +3111,11 @@ HIGH-TASTE V0 / LOVABLE DESIGN SYSTEM & ANTI-SLOP STANDARD (MANDATORY):
   - Whenever an app needs product/hero/avatar images, use \`window.MediaHelper.image('keyword', width, height)\` (which includes an automatic guaranteed SVG/gradient onerror fallback—NEVER guess random external Unsplash URLs!).
   - For NPM libraries like confetti, charts, or markdown, import from ES modules via \`https://esm.sh/<package>\` (e.g. \`import confetti from 'https://esm.sh/canvas-confetti'\`) inside \`<script type="module">\`.
 - Smooth Transitions, Zero-Lag Performance & 100% Wired Handlers (MANDATORY):
+  - STRICT ZERO CONSOLE ERROR RULE (MANDATORY — 100% ZERO ERRORS):
+    - ALWAYS check element and library existence before invoking methods: e.g., if (el), if (window.Chart), if (window.EnterpriseAppKernel), if (window.UIHelper), if (window.DataHelper).
+    - NEVER reference undeclared variables or uninitialized state.
+    - ALWAYS attach listeners safely with el?.addEventListener(...) or event delegation on container elements so "Cannot read properties of null" can NEVER occur.
+    - Run 100% cleanly with ZERO uncaught console errors or red warnings.
   - Every button, card, tab, search input, filter chip, navigation route, and modal MUST have smooth transitions (\`transition-all duration-200\`), real working JS handlers, realistic starter data, and custom in-app toast/modal feedback (never \`window.alert\`, \`window.confirm\`, or dead \`href="#"\` links).
   - STRICT ZERO-LAG RULE: NEVER run continuous background \`requestAnimationFrame\` loops or rapid polling intervals that thrash the DOM in standard web apps—only update DOM sections on actual user events or router changes so the UI feels instant and consumes zero idle CPU.
 - NEVER ADD FAKE EMAIL SIGN-IN OR LOGIN WALLS RULE (CRITICAL — NON-NEGOTIABLE):
@@ -3502,6 +3555,7 @@ export function wrapCallbacksWithFileActivity(
           partialText
             .replace(/<architecture\b[^>]*>[\s\S]*?(?:<\/architecture>|$)/gi, '')
             .replace(/<blueprint\b[^>]*>[\s\S]*?(?:<\/blueprint>|$)/gi, '')
+            .replace(/<blueprint3d\b[^>]*>[\s\S]*?(?:<\/blueprint3d>|$)/gi, '')
             .replace(/<plan\b[^>]*>[\s\S]*?(?:<\/plan>|$)/gi, '')
         )
       ) {
@@ -3557,6 +3611,10 @@ const KNOWN_BROWSER_GLOBALS = new Set([
   'cancelAnimationFrame',
   'Chart',
   'THREE',
+  'BABYLON',
+  'HavokPhysics',
+  'BabylonAAAKernel',
+  'AAAKernel',
   'Phaser',
   'Howl',
   'Howler',
@@ -3566,8 +3624,18 @@ const KNOWN_BROWSER_GLOBALS = new Set([
   'UIHelper',
   'AppHelper',
   'DataHelper',
+  'AppDesignHelper',
+  'SafePaymentHelper',
+  'AppSafetyHelper',
+  'AppProHelper',
   'EndlockDB',
   'PeerHelper',
+  'TextureHelper',
+  'SpriteGenHelper',
+  'RealismHelper',
+  'SmoothEngine',
+  'CloudMultiplayerHelper',
+  'FinalAuditHelper',
   'AssetHelper',
   'SoundHelper',
   'EffectsHelper',
@@ -4389,14 +4457,30 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     const wantsMultiPageRouter = !isGame && MULTIPAGE_ROUTER_INTENT_REGEX.test(prompt);
     const wantsExplicitAuth = EXPLICIT_AUTH_INTENT_REGEX.test(prompt);
     const wants3DGame = isGame && is3DGamePrompt(prompt);
+    const hasImageAttachment = Boolean(
+      attachments?.some(a => a.kind === 'image' || /^image\//i.test(a.mimeType || ''))
+    );
+    const needs3DBlueprint = wants3DGame || ((isGame || is3DGamePrompt(prompt)) && hasImageAttachment);
     const extraBuildHints: string[] = [];
     extraBuildHints.push(
       buildMandatoryToolSequenceDirective(prompt, effectiveType, Boolean(attachments?.length))
     );
+    if (needs3DBlueprint) {
+      extraBuildHints.push(
+        `MANDATORY REFERENCE-FIRST 3D ARCHITECTURAL BLUEPRINT (OUTPUT BEFORE ===FILE: index.html===):
+Emit a concise 3-bullet <blueprint3d> block labeled 📐 3D Blueprint analyzing ${hasImageAttachment ? 'the attached reference image and ' : ''}this exact genre/topic:
+<blueprint3d>
+📐 3D Blueprint:
+- Architecture, proportions & map landmarks (exact multi-part forms, curved/stepped structures, no flat primitive boxes)
+- Hero/character silhouettes & custom Three.js geometry (THREE.LatheGeometry, THREE.ExtrudeGeometry, THREE.TubeGeometry, articulated groups)
+- Harmonious TextureHelper palette ('cyberpunk' | 'twilight' | 'emerald' | 'desert'), tiled procedural materials, and EffectsHelper.applyStudioLighting mood (strictly ban harsh unshaded #FF0000/#0000FF primaries)
+</blueprint3d>`
+      );
+    }
     if (isGame) {
       extraBuildHints.push(
         `COMPACT MASTER GAME DIRECTORY (USE MATCHING GENRE HELPER + KEEP CODE CLEAN UNDER ~450 LINES):
-- Core Engine: AssetHelper (createArena, createLowPolyTerrain, createCar, createTree, createCharacter, animateCharacter(mesh,state,dt), setSkybox('cyberpunk'|'sunset'|'space'|'desert'|'forest')), EffectsHelper (addBloom, spawnParticles), JuiceHelper (shake, hitStop, squash, floatingText), SoundHelper (play('laser'|'explosion'|'coin'|'jump'|'hit'|'win')), ControlHelper (attachThirdPerson, attachFirstPerson), GameHelper (setScore, setHealth, initMiniMap, updateMiniMap, gameOver, showToast), GameMaster (init({ onTwist }) — 15s live AI Chaos Director), PeerHelper (host, join, sync), FileHelper (getUrl, readText, readJson, readCsv, loadAudio, loadImage from window.CREATOR_FILES), GAME_CONFIG.
+- Core Engine: TextureHelper (get('turf'|'asphalt'|'neon_grid'|'brick'|'wood'|'metal'|'stone', palette), getMaterial, getPalette), AssetHelper (createArena, createLowPolyTerrain, createCar, createTree, createCharacter, animateCharacter(mesh,state,dt), setSkybox('cyberpunk'|'twilight'|'emerald'|'desert')), EffectsHelper (applyStudioLighting(scene,renderer,{palette}), addBloom, spawnParticles), JuiceHelper (shake, hitStop, squash, floatingText), SoundHelper (play('laser'|'explosion'|'coin'|'jump'|'hit'|'win')), ControlHelper (attachThirdPerson, attachFirstPerson), GameHelper (initTitleOverlay({title,subtitle,controls,onPlay,camera}), setScore, setHealth, initMiniMap, updateMiniMap, gameOver, showToast), GameMaster (init({ onTwist }) — 15s live AI Chaos Director), PeerHelper (host, join, sync), FileHelper (getUrl, readText, readJson, readCsv, loadAudio, loadImage from window.CREATOR_FILES), GAME_CONFIG.
 - Combat / Shooter / Stealth / Royale: CombatHelper (initCrosshair, shoot, attachHealthBar, createShrinkingZone, meleeCombo, checkStealthCone).
 - Platformer / Obby / Runner / Grapple: PlatformerHelper (createController with coyoteMs+jumpBufferMs+doubleJump, createCheckpoint, createRunnerTrack, attachGrapple).
 - Racing / Stunt / Flight / Derby: VehicleHelper (createCarPhysics, createFlightPhysics, createDestructibleArena).
@@ -4405,22 +4489,23 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
 - Voxel / Open World / Survival / Destruction: VoxelHelper (createWorld, placeBlock, removeBlock, raycastTarget, initHotbar) & WorldHelper (createOpenWorld, bindVehicleToggle, addWaypoint, updateDayNight, createSurvivalMeters, createPhysicsRagdollOrJoints).
 - Puzzle / Match-3 / 2048 / Tetris / Maze: PuzzleHelper (createTileGrid, createFallingBoard, createSlingshot, generateMaze).
 - Tycoon / Idle / City / Farm: TycoonHelper (createEconomy, formatNumber, createZoneGrid).
-- Sports / Rhythm / Board & Party: SportsHelper (createStadium, createBall, kick, updateGoalkeeper, initMatchHUD), RhythmHelper (createLanes), PartyHelper (createBoardOrDeck).
-- AAA STANDARD: Combine lighting + skybox + terrain/map + particles + sound + juice + smooth camera + HUD + working Start/Play button cleanly under ~450 lines.`
+- Sports / Rhythm / Board & Party: SportsHelper (createCompleteMatch, createStadium, createBall, kick, updateGoalkeeper, initMatchHUD), RhythmHelper (createLanes), PartyHelper (createBoardOrDeck).
+- AAA STANDARD: Combine lighting + skybox + TextureHelper materials + terrain/map + particles + sound + juice + smooth camera + HUD + live rotating 3D title overlay cleanly under ~450 lines.`
       );
     }
     if (wants3DGame) {
       extraBuildHints.push(
         `MANDATORY REAL 3D THREE.JS + BUILT-IN GAME HELPERS ARCHITECTURE (NON-NEGOTIABLE):
 - index.html MUST include \`<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>\` inside \`<head>\` BEFORE your deferred game scripts.
-- app.js MUST instantiate a real \`new THREE.Scene()\`, \`new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000)\`, \`new THREE.WebGLRenderer({ antialias: true })\` sized to the full viewport, \`THREE.AmbientLight\` + \`THREE.DirectionalLight\`, call \`window.AssetHelper.setSkybox('cyberpunk' | 'sunset' | 'space' | 'desert' | 'forest')\` so the scene has a 360° sky dome + fog (NEVER an empty black void), and set \`window.THREE = THREE;\`.
-- MUST build the 3D world, vehicles/tanks/characters, props, camera controller, juice, SFX, and HUD using real Three.js meshes AND the pre-injected helpers:
-  * \`window.AssetHelper\`: \`setSkybox('cyberpunk' | 'sunset' | 'space' | 'desert' | 'forest')\`, \`createArena({ texture: 'grid' | 'road' | 'grass', size: 140, accentColor })\` (full 3D arena floor with visible grid & perimeter landmarks), \`createLowPolyTerrain()\`, \`createCar({ color })\`, \`createTree({ x, z, scale })\`, \`createCharacter({ color })\`, \`createTexture('road' | 'grass' | 'grid')\`
-  * \`window.ControlHelper.attachThirdPerson(camera, playerMesh, { speed, acceleration: 14, distance: 10, height: 3.5, bounds: 66 })\` (or \`attachFirstPerson(camera, playerObj, opts)\`) — includes (a) smooth mouse-drag / right-click / Q & E camera orbit & mouse-wheel zoom + smooth chase lerp, AND (c) smooth dt velocity/acceleration WASD/Arrows with \`e.preventDefault()\`!
-  * \`window.GameHelper.initMiniMap({ size: 124, range: 75 })\` + \`window.GameHelper.updateMiniMap(playerMesh, { enemies, pickups, landmarks })\` in your game loop for a crisp top-right 2D Mini-Map radar!
-  * \`window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win')\` (zero external .mp3 links)
-  * \`window.JuiceHelper.shake(intensity, durationMs)\`, \`hitStop(ms)\`, \`squash(mesh)\`, \`floatingText(text, pos, { camera })\`
-  * \`window.GameHelper.setScore(val)\`, \`setHealth(hp, maxHp)\`, \`gameOver({ title, score, bestScore, onRestart })\`, \`showToast(msg, type)\`
+- app.js MUST instantiate a real \`new THREE.Scene()\`, \`new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000)\`, \`new THREE.WebGLRenderer({ antialias: true })\` sized to the full viewport, call \`window.AssetHelper.setSkybox(scene, 'cyberpunk' | 'twilight' | 'emerald' | 'desert')\` and \`window.EffectsHelper.applyStudioLighting(scene, renderer, { palette })\` (ACESFilmicToneMapping, PCFSoftShadowMap, 3-point key/hemi/rim rig, depth fog), and set \`window.THREE = THREE;\`.
+- MUST build the 3D world using procedural PBR textures, sculpted Three.js geometry (\`LatheGeometry\`, \`ExtrudeGeometry\`, \`TubeGeometry\`, multi-part articulated groups), and the pre-injected helpers (NEVER harsh unshaded \`#FF0000\`/\`#0000FF\` primaries or flat primitive boxes):
+  * \`window.TextureHelper.get('turf' | 'asphalt' | 'neon_grid' | 'brick' | 'wood' | 'metal' | 'stone', 'cyberpunk' | 'twilight' | 'emerald' | 'desert')\` and \`getMaterial(type, palette, opts)\`
+  * \`window.EffectsHelper.applyStudioLighting(scene, renderer, { palette })\`
+  * \`window.GameHelper.initTitleOverlay({ title, subtitle, controls, onPlay, camera })\` — glassmorphic title overlay floating over a live orbiting 3D camera sweep until \`PLAY\` is clicked (skipped only when using \`SportsHelper.createCompleteMatch\`, which creates its own rotating stadium title overlay).
+  * \`window.AssetHelper\`: \`setSkybox\`, \`createArena(scene, { texture, palette, size })\`, \`createLowPolyTerrain\`, \`createCar(scene, { color })\`, \`createTree(scene, { x, z, scale })\`, \`createCharacter(scene, { color })\`, \`animateCharacter\`
+  * \`window.ControlHelper.attachThirdPerson(camera, playerMesh, { speed, acceleration: 14, distance: 10, height: 3.5, bounds: 66 })\` (or \`attachFirstPerson(camera, playerObj, opts)\`)
+  * \`window.GameHelper.initMiniMap({ size: 124, range: 75 })\` + \`updateMiniMap\`, \`setScore\`, \`setHealth\`, \`gameOver\`, \`showToast\`
+  * \`window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win')\` & \`window.JuiceHelper.shake(intensity, durationMs)\`
 - STRICTLY FORBIDDEN: NEVER fake a 3D game with a flat 2D \`<canvas>\` \`getContext('2d')\` triangle or 2D top-down shapes!`
       );
     }
@@ -4476,7 +4561,7 @@ Output COMPLETE, FULL updated files from start to finish using ===FILE: index.ht
     const attachmentText = formatAttachmentsText(attachments);
     const engineerSystem = isGame ? HIGH_GRAPHICS_GAME_SYSTEM_PROMPT : PRO_WEB_APP_SYSTEM_PROMPT;
     const gameVisualDesc = wants3DGame
-      ? 'REAL 3D WebGL scene powered by Three.js (<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script> in index.html, new THREE.Scene(), new THREE.PerspectiveCamera(), new THREE.WebGLRenderer(), AmbientLight + DirectionalLight, window.AssetHelper.setSkybox(\'cyberpunk\' | \'sunset\' | \'space\' | \'desert\' | \'forest\'), window.AssetHelper.createArena(...) + landmarks, window.SoundHelper.play(...), window.ControlHelper.attachThirdPerson(...), window.JuiceHelper, and window.GameHelper.initMiniMap/updateMiniMap — NEVER a flat 2D canvas triangle!)'
+      ? 'REAL 3D WebGL scene powered by Three.js (<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script> in index.html, new THREE.Scene(), new THREE.PerspectiveCamera(), new THREE.WebGLRenderer(), window.AssetHelper.setSkybox(\'cyberpunk\' | \'twilight\' | \'emerald\' | \'desert\'), window.EffectsHelper.applyStudioLighting(scene, renderer, { palette }), window.TextureHelper.get/getMaterial procedural textures, window.AssetHelper.createArena/createCharacter/createCar/createTree, window.GameHelper.initTitleOverlay live rotating 3D start screen, window.SoundHelper.play(...), window.ControlHelper.attachThirdPerson(...), and window.JuiceHelper — NEVER a flat 2D canvas triangle or harsh #FF0000/#0000FF boxes!)'
       : 'explicit canvas.width = window.innerWidth; canvas.height = window.innerHeight; + resize listener BEFORE spawning entities, active animated background + player preview on frame 1, reverse loops for (let i = arr.length - 1; i >= 0; i--), glowing procedural Canvas2D graphics';
     const baseUserPrompt = isGame
       ? `Build a complete, vibrant, immediately playable 60fps ${wants3DGame ? '3D Three.js WebGL' : 'HTML5'} game output in ONE response using ===FILE: index.html===, ===FILE: styles.css===, and ===FILE: app.js=== (complete <!DOCTYPE html>...</html> in index.html). Expose tunable gameplay constants at the top of app.js inside window.GAME_CONFIG = { speed: ..., jumpForce: ..., gravity: ..., spawnRate: ... } and read them dynamically from window.GAME_CONFIG inside the 60fps update loop. Include Google Fonts (Plus Jakarta Sans + Inter + Cairo), Tailwind CDN (<script src="https://cdn.tailwindcss.com"></script>), Lucide icons, cohesive dark/light tokens with 1px subtle borders and smooth transitions (never raw unstyled buttons, harsh #FF0000/#0000FF, or unpadded boxes), DOMContentLoaded + el?.addEventListener + event delegation, ${gameVisualDesc}, particle bursts, screen shake, zero-asset SFX via window.SoundHelper.play('laser' | 'explosion' | 'coin' | 'jump' | 'hit' | 'win'), ALL 3 simultaneous effortless control modes (smooth mouse/finger drag steering, Arrow keys + WASD + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), strict pinned button zones (D-pad bottom-5 left-5, Action bottom-5 right-5, centered inset-0 Start/Restart modal, top-4 left-4 right-4 pointer-events-none HUD), and localStorage best score for: ${prompt}`
@@ -4912,14 +4997,14 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
   {
     name: 'SportsHelper (Football / Soccer & Arcade Sports)',
     category: 'game',
-    requiredHelpers: ['SportsHelper', 'AssetHelper', 'ControlHelper', 'SoundHelper'],
+    requiredHelpers: ['SportsHelper', 'TextureHelper', 'AssetHelper', 'EffectsHelper', 'ControlHelper', 'SoundHelper'],
     triggers: [
       /\b(football|soccer|sports?|match|goal|stadium|penalty|fifa|futsal|tennis|golf|basketball|bowling|volleyball|hockey|baseball|cricket)\b/i,
     ],
     whatItDoes:
-      'Complete 3D night stadiums, striped turf, goals with nets, articulated players, diving goalkeepers, ball physics, kicking, and live match HUD.',
+      'Curved tiered 3D stadium with roof canopy, 4 floodlights, striped turf, 3D netted goals, 10 articulated players + 2 diving goalkeepers, dribble-on-touch, Space power-shot, C camera toggle, 2.5s goal-reset lock, and live rotating title overlay.',
     initSequence:
-      'const match = SportsHelper.createCompleteMatch(scene, camera); /* For non-soccer sports: AssetHelper.setSkybox(scene, "sunset"); SportsHelper.createStadium(scene); const ball = SportsHelper.createBall(scene, { onGoal: () => SoundHelper.play("win") }); SportsHelper.initMatchHUD({ home: "YOU", away: "CPU" }); */',
+      'const match = SportsHelper.createCompleteMatch(scene, camera); /* For non-soccer sports: AssetHelper.setSkybox(scene, "emerald"); EffectsHelper.applyStudioLighting(scene, renderer, { palette: "emerald" }); SportsHelper.createStadium(scene); const ball = SportsHelper.createBall(scene, { onGoal: () => SoundHelper.play("win") }); SportsHelper.initMatchHUD({ homeName: "YOU", awayName: "CPU" }); */',
     loopSequence:
       'match.update(dt); /* For custom sports: SportsHelper.updateGoalkeeper(gk, ball, dt); call SportsHelper.kick(ball, dir, power) on Space/click and SoundHelper.play("hit" | "win"). */',
     exactCodeExample:
@@ -4928,14 +5013,14 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
   {
     name: 'CombatHelper & ControlHelper (Shooters, FPS, TPS, Battle Royale & Fighting)',
     category: 'game',
-    requiredHelpers: ['CombatHelper', 'ControlHelper', 'AssetHelper', 'SoundHelper', 'JuiceHelper', 'EffectsHelper', 'GameHelper'],
+    requiredHelpers: ['CombatHelper', 'ControlHelper', 'TextureHelper', 'AssetHelper', 'SoundHelper', 'JuiceHelper', 'EffectsHelper', 'GameHelper'],
     triggers: [
       /\b(shooter|fps|tps|battle\s*royale|gun|rifle|sniper|zombie|combat|bullet\s*hell|stealth|fight(?:ing|er)?|brawler|arena\s*action|laser|tank|mech|alien|invasion|war|assault)\b/i,
     ],
     whatItDoes:
       'Dynamic crosshairs, raycast/projectile shooting, enemy health bars, shrinking battle-royale zones, melee combos, stealth cones, and smooth third/first-person WASD controls.',
     initSequence:
-      'AssetHelper.setSkybox(scene, "cyberpunk"); const arena = AssetHelper.createArena(scene, { size: 90, texture: "grid" }); const player = AssetHelper.createCharacter({ color: 0x00f0ff }); scene.add(player); const controls = ControlHelper.attachThirdPerson(camera, player, { speed: 15, bounds: 42 }); CombatHelper.initCrosshair(); CombatHelper.attachHealthBar(enemy, 100); GameHelper.initMiniMap({ size: 124, range: 60 });',
+      'AssetHelper.setSkybox(scene, "cyberpunk"); EffectsHelper.applyStudioLighting(scene, renderer, { palette: "cyberpunk" }); const arena = AssetHelper.createArena(scene, { size: 90, texture: "neon_grid", palette: "cyberpunk" }); const player = AssetHelper.createCharacter(scene, { color: 0x06b6d4 }); const controls = ControlHelper.attachThirdPerson(camera, player, { speed: 15, bounds: 42 }); CombatHelper.initCrosshair(); GameHelper.initTitleOverlay({ title: "ARENA OPS", controls: ["WASD — Move", "Click / Space — Fire"], camera, onPlay }); GameHelper.initMiniMap({ size: 124, range: 60 });',
     loopSequence:
       'controls.update(dt); AssetHelper.animateCharacter(player, controls.isMoving ? "run" : "idle", dt); /* On click/Space: CombatHelper.shoot(scene, player, enemies, { onHit }); SoundHelper.play("laser"); JuiceHelper.shake(0.18, 90); */ GameHelper.updateMiniMap(player, { enemies });',
     exactCodeExample:
@@ -4960,44 +5045,44 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
   {
     name: 'VehicleHelper (Racing, Stunt, Flight & Demolition Derby)',
     category: 'game',
-    requiredHelpers: ['VehicleHelper', 'AssetHelper', 'SoundHelper', 'JuiceHelper', 'EffectsHelper'],
+    requiredHelpers: ['VehicleHelper', 'TextureHelper', 'AssetHelper', 'SoundHelper', 'JuiceHelper', 'EffectsHelper', 'GameHelper'],
     triggers: [
       /\b(car|race|racing|racer|driving|drive|vehicle|drift|stunt|flight|fly(?:ing)?|plane|airplane|jet|helicopter|spacecraft|spaceship|derby|kart|rally|motorcycle|truck|boat)\b/i,
     ],
     whatItDoes:
       'Arcade car physics with steering, drift grip, and nitro boost, 6DOF flight physics, and destructible derby arenas.',
     initSequence:
-      'AssetHelper.setSkybox(scene, "sunset"); const track = AssetHelper.createArena(scene, { size: 180, texture: "road" }); const car = AssetHelper.createCar({ color: 0xff2a5f }); scene.add(car); const vehicle = VehicleHelper.createCarPhysics({ mesh: car, maxSpeed: 38, driftGrip: 0.92, nitroBoost: 1.6 }); /* Or VehicleHelper.createFlightPhysics({ mesh: plane }); */',
+      'AssetHelper.setSkybox(scene, "twilight"); EffectsHelper.applyStudioLighting(scene, renderer, { palette: "twilight" }); const track = AssetHelper.createArena(scene, { size: 180, texture: "asphalt", palette: "twilight" }); const car = AssetHelper.createCar(scene, { color: 0xe11d48 }); const vehicle = VehicleHelper.createCarPhysics({ mesh: car, maxSpeed: 38, driftGrip: 0.92, nitroBoost: 1.6 }); GameHelper.initTitleOverlay({ title: "APEX DRIFT", controls: ["WASD — Drive", "Shift — Nitro", "Space — Drift"], camera, onPlay });',
     loopSequence:
       'const state = vehicle.update(dt); if (state.nitroActive) EffectsHelper.spawnParticles(scene, car.position, { color: 0x38bdf8, count: 4 }); camera.position.lerp(vehicle.getChaseCameraPos(), 1 - Math.exp(-7 * dt)); camera.lookAt(car.position);',
     exactCodeExample:
-      'AssetHelper.setSkybox(scene, "sunset"); const car = AssetHelper.createCar({ color: 0xff2a5f }); scene.add(car); const vehicle = VehicleHelper.createCarPhysics({ maxSpeed: 38, driftGrip: 0.92, nitroBoost: 1.6 });',
+      'AssetHelper.setSkybox(scene, "twilight"); const car = AssetHelper.createCar(scene, { color: 0xe11d48 }); const vehicle = VehicleHelper.createCarPhysics({ mesh: car, maxSpeed: 38, driftGrip: 0.92, nitroBoost: 1.6 });',
   },
   {
     name: 'VoxelHelper (Minecraft & Block Building)',
     category: 'game',
-    requiredHelpers: ['VoxelHelper', 'AssetHelper', 'ControlHelper', 'SoundHelper'],
+    requiredHelpers: ['VoxelHelper', 'TextureHelper', 'AssetHelper', 'EffectsHelper', 'ControlHelper', 'SoundHelper', 'GameHelper'],
     triggers: [/\b(minecraft|voxel|block\s*build|sandbox\s*block|mine\s*and\s*craft|mining|craft(?:ing)?|hotbar|cubes?\s*world)\b/i],
     whatItDoes:
       'Procedural voxel terrain world generation, raycast block targeting, place/remove block mutations, and selectable hotbar UI.',
     initSequence:
-      'AssetHelper.setSkybox(scene, "forest"); const world = VoxelHelper.createWorld(scene, { size: 24 }); const controls = ControlHelper.attachFirstPerson(camera, { speed: 9 }); VoxelHelper.initHotbar(["grass", "dirt", "stone", "wood", "glass", "gold"]);',
+      'AssetHelper.setSkybox(scene, "emerald"); EffectsHelper.applyStudioLighting(scene, renderer, { palette: "emerald" }); const world = VoxelHelper.createWorld(scene, { size: 18 }); const controls = ControlHelper.attachFirstPerson(camera, { speed: 9 }); VoxelHelper.initHotbar(["grass", "dirt", "stone", "wood", "glass", "gold"]); GameHelper.initTitleOverlay({ title: "VOXEL CRAFT", controls: ["WASD — Move", "1-6 — Block", "Click — Break / Place"], camera, onPlay });',
     loopSequence:
-      'controls.update(dt); const hit = VoxelHelper.raycastTarget(camera, world); /* Left-click: VoxelHelper.removeBlock(world, hit); Right-click: VoxelHelper.placeBlock(world, hit, VoxelHelper.getSelectedBlock()); SoundHelper.play("hit"); */',
+      'controls.update(dt); const hit = VoxelHelper.raycastTarget(camera); /* Left-click: VoxelHelper.removeBlock(hit.hitPos.x, hit.hitPos.y, hit.hitPos.z); Right-click: VoxelHelper.placeBlock(hit.placePos.x, hit.placePos.y, hit.placePos.z, VoxelHelper.getSelectedBlock()); SoundHelper.play("hit"); */',
     exactCodeExample:
-      'AssetHelper.setSkybox(scene, "forest"); const world = VoxelHelper.createWorld(scene, { size: 24 }); VoxelHelper.initHotbar(["grass","dirt","stone","wood","glass","gold"]);',
+      'AssetHelper.setSkybox(scene, "emerald"); const world = VoxelHelper.createWorld(scene, { size: 18 }); VoxelHelper.initHotbar(["grass","dirt","stone","wood","glass","gold"]);',
   },
   {
     name: 'WorldHelper (Open World, GTA, Survival & City Exploration)',
     category: 'game',
-    requiredHelpers: ['WorldHelper', 'AssetHelper', 'ControlHelper', 'VehicleHelper', 'SoundHelper'],
+    requiredHelpers: ['WorldHelper', 'TextureHelper', 'AssetHelper', 'EffectsHelper', 'ControlHelper', 'VehicleHelper', 'SoundHelper', 'GameHelper'],
     triggers: [
       /\b(open\s*world|gta|zelda|explor(?:e|er|ation)|city\s*roam|free\s*roam|day[\s/]*night|waypoint|survival|wilderness|island|forest\s*surviv|biome|ragdoll)\b/i,
     ],
     whatItDoes:
       'Open-world chunk streaming, enter/exit vehicle toggle, navigation waypoints, day/night sky cycle, survival meters (hunger/thirst/stamina), and ragdoll joints.',
     initSequence:
-      'AssetHelper.setSkybox(scene, "forest"); const world = WorldHelper.createOpenWorld(scene, { theme: "city", chunkSize: 60 }); const player = AssetHelper.createCharacter({ color: 0x22d3ee }); scene.add(player); const controls = ControlHelper.attachThirdPerson(camera, player, { speed: 12 }); WorldHelper.addWaypoint(scene, { x: 40, z: -40, label: "Objective" });',
+      'const world = WorldHelper.createOpenWorld(scene, { theme: "city", size: 160 }); EffectsHelper.applyStudioLighting(scene, renderer, { palette: "twilight", keepFog: true }); const player = AssetHelper.createCharacter(scene, { color: 0x06b6d4 }); const controls = ControlHelper.attachThirdPerson(camera, player, { speed: 12 }); WorldHelper.addWaypoint(scene, { x: 40, z: -40, label: "Objective" }); GameHelper.initTitleOverlay({ title: "SKYLINE ROAM", controls: ["WASD — Move", "F — Enter/Exit Vehicle"], camera, onPlay });',
     loopSequence:
       'controls.update(dt); WorldHelper.updateDayNight(scene, dt, 0.02); world.update?.(player.position); AssetHelper.animateCharacter(player, controls.isMoving ? "run" : "idle", dt);',
     exactCodeExample:
@@ -5114,6 +5199,22 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
       '/* GameMaster manages its own timer; revert temporary modifier after ev.durationMs inside your update loop. */',
     exactCodeExample:
       'window.GameMaster?.init({ onTwist: (ev) => { /* handle ev.type */ } });',
+  },
+  {
+    name: 'EnterpriseAppKernel (Zero-Key Cloud Auth, KV DB, Charts, Grid.js Tables & XLSX/PDF Exports)',
+    category: 'app',
+    requiredHelpers: ['EnterpriseAppKernel', 'UIHelper', 'AppHelper', 'DataHelper'],
+    triggers: [
+      /\b(enterprise|saas|app\s*kernel|cloud\s*auth|kv\s*db|excel\s*export|pdf\s*export|gridjs|chartjs)\b/i,
+    ],
+    whatItDoes:
+      'Pre-loaded full-stack kernel providing EnterpriseAppKernel.auth.signIn(), EnterpriseAppKernel.db.get/set(), EnterpriseAppKernel.files.save(), EnterpriseAppKernel.chart(), EnterpriseAppKernel.table(), EnterpriseAppKernel.exportExcel(), and EnterpriseAppKernel.exportPDF().',
+    initSequence:
+      'await EnterpriseAppKernel.auth.signIn(); const records = await EnterpriseAppKernel.db.get("app_records"); EnterpriseAppKernel.table("#tableRoot", columns, records); EnterpriseAppKernel.chart("#chartCanvas", config);',
+    loopSequence:
+      '/* Event-driven interactions with automatic cloud sync via EnterpriseAppKernel.db.set() and 1-click exportExcel / exportPDF. */',
+    exactCodeExample:
+      'await EnterpriseAppKernel.db.set("key", val); EnterpriseAppKernel.exportExcel("data.xlsx", rows);',
   },
   {
     name: 'UIHelper & AppHelper & DataHelper (Core Web App Shell, Charts, Routing & Storage)',
@@ -5241,54 +5342,249 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
     exactCodeExample:
       'const rows = await FileHelper.readCsv("data.csv"); const img = await FileHelper.loadImage("hero.png");',
   },
+  {
+    name: 'SpriteGenHelper (Free Text-to-2D-Sprite & Custom AI Textures)',
+    category: 'both',
+    requiredHelpers: ['SpriteGenHelper'],
+    triggers: [
+      /\b(ai(?:[\s-]+generated)?\s*(?:\w+\s+){0,2}(?:textures?|sprites?|logos?|portraits?|icons?|art)|custom\s*(?:ai\s*)?(?:textures?|sprites?|logos?|portraits?|icons?)|text[\s-]*to[\s-]*(?:2d[\s-]*)?(?:sprites?|textures?)|generated\s*(?:textures?|sprites?)|pollinations)\b/i,
+    ],
+    whatItDoes:
+      'Returns instant CanvasTexture placeholders via generateTexture(prompt, { repeat }) that hot-swap seamlessly to Pollinations AI images with fallback, plus generateSprite(prompt) for 2D sprites, RPG portraits, item icons, and custom app logos.',
+    initSequence:
+      'const floorTex = window.SpriteGenHelper.generateTexture("weathered neon stone floor tiles", { repeat: 8 }); const badgeImg = window.SpriteGenHelper.generateSprite("minimalist cyberpunk emblem logo");',
+    loopSequence:
+      '/* Hot-swaps automatically with needsUpdate = true; graceful procedural fallback activates if offline. Never block startup awaiting image load. */',
+    exactCodeExample:
+      'const tex = SpriteGenHelper.generateTexture("mossy castle bricks", { repeat: 6 }); const portrait = SpriteGenHelper.generateSprite("pixel art knight portrait");',
+  },
+  {
+    name: 'RealismHelper (Visual Realism, PBR Materials & Studio Lighting)',
+    category: 'game',
+    requiredHelpers: ['RealismHelper'],
+    triggers: [
+      /\b(realistic|realism|photoreal|pbr|studio\s*light(?:ing)?|realistic\s*light(?:ing)?|realistic\s*(?:grass|metal|asphalt|fabric|glass|stone|water)|high[\s-]*craft|cinematic\s*light(?:ing)?|aaa\s*graphics|shadows?|reflection)\b/i,
+    ],
+    whatItDoes:
+      'Upgrades 3D scenes with ACESFilmic tone mapping, PCFSoft shadows, 3-point key/hemisphere/rim lighting, atmospheric depth fog, procedural PMREM neutral studio environment, and PBR materials via makeRealisticMaterial(type, color).',
+    initSequence:
+      'window.RealismHelper.enhanceScene(scene, renderer, { palette: "twilight" }); const roadMat = window.RealismHelper.makeRealisticMaterial("asphalt", 0x1e293b); const glassMat = window.RealismHelper.makeRealisticMaterial("glass", 0x93c5fd);',
+    loopSequence:
+      '/* Call enhanceScene once right after building the scene/arena; share makeRealisticMaterial outputs with SmoothEngine.getMaterial to avoid per-frame allocations. */',
+    exactCodeExample:
+      'RealismHelper.enhanceScene(scene, renderer); const mat = RealismHelper.makeRealisticMaterial("metal", 0x94a3b8);',
+  },
+  {
+    name: 'AssetHelper.loadGLB (Real .glb 3D Models & Animations)',
+    category: 'game',
+    requiredHelpers: ['AssetHelper.loadGLB'],
+    triggers: [
+      /\.(?:glb|gltf)\b|\b(glb|gltf|3d\s*model|animated\s*model|robot(?:\s*glb|\s*model)?|soldier(?:\s*glb|\s*model)?|fox(?:\s*glb|\s*model)?|truck(?:\s*glb|\s*model)?|helmet(?:\s*glb|\s*model)?|parrot(?:\s*glb|\s*model)?|rigged\s*character)\b/i,
+    ],
+    whatItDoes:
+      'Loads creator-uploaded .glb files (via FileHelper) or built-in open-source CDN presets ("robot", "soldier", "fox", "truck", "helmet", "parrot") with automatic Box3 bottom-center normalization, AnimationMixer clip playback, and procedural multi-part fallback.',
+    initSequence:
+      'const hero = window.AssetHelper.loadGLB(scene, "robot", { scale: 1.2, onLoad: (m) => m.userData.play("Idle") }); /* Or pass an uploaded .glb filename or https:// URL. */',
+    loopSequence:
+      '/* AnimationMixers auto-advance inside SmoothEngine.loop and renderer.render; switch clips with hero.userData.play("Running" | "Idle" | "Walk"). */',
+    exactCodeExample:
+      'const robot = AssetHelper.loadGLB(scene, "robot", { scale: 1.1 }); robot.userData.play("Walk");',
+  },
+  {
+    name: 'CloudMultiplayerHelper (Hosted Multiplayer Rooms & Global Leaderboard)',
+    category: 'both',
+    requiredHelpers: ['CloudMultiplayerHelper'],
+    triggers: [
+      /\b(multiplayer|multi[\s-]*player|online\s*multiplayer|online\s*room|global\s*leaderboard|leaderboard|high\s*scores?|top\s*10|top\s*scores?|hosted\s*room|co[\s-]*op|pvp|1v1|room\s*code|online\s*match|live\s*streak)\b/i,
+    ],
+    whatItDoes:
+      'Provides free hosted online room synchronization via joinRoom(roomCode, onSync) and persistent top-10 global leaderboards via submitScore(gameId, name, score) and getLeaderboard(gameId, limit), backed by /api/multiplayer with automatic BroadcastChannel and localStorage offline fallbacks.',
+    initSequence:
+      'const room = window.CloudMultiplayerHelper.joinRoom("ARENA1", (players, selfId) => renderRemotePlayers(players, selfId), { name: playerName }); const topScores = await window.CloudMultiplayerHelper.getLeaderboard("my-game", 10);',
+    loopSequence:
+      '/* Call room.send({ x, y, z, ry, score }) when moving (auto-throttled). On game over, call await CloudMultiplayerHelper.submitScore("my-game", playerName, finalScore) and re-render the top-10 board. */',
+    exactCodeExample:
+      'const room = CloudMultiplayerHelper.joinRoom("CUP1", (players) => {}); await CloudMultiplayerHelper.submitScore("soccer", "Alex", 3);',
+  },
+  {
+    name: 'SmoothEngine (60fps Clamped Game Loop, Pooling & Adaptive DPR)',
+    category: 'game',
+    requiredHelpers: ['SmoothEngine'],
+    triggers: [
+      /\b(60\s*fps|smooth\s*engine|object\s*pool|adaptive\s*dpr|3d|three\.?js|webgl|high\s*performance|delta\s*time|arcade\s*game)\b/i,
+    ],
+    whatItDoes:
+      'Provides a 60fps clamped-delta loop (dt <= 0.033s) with software-WebGL fenceSync pacing, adaptive GPU pixel ratio, automatic GLB mixer updates, object pooling (createPool), material caching (getMaterial), and scratch Vector3 ring buffers (vec3).',
+    initSequence:
+      'const bulletPool = window.SmoothEngine.createPool(() => new THREE.Mesh(geo, mat), (b) => b.position.set(0, 0, 0), 30); const engine = window.SmoothEngine.loop((dt) => { updateGame(dt); renderer.render(scene, camera); });',
+    loopSequence:
+      '/* Reuse pooled projectiles via bulletPool.acquire()/release(), cache materials via SmoothEngine.getMaterial(key, factory), and never allocate new geometries/materials per frame. */',
+    exactCodeExample:
+      'SmoothEngine.loop((dt) => { controls.update(dt); renderer.render(scene, camera); });',
+  },
+  {
+    name: 'BabylonAAAKernel (WebGPU + Havok WASM + HDRI & Real .glb/PBR Kernel)',
+    category: 'game',
+    requiredHelpers: ['BabylonAAAKernel'],
+    triggers: [
+      /\b(babylon(?:\.?js)?|webgpu|havok|unstoppable|aaa\s*3d|console[\s-]*grade|photoreal(?:istic)?\s*3d|hdri|high[\s-]*graphics\s*3d|rigged\s*(?:\.?glb|skeletal|character)|hvgirl|havok\s*physics|realistic\s*3d|football\s*career|arena\s*shooter|open[\s-]*world\s*city|action\s*rpg|street\s*racing|voxel\s*survival)\b/i,
+    ],
+    whatItDoes:
+      'Loads official Babylon.js CDN + Loaders + Havok WASM on demand. Auto-selects BABYLON.WebGPUEngine (silent fallback to WebGL2 Engine), enables HavokPlugin rigid-body physics, applies photorealistic HDRI environmentSpecular.env reflections + skybox, configures ACES tone-mapped DefaultRenderingPipeline (samples=4, bloomThreshold=0.8, bloomWeight=0.35), and exposes verified zero-key rigged .glb models (hvGirl, dummy, plane, ufo) and PBR albedo/normal textures (grass, floor, rock).',
+    initSequence:
+      'const k = await window.BabylonAAAKernel.init("#renderCanvas", { gravity: -9.81, skyboxBlur: 0.22 }); k.createGround({ width: 120, height: 120, texture: "grass" }); const hero = await k.loadModel("hvGirl", { position: { x: 0, y: 0, z: 0 } }); hero.play("Idle");',
+    loopSequence:
+      '/* Drive updates with k.run((dt, scene, engine) => { updateGame(dt); }); switch hero animations via hero.play("Walk" | "Idle" | "Samba"); use k.createPhysicsBody(mesh, "BOX"|"SPHERE"|"CAPSULE", { mass }) for Havok rigid bodies. */',
+    exactCodeExample:
+      'const k = await BabylonAAAKernel.init(canvas); k.createGround({ texture: "floor", size: 80 }); const hero = await k.loadModel("hvGirl"); k.run((dt) => update(dt));',
+  },
+  {
+    name: 'AppDesignHelper (Modern Shapes, Bento Layouts & Responsive App Shell)',
+    category: 'app',
+    requiredHelpers: ['AppDesignHelper'],
+    triggers: [
+      /\b(bento|hero\s*wave|app\s*shell|sidebar|drawer|dark\/light|dark\s*mode|light\s*mode|skeleton|shimmer|landing\s*page|saas|dashboard|web\s*app|website|portal|workspace|modern\s*ui|responsive\s*nav)\b/i,
+    ],
+    whatItDoes:
+      'Provides heroWave(theme) layered SVG waves & glowing geometric blobs, bentoGrid(cards) glassmorphic Bento cards with 1px borders and hover lift, createAppShell({ title, navItems, theme }) responsive sidebar + mobile drawer + dark/light toggle + Inter/Plus Jakarta Sans typography, and skeleton(rows) loading shimmers.',
+    initSequence:
+      'const shell = window.AppDesignHelper.createAppShell({ container: "#app", title: "App Name", theme: "light", navItems: [{ id: "overview", label: "Overview", icon: "📊" }, { id: "billing", label: "Billing", icon: "💳" }], onNavigate: (id) => renderView(id) }); shell.main.appendChild(window.AppDesignHelper.heroWave("indigo", { height: 140 })); window.AppDesignHelper.bentoGrid(cards, "#bentoRoot");',
+    loopSequence:
+      '/* Use shell.setActive(id) and shell.setContent(node) on navigation; show AppDesignHelper.skeleton(4, container) while loading async data. Keep total app concise under 450 lines. */',
+    exactCodeExample:
+      'const shell = AppDesignHelper.createAppShell({ title: "Studio", navItems: [{ id: "home", label: "Home" }], theme: "light" }); AppDesignHelper.bentoGrid([{ title: "Revenue", value: "$12,400", span: 2 }], shell.main);',
+  },
+  {
+    name: 'SafePaymentHelper (PCI-Safe Checkout, Subscriptions & Transaction Ledger)',
+    category: 'app',
+    requiredHelpers: ['SafePaymentHelper'],
+    triggers: [
+      /\b(payment|checkout|stripe|lemonsqueezy|lemon\s*squeezy|paddle|paypal|subscription|pricing|billing|plan|plans|membership|store|storefront|shop|ecommerce|e-commerce|marketplace|cart|booking|appointment|reservation|ticket|tickets|course|invoice|saas|order\s*history|ledger|receipt)\b/i,
+    ],
+    whatItDoes:
+      'PCI-safe createCheckout({ items, currency, promoCodes, taxRate, checkoutUrl, onSuccess }) with itemized summary, promo discount calculator, tax/subtotal math, verified HTTPS Stripe/LemonSqueezy/Paddle/PayPal handoff, and printable receipt (strictly forbidding raw credit card/CVV fields), plus ledger() order history table with Paid/Pending/Refunded status badges.',
+    initSequence:
+      'const checkout = window.SafePaymentHelper.createCheckout({ container: "#checkoutRoot", title: "Pro Plan", currency: "USD", items: [{ name: "Pro Monthly", qty: 1, price: 29, interval: "mo" }], promoCodes: { SAVE20: 0.2 }, taxRate: 0.08, checkoutUrl: "", onSuccess: () => ledger.refresh() }); const ledger = window.SafePaymentHelper.ledger("#ledgerRoot");',
+    loopSequence:
+      '/* NEVER render raw credit card, CVV, or expiry <input> fields. Call checkout.updateItems(cartItems) when cart changes and ledger.refresh() after new orders. */',
+    exactCodeExample:
+      'SafePaymentHelper.createCheckout({ items: [{ name: "Pro Plan", price: 19, qty: 1 }], currency: "USD", promoCodes: { SAVE10: 0.1 }, checkoutUrl: "" }); SafePaymentHelper.ledger("#orders");',
+  },
+  {
+    name: 'AppSafetyHelper (Automatic Security, XSS Shield, Rate Limit & Audit)',
+    category: 'app',
+    requiredHelpers: ['AppSafetyHelper'],
+    triggers: [
+      /\b(safety|security|xss|sanitize|rate\s*limit|spam|audit|privacy|parental|shield|form|chat|comment|comments|input|user\s*input|saas|dashboard|web\s*app|website|community)\b/i,
+    ],
+    whatItDoes:
+      'Protects every web app with sanitize(str) (strips <script>, onerror=, javascript: XSS), rateLimit(actionKey, maxPerMin) (blocks spam clicks/submits), audit(code) (blocks raw credit-card fields, plaintext passwords in localStorage, and exposed sk- keys, displaying a green "🛡️ Safety Verified" badge), and safetyFooter() (clean privacy & parental/user safety notice).',
+    initSequence:
+      'const audit = window.AppSafetyHelper.audit(null, { container: "#safetyBadgeSlot" }); window.AppSafetyHelper.safetyFooter({ container: shell.main, appName: "App Name" });',
+    loopSequence:
+      '/* Before saving or rendering any user input, call const clean = AppSafetyHelper.sanitize(raw); gate submit/click handlers with if (!AppSafetyHelper.rateLimit("submit", 15)) { AppProHelper.toast("Please wait a moment", "warning"); return; }. */',
+    exactCodeExample:
+      'const safe = AppSafetyHelper.sanitize(input.value); if (!AppSafetyHelper.rateLimit("post", 10)) return; AppSafetyHelper.audit(); AppSafetyHelper.safetyFooter("#footer");',
+  },
+  {
+    name: 'AppProHelper (Toasts, Confirm Dialogs, Undo/Redo, Exports & Empty States)',
+    category: 'app',
+    requiredHelpers: ['AppProHelper'],
+    triggers: [
+      /\b(toast|notification|confirm|dialog|undo|redo|history|export|csv|json|download|empty\s*state|blank\s*state|polish|saas|dashboard|web\s*app|website|tracker|planner|crm)\b/i,
+    ],
+    whatItDoes:
+      'Provides toast(msg, type) non-blocking popups, confirm(msg, onConfirm) clean confirmation dialogs (also Promise-returning), createHistory(initialState) undo/redo stack, exportData(filename, rows, "csv"|"json") 1-click download with formula-injection safety, and emptyState({ icon, title, ctaText, onAction }) so screens are never blank.',
+    initSequence:
+      'const history = window.AppProHelper.createHistory(initialRows); if (!rows.length) window.AppProHelper.emptyState({ container: "#listRoot", icon: "✨", title: "No items yet", ctaText: "Create first item", onAction: openCreateModal });',
+    loopSequence:
+      '/* Call AppProHelper.toast("Saved", "success") on actions, AppProHelper.confirm("Delete item?", () => removeItem(id), { danger: true }) before deletes, and AppProHelper.exportData("report", rows, "csv") for downloads. */',
+    exactCodeExample:
+      'AppProHelper.toast("Saved!", "success"); AppProHelper.confirm("Delete?", () => {}); AppProHelper.exportData("items", rows, "csv"); AppProHelper.emptyState({ icon: "📦", title: "Empty", ctaText: "Add", onAction: () => {} });',
+  },
 ];
+
+const PAYMENT_APP_INTENT_REGEX =
+  /\b(stores?|storefronts?|shops?|shopping|cart|checkout|ecommerce|e-commerce|marketplaces?|merch|boutiques?|baker(?:y|ies)|cafes?|restaurants?|menus?|bookings?|appointments?|reservations?|schedulers?|salons?|clinics?|hotels?|saas|subscriptions?|pricing|billing|payments?|stripe|lemonsqueezy|paddle|paypal|invoices?|plans?|memberships?|tickets?|courses?|orders?|ledgers?|receipts?|pos|sell|buy)\b/i;
 
 export function getMatchedToolsForPrompt(
   prompt: string,
   creationType?: CreationType
 ): ToolRegistryItem[] {
   const query = (prompt || '').toLowerCase();
-  const candidates = creationType
-    ? TOOL_REGISTRY.filter(item => item.category === creationType || item.category === 'both')
-    : TOOL_REGISTRY;
 
-  const scored = candidates
+  // Score ALL registry entries so blended multi-genre / game+app prompts combine every needed helper
+  const scored = TOOL_REGISTRY
     .map((item, index) => {
       let hits = 0;
       for (const rx of item.triggers) {
         if (rx.test(query)) hits += 1;
       }
       if (hits === 0) return null;
-      const categoryBonus = creationType && item.category === creationType ? 0.5 : 0;
+      const categoryBonus = creationType
+        ? item.category === creationType
+          ? 1.0
+          : item.category === 'both'
+          ? 0.5
+          : 0
+        : 0;
       return { item, score: hits + categoryBonus, index };
     })
     .filter((entry): entry is { item: ToolRegistryItem; score: number; index: number } => entry !== null)
     .sort((a, b) => b.score - a.score || a.index - b.index);
 
-  const matched = scored.map(entry => entry.item);
+  const matched: ToolRegistryItem[] = [];
+  const seen = new Set<string>();
+  const addUnique = (tool?: ToolRegistryItem) => {
+    if (!tool || seen.has(tool.name)) return;
+    seen.add(tool.name);
+    matched.push(tool);
+  };
 
-  const coreAppTool = TOOL_REGISTRY.find(t => t.name.startsWith('UIHelper & AppHelper & DataHelper'));
-  const coreCombatTool = TOOL_REGISTRY.find(t => t.name.startsWith('CombatHelper & ControlHelper'));
-
-  if (creationType === 'app') {
-    if (matched.length === 0 && coreAppTool) {
-      matched.push(coreAppTool);
-    } else if (coreAppTool && !matched.includes(coreAppTool) && matched.length < 4) {
-      matched.push(coreAppTool);
-    }
-  } else if (creationType === 'game') {
-    if (matched.length === 0 && coreCombatTool) {
-      matched.push(coreCombatTool);
-    }
-  } else if (matched.length === 0) {
-    if (isGameBuildPrompt(prompt) && coreCombatTool) {
-      matched.push(coreCombatTool);
-    } else if (coreAppTool) {
-      matched.push(coreAppTool);
-    }
+  for (const entry of scored) {
+    addUnique(entry.item);
   }
 
-  return matched.slice(0, 4);
+  const enterpriseKernelTool = TOOL_REGISTRY.find(t => t.name.startsWith('EnterpriseAppKernel'));
+  const coreAppTool = TOOL_REGISTRY.find(t => t.name.startsWith('UIHelper & AppHelper & DataHelper'));
+  const appDesignTool = TOOL_REGISTRY.find(t => t.name.startsWith('AppDesignHelper'));
+  const appSafetyTool = TOOL_REGISTRY.find(t => t.name.startsWith('AppSafetyHelper'));
+  const appProTool = TOOL_REGISTRY.find(t => t.name.startsWith('AppProHelper'));
+  const safePaymentTool = TOOL_REGISTRY.find(t => t.name.startsWith('SafePaymentHelper'));
+  const coreCombatTool = TOOL_REGISTRY.find(t => t.name.startsWith('CombatHelper & ControlHelper'));
+  const smoothEngineTool = TOOL_REGISTRY.find(t => t.name.startsWith('SmoothEngine'));
+
+  const isGameIntent = creationType === 'game' || (!creationType && isGameBuildPrompt(prompt));
+  const isAppIntent = creationType === 'app' || (!creationType && !isGameIntent);
+  const hasAnyGameTool = matched.some(t => t.category === 'game');
+  const hasCommerceOrBusiness = matched.some(
+    t => t.name.startsWith('CommerceHelper') || t.name.startsWith('BusinessHelper')
+  );
+
+  if (isAppIntent) {
+    const needsPayment = PAYMENT_APP_INTENT_REGEX.test(query) || hasCommerceOrBusiness;
+    const pinned = [enterpriseKernelTool, appDesignTool, appSafetyTool, appProTool, needsPayment ? safePaymentTool : undefined].filter(
+      (t): t is ToolRegistryItem => Boolean(t)
+    );
+    const pinnedNames = new Set(pinned.map(t => t.name));
+    const rest = matched.filter(t => !pinnedNames.has(t.name));
+    matched.length = 0;
+    matched.push(...pinned, ...rest);
+    if (coreAppTool && !hasAnyGameTool && !matched.some(t => t.name === coreAppTool.name)) {
+      matched.push(coreAppTool);
+    }
+  } else if (isGameIntent) {
+    if (matched.length === 0) {
+      addUnique(coreCombatTool);
+    }
+    if (hasAnyGameTool || matched.length > 0) {
+      addUnique(smoothEngineTool);
+    }
+  } else if (matched.length === 0) {
+    addUnique(coreAppTool);
+  }
+
+  return matched.slice(0, 14);
 }
 
 export function buildMandatoryToolSequenceDirective(
@@ -5301,11 +5597,7 @@ export function buildMandatoryToolSequenceDirective(
   if (hasAttachments) {
     const fileTool = TOOL_REGISTRY.find(t => t.name.startsWith('FileHelper'));
     if (fileTool && !matched.includes(fileTool)) {
-      if (matched.length >= 4) {
-        matched.splice(3, 1, fileTool);
-      } else {
-        matched.push(fileTool);
-      }
+      matched.push(fileTool);
     }
   }
 
@@ -5316,20 +5608,74 @@ export function buildMandatoryToolSequenceDirective(
         `   - Required Globals: ${t.requiredHelpers.join(', ')}\n` +
         `   - Role: ${t.whatItDoes}\n` +
         `   - INITIALIZATION: ${t.initSequence}\n` +
-        `   - ${isGame ? 'GAME LOOP (requestAnimationFrame)' : 'EVENTS, ROUTES & STATE'}: ${t.loopSequence}`
+        `   - ${isGame ? 'GAME LOOP (SmoothEngine.loop)' : 'EVENTS, ROUTES & STATE'}: ${t.loopSequence}`
     )
     .join('\n');
 
+  const compositionNote =
+    matched.length > 1
+      ? `MULTI-GENRE COMPOSITION (${matched.length} helpers combined): Wire ALL ${matched.length} matched helpers cleanly together in ONE cohesive project so every requested mechanic, visual upgrade, model, multiplayer room, or storefront feature works together seamlessly.\n`
+      : '';
+
   const coreRule = isGame
-    ? 'ALWAYS call the pre-injected runtime helpers (AssetHelper, ControlHelper, SoundHelper, plus the matched genre helper above) in exact INITIALIZATION -> GAME LOOP order. NEVER replace them with raw unstyled BoxGeometry placeholders or broken manual keyboard physics, NEVER redeclare window.*Helper, and NEVER use optional chaining (?.) on the left side of = (write `if (obj) obj.prop = val`).'
-    : 'ALWAYS call the pre-injected runtime helpers (UIHelper, AppHelper, DataHelper, plus the matched category helper above) in exact INITIALIZATION -> EVENTS/ROUTES order. NEVER build raw unstyled HTML boxes or idle requestAnimationFrame loops, NEVER add a fake login wall unless explicitly requested, NEVER redeclare window.*Helper, and NEVER use optional chaining (?.) on the left side of = (write `if (obj) obj.prop = val`).';
+    ? 'ALWAYS call the pre-injected runtime helpers (SmoothEngine, RealismHelper, SpriteGenHelper, TextureHelper, AssetHelper / AssetHelper.loadGLB, CloudMultiplayerHelper, EffectsHelper.applyStudioLighting, ControlHelper, SoundHelper, GameHelper.initTitleOverlay, plus the matched genre helpers above) in exact INITIALIZATION -> GAME LOOP order. window.FinalAuditHelper runs automatically before render to verify controls, lighting, and helpers. NEVER replace them with raw unstyled BoxGeometry placeholders or broken manual keyboard physics, NEVER use harsh unshaded #FF0000/#0000FF primaries, NEVER redeclare window.*Helper, and NEVER use optional chaining (?.) on the left side of = (write `if (obj) obj.prop = val`).'
+    : 'ALWAYS call the pre-injected runtime helpers (AppDesignHelper, AppSafetyHelper, AppProHelper, SafePaymentHelper for store/booking/SaaS, plus UIHelper, AppHelper, DataHelper, SpriteGenHelper, CloudMultiplayerHelper, and the matched category helpers above) in exact INITIALIZATION -> EVENTS/ROUTES order. NEVER render raw credit card/CVV inputs, NEVER store plaintext passwords in localStorage, NEVER expose sk- keys, NEVER build raw unstyled HTML boxes or idle requestAnimationFrame loops, NEVER add a fake login wall unless explicitly requested, NEVER redeclare window.*Helper, NEVER use optional chaining (?.) on the left side of = (write `if (obj) obj.prop = val`), and keep total code under ~450 lines with 0 console errors.';
 
   return (
     `MANDATORY GENRE-MATCHED TOOL SEQUENCE (100% ENFORCED — DO NOT SKIP OR INVENT RAW FALLBACKS):\n` +
     `${coreRule}\n` +
+    `${compositionNote}` +
     `Follow these exact matched helper sequences for this ${isGame ? 'game' : 'app'}:\n` +
     `${sequenceBlocks}`
   );
+}
+
+const STATIC_AUDIT_RULES: Array<{ name: string; rx: RegExp }> = [
+  { name: 'SportsHelper', rx: /\b(soccer|football|pitch|stadium|goalkeeper|basketball|tennis|golf|bowling|penalty|free\s*kick)\b/i },
+  { name: 'CombatHelper', rx: /\b(shooter|fps|tps|weapon|battle\s*royale|bullet\s*hell|stealth|zombie|fighting|sniper|gun)\b/i },
+  { name: 'AssetHelper.loadGLB', rx: /\.(?:glb|gltf)\b|\b(glb|gltf|3d\s*model|animated\s*model|robot\s*model|soldier\s*model|fox\s*model|helmet\s*model|parrot\s*model|truck\s*model)\b/i },
+  { name: 'SpriteGenHelper', rx: /\b(ai(?:[\s-]+generated)?\s*(?:\w+\s+){0,2}(?:textures?|sprites?|logos?|portraits?|icons?|art)|custom\s*(?:ai\s*)?(?:textures?|sprites?|logos?|portraits?|icons?)|text[\s-]*to[\s-]*(?:2d[\s-]*)?(?:sprites?|textures?)|generated\s*(?:textures?|sprites?)|pollinations)\b/i },
+  { name: 'VoxelHelper', rx: /\b(voxel|minecraft|block\s*build|mine\s*blocks)\b/i },
+  { name: 'WorldHelper', rx: /\b(open[\s-]*world|gta|zelda|day[\s/]*night|survival\s*world|sandbox\s*city)\b/i },
+  { name: 'BusinessHelper', rx: /\b(crm|kanban|invoice|saas|admin\s*panel|analytics|kpi|pipeline)\b/i },
+  { name: 'CommerceHelper', rx: /\b(e-?commerce|storefront|shop|shopping\s*cart|checkout|marketplace)\b/i },
+  { name: 'AIToolHelper', rx: /\b(ai\s*chat|chatbot|markdown|prompt\s*builder|ai\s*tool|ai\s*assistant|ai\s*writer|summarizer)\b/i },
+  { name: 'CloudMultiplayerHelper', rx: /\b(multiplayer|leaderboard|high\s*scores?|online\s*room|co-?op|pvp|1v1)\b/i },
+  { name: 'SmoothEngine', rx: /\b(3d|three\.?js|game|soccer|football|shooter|racing|platformer|voxel|open[\s-]*world|fps|tps|arcade)\b/i },
+  { name: 'RealismHelper', rx: /\b(3d|three\.?js|realistic|realism|pbr|studio\s*light|soccer|football|stadium|racing|shooter|open[\s-]*world|fps|tps)\b/i },
+  { name: 'SoundHelper', rx: /\b(game|sound|audio|sfx|soccer|football|shooter|racing|platformer|arcade|rhythm)\b/i },
+];
+
+export function getAuditRequiredHelpers(prompt: string): string[] {
+  const q = prompt || '';
+  return STATIC_AUDIT_RULES.filter(rule => rule.rx.test(q)).map(rule => rule.name);
+}
+
+export function runStaticFinalAudit(
+  code: string,
+  prompt: string
+): {
+  ok: boolean;
+  requiredHelpers: string[];
+  presentHelpers: string[];
+  missingHelpers: string[];
+  hasControlBindings: boolean;
+} {
+  const src = code || '';
+  const requiredHelpers = getAuditRequiredHelpers(prompt);
+  const presentHelpers = requiredHelpers.filter(name => src.includes(name));
+  const missingHelpers = requiredHelpers.filter(name => !src.includes(name));
+  const hasControlBindings =
+    /\b(addEventListener|ControlHelper|SportsHelper\.createCompleteMatch|PlatformerHelper|VehicleHelper|onClick|onKeyDown)\b/.test(
+      src
+    );
+  return {
+    ok: missingHelpers.length === 0 && hasControlBindings,
+    requiredHelpers,
+    presentHelpers,
+    missingHelpers,
+    hasControlBindings,
+  };
 }
 
 // ---------------------------------------------------------------------------

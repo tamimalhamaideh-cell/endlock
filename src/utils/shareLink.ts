@@ -161,6 +161,10 @@ function injectSharedRuntimeHelpers(html: string): string {
   let nextHtml = html;
   let replacedExistingThree = false;
   nextHtml = nextHtml.replace(
+    /<script\b[^>]*\bsrc\s*=\s*["'][^"']*GLTFLoader(?:\.min)?\.js[^"']*["'][^>]*>\s*<\/script>/gi,
+    ''
+  );
+  nextHtml = nextHtml.replace(
     /<script\b[^>]*\bsrc\s*=\s*["'][^"']*three(?:\.min|\.module)?(?:\.cjs)?\.js[^"']*["'][^>]*>\s*<\/script>/gi,
     () => {
       if (replacedExistingThree) return '';
@@ -172,7 +176,7 @@ function injectSharedRuntimeHelpers(html: string): string {
   const needsThreeScript =
     !replacedExistingThree &&
     !nextHtml.includes('three@0.128.0') &&
-    /\b(?:THREE|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
+    /\b(?:THREE|GLTFLoader|TextureHelper|RealismHelper|SmoothEngine|SportsHelper|CombatHelper|VehicleHelper|VoxelHelper|WorldHelper|SpriteGenHelper\.generateTexture|AssetHelper\.(?:createTree|createCar|createLowPolyTerrain|createCharacter|createArena|animateCharacter|loadGLB|setSkybox)|ControlHelper\.(?:attachThirdPerson|attachFirstPerson)|WebGLRenderer|PerspectiveCamera)\b/.test(
       nextHtml
     );
   const threeScriptTag = needsThreeScript ? buildThreeJsScriptTags() : '';
