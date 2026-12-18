@@ -54,6 +54,23 @@ export const UNSTOPPABLE_STAGE_DEFS: PipelineStageDefinition[] = [
   { id: 6, wave: 3, title: '5-Loop QA & Juice Critic', role: 'Syntax, GDD & Polish', outputs: 'All 8 files verified' },
 ];
 
+export interface UnstoppableEngineModule {
+  id: string;
+  key: string;
+  name: string;
+  role: string;
+}
+
+export const UNSTOPPABLE_SEVEN_ENGINES: UnstoppableEngineModule[] = [
+  { id: 'graphics', key: 'BabylonAAAKernel.graphics', name: 'GraphicsEngine', role: 'HDRI IBL, 2048 CSM shadows, SSAO2 & ACES' },
+  { id: 'color', key: 'BabylonAAAKernel.color', name: 'ColorEngine', role: 'Linear PBR shaders & filmic ColorCurves' },
+  { id: 'movement', key: 'BabylonAAAKernel.movement', name: 'MovementEngine', role: 'Havok capsule controller, coyote jump & Magnus spin' },
+  { id: 'fx', key: 'BabylonAAAKernel.fx', name: 'FXEngine', role: 'Hit-stop, camera shake, particles & weather' },
+  { id: 'locker', key: 'BabylonAAAKernel.locker', name: 'LockerEngine', role: '3D character skin & loadout customization' },
+  { id: 'forge', key: 'BabylonAAAKernel.forge', name: 'MapEngine', role: 'Heightmap terrain, 1,000+ instanced props & forge' },
+  { id: 'hub', key: 'BabylonAAAKernel.hub', name: 'HubEngine', role: 'Live 3D party lobby & squad room codes' },
+];
+
 export interface PipelineStageState {
   id: PipelineStageId;
   status: PipelineStageStatus;
@@ -173,6 +190,9 @@ export interface DailyChallenge {
   prompt: string;
   presetId: string;
   prizeNote: string;
+  ruleLabel?: string;
+  maxPrompts?: number;
+  maxWords?: number;
 }
 
 const DAILY_CHALLENGE_POOL: Array<Omit<DailyChallenge, 'dateKey'>> = [
@@ -221,18 +241,96 @@ const DAILY_CHALLENGE_POOL: Array<Omit<DailyChallenge, 'dateKey'>> = [
     theme: 'Voxel Survival · Base Defense',
     presetId: 'voxel',
     prizeNote: 'Top-voted build is featured in Community Showcase.',
+    ruleLabel: 'Build a game in 1 prompt (max 120 words)',
+    maxPrompts: 1,
+    maxWords: 120,
     prompt:
       'Build a 3D chunked voxel survival outpost where you mine glowing starfall ore by day, craft fortified stone walls and turrets, and defend your beacon from tactical night-raider waves.',
   },
+  {
+    title: 'Solar-Sail Dune Rally',
+    theme: 'Racing · Desert Physics',
+    presetId: 'racing',
+    prizeNote: 'Top-voted build is featured in Community Showcase.',
+    ruleLabel: 'Build a game in 1 prompt (max 110 words)',
+    maxPrompts: 1,
+    maxWords: 110,
+    prompt:
+      'Build a golden-hour 3D desert dune rally with wind-boosted drift buggies, canyon boost rings, sand-plume VFX, 5 rival AI racers, checkpoint gates, and saved lap records.',
+  },
+  {
+    title: 'Glacier Spire Parkour Dash',
+    theme: 'Action · Precision Movement',
+    presetId: 'open-world',
+    prizeNote: 'Top-voted build is featured in Community Showcase.',
+    ruleLabel: 'Build a game in 1 prompt (max 100 words)',
+    maxPrompts: 1,
+    maxWords: 100,
+    prompt:
+      'Build a crisp 3D frozen-mountain parkour time trial with coyote-time jumps, sprint momentum, moving ice bridges, gliding beacons, snow particles, and ghost-best timer HUD.',
+  },
+  {
+    title: 'Cyber Dockyard Hover Cup',
+    theme: 'Sports · High-Speed Arena',
+    presetId: 'football',
+    prizeNote: 'Top-voted build is featured in Community Showcase.',
+    ruleLabel: 'Build a game in 1 prompt (max 120 words)',
+    maxPrompts: 1,
+    maxWords: 120,
+    prompt:
+      'Build a neon-lit 3D harbor stadium hover-ball match with magnetic passes, curved Magnus power shots, diving AI keepers, boost pads, live radar minimap, and 2-minute rounds.',
+  },
+  {
+    title: 'Eclipse Citadel Siege',
+    theme: 'Action RPG · Wave Defense',
+    presetId: 'action-rpg',
+    prizeNote: 'Top-voted build is featured in Community Showcase.',
+    ruleLabel: 'Build a game in 1 prompt (max 120 words)',
+    maxPrompts: 1,
+    maxWords: 120,
+    prompt:
+      'Build a 3D twilight fortress defense RPG where you wield a glowing blade, dodge telegraphed shockwaves, recruit ally sentinels, upgrade relics between waves, and defeat the eclipse warden.',
+  },
 ];
 
+export { DAILY_CHALLENGE_POOL };
+
+export function getLocalDateKey(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function createDailyChallengeForDate(date = new Date()): DailyChallenge {
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(date.getUTCDate()).padStart(2, '0');
-  const dayIndex = Math.floor(Date.UTC(year, date.getUTCMonth(), date.getUTCDate()) / 86400000);
-  const picked = DAILY_CHALLENGE_POOL[Math.abs(dayIndex) % DAILY_CHALLENGE_POOL.length];
-  return { ...picked, dateKey: `${year}-${month}-${day}` };
+  const year = date.getFullYear();
+  const monthIdx = date.getMonth();
+  const dayNum = date.getDate();
+  const localDayIndex = Math.floor(Date.UTC(year, monthIdx, dayNum) / 86400000);
+  const picked = DAILY_CHALLENGE_POOL[Math.abs(localDayIndex) % DAILY_CHALLENGE_POOL.length];
+  return {
+    ruleLabel: 'Build a game in 1 prompt (max 120 words)',
+    maxPrompts: 1,
+    maxWords: 120,
+    ...picked,
+    dateKey: getLocalDateKey(date),
+  };
+}
+
+export function buildUnstoppableEvolvePrompt(currentPrompt: string, projectMapJson?: string): string {
+  const base = currentPrompt.trim() || 'Upgrade this 3D game to full AAA polish';
+  return [
+    base,
+    '',
+    '[EVOLVE GAME — TARGETED AAA UPGRADE PASS]',
+    'Elevate this existing 3D game across all 7 BabylonAAAKernel engines while preserving every working mechanic:',
+    '- Sharper GraphicsEngine lighting, deeper ColorEngine PBR contrast & rim highlights, and richer arena landmarks.',
+    '- Tighter MovementEngine feel (coyote jump, sprint FOV punch, Magnus curve where applicable) and stronger FXEngine hit-stop/particles.',
+    '- Smarter tactical AI bot spacing, flanking, and fairer attack pacing, plus richer Web Audio SFX and sleeker HUD feedback.',
+    projectMapJson ? `Maintain compatibility with PROJECT_MAP.json:\n${projectMapJson}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export interface GddConfig {
@@ -407,7 +505,7 @@ async function waitForPuterBrief(signal?: AbortSignal): Promise<ReturnType<typeo
   if (typeof document === 'undefined') return null;
   const pendingTag = document.querySelector('script[src*="puter.com"]');
   if (!pendingTag) return null;
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 10; i++) {
     await sleepWithAbort(200, signal);
     const fn = getPuterChatFn();
     if (fn) return fn;
@@ -669,6 +767,8 @@ export async function generateWithZeroKeyWaterfall(
         timeoutMs,
         purpose,
         signal,
+        skipPuter: true,
+        preferByokBackup: true,
       });
       const text = (res.text || '').trim();
       if (text) {
@@ -1231,7 +1331,29 @@ export function hydrateEventBusJs(gdd: ParsedGDD): string {
 }
 
 export function hydrateEngineJs(gdd: ParsedGDD): string {
-  return `// engine.js — BabylonAAAKernel (WebGPU + Havok WASM + HDRI + ACES) Core Lifecycle
+  const genreHaystack = `${gdd.genre} ${gdd.title} ${gdd.tagline} ${gdd.summary}`.toLowerCase();
+  const isFootball = /(football|soccer|stadium|pitch|striker)/i.test(genreHaystack);
+  const isNeon = /(shoot|fps|arena|cyber|neon|race|racing|drift|street|open[-_ ]?world|city)/i.test(genreHaystack);
+  const isVoxel = /(voxel|craft|desert|sand|dune|surviv)/i.test(genreHaystack);
+  const graphicsPreset = isFootball ? 'stadium_night' : isNeon ? 'cyberpunk_neon' : 'golden_hour';
+  const colorGrade = isFootball
+    ? 'champions_night'
+    : isNeon
+      ? 'cyber_neon'
+      : isVoxel
+        ? 'desert_arena'
+        : 'sunset_royale';
+  const forgeBiome = isFootball
+    ? 'stadium'
+    : isNeon
+      ? 'neon_city'
+      : isVoxel
+        ? 'desert'
+        : 'alpine';
+  const wantsRain = /(rain|storm|monsoon|drizzle|tempest)/i.test(genreHaystack);
+  const defaultBeta = isFootball ? '1.02' : '1.12';
+
+  return `// engine.js — BabylonAAAKernel (7-Engine WebGPU + Havok WASM + HDRI + ACES) Core Lifecycle
 (function() {
   var tickListeners = [];
   var state = {
@@ -1245,7 +1367,11 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
     rendererType: 'webgl2',
     physicsReady: false,
     followTarget: null,
-    shakeIntensity: 0
+    shakeIntensity: 0,
+    graphicsPreset: ${JSON.stringify(graphicsPreset)},
+    colorGrade: ${JSON.stringify(colorGrade)},
+    forgeBiome: ${JSON.stringify(forgeBiome)},
+    defaultBeta: ${defaultBeta}
   };
 
   function syncLiveConfig() {
@@ -1296,26 +1422,62 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
 
       if (window.GameConfig && k.camera) {
         k.camera.radius = window.GameConfig.cameraRadius || 16;
-        k.camera.beta = ${gdd.genre === 'football' ? '1.02' : '1.12'};
+        k.camera.beta = state.defaultBeta;
       }
 
-      // Build PBR ground with Havok static rigid body
+      // Base static ground for instant physics until forged heightmap bakes
       k.createGround({
         name: 'arenaGround',
         width: (cfg.arenaSize || 120),
         height: (cfg.arenaSize || 120),
-        texture: cfg.texturePreset || '${gdd.config.texturePreset}',
+        texture: cfg.texturePreset || ${JSON.stringify(gdd.config.texturePreset)},
         repeat: Math.max(8, Math.round((cfg.arenaSize || 120) / 5)),
         physics: true
       });
 
+      // 1) GraphicsEngine: HDRI IBL, 2048 Cascaded Shadows, SSAO2, 4x MSAA/FXAA/ACES, 45fps Auto-FPS
+      var hasCsm = false;
+      try {
+        if (k.graphics && typeof k.graphics.applyPreset === 'function') {
+          var gRes = k.graphics.applyPreset(cfg.graphicsPreset || state.graphicsPreset);
+          hasCsm = Boolean(gRes && gRes.hasCascadedShadows);
+        }
+      } catch (e) {}
+
+      // 2) ColorEngine: Filmic ColorCurves grading & linear PBR
+      try {
+        if (k.color && typeof k.color.applyColorGrade === 'function') {
+          k.color.applyColorGrade(cfg.colorGrade || state.colorGrade);
+        }
+      } catch (e) {}
+
+      // 6) MapEngine (Forge): Sculpted heightmap terrain + 1,080+ thin-instanced props + static Havok collider
+      try {
+        if (k.forge && typeof k.forge.buildMap === 'function') {
+          k.forge.buildMap({
+            biome: cfg.forgeBiome || state.forgeBiome,
+            size: Math.max(140, Number(cfg.arenaSize) || 160),
+            propCount: 1080
+          });
+        }
+      } catch (e) {}
+
+      // 4) Optional ambient rain weather when described in the concept
+      if (${wantsRain ? 'true' : 'false'}) {
+        try {
+          if (k.fx && typeof k.fx.spawnWeather === 'function') k.fx.spawnWeather('rain', 110);
+        } catch (e) {}
+      }
+
       // Notify runtime badge if present in HUD
       var badge = document.getElementById('hud-renderer-mode');
       if (badge) {
-        badge.textContent = (k.rendererType === 'webgpu' ? 'WebGPU' : 'WebGL2') + (k.physicsReady ? ' · Havok' : '');
+        badge.textContent =
+          (k.rendererType === 'webgpu' ? 'WebGPU' : 'WebGL2') +
+          (k.physicsReady ? ' · Havok' : '') +
+          (hasCsm ? ' · CSM' : '');
       }
 
-      // Hook optional SmoothEngine / RealismHelper compatibility telemetry
       window.__ENDLOCK_BABYLON_ACTIVE__ = true;
       window.__ENDLOCK_MOUNTED__ = true;
 
@@ -1324,12 +1486,17 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
         if (!state.paused) {
           for (var i = 0; i < tickListeners.length; i++) {
             try { tickListeners[i](dt, state); } catch (err) {
-              if (window.console && console.error) console.error('[GameEngine tick]', err);
+              if (window.console && console.warn) console.warn('[GameEngine tick]', err && err.message ? err.message : err);
             }
           }
         }
-        // Smooth follow camera + subtle trauma shake
-        if (state.camera && state.followTarget && state.followTarget.position && state.BABYLON) {
+        // Smooth follow camera + subtle trauma shake (paused while Hub, Locker, or Forge camera is active)
+        var modalCamActive = Boolean(
+          (k.hub && k.hub.isOpen && k.hub.isOpen()) ||
+          (k.locker && k.locker.isOpen && k.locker.isOpen()) ||
+          (k.forge && k.forge.isOpen && k.forge.isOpen())
+        );
+        if (!modalCamActive && state.camera && state.followTarget && state.followTarget.position && state.BABYLON) {
           var targetPos = state.followTarget.position;
           var desired = new state.BABYLON.Vector3(targetPos.x, (targetPos.y || 0) + 1.5, targetPos.z);
           if (state.shakeIntensity > 0.001) {
@@ -1367,7 +1534,20 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
     addCameraShake: function(amount) { state.shakeIntensity = Math.min(1.6, Math.max(state.shakeIntensity, Number(amount) || 0.25)); },
     loadModel: function(keyOrUrl, opts) { return state.kernel ? state.kernel.loadModel(keyOrUrl, opts) : Promise.resolve(null); },
     createPBRMaterial: function(name, opts) { return state.kernel ? state.kernel.createPBRMaterial(name, opts) : null; },
-    addShadowCaster: function(mesh) { if (state.kernel) state.kernel.addShadowCaster(mesh); }
+    createProMaterial: function(name, hex, opts) {
+      if (state.kernel && state.kernel.color && typeof state.kernel.color.createProMaterial === 'function') {
+        return state.kernel.color.createProMaterial(name, hex, opts);
+      }
+      return state.kernel ? state.kernel.createPBRMaterial(name, Object.assign({ color: hex }, opts || {})) : null;
+    },
+    addShadowCaster: function(mesh) {
+      if (!state.kernel || !mesh) return;
+      if (state.kernel.graphics && typeof state.kernel.graphics.registerShadowCaster === 'function') {
+        state.kernel.graphics.registerShadowCaster(mesh);
+      } else if (typeof state.kernel.addShadowCaster === 'function') {
+        state.kernel.addShadowCaster(mesh);
+      }
+    }
   };
 })();
 `;
@@ -1459,10 +1639,28 @@ export function hydratePhysicsJs(): string {
     return true;
   }
 
+  function createCharacterController(mesh, opts) {
+    var mv = window.BabylonAAAKernel && window.BabylonAAAKernel.movement;
+    if (mv && typeof mv.createProCharacterController === 'function') {
+      try { return mv.createProCharacterController(mesh, opts); } catch (e) {}
+    }
+    return null;
+  }
+
+  function applyMagnusCurve(agg, spinVec, dt) {
+    var mv = window.BabylonAAAKernel && window.BabylonAAAKernel.movement;
+    if (mv && typeof mv.applyMagnusCurve === 'function') {
+      try { return mv.applyMagnusCurve(agg, spinVec, dt); } catch (e) {}
+    }
+    return { x: 0, y: 0, z: 0 };
+  }
+
   window.GamePhysics = {
     addBox: addBox,
     addSphere: addSphere,
     addCapsule: addCapsule,
+    createCharacterController: createCharacterController,
+    applyMagnusCurve: applyMagnusCurve,
     applyImpulse: applyImpulse,
     setLinearVelocity: setLinearVelocity,
     getLinearVelocity: getLinearVelocity,
@@ -1559,7 +1757,9 @@ function buildFallbackAudioShadersJs(): string {
     var half = ((window.GameConfig && window.GameConfig.arenaSize) || 120) * 0.5;
     var accent = (window.GameConfig && window.GameConfig.accentColor) || '#38bdf8';
     var wallMat = window.GameEngine.createPBRMaterial('perimeterWallMat', { preset: 'rock', repeat: 6, roughness: 0.78 });
-    var glowMat = window.GameEngine.createPBRMaterial('beaconGlowMat', { color: accent, emissive: accent, roughness: 0.2, metallic: 0.6 });
+    var glowMat = window.GameEngine.createProMaterial
+      ? window.GameEngine.createProMaterial('beaconGlowMat', accent, { emissive: accent, roughness: 0.2, metallic: 0.6, rimIntensity: 0.55 })
+      : window.GameEngine.createPBRMaterial('beaconGlowMat', { color: accent, emissive: accent, roughness: 0.2, metallic: 0.6 });
     var sides = [
       { x: 0, z: -half, w: half * 2, d: 2 },
       { x: 0, z: half, w: half * 2, d: 2 },
@@ -1596,9 +1796,14 @@ function buildFallbackAudioShadersJs(): string {
   if (window.EventBus && window.GameEvents) {
     window.EventBus.on(window.GameEvents.ENGINE_READY, function(st) { decorateArena(st.scene); });
     window.EventBus.on(window.GameEvents.PLAYER_ACTION, function(p) { playSfx('action'); if (p && p.position) spawnBurst(p.position, null, 18); });
-    window.EventBus.on(window.GameEvents.PLAYER_HIT, function(p) { playSfx('hit'); window.GameEngine.addCameraShake(0.45); if (p && p.position) spawnBurst(p.position, '#ef4444', 28); });
+    window.EventBus.on(window.GameEvents.PLAYER_HIT, function(p) {
+      playSfx('hit');
+      var fx = window.BabylonAAAKernel && window.BabylonAAAKernel.fx;
+      if (fx && typeof fx.triggerImpactJuice === 'function' && p && p.position) fx.triggerImpactJuice(p.position, 0.85, '#ef4444');
+      else { window.GameEngine.addCameraShake(0.45); if (p && p.position) spawnBurst(p.position, '#ef4444', 28); }
+    });
     window.EventBus.on(window.GameEvents.SCORE_CHANGED, function() { playSfx('score'); });
-    window.EventBus.on(window.GameEvents.GOAL_SCORED, function(p) { playSfx('win'); window.GameEngine.addCameraShake(0.6); if (p && p.position) spawnBurst(p.position, '#10b981', 42); });
+    window.EventBus.on(window.GameEvents.GOAL_SCORED, function(p) { playSfx('win'); if (p && p.position) spawnBurst(p.position, '#10b981', 36); });
     window.EventBus.on(window.GameEvents.VFX_BURST, function(p) { if (p && p.position) spawnBurst(p.position, p.color, p.count); });
     window.EventBus.on(window.GameEvents.SFX_PLAY, function(k) { playSfx(k); });
   }
@@ -1622,7 +1827,20 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
   var player = null;
   var bots = [];
   var orb = null;
-  var orbVel = { x: 0, z: 0 };
+  var orbVel = { x: 0, y: 0, z: 0 };
+  var orbSpin = { x: 0, y: 0, z: 0 };
+  var skinListenerBound = false;
+
+  function triggerJuice(pos, intensity, colorHex) {
+    try {
+      var fx = window.BabylonAAAKernel && window.BabylonAAAKernel.fx;
+      if (fx && typeof fx.triggerImpactJuice === 'function') {
+        fx.triggerImpactJuice(pos, intensity, colorHex);
+        return;
+      }
+    } catch (e) {}
+    if (window.GameEngine && window.GameEngine.addCameraShake) window.GameEngine.addCameraShake((intensity || 0.6) * 0.5);
+  }
 
   function spawnAll() {
     var st = window.GameEngine && window.GameEngine.state;
@@ -1631,17 +1849,41 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
     if (!B || !scene) return Promise.resolve();
 
     var cfg = window.GameConfig || {};
-    var accent = cfg.accentColor || '${gdd.config.accentColor}';
+    var accent = cfg.accentColor || ${JSON.stringify(gdd.config.accentColor)};
+    var K = window.BabylonAAAKernel;
+    var savedSkin = null;
+    try {
+      if (K && K.locker && typeof K.locker.loadSkin === 'function') savedSkin = K.locker.loadSkin();
+    } catch (e) {}
+    var heroKey = (savedSkin && savedSkin.model) || cfg.heroModel || ${JSON.stringify(gdd.config.heroModel)};
 
-    var heroPromise = window.GameEngine.loadModel(cfg.heroModel || '${gdd.config.heroModel}', {
+    var heroPromise = window.GameEngine.loadModel(heroKey, {
       name: 'playerHero',
       position: { x: 0, y: 0, z: 0 },
-      fallbackColor: accent,
+      fallbackColor: (savedSkin && savedSkin.primary) || accent,
       initialAnimation: 'Idle'
     }).then(function(ctrl) {
+      if (!ctrl) return;
+      try {
+        if (K && K.locker && typeof K.locker.applySkin === 'function') K.locker.applySkin(ctrl, savedSkin);
+      } catch (e) {}
+      window.GameEngine.addShadowCaster(ctrl);
+      var controller = null;
+      try {
+        if (window.GamePhysics && typeof window.GamePhysics.createCharacterController === 'function') {
+          controller = window.GamePhysics.createCharacterController(ctrl.root, {
+            speed: Number(cfg.playerSpeed) || 11,
+            sprintMultiplier: Number(cfg.sprintMultiplier) || 1.45,
+            jumpForce: Number(cfg.jumpForce) || 11,
+            coyoteTime: 0.15,
+            gravity: Math.abs(Number(cfg.gravity) || 24)
+          });
+        }
+      } catch (e) {}
       player = {
         root: ctrl.root,
         ctrl: ctrl,
+        controller: controller,
         hp: 100,
         maxHp: 100,
         stamina: 100,
@@ -1655,15 +1897,35 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
       window.GameEngine.setFollowTarget(ctrl.root);
     });
 
-    // Dynamic physics orb / objective target
+    if (!skinListenerBound) {
+      skinListenerBound = true;
+      window.addEventListener('endlock:skinSaved', function(ev) {
+        try {
+          var nextSkin = (ev && ev.detail) || (window.BabylonAAAKernel && window.BabylonAAAKernel.locker && window.BabylonAAAKernel.locker.loadSkin && window.BabylonAAAKernel.locker.loadSkin());
+          if (player && player.ctrl && window.BabylonAAAKernel && window.BabylonAAAKernel.locker && typeof window.BabylonAAAKernel.locker.applySkin === 'function') {
+            window.BabylonAAAKernel.locker.applySkin(player.ctrl, nextSkin);
+          }
+        } catch (e) {}
+      });
+    }
+
+    // Dynamic physics orb / objective target with linear PBR + Fresnel rim-glow
     var sphere = B.MeshBuilder.CreateSphere('objectiveOrb', { diameter: 1.5, segments: 20 }, scene);
     sphere.position.set(0, 1.2, 12);
-    sphere.material = window.GameEngine.createPBRMaterial('orbMat', {
-      color: accent,
-      emissive: accent,
-      roughness: 0.18,
-      metallic: 0.55
-    });
+    sphere.material = window.GameEngine.createProMaterial
+      ? window.GameEngine.createProMaterial('orbMat', accent, {
+          emissive: accent,
+          roughness: 0.18,
+          metallic: 0.55,
+          rimColor: '#ffffff',
+          rimIntensity: 0.72
+        })
+      : window.GameEngine.createPBRMaterial('orbMat', {
+          color: accent,
+          emissive: accent,
+          roughness: 0.18,
+          metallic: 0.55
+        });
     window.GameEngine.addShadowCaster(sphere);
     var orbBody = window.GamePhysics.addSphere(sphere, { mass: 0.8, restitution: 0.72, friction: 0.35 });
     orb = { mesh: sphere, body: orbBody };
@@ -1683,6 +1945,8 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
           fallbackColor: idx % 2 === 0 ? '#f43f5e' : '#f59e0b',
           initialAnimation: 'Idle'
         }).then(function(ctrl) {
+          if (!ctrl) return;
+          window.GameEngine.addShadowCaster(ctrl);
           bots.push({
             id: 'bot_' + idx,
             team: idx % 2 === 0 ? 'rival' : 'ally',
@@ -1706,14 +1970,14 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
   function updatePlayer(dt) {
     if (!player || !player.root) return;
     var cfg = window.GameConfig || {};
+    var accent = cfg.accentColor || ${JSON.stringify(gdd.config.accentColor)};
     var move = window.GameInput.getMoveVector();
     var sprinting = window.GameInput.isSprinting() && player.stamina > 8;
-    var mult = sprinting ? (cfg.sprintMultiplier || 1.45) : 1.0;
-    if (player.loadout === 'scout') mult *= 1.15;
+    var baseSpeed = Number(cfg.playerSpeed) || 11;
+    if (player.loadout === 'scout') baseSpeed *= 1.15;
     if (sprinting && move.magnitude > 0.1) player.stamina = Math.max(0, player.stamina - dt * 28);
     else player.stamina = Math.min(100, player.stamina + dt * 22);
 
-    var speed = (cfg.playerSpeed || 11) * mult;
     var cam = window.GameEngine.state.camera;
     var alpha = cam && typeof cam.alpha === 'number' ? cam.alpha : -Math.PI / 2;
     var forwardX = -Math.cos(alpha);
@@ -1722,27 +1986,55 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
     var rightZ = forwardX;
     var wx = forwardX * move.z + rightX * move.x;
     var wz = forwardZ * move.z + rightZ * move.x;
+    var spacePressed = window.GameInput.consumePress('Space');
 
-    player.root.position.x += wx * speed * dt;
-    player.root.position.z += wz * speed * dt;
-    window.GamePhysics.clampToArena(player.root.position, 2.5);
-
-    if (Math.hypot(wx, wz) > 0.08) {
-      var targetYaw = Math.atan2(wx, wz);
-      player.root.rotationQuaternion = null;
-      player.root.rotation.y = targetYaw;
-      if (player.anim !== 'Walk') { player.anim = 'Walk'; player.ctrl.play('Walk', true); }
-    } else if (player.anim !== 'Idle') {
-      player.anim = 'Idle';
-      player.ctrl.play('Idle', true);
+    if (player.controller && typeof player.controller.update === 'function') {
+      var res = player.controller.update(dt, {
+        x: wx,
+        z: wz,
+        sprint: sprinting,
+        speedOverride: baseSpeed,
+        jumpPressed: spacePressed
+      });
+      if (res) {
+        player.grounded = Boolean(res.grounded);
+        if (res.jumped && window.EventBus && window.GameEvents) {
+          window.EventBus.emit(window.GameEvents.SFX_PLAY, 'jump');
+        }
+      }
+      window.GamePhysics.clampToArena(player.root.position, 2.5);
+      if (player.controller.collider && player.controller.collider.position) {
+        player.controller.collider.position.x = player.root.position.x;
+        player.controller.collider.position.z = player.root.position.z;
+      }
+      if (res && res.speed > 0.55) {
+        if (player.anim !== 'Walk') { player.anim = 'Walk'; player.ctrl.play('Walk', true); }
+      } else if (player.anim !== 'Idle') {
+        player.anim = 'Idle';
+        player.ctrl.play('Idle', true);
+      }
+    } else {
+      var mult = sprinting ? (cfg.sprintMultiplier || 1.45) : 1.0;
+      var speed = baseSpeed * mult;
+      player.root.position.x += wx * speed * dt;
+      player.root.position.z += wz * speed * dt;
+      window.GamePhysics.clampToArena(player.root.position, 2.5);
+      if (Math.hypot(wx, wz) > 0.08) {
+        player.root.rotationQuaternion = null;
+        player.root.rotation.y = Math.atan2(wx, wz);
+        if (player.anim !== 'Walk') { player.anim = 'Walk'; player.ctrl.play('Walk', true); }
+      } else if (player.anim !== 'Idle') {
+        player.anim = 'Idle';
+        player.ctrl.play('Idle', true);
+      }
     }
 
     if (player.cooldown > 0) player.cooldown -= dt;
     if (player.invuln > 0) player.invuln -= dt;
 
-    if ((window.GameInput.consumePress('Space') || window.GameInput.isActionDown()) && player.cooldown <= 0) {
+    if ((spacePressed || window.GameInput.isActionDown()) && player.cooldown <= 0) {
       player.cooldown = player.loadout === 'heavy' ? 0.55 : 0.35;
-      var yaw = player.root.rotation.y || 0;
+      var yaw = (player.root.rotation && player.root.rotation.y) || 0;
       var dirX = Math.sin(yaw);
       var dirZ = Math.cos(yaw);
       window.EventBus.emit(window.GameEvents.PLAYER_ACTION, {
@@ -1752,8 +2044,15 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
       if (orb && orb.mesh) {
         var dOrb = window.GamePhysics.distanceXZ(player.root.position, orb.mesh.position);
         if (dOrb < 5.5) {
-          if (orb.body) window.GamePhysics.applyImpulse(orb.body, dirX * 22, 6, dirZ * 22);
-          else { orbVel.x = dirX * 24; orbVel.z = dirZ * 24; }
+          var power = player.loadout === 'heavy' ? 28 : 22;
+          if (orb.body) window.GamePhysics.applyImpulse(orb.body, dirX * power, 6, dirZ * power);
+          else { orbVel.x = dirX * (power + 2); orbVel.y = 4.5; orbVel.z = dirZ * (power + 2); }
+          // Impart realistic side-spin (Magnus curve) based on lateral movement input
+          var curveSign = Math.abs(move.x) > 0.15 ? move.x : (sprinting ? 0.18 : 0.85);
+          orbSpin.x = 0;
+          orbSpin.y = curveSign * (sprinting ? 14 : 9);
+          orbSpin.z = 0;
+          triggerJuice(orb.mesh.position, 0.95, accent);
           window.EventBus.emit(window.GameEvents.GOAL_SCORED, { points: 100, position: orb.mesh.position });
         }
       }
@@ -1762,9 +2061,11 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
         if (b.team !== 'rival' || !b.root) continue;
         if (window.GamePhysics.distanceXZ(player.root.position, b.root.position) < 6.0) {
           b.hp -= player.loadout === 'heavy' ? 45 : 34;
+          triggerJuice(b.root.position, 0.75, '#f97316');
           window.EventBus.emit(window.GameEvents.BOT_HIT, { bot: b, position: b.root.position });
           if (b.hp <= 0) {
             b.hp = 100;
+            triggerJuice(b.root.position, 1.0, '#10b981');
             var ang = Math.random() * Math.PI * 2;
             b.root.position.set(Math.cos(ang) * 32, 0, Math.sin(ang) * 32);
             window.EventBus.emit(window.GameEvents.BOT_ELIMINATED, { bot: b, points: 50 });
@@ -1773,25 +2074,51 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
       }
     }
 
-    if (orb && orb.mesh && !orb.body) {
-      orb.mesh.position.x += orbVel.x * dt;
-      orb.mesh.position.z += orbVel.z * dt;
-      orbVel.x *= Math.pow(0.25, dt);
-      orbVel.z *= Math.pow(0.25, dt);
-      window.GamePhysics.clampToArena(orb.mesh.position, 3);
+    // Apply Magnus curve & knuckleball aerodynamics to the moving orb
+    if (orb && orb.mesh) {
+      var spinMag = Math.hypot(orbSpin.x, orbSpin.y, orbSpin.z);
+      if (orb.body) {
+        if (spinMag > 0.05) {
+          window.GamePhysics.applyMagnusCurve(orb.body, orbSpin, dt);
+        }
+      } else {
+        var spdOrb = Math.hypot(orbVel.x, orbVel.z);
+        if (spdOrb > 0.25) {
+          window.GamePhysics.applyMagnusCurve({ velocity: orbVel }, orbSpin, dt);
+        }
+        orb.mesh.position.x += orbVel.x * dt;
+        orb.mesh.position.z += orbVel.z * dt;
+        if (orb.mesh.position.y > 0.75 || orbVel.y > 0) {
+          orbVel.y -= 18 * dt;
+          orb.mesh.position.y += orbVel.y * dt;
+          if (orb.mesh.position.y < 0.75) { orb.mesh.position.y = 0.75; orbVel.y = -orbVel.y * 0.45; if (Math.abs(orbVel.y) < 0.5) orbVel.y = 0; }
+        }
+        orbVel.x *= Math.pow(0.28, dt);
+        orbVel.z *= Math.pow(0.28, dt);
+        window.GamePhysics.clampToArena(orb.mesh.position, 3);
+      }
+      var decay = Math.pow(0.55, dt);
+      orbSpin.x *= decay;
+      orbSpin.y *= decay;
+      orbSpin.z *= decay;
     }
   }
 
   function resetPositions() {
     if (player && player.root) {
-      player.root.position.set(0, 0, 0);
+      if (player.controller && typeof player.controller.teleport === 'function') {
+        player.controller.teleport(0, 0, 0);
+      } else {
+        player.root.position.set(0, 0, 0);
+      }
       player.hp = player.maxHp;
       player.stamina = 100;
       player.invuln = 1.5;
     }
     if (orb && orb.mesh) {
       orb.mesh.position.set(0, 1.2, 12);
-      orbVel.x = 0; orbVel.z = 0;
+      orbVel.x = 0; orbVel.y = 0; orbVel.z = 0;
+      orbSpin.x = 0; orbSpin.y = 0; orbSpin.z = 0;
       if (orb.body) window.GamePhysics.setLinearVelocity(orb.body, 0, 0, 0);
     }
   }
@@ -1820,6 +2147,10 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
   var selectedLoadout = 'balanced';
   var hudTimer = 0;
 
+  var pendingStart = false;
+  var engineBooted = false;
+  var uiBound = false;
+
   function loadSave() {
     try {
       var raw = localStorage.getItem(window.GameConfig.saveKey || 'endlock_aaa_save');
@@ -1842,8 +2173,52 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
   function setVisible(id, show) {
     var el = document.getElementById(id);
     if (!el) return;
-    if (show) el.classList.remove('hidden');
-    else el.classList.add('hidden');
+    try {
+      if (show) {
+        el.classList.remove('hidden');
+        var wantDisplay = el.getAttribute('data-display') || 'flex';
+        el.style.setProperty('display', wantDisplay, 'important');
+        el.style.visibility = 'visible';
+        el.style.opacity = '1';
+        var passThrough = id === 'hud-layer' || el.getAttribute('data-screen') === 'hub';
+        el.style.pointerEvents = passThrough ? 'none' : 'auto';
+        el.setAttribute('aria-hidden', 'false');
+      } else {
+        el.classList.add('hidden');
+        el.style.setProperty('display', 'none', 'important');
+        el.style.visibility = 'hidden';
+        el.style.pointerEvents = 'none';
+        el.setAttribute('aria-hidden', 'true');
+      }
+    } catch (e) {}
+  }
+
+  function focusGameCanvas() {
+    try {
+      var canvas = document.getElementById('renderCanvas') || document.querySelector('canvas');
+      if (canvas) {
+        if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '0');
+        canvas.style.pointerEvents = 'auto';
+        canvas.style.touchAction = 'none';
+        if (typeof canvas.focus === 'function') {
+          try { canvas.focus({ preventScroll: true }); } catch (e) { canvas.focus(); }
+        }
+        var engState = window.GameEngine && window.GameEngine.state;
+        if (engState && engState.camera && typeof engState.camera.attachControl === 'function') {
+          try { engState.camera.attachControl(canvas, true); } catch (e) {}
+        }
+        if (engState && engState.engine && typeof engState.engine.resize === 'function') {
+          try { engState.engine.resize(); } catch (e) {}
+        }
+      }
+      if (typeof window.focus === 'function') {
+        try { window.focus(); } catch (e) {}
+      }
+      var ac = window.__endlockAudioCtx || (window.AudioContext && window.__gameAudioCtx);
+      if (ac && ac.state === 'suspended' && typeof ac.resume === 'function') {
+        try { Promise.resolve(ac.resume()).catch(function() {}); } catch (e) {}
+      }
+    } catch (e) {}
   }
 
   function formatClock(sec) {
@@ -1907,32 +2282,110 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
     renderMinimap();
   }
 
+  function isSubEngineModalOpen() {
+    try {
+      var K = window.BabylonAAAKernel;
+      return Boolean(
+        K && (
+          (K.locker && K.locker.isOpen && K.locker.isOpen()) ||
+          (K.forge && K.forge.isOpen && K.forge.isOpen())
+        )
+      );
+    } catch (e) { return false; }
+  }
+
+  function openHubLobby() {
+    phase = 'menu';
+    pendingStart = false;
+    try { if (window.GameEngine && window.GameEngine.setPaused) window.GameEngine.setPaused(true); } catch (e) {}
+    try {
+      var K = window.BabylonAAAKernel;
+      if (K && K.locker && K.locker.isOpen && K.locker.isOpen()) K.locker.close();
+      if (K && K.forge && K.forge.isOpen && K.forge.isOpen()) K.forge.close();
+      if (K && K.fx && K.fx.getWeather && K.fx.getWeather() === 'confetti') K.fx.stopWeather();
+    } catch (e) {}
+    try {
+      if (window.GameEntities && window.GameEntities.resetPositions) window.GameEntities.resetPositions();
+    } catch (e) {}
+    setVisible('hud-layer', false);
+    setVisible('screen-pause', false);
+    setVisible('screen-end', false);
+    setVisible('screen-start', true);
+    try {
+      var cfg = window.GameConfig || {};
+      var K2 = window.BabylonAAAKernel;
+      if (K2 && K2.hub && typeof K2.hub.open === 'function') {
+        K2.hub.open({
+          title: ${JSON.stringify(gdd.title).replace(/<\/script/gi, '<\\/script')},
+          tagline: ${JSON.stringify(gdd.tagline).replace(/<\/script/gi, '<\\/script')},
+          accent: cfg.accentColor || ${JSON.stringify(gdd.config.accentColor)},
+          heroModel: cfg.heroModel || ${JSON.stringify(gdd.config.heroModel)},
+          onPlay: startMatch
+        });
+      }
+    } catch (e) {}
+  }
+
   function startMatch() {
     phase = 'playing';
+    pendingStart = true;
     score = 0;
     eliminated = 0;
     wave = 1;
     timeLeft = (window.GameConfig && window.GameConfig.matchDurationSec) || 180;
-    if (window.GameEntities) {
-      window.GameEntities.resetPositions();
-      var p = window.GameEntities.getPlayer();
-      if (p) p.loadout = selectedLoadout;
-    }
-    window.GameEngine.setPaused(false);
+    // Immediately dismiss 3D Hub, Locker, Forge & overlays and unlock full canvas focus
+    try {
+      var K = window.BabylonAAAKernel;
+      if (K && K.hub && typeof K.hub.dismiss === 'function') K.hub.dismiss({ silent: true });
+      if (K && K.locker && typeof K.locker.close === 'function') K.locker.close();
+      if (K && K.forge && typeof K.forge.close === 'function') K.forge.close();
+      if (K && K.fx && K.fx.getWeather && K.fx.getWeather() === 'confetti') K.fx.stopWeather();
+    } catch (e) {}
     setVisible('screen-start', false);
     setVisible('screen-pause', false);
     setVisible('screen-end', false);
     setVisible('hud-layer', true);
-    updateHud();
-    window.EventBus.emit(window.GameEvents.MATCH_START, { loadout: selectedLoadout });
+    try {
+      var engSt = window.GameEngine && window.GameEngine.state;
+      if (engSt && engSt.camera) {
+        engSt.camera.radius = (window.GameConfig && window.GameConfig.cameraRadius) || 16;
+        if (typeof engSt.defaultBeta === 'number') engSt.camera.beta = engSt.defaultBeta;
+      }
+    } catch (e) {}
+    focusGameCanvas();
+    try {
+      if (window.GameEntities && typeof window.GameEntities.resetPositions === 'function') {
+        window.GameEntities.resetPositions();
+      }
+      var p = window.GameEntities && typeof window.GameEntities.getPlayer === 'function' ? window.GameEntities.getPlayer() : null;
+      if (p) p.loadout = selectedLoadout;
+    } catch (e) {}
+    try {
+      if (window.GameEngine && typeof window.GameEngine.setPaused === 'function') {
+        window.GameEngine.setPaused(false);
+      }
+    } catch (e) {}
+    try { updateHud(); } catch (e) {}
+    try {
+      if (window.EventBus && window.GameEvents) {
+        window.EventBus.emit(window.GameEvents.MATCH_START, { loadout: selectedLoadout });
+      }
+    } catch (e) {}
   }
 
   function endMatch(reason) {
     if (phase === 'end') return;
     phase = 'end';
+    pendingStart = false;
     if (score > bestScore) bestScore = score;
     writeSave();
-    window.GameEngine.setPaused(true);
+    try { if (window.GameEngine) window.GameEngine.setPaused(true); } catch (e) {}
+    if (reason !== 'defeat') {
+      try {
+        var K = window.BabylonAAAKernel;
+        if (K && K.fx && typeof K.fx.spawnWeather === 'function') K.fx.spawnWeather('confetti', 80);
+      } catch (e) {}
+    }
     setVisible('hud-layer', false);
     setVisible('screen-pause', false);
     setVisible('screen-end', true);
@@ -1944,25 +2397,94 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
     if (scoreEl) scoreEl.textContent = String(score);
     if (elimEl) elimEl.textContent = String(eliminated);
     if (bestEl) bestEl.textContent = String(bestScore);
-    window.EventBus.emit(window.GameEvents.MATCH_END, { score: score, bestScore: bestScore, reason: reason });
+    try {
+      if (window.EventBus && window.GameEvents) {
+        window.EventBus.emit(window.GameEvents.MATCH_END, { score: score, bestScore: bestScore, reason: reason });
+      }
+    } catch (e) {}
   }
 
   function togglePause() {
     if (phase === 'playing') {
       phase = 'paused';
-      window.GameEngine.setPaused(true);
+      try { if (window.GameEngine) window.GameEngine.setPaused(true); } catch (e) {}
       setVisible('screen-pause', true);
     } else if (phase === 'paused') {
       phase = 'playing';
-      window.GameEngine.setPaused(false);
+      try { if (window.GameEngine) window.GameEngine.setPaused(false); } catch (e) {}
       setVisible('screen-pause', false);
-      window.EventBus.emit(window.GameEvents.MATCH_RESUME);
+      focusGameCanvas();
+      try {
+        if (window.EventBus && window.GameEvents) window.EventBus.emit(window.GameEvents.MATCH_RESUME);
+      } catch (e) {}
     }
   }
 
   function bindUi() {
+    if (uiBound) return;
+    uiBound = true;
+    window.__ENDLOCK_HUB_ACTIONS_BOUND__ = true;
     var playBtn = document.getElementById('btn-play');
-    if (playBtn) playBtn.addEventListener('click', startMatch);
+    if (playBtn) playBtn.addEventListener('click', function(ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      startMatch();
+    });
+    var lockerBtns = document.querySelectorAll('[data-hub-action="locker"]');
+    for (var li = 0; li < lockerBtns.length; li++) {
+      lockerBtns[li].addEventListener('click', function(ev) {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        var K = window.BabylonAAAKernel;
+        if (!K || !K.locker || typeof K.locker.open !== 'function') return;
+        setVisible('screen-start', false);
+        K.locker.open({
+          onSave: function() {
+            try { if (K.hub && K.hub.refreshHeroSkin) K.hub.refreshHeroSkin(); } catch (e) {}
+          },
+          onClose: function() {
+            if (phase === 'menu') setVisible('screen-start', true);
+          }
+        });
+      });
+    }
+    var forgeBtns = document.querySelectorAll('[data-hub-action="forge"]');
+    for (var fi = 0; fi < forgeBtns.length; fi++) {
+      forgeBtns[fi].addEventListener('click', function(ev) {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        var K = window.BabylonAAAKernel;
+        if (!K || !K.forge || typeof K.forge.open !== 'function') return;
+        setVisible('screen-start', false);
+        K.forge.open({
+          onClose: function() {
+            if (phase === 'menu') setVisible('screen-start', true);
+          }
+        });
+      });
+    }
+    var squadBtns = document.querySelectorAll('[data-hub-action="squad"]');
+    for (var si = 0; si < squadBtns.length; si++) {
+      squadBtns[si].addEventListener('click', function(ev) {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        var K = window.BabylonAAAKernel;
+        if (K && K.hub && typeof K.hub.toggleSquad === 'function') K.hub.toggleSquad();
+      });
+    }
+    var hubReturnBtns = document.querySelectorAll('[data-hub-action="hub"], #btn-hub-return');
+    for (var hi = 0; hi < hubReturnBtns.length; hi++) {
+      hubReturnBtns[hi].addEventListener('click', function(ev) {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        openHubLobby();
+      });
+    }
+    window.addEventListener('keydown', function(ev) {
+      if (phase !== 'menu' && phase !== 'end') return;
+      if (isSubEngineModalOpen()) return;
+      var tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (ev.key === 'Enter' || ev.code === 'Space' || ev.key === ' ') {
+        if (ev.preventDefault) ev.preventDefault();
+        startMatch();
+      }
+    });
     var resumeBtn = document.getElementById('btn-resume');
     if (resumeBtn) resumeBtn.addEventListener('click', togglePause);
     var restartBtn = document.getElementById('btn-restart');
@@ -2028,60 +2550,84 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
   }
 
   function boot() {
+    if (engineBooted) return;
+    engineBooted = true;
     loadSave();
     bindUi();
-    window.GameEngine.init('#renderCanvas').then(function() {
-      return window.GameEntities ? window.GameEntities.spawnAll() : undefined;
-    }).then(function() {
-      updateHud();
-    }).catch(function(err) {
-      if (window.console && console.error) console.error('[Gameplay boot]', err);
-    });
+    if (window.GameEngine && typeof window.GameEngine.init === 'function') {
+      window.GameEngine.init('#renderCanvas').then(function() {
+        return window.GameEntities && typeof window.GameEntities.spawnAll === 'function'
+          ? window.GameEntities.spawnAll()
+          : undefined;
+      }).then(function() {
+        if (pendingStart || phase === 'playing') {
+          try {
+            var p = window.GameEntities && window.GameEntities.getPlayer ? window.GameEntities.getPlayer() : null;
+            if (p) p.loadout = selectedLoadout;
+            if (window.GameEngine && window.GameEngine.setPaused) window.GameEngine.setPaused(false);
+            setVisible('screen-start', false);
+            setVisible('hud-layer', true);
+            focusGameCanvas();
+          } catch (e) {}
+        } else if (phase === 'menu') {
+          openHubLobby();
+        }
+        try { updateHud(); } catch (e) {}
+      }).catch(function(err) {
+        if (window.console && console.warn) console.warn('[Gameplay boot]', err && err.message ? err.message : err);
+      });
 
-    window.GameEngine.onTick(function(dt) {
-      if (phase !== 'playing') return;
-      timeLeft -= dt;
-      if (timeLeft <= 0) { endMatch('time'); return; }
-      if (window.GameEntities) window.GameEntities.updatePlayer(dt);
-      if (window.GameAIBots) window.GameAIBots.update(dt);
-      hudTimer += dt;
-      if (hudTimer >= 0.08) { hudTimer = 0; updateHud(); }
-    });
+      window.GameEngine.onTick(function(dt) {
+        if (phase !== 'playing') return;
+        timeLeft -= dt;
+        if (timeLeft <= 0) { endMatch('time'); return; }
+        if (window.GameEntities && window.GameEntities.updatePlayer) window.GameEntities.updatePlayer(dt);
+        if (window.GameAIBots && window.GameAIBots.update) window.GameAIBots.update(dt);
+        hudTimer += dt;
+        if (hudTimer >= 0.08) { hudTimer = 0; updateHud(); }
+      });
+    }
   }
 
-  window.EventBus.on(window.GameEvents.GOAL_SCORED, function(p) {
-    if (phase !== 'playing') return;
-    score += (p && p.points) || 100;
-    wave = Math.max(wave, 1 + Math.floor(score / 250));
-    window.EventBus.emit(window.GameEvents.SCORE_CHANGED, score);
-    updateHud();
-  });
-  window.EventBus.on(window.GameEvents.BOT_ELIMINATED, function(p) {
-    if (phase !== 'playing') return;
-    eliminated += 1;
-    score += (p && p.points) || 50;
-    wave = Math.max(wave, 1 + Math.floor(eliminated / 4));
-    window.EventBus.emit(window.GameEvents.SCORE_CHANGED, score);
-    updateHud();
-  });
-  window.EventBus.on(window.GameEvents.PLAYER_HIT, function(p) {
-    if (phase !== 'playing') return;
-    var player = window.GameEntities && window.GameEntities.getPlayer();
-    if (!player || player.invuln > 0) return;
-    player.hp -= (p && p.damage) || 12;
-    player.invuln = 0.65;
-    if (player.hp <= 0) endMatch('defeat');
-    updateHud();
-  });
-  window.EventBus.on(window.GameEvents.MATCH_PAUSE, togglePause);
+  if (window.EventBus && window.GameEvents) {
+    window.EventBus.on(window.GameEvents.GOAL_SCORED, function(p) {
+      if (phase !== 'playing') return;
+      score += (p && p.points) || 100;
+      wave = Math.max(wave, 1 + Math.floor(score / 250));
+      window.EventBus.emit(window.GameEvents.SCORE_CHANGED, score);
+      updateHud();
+    });
+    window.EventBus.on(window.GameEvents.BOT_ELIMINATED, function(p) {
+      if (phase !== 'playing') return;
+      eliminated += 1;
+      score += (p && p.points) || 50;
+      wave = Math.max(wave, 1 + Math.floor(eliminated / 4));
+      window.EventBus.emit(window.GameEvents.SCORE_CHANGED, score);
+      updateHud();
+    });
+    window.EventBus.on(window.GameEvents.PLAYER_HIT, function(p) {
+      if (phase !== 'playing') return;
+      var player = window.GameEntities && window.GameEntities.getPlayer();
+      if (!player || player.invuln > 0) return;
+      player.hp -= (p && p.damage) || 12;
+      player.invuln = 0.65;
+      if (player.hp <= 0) endMatch('defeat');
+      updateHud();
+    });
+    window.EventBus.on(window.GameEvents.MATCH_PAUSE, togglePause);
+  }
 
-  if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
-  else boot();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
 
   window.Gameplay = {
     start: startMatch,
     togglePause: togglePause,
     end: endMatch,
+    openHub: openHubLobby,
     getState: function() { return { phase: phase, score: score, bestScore: bestScore, timeLeft: timeLeft, wave: wave }; }
   };
 })();
@@ -2204,10 +2750,10 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
   </style>
 </head>
 <body>
-  <canvas id="renderCanvas"></canvas>
+  <canvas id="renderCanvas" tabindex="0"></canvas>
 
   <!-- Live HUD -->
-  <div id="hud-layer" class="hidden pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4">
+  <div id="hud-layer" data-display="flex" class="hidden pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4">
     <div class="flex items-start justify-between gap-3">
       <div class="rounded-2xl border border-white/15 bg-slate-950/70 px-4 py-2.5 text-white backdrop-blur-md">
         <div class="flex items-center gap-3 text-xs text-slate-300">
@@ -2256,32 +2802,52 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
     </div>
   </div>
 
-  <!-- Start Menu -->
-  <div id="screen-start" class="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/55 p-6 backdrop-blur-sm">
-    <div class="w-full max-w-lg rounded-3xl border border-white/15 bg-slate-900/85 p-7 text-white shadow-2xl backdrop-blur-xl">
-      <p class="text-xs font-medium text-slate-300">Babylon.js WebGPU · Havok Physics · HDRI</p>
-      <h1 class="mt-2 text-3xl font-extrabold tracking-tight text-white" style="text-wrap:balance">${title}</h1>
-      <p class="mt-2 text-sm leading-relaxed text-slate-300">${tagline}</p>
+  <!-- Live 3D Interactive Party Hub Overlay (transparent center showcases live 3D hero & forged world) -->
+  <div id="screen-start" data-screen="hub" data-display="flex" class="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-5 sm:p-7">
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div class="pointer-events-auto max-w-md rounded-2xl border border-white/15 bg-slate-950/45 px-5 py-4 text-white shadow-xl backdrop-blur-md">
+        <div class="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-300">
+          <span id="hub-squad-status">Squad 1/5 · Ready</span>
+          <span aria-hidden="true">·</span>
+          <span>WebGPU · Havok · HDRI</span>
+        </div>
+        <h1 class="mt-1.5 text-2xl font-extrabold tracking-tight text-white sm:text-3xl" style="text-wrap:balance">${title}</h1>
+        <p class="mt-1 text-xs leading-relaxed text-slate-200/90 sm:text-sm">${tagline}</p>
+      </div>
+    </div>
 
-      <div class="mt-5">
-        <div class="mb-2 text-xs font-semibold text-slate-300">Select Loadout</div>
+    <div class="flex flex-col-reverse items-stretch justify-between gap-4 sm:flex-row sm:items-end">
+      <div class="pointer-events-auto w-full max-w-sm rounded-2xl border border-white/15 bg-slate-950/50 p-3.5 text-white shadow-xl backdrop-blur-md">
+        <div class="mb-2 text-[11px] font-semibold tracking-wide text-slate-300">Loadout</div>
         <div class="grid grid-cols-3 gap-2">
-          <button type="button" data-loadout="balanced" data-active="1" class="rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 transition">Balanced</button>
-          <button type="button" data-loadout="scout" data-active="0" class="rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 transition">Scout +Speed</button>
-          <button type="button" data-loadout="heavy" data-active="0" class="rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 transition">Heavy +Power</button>
+          <button type="button" data-loadout="balanced" data-active="1" class="cursor-pointer rounded-xl border border-white/15 bg-white/5 px-2.5 py-2 text-xs font-semibold text-slate-100 transition hover:bg-white/10">Balanced</button>
+          <button type="button" data-loadout="scout" data-active="0" class="cursor-pointer rounded-xl border border-white/15 bg-white/5 px-2.5 py-2 text-xs font-semibold text-slate-100 transition hover:bg-white/10">Scout</button>
+          <button type="button" data-loadout="heavy" data-active="0" class="cursor-pointer rounded-xl border border-white/15 bg-white/5 px-2.5 py-2 text-xs font-semibold text-slate-100 transition hover:bg-white/10">Heavy</button>
+        </div>
+        <div class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
+          <span>WASD Move</span>
+          <span>Space Jump / Action</span>
+          <span>Shift Sprint</span>
+          <span>Drag to Orbit</span>
         </div>
       </div>
 
-      <div class="mt-5 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs text-slate-300">
-        <span>Move: WASD / Arrows</span>
-        <span>Action: Space / Click</span>
-        <span>Sprint / Boost: Shift</span>
-        <span>Pause: Esc / P</span>
+      <div class="pointer-events-auto flex flex-col gap-2 sm:w-64">
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" data-hub-action="locker" class="cursor-pointer rounded-xl border border-white/20 bg-slate-950/60 px-3 py-2.5 text-xs font-bold tracking-wide text-white shadow-lg backdrop-blur-md transition hover:border-white/35 hover:bg-slate-900/75">
+            LOCKER / SKIN
+          </button>
+          <button type="button" data-hub-action="forge" class="cursor-pointer rounded-xl border border-white/20 bg-slate-950/60 px-3 py-2.5 text-xs font-bold tracking-wide text-white shadow-lg backdrop-blur-md transition hover:border-white/35 hover:bg-slate-900/75">
+            MAP / FORGE
+          </button>
+        </div>
+        <button type="button" data-hub-action="squad" class="cursor-pointer rounded-xl border border-white/20 bg-slate-950/60 px-4 py-2.5 text-xs font-bold tracking-wide text-white shadow-lg backdrop-blur-md transition hover:border-white/35 hover:bg-slate-900/75">
+          SQUAD ROOM CODE
+        </button>
+        <button id="btn-play" data-play-btn="1" data-hub-action="play" type="button" onclick="if(window.__endlockEnterGame)window.__endlockEnterGame(event)" class="relative z-50 w-full cursor-pointer pointer-events-auto rounded-xl px-5 py-3.5 text-sm font-extrabold tracking-wide text-white shadow-xl transition hover:brightness-110 active:scale-[0.99]" style="background:${accent}">
+          PLAY MATCH
+        </button>
       </div>
-
-      <button id="btn-play" type="button" class="mt-6 w-full rounded-xl px-5 py-3 text-sm font-bold text-white shadow-lg transition hover:brightness-110" style="background:${accent}">
-        Start Match
-      </button>
     </div>
   </div>
 
@@ -2291,8 +2857,9 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
       <h2 class="text-xl font-bold">Paused</h2>
       <p class="mt-1 text-xs text-slate-400">Open Tweak Physics above to tune speed, gravity, and camera live.</p>
       <div class="mt-5 flex flex-col gap-2">
-        <button id="btn-resume" type="button" class="w-full rounded-xl px-4 py-2.5 text-sm font-bold text-white" style="background:${accent}">Resume</button>
-        <button id="btn-restart" type="button" class="w-full rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/10">Restart Match</button>
+        <button id="btn-resume" type="button" class="w-full cursor-pointer rounded-xl px-4 py-2.5 text-sm font-bold text-white" style="background:${accent}">Resume</button>
+        <button id="btn-restart" type="button" class="w-full cursor-pointer rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/10">Restart Match</button>
+        <button id="btn-hub-return" data-hub-action="hub" type="button" class="w-full cursor-pointer rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/10">Return to Hub</button>
       </div>
     </div>
   </div>
@@ -2306,7 +2873,10 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
         <div><div class="text-[11px] text-slate-400">KO / Plays</div><div id="end-elim" class="text-lg font-bold tabular-nums">0</div></div>
         <div><div class="text-[11px] text-slate-400">Best</div><div id="end-best" class="text-lg font-bold tabular-nums">0</div></div>
       </div>
-      <button type="button" onclick="window.Gameplay && window.Gameplay.start()" class="mt-5 w-full rounded-xl px-4 py-2.5 text-sm font-bold text-white" style="background:${accent}">Play Again</button>
+      <div class="mt-5 flex flex-col gap-2">
+        <button type="button" data-play-btn="1" onclick="if(window.__endlockEnterGame){window.__endlockEnterGame(event);}else if(window.Gameplay&&window.Gameplay.start){window.Gameplay.start();}" class="w-full cursor-pointer rounded-xl px-4 py-2.5 text-sm font-bold text-white" style="background:${accent}">Play Again</button>
+        <button type="button" data-hub-action="hub" class="w-full cursor-pointer rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/10">Return to Hub</button>
+      </div>
     </div>
   </div>
 </body>
@@ -2338,20 +2908,279 @@ export function bundleUnstoppableGame(files: Record<UnstoppableFileName, string>
     ''
   );
   html = html.replace(
+    /<script\b[^>]*data-unstoppable-gate\s*=\s*["'][^"']+["'][^>]*>[\s\S]*?<\/script>\s*/gi,
+    ''
+  );
+  html = html.replace(
     /<script\b[^>]*\bsrc\s*=\s*["'](?!https?:\/\/|\/\/|data:|blob:)[^"']+\.js["'][^>]*>\s*<\/script>\s*/gi,
     ''
+  );
+
+  // Ensure renderCanvas accepts keyboard/pointer/touch focus
+  html = html.replace(
+    /<canvas\b([^>]*\bid\s*=\s*["']renderCanvas["'][^>]*)>/i,
+    (m, attrs: string) => (/\btabindex\s*=/i.test(attrs) ? m : `<canvas${attrs} tabindex="0">`)
   );
 
   const safeGddJson = (files['GDD.json'] || '{}').replace(/<\/script/gi, '<\\/script');
   const scriptTags = UNSTOPPABLE_JS_ORDER.map(name => {
     const body = (files[name] || '').replace(/<\/script/gi, '<\\/script');
-    return `<script data-unstoppable-file="${name}">\n/* === ${name} === */\ntry {\n${body}\n} catch(err) { console.warn('[Endlock Auto-Heal (${name})]', err && err.message ? err.message : err); }\n</script>`;
+    return `<script data-unstoppable-file="${name}">\n/* __ENDLOCK_UNSTOPPABLE_FILE__: ${name} */\ntry {\n${body}\n} catch(err) { if (window.console && console.warn) console.warn('[Endlock Auto-Heal (${name})]', err && err.message ? err.message : err); }\n</script>`;
   }).join('\n');
+
+  const launchGateScript = `<script data-unstoppable-gate="1">
+/* __ENDLOCK_UNSTOPPABLE_LAUNCH_GATE__ */
+(function() {
+  if (window.__ENDLOCK_UNSTOPPABLE_LAUNCH_GATE_INSTALLED__) return;
+  window.__ENDLOCK_UNSTOPPABLE_LAUNCH_GATE_INSTALLED__ = true;
+  var START_SELECTORS = ['#screen-start', '[data-screen="start"]', '[data-screen="hub"]', '#endlock-hub-ui', '#title-screen', '#start-screen', '.title-overlay'];
+  var PLAY_LABEL_RE = /^\\s*(?:play(?:\\s+now|\\s+again|\\s+match)?|enter\\s*game|play\\s*[—\\-/]\\s*enter\\s*game|start(?:\\s+match|\\s+game)?|launch)\\s*$/i;
+  var entered = false;
+
+  function hideEl(el) {
+    if (!el || !el.style) return;
+    try {
+      el.classList.add('hidden');
+      el.style.setProperty('display', 'none', 'important');
+      el.style.visibility = 'hidden';
+      el.style.pointerEvents = 'none';
+      el.setAttribute('aria-hidden', 'true');
+    } catch (e) {}
+  }
+
+  function isOverlayVisible(el) {
+    if (!el || !el.style) return false;
+    if (el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.style.display === 'none' || el.style.visibility === 'hidden') return false;
+    if (el.classList && el.classList.contains('hidden')) return false;
+    try {
+      if (typeof window.getComputedStyle === 'function') {
+        var cs = window.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return false;
+      }
+    } catch (e) {}
+    return true;
+  }
+
+  function focusCanvas() {
+    try {
+      var canvas = document.getElementById('renderCanvas') || document.querySelector('canvas');
+      if (canvas) {
+        if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '0');
+        canvas.style.pointerEvents = 'auto';
+        canvas.style.touchAction = 'none';
+        if (typeof canvas.focus === 'function') {
+          try { canvas.focus({ preventScroll: true }); } catch (e) { canvas.focus(); }
+        }
+        var engState = window.GameEngine && window.GameEngine.state;
+        if (engState && engState.camera && typeof engState.camera.attachControl === 'function') {
+          try { engState.camera.attachControl(canvas, true); } catch (e) {}
+        }
+      }
+      if (typeof window.focus === 'function') {
+        try { window.focus(); } catch (e) {}
+      }
+      var ac = window.__endlockAudioCtx || window.__gameAudioCtx;
+      if (ac && ac.state === 'suspended' && typeof ac.resume === 'function') {
+        try { Promise.resolve(ac.resume()).catch(function() {}); } catch (e) {}
+      }
+    } catch (e) {}
+  }
+
+  function enterGame(ev) {
+    try {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    } catch (e) {}
+    try {
+      var K = window.BabylonAAAKernel;
+      if (K && K.hub && typeof K.hub.dismiss === 'function') K.hub.dismiss({ silent: true });
+      if (K && K.locker && typeof K.locker.close === 'function') K.locker.close();
+      if (K && K.forge && typeof K.forge.close === 'function') K.forge.close();
+      if (K && K.fx && K.fx.getWeather && K.fx.getWeather() === 'confetti') K.fx.stopWeather();
+    } catch (e) {}
+    for (var i = 0; i < START_SELECTORS.length; i++) {
+      var nodes = document.querySelectorAll ? document.querySelectorAll(START_SELECTORS[i]) : [];
+      for (var j = 0; j < nodes.length; j++) hideEl(nodes[j]);
+    }
+    hideEl(document.getElementById('screen-pause'));
+    hideEl(document.getElementById('screen-end'));
+    var hud = document.getElementById('hud-layer');
+    if (hud && hud.style) {
+      try {
+        hud.classList.remove('hidden');
+        hud.style.setProperty('display', hud.getAttribute('data-display') || 'flex', 'important');
+        hud.style.visibility = 'visible';
+        hud.style.pointerEvents = 'none';
+        hud.setAttribute('aria-hidden', 'false');
+      } catch (e) {}
+    }
+    focusCanvas();
+    var alreadyPlaying = false;
+    try {
+      if (window.Gameplay && typeof window.Gameplay.getState === 'function') {
+        var st = window.Gameplay.getState();
+        alreadyPlaying = Boolean(st && st.phase === 'playing');
+      }
+    } catch (e) {}
+    if (!alreadyPlaying && !entered) {
+      entered = true;
+      try {
+        if (window.Gameplay && typeof window.Gameplay.start === 'function') {
+          window.Gameplay.start();
+        } else {
+          if (window.GameEngine && typeof window.GameEngine.setPaused === 'function') {
+            window.GameEngine.setPaused(false);
+          }
+          if (window.EventBus && typeof window.EventBus.emit === 'function') {
+            window.EventBus.emit((window.GameEvents && window.GameEvents.MATCH_START) || 'MATCH_START', {});
+          }
+        }
+      } catch (e) {}
+      setTimeout(function() { entered = false; }, 120);
+    } else if (alreadyPlaying) {
+      try {
+        if (window.GameEngine && typeof window.GameEngine.setPaused === 'function') {
+          window.GameEngine.setPaused(false);
+        }
+      } catch (e) {}
+    }
+    setTimeout(focusCanvas, 30);
+    return true;
+  }
+
+  window.__endlockEnterGame = enterGame;
+
+  function focusPlayOrCanvas() {
+    try {
+      if (!entered) {
+        var playBtn = document.getElementById('btn-play') || document.querySelector('[data-play-btn="1"], [data-hub-action="play"]');
+        if (playBtn && typeof playBtn.focus === 'function') {
+          var rect = playBtn.getBoundingClientRect ? playBtn.getBoundingClientRect() : null;
+          if (rect && rect.width > 0 && rect.height > 0) {
+            playBtn.focus({ preventScroll: true });
+            return;
+          }
+        }
+      }
+      focusCanvas();
+    } catch (e) {}
+  }
+
+  window.addEventListener('message', function(ev) {
+    if (ev && ev.data && typeof ev.data === 'object' && ev.data.__focusPlayGame) {
+      focusPlayOrCanvas();
+    }
+  });
+
+  function prepGateElements() {
+    var canvas = document.getElementById('renderCanvas') || document.querySelector('canvas');
+    if (canvas) {
+      if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '0');
+      canvas.style.touchAction = 'none';
+      canvas.addEventListener('pointerdown', focusCanvas, { passive: true });
+    }
+    var playBtn = document.getElementById('btn-play');
+    if (playBtn && playBtn.style) {
+      playBtn.style.pointerEvents = 'auto';
+      playBtn.style.cursor = 'pointer';
+    }
+    setTimeout(focusPlayOrCanvas, 80);
+  }
+
+  function showHubStartOverlay() {
+    var startEl = document.getElementById('screen-start');
+    if (!startEl || !startEl.style) return;
+    try {
+      startEl.classList.remove('hidden');
+      startEl.style.setProperty('display', startEl.getAttribute('data-display') || 'flex', 'important');
+      startEl.style.visibility = 'visible';
+      startEl.style.opacity = '1';
+      startEl.style.pointerEvents = startEl.getAttribute('data-screen') === 'hub' ? 'none' : 'auto';
+      startEl.setAttribute('aria-hidden', 'false');
+    } catch (e) {}
+  }
+
+  document.addEventListener('click', function(ev) {
+    var target = ev && ev.target;
+    if (!target || typeof target.closest !== 'function') return;
+    var hubBtn = !window.__ENDLOCK_HUB_ACTIONS_BOUND__ && target.closest('[data-hub-action]');
+    if (hubBtn) {
+      var action = hubBtn.getAttribute('data-hub-action');
+      var K = window.BabylonAAAKernel;
+      if (action === 'locker' && K && K.locker && typeof K.locker.open === 'function') {
+        if (ev.preventDefault) ev.preventDefault();
+        hideEl(document.getElementById('screen-start'));
+        K.locker.open({
+          onSave: function() { try { if (K.hub && K.hub.refreshHeroSkin) K.hub.refreshHeroSkin(); } catch (e) {} },
+          onClose: function() { showHubStartOverlay(); }
+        });
+        return;
+      }
+      if (action === 'forge' && K && K.forge && typeof K.forge.open === 'function') {
+        if (ev.preventDefault) ev.preventDefault();
+        hideEl(document.getElementById('screen-start'));
+        K.forge.open({ onClose: function() { showHubStartOverlay(); } });
+        return;
+      }
+      if (action === 'squad' && K && K.hub && typeof K.hub.toggleSquad === 'function') {
+        if (ev.preventDefault) ev.preventDefault();
+        K.hub.toggleSquad();
+        return;
+      }
+      if (action === 'hub') {
+        if (ev.preventDefault) ev.preventDefault();
+        if (window.Gameplay && typeof window.Gameplay.openHub === 'function') {
+          window.Gameplay.openHub();
+        } else {
+          hideEl(document.getElementById('hud-layer'));
+          hideEl(document.getElementById('screen-pause'));
+          hideEl(document.getElementById('screen-end'));
+          showHubStartOverlay();
+          if (K && K.hub && typeof K.hub.open === 'function') K.hub.open({ onPlay: enterGame });
+        }
+        return;
+      }
+    }
+    var btn = target.closest('#btn-play, [data-play-btn], #screen-start button, [data-screen="start"] button, [data-screen="hub"] button, #endlock-hub-ui button, #title-screen button, #start-screen button');
+    if (!btn) return;
+    if (btn.id === 'btn-play' || btn.hasAttribute('data-play-btn')) {
+      enterGame(ev);
+      return;
+    }
+    var label = (btn.textContent || '').trim();
+    if (PLAY_LABEL_RE.test(label)) {
+      enterGame(ev);
+    }
+  }, false);
+
+  window.addEventListener('keydown', function(ev) {
+    if (!ev || (ev.key !== 'Enter' && ev.code !== 'Space' && ev.key !== ' ')) return;
+    var K = window.BabylonAAAKernel;
+    if (K && ((K.locker && K.locker.isOpen && K.locker.isOpen()) || (K.forge && K.forge.isOpen && K.forge.isOpen()))) return;
+    var tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    for (var i = 0; i < START_SELECTORS.length; i++) {
+      var el = document.querySelector ? document.querySelector(START_SELECTORS[i]) : null;
+      if (isOverlayVisible(el)) {
+        enterGame(ev);
+        return;
+      }
+    }
+  }, false);
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', prepGateElements);
+  } else {
+    prepGateElements();
+  }
+})();
+</script>`;
 
   const bundleBlock =
     `<!-- ${UNSTOPPABLE_BUNDLE_MARKER} -->\n` +
     `<script id="gdd-json" type="application/json">\n${safeGddJson}\n</script>\n` +
-    `${scriptTags}\n`;
+    `${scriptTags}\n` +
+    `${launchGateScript}\n`;
 
   if (/<\/body>/i.test(html)) {
     html = html.replace(/<\/body>/i, `${bundleBlock}</body>`);
@@ -2449,6 +3278,9 @@ export interface UnstoppablePipelineOptions extends UnstoppablePipelineCallbacks
   signal?: AbortSignal;
   cooldownMs?: number;
   enableAiQaLoops?: boolean;
+  projectMapJson?: string;
+  sprintContext?: { index: number; title: string; goal: string };
+  baseFiles?: Partial<Record<UnstoppableFileName, string>>;
 }
 
 export interface UnstoppableBuildResult {
@@ -2481,7 +3313,21 @@ export async function runUnstoppablePipeline(
     onQALoop,
     onLog,
     onProviderChange,
+    projectMapJson,
+    sprintContext,
+    baseFiles,
   } = options;
+
+  const directorContextBlock = [
+    sprintContext
+      ? `Director Sprint ${sprintContext.index + 1} (${sprintContext.title}): ${sprintContext.goal}`
+      : '',
+    projectMapJson
+      ? `PROJECT_MAP.json (keep existing symbols, keys, events & views compatible):\n${projectMapJson}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const startedAt = Date.now();
   const warnings: string[] = [];
@@ -2496,15 +3342,15 @@ export async function runUnstoppablePipeline(
   }));
 
   const files: Record<UnstoppableFileName, string> = {
-    'GDD.json': '',
-    'eventBus.js': '',
-    'engine.js': '',
-    'physics.js': '',
-    'audioShaders.js': '',
-    'entities.js': '',
-    'gameplay.js': '',
-    'aiBots.js': '',
-    'index.html': '',
+    'GDD.json': baseFiles?.['GDD.json'] || '',
+    'eventBus.js': baseFiles?.['eventBus.js'] || '',
+    'engine.js': baseFiles?.['engine.js'] || '',
+    'physics.js': baseFiles?.['physics.js'] || '',
+    'audioShaders.js': baseFiles?.['audioShaders.js'] || '',
+    'entities.js': baseFiles?.['entities.js'] || '',
+    'gameplay.js': baseFiles?.['gameplay.js'] || '',
+    'aiBots.js': baseFiles?.['aiBots.js'] || '',
+    'index.html': baseFiles?.['index.html'] || '',
   };
 
   const setStage = (id: PipelineStageId, status: PipelineStageStatus, detail: string) => {
@@ -2568,6 +3414,7 @@ export async function runUnstoppablePipeline(
 
   const gddPrompt =
     `Game vision:\n${prompt}\n\n` +
+    (directorContextBlock ? `${directorContextBlock}\n\n` : '') +
     `Genre hint: ${preset.id} (${preset.label}).\n` +
     `Return ONLY a single valid JSON object (no markdown fences) matching this exact schema:\n` +
     `${JSON.stringify(fallbackGdd, null, 2)}\n` +
@@ -2620,20 +3467,23 @@ export async function runUnstoppablePipeline(
 
   const audioPrompt =
     `Create audioShaders.js for this Babylon.js 3D game.\nGDD: ${gddCompact}\n` +
-    `Already loaded globals: window.BABYLON, window.BabylonAAAKernel, window.EventBus, window.GameEvents, window.GameConfig, window.GameEngine (on ENGINE_READY receives { scene, engine, kernel, BABYLON }), window.GamePhysics, optional window.SoundHelper.\n` +
+    (directorContextBlock ? `${directorContextBlock}\n` : '') +
+    `Already loaded globals: window.BABYLON, window.BabylonAAAKernel (7 engines: .graphics, .color, .movement, .fx, .locker, .forge, .hub), window.EventBus, window.GameEvents, window.GameConfig, window.GameEngine (on ENGINE_READY receives { scene, engine, kernel, BABYLON }), window.GamePhysics, optional window.SoundHelper.\n` +
     `Requirements:\n` +
-    `- Subscribe to GameEvents.ENGINE_READY to decorate the 3D arena/world with rich genre-authentic PBR landmarks (stadium stands/goals/floodlights for football, cover crates/ramps/beacons for shooter, city towers/roads for open-world, ruined pillars/braziers for RPG, circuit curbs/gantry for racing, voxel terrain/beacon for voxel) using GameEngine.createPBRMaterial and GamePhysics.addBox for solid walls/obstacles.\n` +
+    `- GraphicsEngine, ColorEngine, and MapEngine (heightmap + 1,000+ instanced props) are already initialized in engine.js. Subscribe to GameEvents.ENGINE_READY to add crisp genre-authentic hero landmarks (e.g. netted goals/floodlights for football, cover crates/beacons for shooter, road gantry for racing, boss altar for RPG) around the flat playable center using BabylonAAAKernel.color.createProMaterial(name, hex, opts) (linear PBR + Fresnel rim-glow — NEVER flat unshaded hex colors!) and register major casters via GameEngine.addShadowCaster(mesh) and solid walls via GamePhysics.addBox.\n` +
     `- Implement procedural Web Audio SFX + optional subtle SoundHelper delegation on PLAYER_ACTION, PLAYER_HIT, SCORE_CHANGED, GOAL_SCORED, SFX_PLAY.\n` +
-    `- Implement BABYLON.ParticleSystem bursts on VFX_BURST, PLAYER_ACTION, PLAYER_HIT, GOAL_SCORED.\n` +
+    `- Use BabylonAAAKernel.fx.triggerImpactJuice(pos, intensity, colorHex) (45ms hit-stop + directional camera shake + spark burst) on impacts/hits and BABYLON.ParticleSystem bursts on VFX_BURST.\n` +
     `- Expose window.GameAudioShaders = { playSfx, spawnBurst, setMuted, isMuted }.\n` +
     `Keep it under 220 lines. ${CLASSIC_JS_RULES}`;
 
   const htmlPrompt =
     `Create a polished, complete index.html UI shell (Tailwind CDN) for this Babylon.js 3D game.\nGDD: ${gddCompact}\n` +
+    (directorContextBlock ? `${directorContextBlock}\n` : '') +
     `Requirements:\n` +
-    `- Full-viewport <canvas id="renderCanvas"></canvas>.\n` +
-    `- Keep these exact element IDs so gameplay.js wires cleanly: #hud-layer (starts hidden), #hud-score, #hud-timer, #hud-wave, #hud-best, #hud-renderer-mode, #hud-hp-bar, #hud-stamina-bar, <canvas id="hud-minimap" width="124" height="124">, #btn-mute, #btn-pause, #screen-start, #btn-play, #screen-pause (hidden), #btn-resume, #btn-restart, #screen-end (hidden), #end-title, #end-score, #end-elim, #end-best, #touch-joystick, #touch-knob, #touch-action, #touch-sprint, and 3 loadout/team buttons with data-loadout="balanced"|"scout"|"heavy" and data-active="1"|"0".\n` +
-    `- Glassmorphic dark-slate HUD matching accent ${gdd.config.accentColor}, crisp Plus Jakarta Sans typography, mobile-only touch joystick/buttons (sm:hidden), clean unboxed metadata, tabular-nums on timers/scores.\n` +
+    `- Full-viewport <canvas id="renderCanvas" tabindex="0"></canvas> with touch-action: none.\n` +
+    `- #screen-start MUST be a transparent, pointer-events-none full-viewport floating 3D Hub overlay (data-screen="hub" data-display="flex") with NO center backdrop card so the live 3D rotating hero & forged world shine straight through the center. Place floating glassmorphic panels (pointer-events-auto) only in the corners: title/tagline/#hub-squad-status top-left, loadout buttons bottom-left, and 4 floating glassmorphic action buttons bottom-right: "LOCKER / SKIN" (data-hub-action="locker"), "MAP / FORGE" (data-hub-action="forge"), "SQUAD ROOM CODE" (data-hub-action="squad"), and "PLAY MATCH" (#btn-play data-play-btn="1" data-hub-action="play" pointer-events-auto cursor-pointer).\n` +
+    `- Keep these exact element IDs so gameplay.js wires cleanly: #hud-layer (starts hidden, pointer-events-none), #hud-score, #hud-timer, #hud-wave, #hud-best, #hud-renderer-mode, #hud-hp-bar, #hud-stamina-bar, <canvas id="hud-minimap" width="124" height="124">, #btn-mute, #btn-pause, #screen-start, #btn-play, #screen-pause (hidden, include a "Return to Hub" button with data-hub-action="hub"), #btn-resume, #btn-restart, #screen-end (hidden, include a "Return to Hub" button with data-hub-action="hub"), #end-title, #end-score, #end-elim, #end-best, #touch-joystick, #touch-knob, #touch-action, #touch-sprint, and 3 loadout buttons with data-loadout="balanced"|"scout"|"heavy" and data-active="1"|"0".\n` +
+    `- Glassmorphic dark-slate HUD matching accent ${gdd.config.accentColor}, crisp Plus Jakarta Sans typography, mobile-only touch joystick/buttons (sm:hidden), tabular-nums on timers/scores.\n` +
     `- Do NOT include <script src="*.js"> tags or inline game logic (scripts are injected automatically).\n` +
     `Output ONLY valid HTML starting with <!doctype html>.`;
 
@@ -2708,27 +3558,33 @@ export async function runUnstoppablePipeline(
 
   const entitiesPrompt =
     `Create entities.js for this Babylon.js 3D game.\nGDD: ${gddCompact}\nCONTRACT_REGISTRY: ${contractSummary}\n` +
+    (directorContextBlock ? `${directorContextBlock}\n` : '') +
     `Requirements:\n` +
-    `- Load the player character using await window.GameEngine.loadModel(GameConfig.heroModel || '${gdd.config.heroModel}', { name: 'playerHero', fallbackColor: GameConfig.accentColor }) (never blocky BoxGeometry characters!). Switch animations with ctrl.play('Idle' | 'Walk' | 'Samba').\n` +
-    `- Spawn GameConfig.botCount tactical bot actors using GameEngine.loadModel('dummy' or 'hvGirl' or 'plane' or 'ufo') with distinct teams/roles and fallback colors.\n` +
-    `- Create genre-specific dynamic Havok interactive entities (e.g. soccer ball sphere, vehicle chassis/mesh, projectiles, boss, pickups, or voxel blocks) via GamePhysics.\n` +
-    `- Implement updatePlayer(dt) using GameInput.getMoveVector(), isSprinting(), isActionDown(), consumePress('Space'), camera-relative steering, GamePhysics.clampToArena, stamina, cooldowns, and emitting GameEvents.PLAYER_ACTION / GOAL_SCORED / BOT_HIT / BOT_ELIMINATED.\n` +
-    `- Keep player.invuln = 1.5 on spawn so instant death never occurs.\n` +
+    `- Load the player character using window.GameEngine.loadModel((BabylonAAAKernel.locker.loadSkin().model) || GameConfig.heroModel || '${gdd.config.heroModel}', { name: 'playerHero', fallbackColor: GameConfig.accentColor }) (never blocky BoxGeometry characters!). Immediately apply BabylonAAAKernel.locker.applySkin(ctrl), listen to 'endlock:skinSaved' to live-reapply skin, and switch animations with ctrl.play('Idle' | 'Walk' | 'Samba').\n` +
+    `- Attach BabylonAAAKernel.movement.createProCharacterController(ctrl.root, { speed, sprintMultiplier, jumpForce, coyoteTime: 0.15, gravity }) (Havok capsule with zero tip-over inertia + 0.15s coyote-time jump + smooth accel/decel & sprint momentum) and step it inside updatePlayer(dt).\n` +
+    `- Spawn GameConfig.botCount tactical bot actors using GameEngine.loadModel('dummy' or 'hvGirl' or 'plane' or 'ufo') with distinct teams/roles and register them via GameEngine.addShadowCaster.\n` +
+    `- Build all custom mesh materials via BabylonAAAKernel.color.createProMaterial(name, hex, opts) (linear PBR + Fresnel rim-glow — NO flat unshaded hex colors). For balls/projectiles, call BabylonAAAKernel.movement.applyMagnusCurve(body, spinVec, dt) for realistic spin curve & knuckleball physics.\n` +
+    `- Trigger BabylonAAAKernel.fx.triggerImpactJuice(pos, intensity, colorHex) (45ms hit-stop + directional camera shake + sparks) on kicks, goals, and hits.\n` +
+    `- Keep player.invuln = 1.5 on spawn so instant death never occurs. Consume Space only once per tick (GameInput.consumePress('Space')).\n` +
     `- Expose window.GameEntities = { spawnAll, updatePlayer, resetPositions, getPlayer, getBots, getOrb }.\n` +
     `Keep it under 240 lines. ${CLASSIC_JS_RULES}`;
 
   const gameplayPrompt =
     `Create gameplay.js for this Babylon.js 3D game.\nGDD: ${gddCompact}\nCONTRACT_REGISTRY: ${contractSummary}\n` +
+    (directorContextBlock ? `${directorContextBlock}\n` : '') +
     `Requirements:\n` +
-    `- Boot on DOMContentLoaded (or immediately if readyState !== 'loading'): bind #btn-play, #btn-resume, #btn-restart, #btn-pause, #btn-mute, [data-loadout] buttons, and mobile #touch-joystick/#touch-knob/#touch-action/#touch-sprint.\n` +
-    `- Call window.GameEngine.init('#renderCanvas').then(() => window.GameEntities.spawnAll()).\n` +
+    `- Boot on DOMContentLoaded (or immediately if readyState !== 'loading'): bind #btn-play, #btn-resume, #btn-restart, #btn-pause, #btn-mute, [data-loadout] buttons, [data-hub-action="locker"|"forge"|"squad"|"hub"], Enter/Space keydown on the start screen (ignored while locker.isOpen() or forge.isOpen()), and mobile #touch-joystick/#touch-knob/#touch-action/#touch-sprint.\n` +
+    `- After GameEngine.init('#renderCanvas').then(() => GameEntities.spawnAll()), if phase === 'menu' and !pendingStart, open the live 3D party lobby via BabylonAAAKernel.hub.open({ title, tagline, accent, heroModel, onPlay: start }). Wire [data-hub-action="locker"] to BabylonAAAKernel.locker.open({ onSave: () => BabylonAAAKernel.hub.refreshHeroSkin(), onClose }), [data-hub-action="forge"] to BabylonAAAKernel.forge.open({ onClose }), and [data-hub-action="squad"] to BabylonAAAKernel.hub.toggleSquad().\n` +
+    `- In start(): immediately call BabylonAAAKernel.hub.dismiss({ silent: true }), locker.close(), forge.close(), hide #screen-start/#screen-pause/#screen-end (classList.add('hidden') AND style.setProperty('display','none','important') + pointerEvents='none'), reveal #hud-layer (pointerEvents='none'), restore camera radius/beta, focus #renderCanvas, resume audio safely, set phase='playing' and a pendingStart flag (even if GameEngine.init() is still resolving), and guard every helper call in try/catch.\n` +
+    `- On victory in end(), celebrate briefly with BabylonAAAKernel.fx.spawnWeather('confetti', 80) (and stop confetti when starting next match or returning to Hub).\n` +
     `- Register window.GameEngine.onTick(dt => ...) to advance timer, call GameEntities.updatePlayer(dt) and GameAIBots.update(dt), and update HUD (#hud-score, #hud-timer, #hud-wave, #hud-best, #hud-hp-bar, #hud-stamina-bar, #hud-minimap 2D canvas).\n` +
-    `- Handle full match rules, wave/lap/goal progression, upgrades/loadout stats, localStorage save under GameConfig.saveKey, pause/resume on GameEvents.MATCH_PAUSE, and end-match stats (#screen-end).\n` +
-    `- Expose window.Gameplay = { start, togglePause, end, getState }.\n` +
+    `- Handle full match rules, localStorage save under GameConfig.saveKey, pause/resume on GameEvents.MATCH_PAUSE, and end-match stats (#screen-end).\n` +
+    `- Guard all top-level EventBus.on(...) calls with if (window.EventBus && window.GameEvents) and expose window.Gameplay = { start, togglePause, end, openHub, getState }.\n` +
     `Keep it under 250 lines. ${CLASSIC_JS_RULES}`;
 
   const aiBotsPrompt =
     `Create aiBots.js for this Babylon.js 3D game.\nGDD: ${gddCompact}\nCONTRACT_REGISTRY: ${contractSummary}\n` +
+    (directorContextBlock ? `${directorContextBlock}\n` : '') +
     `Requirements:\n` +
     `- Implement a tactical finite-state-machine AI covering states: ${gdd.aiStates.join(', ')} (patrol, chase, flank, cover, attack, support/passing, retreat when low HP).\n` +
     `- Read GameEntities.getPlayer(), GameEntities.getBots(), GameEntities.getOrb() and steer smoothly using GameConfig.botSpeed, rotating bot.root.rotation.y toward velocity and playing ctrl.play('Walk' | 'Idle').\n` +

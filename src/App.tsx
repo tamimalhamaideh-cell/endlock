@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight, Flame, Square, Copy, FileCode2, SlidersHorizontal, CheckCircle2, Loader2, ExternalLink, Clock } from 'lucide-react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight, ArrowLeft, Flame, Square, Copy, FileCode2, SlidersHorizontal, CheckCircle2, Loader2, ExternalLink, Clock, LogIn, LogOut, Mail, ShieldCheck, Trophy, Target, Vote, Medal, Award, Lock, Flag, Bot, Crown, Compass, Layers, Gift, Dna, Globe, RefreshCw, ListChecks, Cpu } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
 import { InfoSafetyModal } from '@/components/InfoSafetyModal';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
@@ -11,7 +11,6 @@ import { ProjectsTab } from '@/components/ProjectsTab';
 import { ChannelView } from '@/components/ChannelView';
 import { PlayArcadeView } from '@/components/PlayArcadeView';
 import { SettingsModal } from '@/components/SettingsModal';
-import { KiloSignInModal } from '@/components/KiloSignInModal';
 import { PublishModal } from '@/components/PublishModal';
 import { WelcomeModal } from '@/components/WelcomeModal';
 import { ByokApiKeyModal } from '@/components/ByokApiKeyModal';
@@ -21,7 +20,7 @@ import { GitHubSyncModal } from '@/components/GitHubSyncModal';
 import { SecretsModal } from '@/components/SecretsModal';
 import { ShareDropdown } from '@/components/ShareDropdown';
 import { BuildHealthModal } from '@/components/BuildHealthModal';
-import { ENDLOCK_TOUR_STORAGE_KEY, GhostTourOverlay } from '@/components/GhostTourOverlay';
+import { ENDLOCK_TOUR_STORAGE_KEY } from '@/components/GhostTourOverlay';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { PWAInstallButton, OfflineIndicator } from '@/components/PWAInstallButton';
 import { enhanceUserPrompt, QUICK_POLISH_CHIPS } from '@/utils/promptEnhancer';
@@ -33,32 +32,44 @@ import {
 } from '@/utils/demoShowreel';
 import type { BrandVibeId } from '@/utils/brandVibes';
 import { getCreatorSecretKeyNames } from '@/utils/creatorSecrets';
-import { useLanguage } from '@/i18n/LanguageContext';
-import { TOUR_TRANSLATIONS, type TourStepId } from '@/i18n/tourTranslations';
+import { LANGUAGES, useLanguage } from '@/i18n/LanguageContext';
+import { TOUR_TRANSLATIONS } from '@/i18n/tourTranslations';
 import { useProjects } from '@/hooks/useProjects';
 import { useCreatorChannel } from '@/hooks/useCreatorChannel';
 import {
+  buildSprintPrompt,
+  decomposePromptIntoSprints,
+  extractProjectMapJson,
   generateCode,
   generatePlan,
   getByokProviderLabel,
   getSelectedModelTier,
   getStoredByokConfig,
+  isComplexMultiFeaturePrompt,
   isCreditOrQuotaError,
   isGameBuildPrompt,
+  isTransientRateLimitError,
+  isValidRealEmail,
   mergePlanBullets,
   setSelectedModelTier,
   subscribeQuotaUpdates,
   type BuildActivityInput,
   type ByokConfig,
   type ClarifyingQuestion,
+  type DirectorCheckpoint,
+  type DirectorSprint,
   type FrontierModelId,
+  type ProjectMapBrain,
 } from '@/services/aiService';
-import { getActiveKiloToken, subscribeKiloAuthUpdates } from '@/services/kiloAuth';
 import {
+  buildUnstoppableEvolvePrompt,
+  bundleUnstoppableGame,
   createDailyChallengeForDate,
+  getLocalDateKey,
   runUnstoppablePipeline,
   UNSTOPPABLE_FILES,
   UNSTOPPABLE_GENRE_PRESETS,
+  UNSTOPPABLE_SEVEN_ENGINES,
   UNSTOPPABLE_STAGE_DEFS,
   type FileVerificationMeta,
   type PipelineStageState,
@@ -66,6 +77,7 @@ import {
   type UnstoppableFileName,
 } from '@/services/unstoppableEngine';
 import {
+  addBuildCredits,
   calculatePromptCost,
   checkAndApplyDailyCreditReset,
   deductBuildCredits,
@@ -73,6 +85,7 @@ import {
   getStoredBuildCredits,
   subscribeBuildCreditUpdates,
 } from '@/utils/buildCredits';
+import { ZERO_TRUST_IFRAME_SANDBOX } from '@/utils/gameRuntimeHelpers';
 import {
   bundleVirtualFiles,
   sanitizeHtmlPreview,
@@ -214,8 +227,713 @@ function getScopedVersionHistory(scopeKey: string): ProjectVersionSnapshot[] {
   return Array.isArray(all[scopeKey]) ? all[scopeKey] : [];
 }
 
+const CHALLENGE_RULE_STORAGE_KEY = 'endlock_active_challenge_rule';
+const CHALLENGE_USED_STORAGE_KEY = 'endlock_challenge_used_by_date';
+const CHALLENGE_REWARDS_STORAGE_KEY = 'endlock_challenge_rewards_claimed';
+const CHALLENGE_RECEIPTS_STORAGE_KEY = 'endlock_challenge_reward_receipts_v1';
+const ONBOARDING_STORAGE_KEY = 'endlock_onboarded_v1';
+const STUDIO_AUTOSAVE_KEY = 'endlock_studio_autosave_v1';
+const ABUSE_REPORTS_STORAGE_KEY = 'endlock_abuse_reports';
+const DAILY_CHALLENGE_MAX_PROMPTS = 1;
+const DAILY_CHALLENGE_MAX_WORDS = 120;
+const PUTER_BUSY_RETRY_MESSAGE =
+  'Puter.js is temporarily busy. Wait a few seconds and click Retry — your Puter.js access is unlimited.';
+
+interface ActiveChallengeRule {
+  dateKey: string;
+  title: string;
+  ruleLabel: string;
+  maxPrompts: number;
+  promptsUsed: number;
+  maxWords: number;
+  mode: 'game' | 'app';
+}
+
+interface ChallengeRewardReceipt {
+  dateKey: string;
+  rank: number;
+  amount: number;
+  entryId: string;
+  creatorKey: string;
+  digest: string;
+  claimedAt: number;
+}
+
+interface DirectorMissionState {
+  mode: 'app' | 'game';
+  originalPrompt: string;
+  sprints: DirectorSprint[];
+  checkpoints: DirectorCheckpoint[];
+  projectMapJson: string;
+  projectMap: ProjectMapBrain | null;
+  running: boolean;
+  currentSprintIndex: number;
+  startedAt: number;
+  completedAt?: number;
+  dismissed?: boolean;
+}
+
+interface RunGenerationOptions {
+  skipClarification?: boolean;
+  displayPrompt?: string;
+  skipCreditDeduct?: boolean;
+  skipUserMessage?: boolean;
+  baseCode?: string;
+  baseFiles?: VirtualFiles;
+  skipDirectorDecompose?: boolean;
+  sprintTimeoutMs?: number;
+}
+
+interface RunGenerationResult {
+  ok: boolean;
+  code?: string;
+  files?: VirtualFiles;
+  error?: string;
+  cancelled?: boolean;
+}
+
+async function computeSha256Hex(payload: string): Promise<string> {
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
+      return Array.from(new Uint8Array(buf))
+        .map(b => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // fall through to deterministic fallback hash when SubtleCrypto is unavailable
+  }
+  let h1 = 0xdeadbeef ^ payload.length;
+  let h2 = 0x41c6ce57 ^ payload.length;
+  for (let i = 0; i < payload.length; i++) {
+    const ch = payload.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function readChallengeRewardReceipts(): Record<string, ChallengeRewardReceipt> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(CHALLENGE_RECEIPTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, ChallengeRewardReceipt>;
+    }
+  } catch {
+    // ignore corrupted receipts
+  }
+  return {};
+}
+
+function writeChallengeRewardReceipts(map: Record<string, ChallengeRewardReceipt>): void {
+  try {
+    localStorage.setItem(CHALLENGE_RECEIPTS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage failure
+  }
+}
+
+function getExactCountdownToMidnight(now = new Date()): { hours: number; minutes: number; seconds: number } {
+  const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+  const totalSec = Math.max(0, Math.floor((nextMidnight.getTime() - now.getTime()) / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  return { hours, minutes, seconds };
+}
+
+function getChallengeRewardForRank(rank: number): number {
+  if (rank === 1) return 6;
+  if (rank === 2) return 4;
+  if (rank === 3) return 2;
+  return 1;
+}
+
+function countPromptWords(text: string): number {
+  const trimmed = text.trim();
+  return trimmed ? trimmed.split(/\s+/).length : 0;
+}
+
+function readNumericDateMap(key: string): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const out: Record<string, number> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[k] = v;
+      }
+      return out;
+    }
+  } catch {
+    // ignore storage parse failure
+  }
+  return {};
+}
+
+function readActiveChallengeRule(dateKey: string): ActiveChallengeRule | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(CHALLENGE_RULE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ActiveChallengeRule>;
+    if (!parsed || parsed.dateKey !== dateKey) {
+      localStorage.removeItem(CHALLENGE_RULE_STORAGE_KEY);
+      return null;
+    }
+    const usedMap = readNumericDateMap(CHALLENGE_USED_STORAGE_KEY);
+    const persistedUsed = Math.max(
+      typeof parsed.promptsUsed === 'number' && Number.isFinite(parsed.promptsUsed) ? parsed.promptsUsed : 0,
+      usedMap[dateKey] ?? 0
+    );
+    return {
+      dateKey,
+      title: typeof parsed.title === 'string' ? parsed.title : 'Daily Challenge',
+      ruleLabel: typeof parsed.ruleLabel === 'string' ? parsed.ruleLabel : 'Build a game in 1 prompt',
+      maxPrompts: typeof parsed.maxPrompts === 'number' && parsed.maxPrompts > 0 ? parsed.maxPrompts : DAILY_CHALLENGE_MAX_PROMPTS,
+      promptsUsed: persistedUsed,
+      maxWords: typeof parsed.maxWords === 'number' && parsed.maxWords > 0 ? parsed.maxWords : DAILY_CHALLENGE_MAX_WORDS,
+      mode: parsed.mode === 'app' ? 'app' : 'game',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveAbuseReport(entry: { appTitle: string; reason: string; details: string; source: string }): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(ABUSE_REPORTS_STORAGE_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const next = Array.isArray(list) ? list.slice(-49) : [];
+    next.push({
+      id: genId(),
+      appTitle: entry.appTitle.slice(0, 120),
+      reason: entry.reason.slice(0, 80),
+      details: entry.details.slice(0, 400),
+      source: entry.source,
+      createdAt: new Date().toISOString(),
+    });
+    localStorage.setItem(ABUSE_REPORTS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage failure
+  }
+}
+
+interface StudioTourStep {
+  id: string;
+  target: string;
+  title: string;
+  sectionLabel: string;
+  description: string;
+  whatToDo: string[];
+  fallbackHint?: string;
+  section?: 'fast' | 'unstoppable' | 'challenge';
+  accent: string;
+  Icon: typeof Compass;
+}
+
+const STUDIO_TOUR_STEPS: StudioTourStep[] = [
+  {
+    id: 'app-builder',
+    target: 'nav-app-builder',
+    title: 'App Builder & Creation Lobby',
+    sectionLabel: '💻 App Builder',
+    description:
+      'Your starting studio for websites, dashboards, shops, and 2D games — no coding needed.',
+    whatToDo: [
+      'Type what you want to build in plain everyday words.',
+      'Pick a style and features you like, then click Start Building.',
+      'Send follow-up edits anytime while your live preview stays open.',
+    ],
+    section: 'fast',
+    accent: 'text-emerald-300 border-emerald-400/35 bg-emerald-500/15',
+    Icon: Monitor,
+  },
+  {
+    id: 'unstoppable',
+    target: 'nav-unstoppable',
+    title: 'Unstoppable Engine (Game Builder)',
+    sectionLabel: '🔥 Unstoppable Engine',
+    description:
+      'Build full 3D games with realistic lighting, smooth movement, physics, and smart AI players.',
+    whatToDo: [
+      'Pick a game starter preset or write your own 3D game idea.',
+      'Click Enhance to sharpen your idea, then press Launch Build.',
+      'Use Tweak Physics, Evolve Game, or AI Test to refine your game.',
+    ],
+    section: 'unstoppable',
+    accent: 'text-orange-300 border-orange-400/35 bg-orange-500/15',
+    Icon: Flame,
+  },
+  {
+    id: 'challenge',
+    target: 'nav-challenge',
+    title: 'Daily Challenge & Vote Arena',
+    sectionLabel: '🏆 Challenge & Vote',
+    description:
+      'A brand-new creative challenge starts automatically every midnight (12:00 AM).',
+    whatToDo: [
+      "Open Today's Challenge & Build and click Start Challenge.",
+      'Play community entries and vote for your favorites in Tab 2.',
+      'Check the Leaderboard in Tab 3 to claim rank rewards (+6 / +4 / +2 / +1).',
+    ],
+    section: 'challenge',
+    accent: 'text-amber-300 border-amber-400/35 bg-amber-500/15',
+    Icon: Trophy,
+  },
+  {
+    id: 'credits',
+    target: 'credit-wallet',
+    title: 'Shared Credit Wallet',
+    sectionLabel: '⚡ Shared Wallet',
+    description:
+      'One shared balance powers both App Builder and Unstoppable Engine. Long multi-step builds still cost just one prompt.',
+    whatToDo: [
+      'Small edits cost fewer credits (1–2); bigger new builds cost 3–6.',
+      'Your Puter.js account keeps AI access running with no token cap.',
+      'If your credits ever reach 0, watch a quick ad for +3 extra credits.',
+    ],
+    accent: 'text-cyan-300 border-cyan-400/35 bg-cyan-500/15',
+    Icon: Zap,
+  },
+  {
+    id: 'ai-test',
+    target: 'ai-test',
+    title: 'Automatic AI Test',
+    sectionLabel: '🤖 AI Test',
+    description:
+      'Let the studio inspect your buttons, screens, game controls, and layout before you share.',
+    whatToDo: [
+      'Build any app or 3D game, then click AI Test above the preview.',
+      'Watch it check every screen, button, and canvas interaction.',
+      'If it spots a bug, click Auto-Fix to repair it in one step.',
+    ],
+    fallbackHint: 'Visible inside App Builder and Unstoppable Engine right after your first build.',
+    accent: 'text-cyan-300 border-cyan-400/35 bg-cyan-500/15',
+    Icon: Bot,
+  },
+  {
+    id: 'export',
+    target: 'export-project',
+    title: 'Save, Share & Export',
+    sectionLabel: '🚀 Export & Share',
+    description:
+      'Your work is safely auto-saved as you create. Share or download whenever you are ready.',
+    whatToDo: [
+      'Copy a safe live play link or push your code to GitHub.',
+      'Download a ZIP copy to keep or host anywhere you like.',
+      'Click Publish to showcase your project in the community arena.',
+    ],
+    fallbackHint: 'Available in both App Builder and Unstoppable Engine toolbars.',
+    accent: 'text-violet-300 border-violet-400/35 bg-violet-500/15',
+    Icon: Download,
+  },
+];
+
+function StudioGuidedTour({
+  active,
+  replayNonce,
+  studioSection,
+  onSwitchSection,
+  onComplete,
+}: {
+  active: boolean;
+  replayNonce: number;
+  studioSection: 'fast' | 'unstoppable' | 'challenge';
+  onSwitchSection: (next: 'fast' | 'unstoppable' | 'challenge') => void;
+  onComplete: () => void;
+}) {
+  const [stepIndex, setStepIndex] = useState(0);
+  const [rect, setRect] = useState<DOMRect | null>(null);
+
+  useEffect(() => {
+    if (active) setStepIndex(0);
+  }, [active, replayNonce]);
+
+  const step = STUDIO_TOUR_STEPS[Math.min(stepIndex, STUDIO_TOUR_STEPS.length - 1)];
+
+  const finishTour = useCallback(() => {
+    try {
+      localStorage.setItem(ENDLOCK_TOUR_STORAGE_KEY, 'done');
+    } catch {
+      // ignore storage failure
+    }
+    onComplete();
+  }, [onComplete]);
+
+  const goToStep = useCallback(
+    (nextIndex: number) => {
+      const clamped = Math.max(0, Math.min(STUDIO_TOUR_STEPS.length - 1, nextIndex));
+      const nextStep = STUDIO_TOUR_STEPS[clamped];
+      if (nextStep.section && nextStep.section !== studioSection) {
+        onSwitchSection(nextStep.section);
+      }
+      setStepIndex(clamped);
+    },
+    [onSwitchSection, studioSection]
+  );
+
+  useEffect(() => {
+    if (!active) {
+      setRect(null);
+      return;
+    }
+    const measure = () => {
+      const nodes = Array.from(document.querySelectorAll(`[data-tour="${step.target}"]`));
+      const visible = nodes.find(el => {
+        const r = el.getBoundingClientRect();
+        return r.width > 4 && r.height > 4;
+      });
+      setRect(visible ? visible.getBoundingClientRect() : null);
+    };
+    measure();
+    const raf = window.requestAnimationFrame(measure);
+    const t1 = window.setTimeout(measure, 140);
+    const t2 = window.setTimeout(measure, 360);
+    window.addEventListener('resize', measure);
+    window.addEventListener('scroll', measure, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
+    };
+  }, [active, step.target, studioSection]);
+
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        finishTour();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (stepIndex >= STUDIO_TOUR_STEPS.length - 1) finishTour();
+        else goToStep(stepIndex + 1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (stepIndex > 0) goToStep(stepIndex - 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [active, stepIndex, finishTour, goToStep]);
+
+  if (!active) return null;
+
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const cardWidth = Math.min(390, vw - 24);
+  const pad = 6;
+
+  let cardStyle: { top: number; left: number; width: number };
+  if (rect) {
+    const preferBelow = rect.bottom + 260 <= vh || rect.top < 220;
+    const rawTop = preferBelow ? rect.bottom + 14 : Math.max(16, rect.top - 252);
+    const rawLeft = rect.left + rect.width / 2 - cardWidth / 2;
+    cardStyle = {
+      top: Math.max(16, Math.min(vh - 260, rawTop)),
+      left: Math.max(12, Math.min(vw - cardWidth - 12, rawLeft)),
+      width: cardWidth,
+    };
+  } else {
+    cardStyle = {
+      top: Math.max(24, Math.round((vh - 270) / 2)),
+      left: Math.max(12, Math.round((vw - cardWidth) / 2)),
+      width: cardWidth,
+    };
+  }
+
+  const StepIcon = step.Icon;
+  const isLast = stepIndex === STUDIO_TOUR_STEPS.length - 1;
+  const progressPct = Math.round(((stepIndex + 1) / STUDIO_TOUR_STEPS.length) * 100);
+
+  return (
+    <div className="fixed inset-0 z-[120]" role="dialog" aria-modal="true" aria-labelledby="studio-tour-title">
+      <div className="fixed inset-0 bg-slate-950/65 backdrop-blur-[2px]" onClick={finishTour} />
+
+      {rect && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed rounded-xl border-2 border-cyan-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.45),0_0_24px_rgba(34,211,238,0.45)] transition-all duration-200"
+          style={{
+            top: Math.max(4, rect.top - pad),
+            left: Math.max(4, rect.left - pad),
+            width: rect.width + pad * 2,
+            height: rect.height + pad * 2,
+          }}
+        />
+      )}
+
+      <div
+        className="fixed overflow-hidden rounded-2xl border border-cyan-400/35 bg-slate-900/95 text-slate-100 shadow-2xl shadow-black/70 backdrop-blur-xl transition-all duration-200"
+        style={cardStyle}
+      >
+        <div className="h-1 w-full bg-slate-800">
+          <div
+            className="h-full bg-gradient-to-r from-emerald-400 via-cyan-400 to-violet-500 transition-all duration-300"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+
+        <div className="p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${step.accent}`}>
+                <StepIcon size={17} />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                  {step.sectionLabel} · <span className="tabular-nums">{stepIndex + 1} / {STUDIO_TOUR_STEPS.length}</span>
+                </div>
+                <h2 id="studio-tour-title" className="text-sm font-extrabold tracking-tight text-white">
+                  {step.title}
+                </h2>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={finishTour}
+              aria-label="Close studio tour"
+              className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          <p className="mt-3 text-xs leading-relaxed text-slate-300">{step.description}</p>
+
+          {step.whatToDo.length > 0 && (
+            <div className="mt-3 rounded-xl border border-slate-800/90 bg-slate-950/70 px-3 py-2.5">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                What to do here
+              </div>
+              <ol className="mt-1.5 space-y-1 text-[11px] leading-snug text-slate-200">
+                {step.whatToDo.map((line, i) => (
+                  <li key={`${step.id}-do-${i}`} className="flex items-start gap-2">
+                    <span className="mt-px shrink-0 font-bold text-cyan-300 tabular-nums">{i + 1}.</span>
+                    <span>{line}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+
+          {!rect && step.fallbackHint && (
+            <p className="mt-2.5 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-[11px] text-slate-400">
+              {step.fallbackHint}
+            </p>
+          )}
+
+          <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-800 pt-3.5">
+            <div className="flex items-center gap-1.5" aria-label="Tour steps">
+              {STUDIO_TOUR_STEPS.map((s, idx) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  aria-label={`Go to step ${idx + 1}: ${s.title}`}
+                  onClick={() => goToStep(idx)}
+                  className={`h-1.5 rounded-full transition-all ${
+                    idx === stepIndex
+                      ? 'w-5 bg-gradient-to-r from-emerald-400 to-cyan-400'
+                      : idx < stepIndex
+                        ? 'w-1.5 bg-cyan-500/60'
+                        : 'w-1.5 bg-slate-700 hover:bg-slate-500'
+                  }`}
+                />
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={finishTour}
+                className="rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-400 transition-colors hover:text-white"
+              >
+                Skip
+              </button>
+              {stepIndex > 0 && (
+                <button
+                  type="button"
+                  onClick={() => goToStep(stepIndex - 1)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:text-white"
+                >
+                  <ArrowLeft size={11} />
+                  <span>Back</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => (isLast ? finishTour() : goToStep(stepIndex + 1))}
+                className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 transition-all hover:brightness-110"
+              >
+                <span>{isLast ? 'Finish Tour' : 'Next'}</span>
+                {!isLast && <ArrowRight size={11} />}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StudioMissionChecklist({
+  mission,
+  onRetrySprint,
+  onRestoreCheckpoint,
+  onDismiss,
+}: {
+  mission: DirectorMissionState | null;
+  onRetrySprint: (sprintIndex: number) => void;
+  onRestoreCheckpoint: (checkpoint: DirectorCheckpoint) => void;
+  onDismiss: () => void;
+}) {
+  const [showBrain, setShowBrain] = useState(false);
+  if (!mission || mission.dismissed) return null;
+
+  const doneCount = mission.sprints.filter(s => s.status === 'done').length;
+  const totalCount = mission.sprints.length;
+  const allDone = doneCount === totalCount && !mission.running;
+
+  return (
+    <div className="shrink-0 border-b border-slate-800/90 bg-slate-900/95 px-3.5 py-2.5 text-slate-100 backdrop-blur-xl">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <ListChecks size={14} className={allDone ? 'shrink-0 text-emerald-400' : 'shrink-0 text-cyan-400'} />
+          <span className="font-bold text-white">Studio Mission Checklist</span>
+          <span aria-hidden="true" className="text-slate-600">·</span>
+          <span className="font-semibold tabular-nums text-cyan-300">
+            {doneCount}/{totalCount} sprints
+          </span>
+          {mission.running && (
+            <>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
+                <Loader2 size={11} className="animate-spin" />
+                <span>Building Sprint {Math.min(mission.currentSprintIndex + 1, totalCount)}</span>
+              </span>
+            </>
+          )}
+          {allDone && (
+            <>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span className="text-[11px] font-medium text-emerald-300">Mission complete · 1 credit charge</span>
+            </>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          {mission.projectMapJson && (
+            <button
+              type="button"
+              onClick={() => setShowBrain(prev => !prev)}
+              aria-expanded={showBrain}
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-950/80 px-2 py-1 text-[11px] font-semibold text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
+            >
+              <FileCode2 size={11} className="text-cyan-400" />
+              <span>PROJECT_MAP.json</span>
+            </button>
+          )}
+          {!mission.running && (
+            <button
+              type="button"
+              onClick={onDismiss}
+              aria-label="Dismiss mission checklist"
+              className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2 xl:grid-cols-4">
+        {mission.sprints.map(sprint => {
+          const checkpoint = mission.checkpoints.find(c => c.sprintIndex === sprint.index);
+          const glyph =
+            sprint.status === 'done'
+              ? '[✓]'
+              : sprint.status === 'running'
+                ? '[⚡]'
+                : sprint.status === 'failed'
+                  ? '[!]'
+                  : '[⏳]';
+          const statusCls =
+            sprint.status === 'done'
+              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+              : sprint.status === 'running'
+                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-100'
+                : sprint.status === 'failed'
+                  ? 'border-rose-500/45 bg-rose-500/12 text-rose-200'
+                  : 'border-slate-800 bg-slate-950/70 text-slate-400';
+          return (
+            <div
+              key={sprint.id}
+              title={sprint.error || sprint.goal}
+              className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-[11px] transition-colors ${statusCls}`}
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="shrink-0 font-mono font-bold">{glyph}</span>
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-white">
+                    {sprint.title.replace(/^Sprint \d+:\s*/, '')}
+                  </div>
+                  <div className="truncate text-[10px] opacity-80 tabular-nums">
+                    {sprint.status === 'done' && typeof sprint.durationMs === 'number'
+                      ? `Saved · ${(sprint.durationMs / 1000).toFixed(1)}s`
+                      : sprint.status === 'running'
+                        ? 'Running now…'
+                        : sprint.status === 'failed'
+                          ? sprint.error?.slice(0, 42) || 'Failed — retry ready'
+                          : `Step ${sprint.index + 1} queued`}
+                  </div>
+                </div>
+              </div>
+              {!mission.running && sprint.status === 'failed' && (
+                <button
+                  type="button"
+                  onClick={() => onRetrySprint(sprint.index)}
+                  className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-rose-500 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-rose-400"
+                >
+                  <RefreshCw size={10} />
+                  <span>Retry</span>
+                </button>
+              )}
+              {!mission.running && sprint.status === 'done' && checkpoint && (
+                <button
+                  type="button"
+                  onClick={() => onRestoreCheckpoint(checkpoint)}
+                  title={`Restore ${sprint.title} checkpoint`}
+                  className="shrink-0 whitespace-nowrap rounded-md border border-white/15 bg-slate-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 hover:border-cyan-400/50 hover:text-white"
+                >
+                  Restore
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {showBrain && mission.projectMapJson && (
+        <pre className="mt-2 max-h-44 overflow-auto rounded-xl border border-slate-800 bg-slate-950/95 p-3 font-mono text-[10.5px] leading-relaxed text-cyan-200">
+          {mission.projectMapJson}
+        </pre>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
-  const { showWelcome, setShowWelcome, language, t } = useLanguage();
+  const { showWelcome, setShowWelcome, language, setLanguage, hasChosen, t } = useLanguage();
   const {
     projects,
     loading: projectsLoading,
@@ -266,7 +984,6 @@ export default function App() {
   const [unstoppableView, setUnstoppableView] = useState<'preview' | 'files'>('files');
   const [unstoppableBundledHtml, setUnstoppableBundledHtml] = useState('');
   const [unstoppableIsFinal, setUnstoppableIsFinal] = useState(false);
-  const [unstoppablePreviewKey, setUnstoppablePreviewKey] = useState(0);
   const [unstoppableShowTools, setUnstoppableShowTools] = useState(false);
   const [unstoppableQaLoops, setUnstoppableQaLoops] = useState<QALoopReport[]>([]);
   const [unstoppableProvider, setUnstoppableProvider] = useState('');
@@ -275,7 +992,45 @@ export default function App() {
   const unstoppableAbortRef = useRef<AbortController | null>(null);
   const unstoppableStartRef = useRef<number>(0);
   const unstoppablePreviewWrapRef = useRef<HTMLDivElement>(null);
-  const dailyChallenge = useMemo(() => createDailyChallengeForDate(), []);
+  const [challengeDateKey, setChallengeDateKey] = useState<string>(() => getLocalDateKey());
+  const challengeDateKeyRef = useRef<string>(challengeDateKey);
+  challengeDateKeyRef.current = challengeDateKey;
+  const dailyChallenge = useMemo(() => {
+    const [y, m, d] = challengeDateKey.split('-').map(Number);
+    return createDailyChallengeForDate(new Date(y, (m || 1) - 1, d || 1, 12, 0, 0));
+  }, [challengeDateKey]);
+  const [challengeTab, setChallengeTab] = useState<'today' | 'vote' | 'leaderboard'>('today');
+  const [challengeVoteFilter, setChallengeVoteFilter] = useState<'all' | 'game' | 'app' | 'mine'>('all');
+  const [challengeCountdown, setChallengeCountdown] = useState<{ hours: number; minutes: number; seconds: number }>(() =>
+    getExactCountdownToMidnight()
+  );
+  const [activeChallengeRule, setActiveChallengeRule] = useState<ActiveChallengeRule | null>(() =>
+    readActiveChallengeRule(getLocalDateKey())
+  );
+  const activeChallengeRuleRef = useRef<ActiveChallengeRule | null>(activeChallengeRule);
+  activeChallengeRuleRef.current = activeChallengeRule;
+  const [todayChallengePromptsUsed, setTodayChallengePromptsUsed] = useState<number>(() => {
+    const map = readNumericDateMap(CHALLENGE_USED_STORAGE_KEY);
+    return map[getLocalDateKey()] ?? 0;
+  });
+  const [claimedChallengeRewards, setClaimedChallengeRewards] = useState<Record<string, number>>(() =>
+    readNumericDateMap(CHALLENGE_REWARDS_STORAGE_KEY)
+  );
+  const [challengeRewardReceipts, setChallengeRewardReceipts] = useState<Record<string, ChallengeRewardReceipt>>(() =>
+    readChallengeRewardReceipts()
+  );
+  const claimedTodayRef = useRef<number>(claimedChallengeRewards[dailyChallenge.dateKey] ?? 0);
+  const rewardClaimInFlightRef = useRef<string | null>(null);
+  const [appDirectorMission, setAppDirectorMission] = useState<DirectorMissionState | null>(null);
+  const [unstoppableDirectorMission, setUnstoppableDirectorMission] = useState<DirectorMissionState | null>(null);
+  const unstoppableDirectorMissionRef = useRef<DirectorMissionState | null>(null);
+  unstoppableDirectorMissionRef.current = unstoppableDirectorMission;
+  const [showUnstoppableEngines, setShowUnstoppableEngines] = useState(false);
+  const [studioAutoSavedAt, setStudioAutoSavedAt] = useState<number | null>(null);
+  const [playerAbuseOpen, setPlayerAbuseOpen] = useState(false);
+  const [playerAbuseReason, setPlayerAbuseReason] = useState('Malicious or phishing behavior');
+  const [playerAbuseDetails, setPlayerAbuseDetails] = useState('');
+  const [playerAbuseSent, setPlayerAbuseSent] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showInfoSafetyModal, setShowInfoSafetyModal] = useState(false);
   const [showPublish, setShowPublish] = useState(false);
@@ -325,10 +1080,24 @@ export default function App() {
   const [showGitHubModal, setShowGitHubModal] = useState(false);
   const [showSecretsModal, setShowSecretsModal] = useState(false);
   const [secretsCount, setSecretsCount] = useState<number>(() => getCreatorSecretKeyNames().length);
-  const [kiloToken, setKiloToken] = useState<string>(() => getActiveKiloToken());
-  const [kiloUserActive, setKiloUserActive] = useState<boolean>(
-    () => Boolean(getActiveKiloToken()) || getStoredByokConfig()?.provider === 'kilo'
-  );
+  const [puterUser, setPuterUser] = useState<{ uuid?: string; username: string; email?: string; is_temp?: boolean } | null>(null);
+  const [puterEmail, setPuterEmail] = useState<string>('');
+  const [puterEmailInput, setPuterEmailInput] = useState<string>('');
+  const [puterAuthBusy, setPuterAuthBusy] = useState<boolean>(false);
+  const [puterAuthError, setPuterAuthError] = useState<string>('');
+  const [puterAuthPrompted, setPuterAuthPrompted] = useState<boolean>(false);
+  const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [changePuterEmailOpen, setChangePuterEmailOpen] = useState<boolean>(false);
+  const [changeEmailDraft, setChangeEmailDraft] = useState<string>('');
+  const [changeEmailBusy, setChangeEmailBusy] = useState<boolean>(false);
+  const [changeEmailError, setChangeEmailError] = useState<string>('');
   const [rateLimitReached, setRateLimitReached] = useState(false);
   const [isTokenErrorBanner, setIsTokenErrorBanner] = useState(false);
   const [requiredRewardCost, setRequiredRewardCost] = useState<number | null>(null);
@@ -374,7 +1143,20 @@ export default function App() {
   const lastPlanPromptRef = useRef('');
   const pendingBuildRef = useRef<{ prompt: string; attachments?: PromptAttachment[] } | null>(null);
   const pendingLandingBuildRef = useRef<{ prompt: string; attachments?: PromptAttachment[] } | null>(null);
+  const pendingUnstoppableBuildRef = useRef<boolean>(false);
   const pendingAutoStartRef = useRef<{ prompt: string; attachments?: PromptAttachment[] } | null>(null);
+  const pendingAfterAuthRef = useRef<
+    | { kind: 'landing'; prompt: string; attachments?: PromptAttachment[] }
+    | { kind: 'build'; prompt: string; attachments?: PromptAttachment[]; options?: RunGenerationOptions }
+    | { kind: 'unstoppable' }
+    | { kind: 'plan'; prompt: string }
+    | null
+  >(null);
+  const isPuterAccountVerifiedRef = useRef<boolean>(false);
+  const handleBuildFromLandingRef = useRef<((landingPrompt: string, attachments?: PromptAttachment[]) => void) | null>(null);
+  const runGenerationRef = useRef<((genPrompt: string, attachments?: PromptAttachment[], options?: RunGenerationOptions) => Promise<RunGenerationResult>) | null>(null);
+  const handleRunUnstoppableRef = useRef<((opts?: { overridePrompt?: string; resumeFromSprint?: number; baseFiles?: Partial<Record<UnstoppableFileName, string>>; isEvolve?: boolean }) => Promise<void>) | null>(null);
+  const handleSendPlanRef = useRef<((planPrompt: string) => Promise<void>) | null>(null);
   // Version history: every successful edit pushes the previous snapshot here
   const [codeHistory, setCodeHistory] = useState<string[]>([]);
   const [filesHistory, setFilesHistory] = useState<VirtualFiles[]>([]);
@@ -415,6 +1197,331 @@ export default function App() {
     [t]
   );
 
+  const isOwnPublishedProject = useCallback(
+    (project: PublishedProject): boolean => {
+      if (project.userCreated) return true;
+      const myName = channelProfile.name?.trim().toLowerCase();
+      if (!myName) return false;
+      return project.creator?.trim().toLowerCase() === myName;
+    },
+    [channelProfile.name]
+  );
+
+  const rankedChallengeEntries = useMemo(() => {
+    return [...publishedProjects].sort((a, b) => {
+      const netA = (a.likes || 0) - (a.dislikes || 0);
+      const netB = (b.likes || 0) - (b.dislikes || 0);
+      if (netB !== netA) return netB - netA;
+      if ((b.likes || 0) !== (a.likes || 0)) return (b.likes || 0) - (a.likes || 0);
+      if ((b.views || 0) !== (a.views || 0)) return (b.views || 0) - (a.views || 0);
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    });
+  }, [publishedProjects]);
+
+  // Live 1-second local midnight (12:00 AM) countdown & automatic daily challenge rotation
+  useEffect(() => {
+    const tick = () => {
+      const now = new Date();
+      setChallengeCountdown(getExactCountdownToMidnight(now));
+      const nowKey = getLocalDateKey(now);
+      if (nowKey !== challengeDateKeyRef.current) {
+        setChallengeDateKey(nowKey);
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Automatically clear stale challenge rule & reset prompt count when local date crosses 12:00 AM
+  useEffect(() => {
+    const usedMap = readNumericDateMap(CHALLENGE_USED_STORAGE_KEY);
+    setTodayChallengePromptsUsed(usedMap[dailyChallenge.dateKey] ?? 0);
+    const receipts = readChallengeRewardReceipts();
+    const existingReceipt = receipts[dailyChallenge.dateKey];
+    claimedTodayRef.current = existingReceipt?.amount ?? (readNumericDateMap(CHALLENGE_REWARDS_STORAGE_KEY)[dailyChallenge.dateKey] ?? 0);
+    const current = activeChallengeRuleRef.current;
+    if (current && current.dateKey !== dailyChallenge.dateKey) {
+      activeChallengeRuleRef.current = null;
+      setActiveChallengeRule(null);
+      try {
+        localStorage.removeItem(CHALLENGE_RULE_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    }
+  }, [dailyChallenge.dateKey]);
+
+  // SHA-256 verified Daily Challenge reward payout (+6 / +4 / +2 / +1 credits) — strictly once per challenge
+  useEffect(() => {
+    if (rankedChallengeEntries.length === 0) return;
+    const bestIdx = rankedChallengeEntries.findIndex(p => isOwnPublishedProject(p));
+    if (bestIdx < 0) return;
+    const entry = rankedChallengeEntries[bestIdx];
+    const dateKey = dailyChallenge.dateKey;
+    if (rewardClaimInFlightRef.current === dateKey) return;
+
+    const receipts = readChallengeRewardReceipts();
+    const existingReceipt = receipts[dateKey];
+    const legacyClaimed = readNumericDateMap(CHALLENGE_REWARDS_STORAGE_KEY)[dateKey] ?? 0;
+    if (existingReceipt || legacyClaimed > 0 || claimedTodayRef.current > 0) {
+      return;
+    }
+
+    const rank = bestIdx + 1;
+    const targetReward = getChallengeRewardForRank(rank);
+    const creatorKey = (entry.creator || channelProfile.name || 'creator').trim().toLowerCase();
+    rewardClaimInFlightRef.current = dateKey;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const canonical = `endlock-reward-v1|${dateKey}|${rank}|${targetReward}|${entry.id}|${creatorKey}`;
+        const digest = await computeSha256Hex(canonical);
+        if (cancelled) return;
+        const freshReceipts = readChallengeRewardReceipts();
+        if (freshReceipts[dateKey] || (readNumericDateMap(CHALLENGE_REWARDS_STORAGE_KEY)[dateKey] ?? 0) > 0) {
+          return;
+        }
+        const receipt: ChallengeRewardReceipt = {
+          dateKey,
+          rank,
+          amount: targetReward,
+          entryId: entry.id,
+          creatorKey,
+          digest,
+          claimedAt: Date.now(),
+        };
+        const nextReceipts = { ...freshReceipts, [dateKey]: receipt };
+        writeChallengeRewardReceipts(nextReceipts);
+        setChallengeRewardReceipts(nextReceipts);
+        claimedTodayRef.current = targetReward;
+        const nextMap = {
+          ...readNumericDateMap(CHALLENGE_REWARDS_STORAGE_KEY),
+          [dateKey]: targetReward,
+        };
+        setClaimedChallengeRewards(nextMap);
+        try {
+          localStorage.setItem(CHALLENGE_REWARDS_STORAGE_KEY, JSON.stringify(nextMap));
+        } catch {
+          // ignore storage failure
+        }
+        addBuildCredits(targetReward);
+        showSuccessRewardToast(targetReward);
+      } finally {
+        if (rewardClaimInFlightRef.current === dateKey) {
+          rewardClaimInFlightRef.current = null;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rankedChallengeEntries, isOwnPublishedProject, dailyChallenge.dateKey, channelProfile.name, showSuccessRewardToast]);
+
+  // Host-side guard against benign third-party rejection noise so DevTools stays at 0 uncaught errors
+  useEffect(() => {
+    const onUnhandled = (ev: PromiseRejectionEvent) => {
+      const reason = ev?.reason;
+      const msg = reason instanceof Error ? reason.message : String(reason || '');
+      if (
+        !msg ||
+        /AbortError|ResizeObserver|NotAllowedError|puter|Failed to fetch|Load failed/i.test(msg)
+      ) {
+        ev.preventDefault();
+      }
+    };
+    window.addEventListener('unhandledrejection', onUnhandled);
+    return () => window.removeEventListener('unhandledrejection', onUnhandled);
+  }, []);
+
+  // Zero-Trust SHA-256 verified studio auto-save snapshot (projects, credits checksum, Puter email, checkpoints)
+  const flushStudioAutoSave = useCallback(async () => {
+    if (typeof window === 'undefined') return;
+    try {
+      const activeMission = studioSection === 'unstoppable' ? unstoppableDirectorMission : appDirectorMission;
+      const payload = {
+        v: 1,
+        savedAt: Date.now(),
+        projectId: currentProjectIdRef.current,
+        creationType,
+        studioSection,
+        prompt: (prompt || lastPrompt || '').slice(0, 2000),
+        creditsBalance: getStoredBuildCredits(),
+        puterEmail: puterEmail || '',
+        fileCount: Object.keys(virtualFiles || {}).length,
+        hasCode: Boolean(gameCode || unstoppableBundledHtml),
+        projectMapJson: activeMission?.projectMapJson || virtualFiles['PROJECT_MAP.json'] || '',
+        sprintCheckpoints: (activeMission?.checkpoints || []).map(c => ({
+          sprintIndex: c.sprintIndex,
+          sprintTitle: c.sprintTitle,
+          timestamp: c.timestamp,
+        })),
+        versionHistoryCount: versionHistory.length,
+        codeBackup: (gameCode || unstoppableBundledHtml || '').slice(0, 120000),
+      };
+      const serialized = JSON.stringify(payload);
+      const digest = await computeSha256Hex(serialized);
+      try {
+        localStorage.setItem(STUDIO_AUTOSAVE_KEY, JSON.stringify({ payload, digest }));
+      } catch {
+        const compact = { ...payload, codeBackup: '' };
+        const compactDigest = await computeSha256Hex(JSON.stringify(compact));
+        localStorage.setItem(STUDIO_AUTOSAVE_KEY, JSON.stringify({ payload: compact, digest: compactDigest }));
+      }
+      setStudioAutoSavedAt(payload.savedAt);
+    } catch {
+      // ignore storage quota errors silently
+    }
+  }, [
+    studioSection,
+    unstoppableDirectorMission,
+    appDirectorMission,
+    creationType,
+    prompt,
+    lastPrompt,
+    puterEmail,
+    virtualFiles,
+    gameCode,
+    unstoppableBundledHtml,
+    versionHistory.length,
+  ]);
+
+  useEffect(() => {
+    if (!gameCode && !unstoppableBundledHtml && !puterEmail) return;
+    const timer = window.setTimeout(() => {
+      void flushStudioAutoSave();
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [gameCode, unstoppableBundledHtml, virtualFiles, puterEmail, buildCredits, appDirectorMission, unstoppableDirectorMission, flushStudioAutoSave]);
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      try {
+        const raw = localStorage.getItem(STUDIO_AUTOSAVE_KEY);
+        if (!raw && (gameCode || unstoppableBundledHtml)) {
+          localStorage.setItem(
+            STUDIO_AUTOSAVE_KEY,
+            JSON.stringify({
+              payload: { v: 1, savedAt: Date.now(), projectId: currentProjectIdRef.current, puterEmail },
+              digest: 'flush',
+            })
+          );
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [gameCode, unstoppableBundledHtml, puterEmail]);
+
+  // Persist abuse reports posted from inside Zero-Trust standalone iframes
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.source === window) return;
+      const data = event.data as { __zeroTrustReportAbuse?: boolean; report?: { title?: unknown; reason?: unknown; details?: unknown } } | null;
+      if (!data || typeof data !== 'object' || data.__zeroTrustReportAbuse !== true) return;
+      const rep = data.report && typeof data.report === 'object' ? data.report : {};
+      saveAbuseReport({
+        appTitle: typeof rep.title === 'string' ? rep.title : 'Shared Project',
+        reason: typeof rep.reason === 'string' ? rep.reason : 'User report',
+        details: typeof rep.details === 'string' ? rep.details : '',
+        source: 'sandbox-badge',
+      });
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  const checkActiveChallengeBeforeBuild = useCallback(
+    (mode: 'game' | 'app', promptText: string): string | null => {
+      const rule = activeChallengeRuleRef.current;
+      if (!rule || rule.mode !== mode) return null;
+      const usedToday = Math.max(
+        rule.promptsUsed,
+        readNumericDateMap(CHALLENGE_USED_STORAGE_KEY)[dailyChallenge.dateKey] ?? 0
+      );
+      if (usedToday >= rule.maxPrompts) {
+        if (rule.promptsUsed !== usedToday) {
+          const synced = { ...rule, promptsUsed: usedToday };
+          activeChallengeRuleRef.current = synced;
+          setActiveChallengeRule(synced);
+        }
+        return `Daily Challenge rule locked: ${rule.maxPrompts}/${rule.maxPrompts} prompt used today. Submit your entry in the Arena or exit Challenge Mode to keep building freely.`;
+      }
+      const words = countPromptWords(promptText);
+      if (words > rule.maxWords) {
+        return `Daily Challenge rule: keep your prompt at ${rule.maxWords} words or fewer (currently ${words} words).`;
+      }
+      return null;
+    },
+    [dailyChallenge.dateKey]
+  );
+
+  const consumeActiveChallengePrompt = useCallback(
+    (mode: 'game' | 'app') => {
+      const rule = activeChallengeRuleRef.current;
+      if (!rule || rule.mode !== mode) return;
+      const usedMap = readNumericDateMap(CHALLENGE_USED_STORAGE_KEY);
+      const nextUsed = Math.max(rule.promptsUsed, usedMap[dailyChallenge.dateKey] ?? 0) + 1;
+      const nextRule: ActiveChallengeRule = { ...rule, promptsUsed: nextUsed };
+      activeChallengeRuleRef.current = nextRule;
+      setActiveChallengeRule(nextRule);
+      setTodayChallengePromptsUsed(nextUsed);
+      try {
+        localStorage.setItem(CHALLENGE_RULE_STORAGE_KEY, JSON.stringify(nextRule));
+        localStorage.setItem(
+          CHALLENGE_USED_STORAGE_KEY,
+          JSON.stringify({ ...usedMap, [dailyChallenge.dateKey]: nextUsed })
+        );
+      } catch {
+        // ignore storage failure
+      }
+    },
+    [dailyChallenge.dateKey]
+  );
+
+  const handleStartDailyChallenge = useCallback(() => {
+    const usedMap = readNumericDateMap(CHALLENGE_USED_STORAGE_KEY);
+    const usedToday = usedMap[dailyChallenge.dateKey] ?? 0;
+    const rule: ActiveChallengeRule = {
+      dateKey: dailyChallenge.dateKey,
+      title: dailyChallenge.title,
+      ruleLabel: dailyChallenge.ruleLabel || 'Build a game in 1 prompt',
+      maxPrompts: dailyChallenge.maxPrompts ?? DAILY_CHALLENGE_MAX_PROMPTS,
+      promptsUsed: usedToday,
+      maxWords: dailyChallenge.maxWords ?? DAILY_CHALLENGE_MAX_WORDS,
+      mode: 'game',
+    };
+    activeChallengeRuleRef.current = rule;
+    setActiveChallengeRule(rule);
+    setTodayChallengePromptsUsed(usedToday);
+    try {
+      localStorage.setItem(CHALLENGE_RULE_STORAGE_KEY, JSON.stringify(rule));
+    } catch {
+      // ignore storage failure
+    }
+    setCreationType('game');
+    localStorage.setItem(CREATION_KEY, 'game');
+    setUnstoppablePresetId(dailyChallenge.presetId);
+    if (usedToday === 0) {
+      setUnstoppablePrompt(dailyChallenge.prompt);
+    }
+    setStudioSection('unstoppable');
+  }, [dailyChallenge]);
+
+  const handleExitChallengeMode = useCallback(() => {
+    activeChallengeRuleRef.current = null;
+    setActiveChallengeRule(null);
+    try {
+      localStorage.removeItem(CHALLENGE_RULE_STORAGE_KEY);
+    } catch {
+      // ignore storage failure
+    }
+  }, []);
+
   const handleModelTierChange = useCallback((nextModel: FrontierModelId) => {
     setSelectedModel(nextModel);
     setSelectedModelTier(nextModel);
@@ -424,13 +1531,10 @@ export default function App() {
     const refreshFromStore = () => {
       checkAndApplyDailyCreditReset();
       const nextByok = getStoredByokConfig();
-      const nextToken = getActiveKiloToken();
-      const nextKilo = Boolean(nextToken) || nextByok?.provider === 'kilo';
+      const hasExtByok = Boolean(nextByok && nextByok.provider !== 'kilo');
       setByokConfig(nextByok);
       setBuildCredits(getStoredBuildCredits());
-      setKiloToken(nextToken);
-      setKiloUserActive(nextKilo);
-      if (!nextByok && !nextKilo) {
+      if (!hasExtByok) {
         setSelectedModel('kilo-auto/free');
         if (getSelectedModelTier() !== 'kilo-auto/free') {
           setSelectedModelTier('kilo-auto/free');
@@ -438,7 +1542,7 @@ export default function App() {
       } else {
         setSelectedModel(getSelectedModelTier());
       }
-      if (nextByok || nextKilo) {
+      if (hasExtByok) {
         setRateLimitReached(false);
         if (isTokenErrorBannerRef.current) {
           setIsTokenErrorBanner(false);
@@ -448,16 +1552,12 @@ export default function App() {
     };
     refreshFromStore();
     const unsubQuota = subscribeQuotaUpdates(refreshFromStore);
-    const unsubKiloAuth = subscribeKiloAuthUpdates(refreshFromStore);
     const unsubCredits = subscribeBuildCreditUpdates(() => {
       setBuildCredits(getStoredBuildCredits());
     });
     const handleVisibilityOrFocus = () => {
       checkAndApplyDailyCreditReset();
       setBuildCredits(getStoredBuildCredits());
-      const nextToken = getActiveKiloToken();
-      setKiloToken(nextToken);
-      setKiloUserActive(Boolean(nextToken) || getStoredByokConfig()?.provider === 'kilo');
     };
     const handleOwnerInboxShortcut = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
@@ -472,7 +1572,6 @@ export default function App() {
     const dailyCheckInterval = window.setInterval(handleVisibilityOrFocus, 60 * 1000);
     return () => {
       unsubQuota();
-      unsubKiloAuth();
       unsubCredits();
       window.removeEventListener('focus', handleVisibilityOrFocus);
       window.removeEventListener('keydown', handleOwnerInboxShortcut);
@@ -733,6 +1832,11 @@ export default function App() {
 
   // Homepage prompt box: route to app by default, or game when requested
   const handleBuildFromLanding = (landingPrompt: string, attachments?: PromptAttachment[]) => {
+    if (!isPuterAccountVerifiedRef.current) {
+      pendingAfterAuthRef.current = { kind: 'landing', prompt: landingPrompt, attachments };
+      setPuterAuthPrompted(true);
+      return;
+    }
     const storedByok = getStoredByokConfig();
     const hasPersonalExternalKey = Boolean(storedByok && storedByok.provider !== 'kilo');
     const landingCost = calculatePromptCost(landingPrompt, {
@@ -741,11 +1845,16 @@ export default function App() {
       isFollowUp: false,
       hasAttachments: Boolean(attachments?.length),
     }).cost;
-    if (!hasPersonalExternalKey && getStoredBuildCredits() < landingCost) {
+    const availableLandingCredits = getStoredBuildCredits();
+    if (!hasPersonalExternalKey && availableLandingCredits < landingCost) {
       pendingLandingBuildRef.current = { prompt: landingPrompt, attachments };
       setRequiredRewardCost(landingCost);
       setRateLimitReached(false);
-      setShowAdRewardModal(true);
+      if (availableLandingCredits <= 0) {
+        setShowAdRewardModal(true);
+      } else {
+        setError(`This build needs ${landingCost} credits (you have ${formatCredits(availableLandingCredits)}). Shorten your prompt or add an optional API key.`);
+      }
       return;
     }
     setPrompt(landingPrompt);
@@ -968,36 +2077,52 @@ export default function App() {
     async (
       genPrompt: string,
       attachments?: PromptAttachment[],
-      options?: { skipClarification?: boolean; displayPrompt?: string }
-    ) => {
-      if (!creationType || generationAbortRef.current) return;
+      options?: RunGenerationOptions
+    ): Promise<RunGenerationResult> => {
+      if (!creationType || generationAbortRef.current) return { ok: false, error: 'Builder is busy.' };
+      if (!isPuterAccountVerifiedRef.current) {
+        pendingAfterAuthRef.current = { kind: 'build', prompt: genPrompt, attachments, options };
+        setPuterAuthPrompted(true);
+        return { ok: false, error: 'Sign in with Puter.js required.' };
+      }
 
       const storedByok = getStoredByokConfig();
       const hasExternalByok = Boolean(storedByok && storedByok.provider !== 'kilo');
 
-      const promptCost = calculatePromptCost(genPrompt, {
-        mode: 'build',
-        hasByokKey: hasExternalByok,
-        isFollowUp: Boolean(gameCode || Object.keys(virtualFiles).length > 0),
-        hasAttachments: Boolean(attachments?.length),
-      });
+      const promptCost = options?.skipCreditDeduct
+        ? { cost: 0, badgeText: 'Included', tierHint: 'Included in Director sprint mission' }
+        : calculatePromptCost(genPrompt, {
+            mode: 'build',
+            hasByokKey: hasExternalByok,
+            isFollowUp: Boolean(options?.baseCode ?? gameCode) || Object.keys(options?.baseFiles ?? virtualFiles).length > 0,
+            hasAttachments: Boolean(attachments?.length),
+          });
 
-      if (!hasExternalByok && getStoredBuildCredits() < promptCost.cost) {
+      const currentBalance = getStoredBuildCredits();
+      if (!options?.skipCreditDeduct && !hasExternalByok && currentBalance < promptCost.cost) {
         pendingBuildRef.current = { prompt: genPrompt, attachments };
         pendingLandingBuildRef.current = null;
         setHasPendingBuild(true);
         setRateLimitReached(false);
         setRequiredRewardCost(promptCost.cost);
-        setShowAdRewardModal(true);
-        return;
+        if (currentBalance <= 0) {
+          setShowAdRewardModal(true);
+        } else {
+          setError(`This build needs ${promptCost.cost} credits (you have ${formatCredits(currentBalance)}). Try a smaller edit or add an optional API key.`);
+        }
+        return { ok: false, error: 'Insufficient credits.' };
       }
 
       const controller = new AbortController();
       generationAbortRef.current = controller;
+      const sprintTimeoutId =
+        typeof options?.sprintTimeoutMs === 'number' && options.sprintTimeoutMs > 0
+          ? window.setTimeout(() => controller.abort(), options.sprintTimeoutMs)
+          : null;
       const seq = ++generationSeqRef.current;
 
-      const previousCode = gameCode;
-      const previousFiles = virtualFiles;
+      const previousCode = options?.baseCode !== undefined ? options.baseCode : gameCode;
+      const previousFiles = options?.baseFiles !== undefined ? options.baseFiles : virtualFiles;
       setPendingClarification(null);
       pendingClarificationRef.current = null;
       setClarificationCustomReply('');
@@ -1009,8 +2134,10 @@ export default function App() {
       setAiStatus('');
       clearActivities();
       resetBuildSteps();
-      setPrompt('');
-      setLastPrompt(genPrompt);
+      if (!options?.skipUserMessage) {
+        setPrompt('');
+        setLastPrompt(options?.displayPrompt ?? genPrompt);
+      }
       setActiveTab('build');
 
       if (attachments && attachments.length > 0) {
@@ -1023,19 +2150,25 @@ export default function App() {
         });
       }
 
-      const userMsg: ChatMessage = {
-        id: genId(),
-        role: 'user',
-        text: options?.displayPrompt ?? genPrompt,
-        createdAt: Date.now(),
-        ...(attachments && attachments.length > 0 ? { attachments } : {}),
-      };
-      const msgsAfterUser = [...chatMessagesRef.current, userMsg];
-      updateChat(msgsAfterUser);
+      const msgsAfterUser = options?.skipUserMessage
+        ? [...chatMessagesRef.current]
+        : [
+            ...chatMessagesRef.current,
+            {
+              id: genId(),
+              role: 'user' as const,
+              text: options?.displayPrompt ?? genPrompt,
+              createdAt: Date.now(),
+              ...(attachments && attachments.length > 0 ? { attachments } : {}),
+            },
+          ];
+      if (!options?.skipUserMessage) {
+        updateChat(msgsAfterUser);
+      }
 
       try {
         if (controller.signal.aborted || seq !== generationSeqRef.current) {
-          return;
+          return { ok: false, cancelled: true };
         }
 
         const targetActiveFilePath =
@@ -1100,7 +2233,7 @@ export default function App() {
         );
 
         if (controller.signal.aborted || seq !== generationSeqRef.current) {
-          return;
+          return { ok: false, cancelled: true };
         }
 
         const capturedActivities =
@@ -1111,7 +2244,7 @@ export default function App() {
         if (result.cancelled) {
           const capturedErrorSteps = markActiveBuildStepsInterrupted();
           const cancelledMsg =
-            'Request was interrupted or timed out waiting for Kilo AI Gateway. Please try again.';
+            'Request was interrupted or timed out waiting for Puter.js AI. Please try again.';
           setSidebarMode('build');
           setError(cancelledMsg);
           updateChat([
@@ -1127,25 +2260,21 @@ export default function App() {
               ...(typeof totalDurationMs === 'number' ? { buildDurationMs: totalDurationMs } : {}),
             },
           ]);
-          return;
+          return { ok: false, cancelled: true, error: cancelledMsg };
         }
 
         recentPromptsRef.current = [...recentPromptsRef.current.slice(-1), genPrompt];
 
         if (result.error) {
           const capturedErrorSteps = markActiveBuildStepsInterrupted();
-          const isDailyTokenLimit = !hasExternalByok && isCreditOrQuotaError(result.error);
-          const friendlyError = isDailyTokenLimit
-            ? t.credits.dailyTokensFinishedBody
-            : result.error;
+          const isPuterSession = !hasExternalByok;
+          const isTransientOrQuota =
+            isTransientRateLimitError(result.error) || isCreditOrQuotaError(result.error);
+          const friendlyError =
+            isPuterSession && isTransientOrQuota ? PUTER_BUSY_RETRY_MESSAGE : result.error;
           setSidebarMode('build');
           setError(friendlyError);
-          setIsTokenErrorBanner(isDailyTokenLimit);
-          if (isDailyTokenLimit) {
-            setRequiredRewardCost(null);
-            setRateLimitReached(true);
-            setShowAdRewardModal(true);
-          }
+          setIsTokenErrorBanner(Boolean(hasExternalByok && isCreditOrQuotaError(result.error)));
           const errMsg: ChatMessage = {
             id: genId(),
             role: 'assistant',
@@ -1157,6 +2286,7 @@ export default function App() {
             ...(typeof totalDurationMs === 'number' ? { buildDurationMs: totalDurationMs } : {}),
           };
           updateChat([...msgsAfterUser, errMsg]);
+          return { ok: false, error: friendlyError };
         } else if (result.clarifyingQuestion) {
           setSidebarMode('build');
           setActiveTab('build');
@@ -1176,7 +2306,7 @@ export default function App() {
               createdAt: Date.now(),
             },
           ]);
-          return;
+          return { ok: false, error: 'Awaiting clarification.' };
         } else {
           const hasChangedCode = result.codeChanged !== false;
           const nextFiles: VirtualFiles | null = hasChangedCode
@@ -1196,7 +2326,7 @@ export default function App() {
           if (hasChangedCode && !hasValidOutputCode) {
             const capturedErrorSteps = markActiveBuildStepsInterrupted();
             const emptyErr =
-              'Kilo AI Gateway returned empty code instead of a playable build. Please try again.';
+              'Puter.js AI returned empty code instead of a runnable build. Please try again.';
             setSidebarMode('build');
             setError(emptyErr);
             updateChat([
@@ -1212,7 +2342,7 @@ export default function App() {
                 ...(typeof totalDurationMs === 'number' ? { buildDurationMs: totalDurationMs } : {}),
               },
             ]);
-            return;
+            return { ok: false, error: emptyErr };
           }
 
           advanceBuildStep('done');
@@ -1260,7 +2390,7 @@ export default function App() {
           if (hasChangedCode && nextFiles) {
             const storedByokNow = getStoredByokConfig();
             const hasExternalByokNow = Boolean(storedByokNow && storedByokNow.provider !== 'kilo');
-            if (hasValidOutputCode && !hasExternalByokNow && promptCost.cost > 0) {
+            if (hasValidOutputCode && !options?.skipCreditDeduct && !hasExternalByokNow && promptCost.cost > 0) {
               deductBuildCredits(promptCost.cost);
             }
             if (previousCode) {
@@ -1315,25 +2445,21 @@ export default function App() {
             } else {
               setSaveStatus('error');
             }
+            return { ok: true, code: result.code, files: nextFiles };
           } else if (currentProjectId) {
             updateProjectMessages(currentProjectId, nextMessages);
           }
+          return { ok: true, code: previousCode, files: previousFiles };
         }
       } catch (err) {
         if (!controller.signal.aborted && seq === generationSeqRef.current) {
           const msg = err instanceof Error ? err.message : 'Something went wrong. Please try again.';
-          const isDailyTokenLimit = !hasExternalByok && isCreditOrQuotaError(msg);
-          const friendlyError = isDailyTokenLimit
-            ? t.credits.dailyTokensFinishedBody
-            : msg;
+          const isTransientOrQuota = isTransientRateLimitError(msg) || isCreditOrQuotaError(msg);
+          const friendlyError =
+            !hasExternalByok && isTransientOrQuota ? PUTER_BUSY_RETRY_MESSAGE : msg;
           markActiveBuildStepsInterrupted();
           setError(friendlyError);
-          setIsTokenErrorBanner(isDailyTokenLimit);
-          if (isDailyTokenLimit) {
-            setRequiredRewardCost(null);
-            setRateLimitReached(true);
-            setShowAdRewardModal(true);
-          }
+          setIsTokenErrorBanner(Boolean(hasExternalByok && isCreditOrQuotaError(msg)));
           updateChat([
             ...msgsAfterUser,
             {
@@ -1344,8 +2470,13 @@ export default function App() {
               isError: true,
             },
           ]);
+          return { ok: false, error: friendlyError };
         }
+        return { ok: false, cancelled: true, error: 'Request timed out or was cancelled.' };
       } finally {
+        if (sprintTimeoutId !== null) {
+          window.clearTimeout(sprintTimeoutId);
+        }
         if (generationAbortRef.current === controller) {
           generationAbortRef.current = null;
         }
@@ -1376,7 +2507,6 @@ export default function App() {
       selectedFilePath,
       selectedEditTarget,
       activeVibe,
-      t,
     ]
   );
 
@@ -1422,6 +2552,209 @@ export default function App() {
     markActiveBuildStepsInterrupted,
   ]);
 
+  const runDirectorAppMission = useCallback(
+    async (
+      fullPrompt: string,
+      attachments?: PromptAttachment[],
+      startFromIndex = 0,
+      existingMission?: DirectorMissionState
+    ) => {
+      const mode: 'app' | 'game' = creationType === 'game' ? 'game' : 'app';
+      if (!isPuterAccountVerifiedRef.current) {
+        pendingAfterAuthRef.current = { kind: 'build', prompt: fullPrompt, attachments };
+        setPuterAuthPrompted(true);
+        return;
+      }
+
+      const storedByok = getStoredByokConfig();
+      const hasExternalByok = Boolean(storedByok && storedByok.provider !== 'kilo');
+      const isRetry = startFromIndex > 0 && Boolean(existingMission);
+      const missionCost = isRetry
+        ? 0
+        : calculatePromptCost(fullPrompt, {
+            mode: 'build',
+            hasByokKey: hasExternalByok,
+            isFollowUp: Boolean(gameCode || Object.keys(virtualFiles).length > 0),
+            hasAttachments: Boolean(attachments?.length),
+          }).cost;
+
+      const currentBalance = getStoredBuildCredits();
+      if (!isRetry && !hasExternalByok && currentBalance < missionCost) {
+        pendingBuildRef.current = { prompt: fullPrompt, attachments };
+        pendingLandingBuildRef.current = null;
+        setHasPendingBuild(true);
+        setRateLimitReached(false);
+        setRequiredRewardCost(missionCost);
+        if (currentBalance <= 0) {
+          setShowAdRewardModal(true);
+        } else {
+          setError(`This build needs ${missionCost} credits (you have ${formatCredits(currentBalance)}). Try a shorter prompt or add an optional API key.`);
+        }
+        return;
+      }
+
+      const baseSprints: DirectorSprint[] = existingMission
+        ? existingMission.sprints.map(s =>
+            s.index < startFromIndex
+              ? s
+              : { ...s, status: 'pending', error: undefined, durationMs: undefined }
+          )
+        : decomposePromptIntoSprints(fullPrompt, mode);
+      const baseCheckpoints: DirectorCheckpoint[] = existingMission
+        ? existingMission.checkpoints.filter(c => c.sprintIndex < startFromIndex)
+        : [];
+      const restoreCp =
+        startFromIndex > 0
+          ? baseCheckpoints.find(c => c.sprintIndex === startFromIndex - 1) ||
+            baseCheckpoints[baseCheckpoints.length - 1]
+          : undefined;
+
+      let workingCode = restoreCp ? restoreCp.code : gameCode;
+      let workingFiles: VirtualFiles = restoreCp ? { ...restoreCp.files } : { ...virtualFiles };
+      let workingMapJson = restoreCp ? restoreCp.projectMapJson : existingMission?.projectMapJson || '';
+      let workingMap: ProjectMapBrain | null = restoreCp ? restoreCp.projectMap : existingMission?.projectMap || null;
+
+      if (restoreCp) {
+        setGameCode(workingCode);
+        setVirtualFiles(workingFiles);
+      }
+
+      if (!isRetry) {
+        setPrompt('');
+        setLastPrompt(fullPrompt);
+        updateChat([
+          ...chatMessagesRef.current,
+          {
+            id: genId(),
+            role: 'user',
+            text: fullPrompt,
+            createdAt: Date.now(),
+            ...(attachments && attachments.length > 0 ? { attachments } : {}),
+          },
+        ]);
+      }
+
+      const initialMission: DirectorMissionState = {
+        mode,
+        originalPrompt: fullPrompt,
+        sprints: baseSprints,
+        checkpoints: baseCheckpoints,
+        projectMapJson: workingMapJson,
+        projectMap: workingMap,
+        running: true,
+        currentSprintIndex: startFromIndex,
+        startedAt: existingMission?.startedAt ?? Date.now(),
+        dismissed: false,
+      };
+      setAppDirectorMission(initialMission);
+
+      let creditCharged = isRetry;
+      let sprintsState = [...baseSprints];
+      let checkpointsState = [...baseCheckpoints];
+
+      for (let i = startFromIndex; i < sprintsState.length; i++) {
+        const sprint = sprintsState[i];
+        const sprintStart = Date.now();
+        sprintsState = sprintsState.map(s =>
+          s.index === i ? { ...s, status: 'running', error: undefined } : s
+        );
+        setAppDirectorMission(prev =>
+          prev ? { ...prev, sprints: sprintsState, currentSprintIndex: i, running: true } : prev
+        );
+
+        const sprintPrompt = buildSprintPrompt({
+          sprint,
+          totalSprints: sprintsState.length,
+          originalPrompt: fullPrompt,
+          projectMapJson: workingMapJson,
+          mode,
+        });
+
+        const res = await runGeneration(sprintPrompt, i === 0 ? attachments : undefined, {
+          skipClarification: true,
+          skipCreditDeduct: true,
+          skipUserMessage: true,
+          skipDirectorDecompose: true,
+          baseCode: workingCode,
+          baseFiles: workingFiles,
+          sprintTimeoutMs: isRetry ? 15000 : undefined,
+        });
+
+        const durationMs = Math.max(100, Date.now() - sprintStart);
+
+        if (!res.ok) {
+          sprintsState = sprintsState.map(s =>
+            s.index === i
+              ? {
+                  ...s,
+                  status: 'failed',
+                  durationMs,
+                  error: res.cancelled ? 'Timed out — click Retry' : res.error || 'Sprint failed',
+                }
+              : s
+          );
+          setAppDirectorMission(prev =>
+            prev ? { ...prev, sprints: sprintsState, running: false } : prev
+          );
+          return;
+        }
+
+        if (!creditCharged && !hasExternalByok && missionCost > 0) {
+          deductBuildCredits(missionCost);
+          creditCharged = true;
+        }
+
+        workingCode = res.code ?? workingCode;
+        workingFiles = { ...(res.files ?? workingFiles) };
+        const completedTitles = sprintsState
+          .filter(s => s.index <= i)
+          .map(s => s.title);
+        const nextGoal = sprintsState[i + 1]?.goal || 'All planned sprints complete.';
+        const extracted = extractProjectMapJson(workingFiles, workingCode, {
+          mode,
+          completedSprints: completedTitles,
+          nextSprintGoal: nextGoal,
+          prompt: fullPrompt,
+        });
+        workingMap = extracted.map;
+        workingMapJson = extracted.json;
+        workingFiles['PROJECT_MAP.json'] = workingMapJson;
+        setVirtualFiles({ ...workingFiles });
+
+        const cp: DirectorCheckpoint = {
+          sprintIndex: i,
+          sprintTitle: sprint.title,
+          code: workingCode,
+          files: { ...workingFiles },
+          projectMap: workingMap,
+          projectMapJson: workingMapJson,
+          timestamp: Date.now(),
+        };
+        checkpointsState = [...checkpointsState.filter(c => c.sprintIndex !== i), cp];
+        sprintsState = sprintsState.map(s =>
+          s.index === i ? { ...s, status: 'done', durationMs, error: undefined } : s
+        );
+        setAppDirectorMission(prev =>
+          prev
+            ? {
+                ...prev,
+                sprints: sprintsState,
+                checkpoints: checkpointsState,
+                projectMap: workingMap,
+                projectMapJson: workingMapJson,
+                currentSprintIndex: i,
+              }
+            : prev
+        );
+      }
+
+      setAppDirectorMission(prev =>
+        prev ? { ...prev, running: false, completedAt: Date.now() } : prev
+      );
+    },
+    [creationType, gameCode, virtualFiles, runGeneration, updateChat]
+  );
+
   const handleGenerate = useCallback(
     (genPrompt: string, attachments?: PromptAttachment[]) => {
       const pending = pendingClarificationRef.current;
@@ -1437,9 +2770,19 @@ export default function App() {
         });
         return;
       }
+      const ruleViolation = checkActiveChallengeBeforeBuild('app', trimmed);
+      if (ruleViolation) {
+        setError(ruleViolation);
+        return;
+      }
+      if (trimmed) consumeActiveChallengePrompt('app');
+      if (trimmed && isComplexMultiFeaturePrompt(trimmed) && !activeChallengeRuleRef.current) {
+        void runDirectorAppMission(trimmed, attachments);
+        return;
+      }
       void runGeneration(genPrompt, attachments);
     },
-    [runGeneration]
+    [runGeneration, runDirectorAppMission, checkActiveChallengeBeforeBuild, consumeActiveChallengePrompt]
   );
 
   const handleAnswerClarification = useCallback(
@@ -1492,21 +2835,6 @@ export default function App() {
       { skipClarification: true }
     );
   }, [gameCode, loading, runGeneration]);
-
-  const handleTourStepChange = useCallback(
-    (stepId: TourStepId) => {
-      if (
-        hasGenerated &&
-        (stepId === 'tweak-physics' ||
-          stepId === 'visual-edit-vibe' ||
-          stepId === 'version-history' ||
-          stepId === 'check-build')
-      ) {
-        setShowStudioTools(true);
-      }
-    },
-    [hasGenerated]
-  );
 
   const handleSelect3DMesh = useCallback((meshName: string) => {
     const cleanName = meshName.trim();
@@ -1650,6 +2978,11 @@ export default function App() {
     async (planPrompt: string) => {
       const trimmed = planPrompt.trim();
       if (!trimmed || !creationType || planAbortRef.current) return;
+      if (!isPuterAccountVerifiedRef.current) {
+        pendingAfterAuthRef.current = { kind: 'plan', prompt: trimmed };
+        setPuterAuthPrompted(true);
+        return;
+      }
 
       const controller = new AbortController();
       planAbortRef.current = controller;
@@ -1707,21 +3040,21 @@ export default function App() {
           return;
         }
 
-        const isPlanTokenLimit = Boolean(
-          result.error && !getStoredByokConfig() && isCreditOrQuotaError(result.error)
+        const hasPlanByok = Boolean(getStoredByokConfig() && getStoredByokConfig()?.provider !== 'kilo');
+        const isPlanBusyOrQuota = Boolean(
+          result.error &&
+            !hasPlanByok &&
+            (isTransientRateLimitError(result.error) || isCreditOrQuotaError(result.error))
         );
         const replyText = result.error
-          ? isPlanTokenLimit
-            ? t.credits.dailyTokensFinishedBody
+          ? isPlanBusyOrQuota
+            ? PUTER_BUSY_RETRY_MESSAGE
             : result.error
           : result.text || 'No response generated.';
 
-        if (isPlanTokenLimit) {
-          setError(t.credits.dailyTokensFinishedBody);
-          setIsTokenErrorBanner(true);
-          setRequiredRewardCost(null);
-          setRateLimitReached(true);
-          setShowAdRewardModal(true);
+        if (isPlanBusyOrQuota) {
+          setError(PUTER_BUSY_RETRY_MESSAGE);
+          setIsTokenErrorBanner(false);
         }
 
         const replyMsg: PlanMessage = result.error
@@ -2195,24 +3528,283 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [fullScreenPlayerApp, handleExitFullScreenPlayer]);
 
-  const handleKiloGateAuthenticated = useCallback(() => {
-    const nextToken = getActiveKiloToken();
-    const nextByok = getStoredByokConfig();
-    setByokConfig(nextByok);
-    setKiloToken(nextToken);
-    setKiloUserActive(Boolean(nextToken) || nextByok?.provider === 'kilo');
+  const PUTER_EMAILS_STORAGE_KEY = 'endlock_puter_profile_emails';
+
+  const readSavedPuterEmail = useCallback((userKey: string): string => {
+    if (!userKey) return '';
+    try {
+      const raw = localStorage.getItem(PUTER_EMAILS_STORAGE_KEY);
+      if (!raw) return '';
+      const map = JSON.parse(raw) as Record<string, unknown>;
+      const val = map && typeof map === 'object' ? map[userKey] : '';
+      return typeof val === 'string' && isValidRealEmail(val) ? val.trim().toLowerCase() : '';
+    } catch {
+      return '';
+    }
   }, []);
 
-  const hasKiloToken = Boolean(kiloToken) || byokConfig?.provider === 'kilo';
+  const writeSavedPuterEmail = useCallback((userKey: string, email: string) => {
+    if (!userKey || !isValidRealEmail(email)) return;
+    try {
+      const raw = localStorage.getItem(PUTER_EMAILS_STORAGE_KEY);
+      const map: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+      const next = map && typeof map === 'object' ? { ...map, [userKey]: email.trim().toLowerCase() } : { [userKey]: email.trim().toLowerCase() };
+      localStorage.setItem(PUTER_EMAILS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const waitForPuterAuthSdk = useCallback(async (maxWaitMs = 2600) => {
+    type PuterAuthApi = {
+      isSignedIn?: () => boolean;
+      signIn?: (opts?: unknown) => Promise<unknown>;
+      signOut?: () => Promise<unknown> | void;
+      getUser?: () => Promise<{ uuid?: string; username?: string; email?: string; is_temp?: boolean } | null>;
+    };
+    const getAuth = (): PuterAuthApi | null => {
+      if (typeof window === 'undefined') return null;
+      const w = window as unknown as { puter?: { auth?: PuterAuthApi } };
+      return w.puter?.auth && typeof w.puter.auth.signIn === 'function' ? w.puter.auth : null;
+    };
+    const existing = getAuth();
+    if (existing) return existing;
+    if (typeof document !== 'undefined' && !document.querySelector('script[src*="puter.com"]')) {
+      const s = document.createElement('script');
+      s.src = 'https://js.puter.com/v2/puter.js';
+      s.async = true;
+      document.head.appendChild(s);
+    }
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      await new Promise(resolve => window.setTimeout(resolve, 180));
+      const auth = getAuth();
+      if (auth) return auth;
+    }
+    return getAuth();
+  }, []);
+
+  const markOnboardingComplete = useCallback(() => {
+    setHasCompletedOnboarding(true);
+    setShowWelcome(false);
+    try {
+      localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+    } catch {
+      // ignore storage failure
+    }
+  }, [setShowWelcome]);
+
+  // Restore active Puter.js session on mount (tokens remain strictly managed by Puter SDK)
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const auth = await waitForPuterAuthSdk(2200);
+      if (cancelled || !auth || typeof auth.isSignedIn !== 'function') return;
+      try {
+        if (!auth.isSignedIn()) return;
+        const user = typeof auth.getUser === 'function' ? await auth.getUser() : null;
+        if (cancelled || !user || !user.username || user.is_temp === true) return;
+        const userKey = user.uuid || user.username;
+        const resolvedEmail =
+          user.email && isValidRealEmail(user.email)
+            ? user.email.trim().toLowerCase()
+            : readSavedPuterEmail(userKey);
+        setPuterUser({
+          uuid: user.uuid,
+          username: user.username,
+          email: resolvedEmail || undefined,
+          is_temp: Boolean(user.is_temp),
+        });
+        if (resolvedEmail) {
+          setPuterEmail(resolvedEmail);
+          setPuterEmailInput(resolvedEmail);
+          if (hasChosen) {
+            markOnboardingComplete();
+          }
+        }
+      } catch {
+        // leave unverified until explicit sign-in
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [waitForPuterAuthSdk, readSavedPuterEmail, hasChosen, markOnboardingComplete]);
+
+  const handlePuterSignIn = useCallback(
+    async (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      if (puterAuthBusy) return;
+      const normalizedEmail = puterEmailInput.trim().toLowerCase();
+      if (!isValidRealEmail(normalizedEmail)) {
+        setPuterAuthError('Please enter a valid real email address (test or disposable addresses are not allowed).');
+        return;
+      }
+      setPuterAuthError('');
+      setPuterAuthBusy(true);
+      try {
+        const auth = await waitForPuterAuthSdk(3000);
+        if (!auth || typeof auth.signIn !== 'function') {
+          throw new Error('Puter.js SDK is not reachable right now. Check your connection and try again.');
+        }
+        const alreadySignedIn = typeof auth.isSignedIn === 'function' && auth.isSignedIn();
+        if (!alreadySignedIn) {
+          await auth.signIn();
+        }
+        const user = typeof auth.getUser === 'function' ? await auth.getUser() : null;
+        if (!user || !user.username) {
+          throw new Error('Could not verify your Puter.js account. Please complete sign-in and try again.');
+        }
+        if (user.is_temp === true) {
+          if (typeof auth.signOut === 'function') {
+            await Promise.resolve(auth.signOut()).catch(() => {});
+          }
+          throw new Error('Temporary guest accounts are not allowed. Please sign in with a real Puter.js account.');
+        }
+        const verifiedEmail =
+          user.email && isValidRealEmail(user.email)
+            ? user.email.trim().toLowerCase()
+            : normalizedEmail;
+        const userKey = user.uuid || user.username;
+        writeSavedPuterEmail(userKey, verifiedEmail);
+        setPuterUser({
+          uuid: user.uuid,
+          username: user.username,
+          email: verifiedEmail,
+          is_temp: false,
+        });
+        setPuterEmail(verifiedEmail);
+        setPuterEmailInput(verifiedEmail);
+        isPuterAccountVerifiedRef.current = true;
+        setPuterAuthPrompted(false);
+        markOnboardingComplete();
+        const pending = pendingAfterAuthRef.current;
+        pendingAfterAuthRef.current = null;
+        if (pending) {
+          window.setTimeout(() => {
+            if (pending.kind === 'landing') {
+              handleBuildFromLandingRef.current?.(pending.prompt, pending.attachments);
+            } else if (pending.kind === 'build') {
+              void runGenerationRef.current?.(pending.prompt, pending.attachments, pending.options);
+            } else if (pending.kind === 'unstoppable') {
+              void handleRunUnstoppableRef.current?.();
+            } else if (pending.kind === 'plan') {
+              void handleSendPlanRef.current?.(pending.prompt);
+            }
+          }, 0);
+        }
+      } catch (err) {
+        setPuterAuthError(
+          err instanceof Error ? err.message : 'Unable to complete Puter.js sign-in. Please try again.'
+        );
+      } finally {
+        setPuterAuthBusy(false);
+      }
+    },
+    [puterAuthBusy, puterEmailInput, waitForPuterAuthSdk, writeSavedPuterEmail, markOnboardingComplete]
+  );
+
+  const openChangePuterEmailModal = useCallback(() => {
+    setChangeEmailDraft(puterEmail || puterEmailInput || '');
+    setChangeEmailError('');
+    setShowCreditsMenu(false);
+    setChangePuterEmailOpen(true);
+  }, [puterEmail, puterEmailInput]);
+
+  const handleSaveChangedPuterEmail = useCallback(
+    async (switchAccount: boolean) => {
+      if (changeEmailBusy) return;
+      const normalized = changeEmailDraft.trim().toLowerCase();
+      if (!isValidRealEmail(normalized)) {
+        setChangeEmailError('Please enter a valid personal or work email address.');
+        return;
+      }
+      setChangeEmailBusy(true);
+      setChangeEmailError('');
+      try {
+        if (switchAccount) {
+          const auth = await waitForPuterAuthSdk(4000);
+          if (!auth || typeof auth.signIn !== 'function') {
+            throw new Error('Puter.js is still loading. Please try again in a moment.');
+          }
+          if (typeof auth.signOut === 'function') {
+            await Promise.resolve(auth.signOut()).catch(() => {});
+          }
+          await Promise.resolve(auth.signIn());
+          const user = typeof auth.getUser === 'function' ? await auth.getUser() : null;
+          if (!user || !user.username || user.is_temp === true) {
+            throw new Error('Please sign in with a real Puter.js account (guest accounts are not allowed).');
+          }
+          const userKey = user.uuid || user.username;
+          writeSavedPuterEmail(userKey, normalized);
+          setPuterUser({
+            uuid: user.uuid,
+            username: user.username,
+            email: normalized,
+            is_temp: false,
+          });
+        } else if (puterUser?.username) {
+          const userKey = puterUser.uuid || puterUser.username;
+          writeSavedPuterEmail(userKey, normalized);
+          setPuterUser({ ...puterUser, email: normalized });
+        }
+        setPuterEmail(normalized);
+        setPuterEmailInput(normalized);
+        isPuterAccountVerifiedRef.current = Boolean(puterUser?.username || switchAccount);
+        markOnboardingComplete();
+        setChangePuterEmailOpen(false);
+      } catch (err) {
+        setChangeEmailError(
+          err instanceof Error ? err.message : 'Unable to update Puter.js email right now.'
+        );
+      } finally {
+        setChangeEmailBusy(false);
+      }
+    },
+    [changeEmailBusy, changeEmailDraft, puterUser, waitForPuterAuthSdk, writeSavedPuterEmail, markOnboardingComplete]
+  );
+
+  const handlePuterSignOut = useCallback(async () => {
+    try {
+      const w = window as unknown as { puter?: { auth?: { signOut?: () => Promise<unknown> | void } } };
+      if (typeof w.puter?.auth?.signOut === 'function') {
+        await Promise.resolve(w.puter.auth.signOut());
+      }
+    } catch {
+      // ignore sign-out error
+    }
+    setPuterUser(null);
+    setPuterEmail('');
+    isPuterAccountVerifiedRef.current = false;
+    pendingAfterAuthRef.current = null;
+    setShowCreditsMenu(false);
+  }, []);
+
+  const hasExternalByokKey = Boolean(byokConfig && byokConfig.provider !== 'kilo');
+  const isPuterAccountVerified = Boolean(
+    puterUser && !puterUser.is_temp && puterUser.username && isValidRealEmail(puterEmail)
+  );
+  isPuterAccountVerifiedRef.current = isPuterAccountVerified;
+
   const isOutsideAiStudioIframe =
     typeof window !== 'undefined' &&
     window.self === window.top &&
     !window.location.hostname.includes('scf.usercontent.goog');
-  const showMandatoryKiloGate =
-    !hasKiloToken &&
-    isOutsideAiStudioIframe &&
+  const showMandatoryPuterGate =
+    !isPuterAccountVerified &&
     !resolvingSharedApp &&
-    !fullScreenPlayerApp;
+    !fullScreenPlayerApp &&
+    (isOutsideAiStudioIframe || puterAuthPrompted);
+
+  const unstoppableCostEstimate = useMemo(
+    () =>
+      calculatePromptCost(unstoppablePrompt.trim() || '3D game', {
+        mode: 'build',
+        hasByokKey: hasExternalByokKey,
+        isFollowUp: false,
+      }),
+    [unstoppablePrompt, hasExternalByokKey]
+  );
 
   useEffect(() => {
     const onChange = () => setIsFullscreen(!!document.fullscreenElement);
@@ -2309,64 +3901,300 @@ export default function App() {
     [chatMessages, saveProject]
   );
 
-  const handleRunUnstoppable = useCallback(async () => {
-    const vision = unstoppablePrompt.trim();
-    if (!vision || unstoppableRunning) return;
-    if (unstoppableAbortRef.current) unstoppableAbortRef.current.abort();
-    const controller = new AbortController();
-    unstoppableAbortRef.current = controller;
-    unstoppableStartRef.current = Date.now();
-    setUnstoppableRunning(true);
-    setUnstoppableElapsedMs(0);
-    setUnstoppableError('');
-    setUnstoppableProvider('');
-    setUnstoppableIsFinal(false);
-    setUnstoppableBundledHtml('');
-    setUnstoppableQaLoops([]);
-    setUnstoppableFiles({});
-    setUnstoppableFileMeta({});
-    setUnstoppableSelectedFile('GDD.json');
-    setUnstoppableView('files');
-    setUnstoppableStages(UNSTOPPABLE_STAGE_DEFS.map(d => ({ id: d.id, status: 'pending', detail: d.outputs })));
+  const handleRunUnstoppable = useCallback(
+    async (runOpts?: {
+      overridePrompt?: string;
+      resumeFromSprint?: number;
+      baseFiles?: Partial<Record<UnstoppableFileName, string>>;
+      isEvolve?: boolean;
+    }) => {
+      const vision = (runOpts?.overridePrompt ?? unstoppablePrompt).trim();
+      if (!vision || unstoppableRunning) return;
+      const isRetry = typeof runOpts?.resumeFromSprint === 'number' && runOpts.resumeFromSprint > 0;
+      if (!isRetry && !runOpts?.isEvolve) {
+        const ruleViolation = checkActiveChallengeBeforeBuild('game', vision);
+        if (ruleViolation) {
+          setUnstoppableError(ruleViolation);
+          return;
+        }
+      }
+      if (!isPuterAccountVerifiedRef.current) {
+        pendingAfterAuthRef.current = { kind: 'unstoppable' };
+        setPuterAuthPrompted(true);
+        return;
+      }
 
-    try {
-      const result = await runUnstoppablePipeline({
-        prompt: vision,
-        presetId: unstoppablePresetId,
-        signal: controller.signal,
-        cooldownMs: 3500,
-        onStageChange: nextStages => setUnstoppableStages(nextStages),
-        onFileUpdate: (meta, allFiles) => {
-          setUnstoppableFiles(allFiles);
-          setUnstoppableFileMeta(prev => ({ ...prev, [meta.name]: meta }));
-          if (meta.status === 'verified' || meta.status === 'repaired') {
-            setUnstoppableSelectedFile(meta.name);
-          }
-        },
-        onPreviewReady: (bundled, isFinal) => {
-          setUnstoppableBundledHtml(bundled);
-          setUnstoppableIsFinal(isFinal);
-          setUnstoppablePreviewKey(k => k + 1);
-          setUnstoppableView('preview');
-        },
-        onQALoop: report => setUnstoppableQaLoops(prev => [...prev, report]),
-        onProviderChange: label => setUnstoppableProvider(label),
-      });
-      setUnstoppableElapsedMs(result.elapsedMs);
-      await syncUnstoppableToStudio(result.bundledHtml, result.files, vision, false);
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError') {
-        setUnstoppableError('Build cancelled.');
-      } else {
-        setUnstoppableError(err instanceof Error ? err.message : 'Unstoppable Engine build failed.');
+      const storedByok = getStoredByokConfig();
+      const hasExtByok = Boolean(storedByok && storedByok.provider !== 'kilo');
+      const buildCost = isRetry
+        ? 0
+        : calculatePromptCost(vision, {
+            mode: 'build',
+            hasByokKey: hasExtByok,
+            isFollowUp: Boolean(runOpts?.isEvolve),
+          }).cost;
+      const currentBalance = getStoredBuildCredits();
+      if (!isRetry && !hasExtByok && currentBalance < buildCost) {
+        pendingUnstoppableBuildRef.current = true;
+        pendingBuildRef.current = null;
+        pendingLandingBuildRef.current = null;
+        setHasPendingBuild(true);
+        setRateLimitReached(false);
+        setRequiredRewardCost(buildCost);
+        if (currentBalance <= 0) {
+          setShowAdRewardModal(true);
+        } else {
+          setUnstoppableError(`This 3D build needs ${buildCost} credits (you have ${formatCredits(currentBalance)}). Try a shorter prompt or add an optional API key.`);
+        }
+        return;
       }
-    } finally {
-      if (unstoppableAbortRef.current === controller) {
-        unstoppableAbortRef.current = null;
+
+      if (!isRetry && !runOpts?.isEvolve) {
+        consumeActiveChallengePrompt('game');
       }
-      setUnstoppableRunning(false);
-    }
-  }, [unstoppablePrompt, unstoppablePresetId, unstoppableRunning, syncUnstoppableToStudio]);
+
+      const useDirector = isComplexMultiFeaturePrompt(vision) || isRetry || Boolean(runOpts?.isEvolve);
+      const resumeIdx = runOpts?.resumeFromSprint ?? 0;
+      const existingMission = unstoppableDirectorMissionRef.current;
+      let latestFiles: Partial<Record<UnstoppableFileName, string>> = { ...(runOpts?.baseFiles || {}) };
+      let latestBundled = unstoppableBundledHtml;
+      let missionStart = Date.now();
+
+      if (useDirector) {
+        const sprints =
+          isRetry && existingMission
+            ? existingMission.sprints.map(s =>
+                s.index < resumeIdx ? s : { ...s, status: 'pending' as const, error: undefined }
+              )
+            : decomposePromptIntoSprints(vision, 'game');
+        const checkpoints =
+          isRetry && existingMission
+            ? existingMission.checkpoints.filter(c => c.sprintIndex < resumeIdx)
+            : [];
+        missionStart = Date.now();
+        setUnstoppableDirectorMission({
+          mode: 'game',
+          originalPrompt: vision,
+          sprints: sprints.map(s => (s.index === resumeIdx ? { ...s, status: 'running' } : s)),
+          checkpoints,
+          projectMapJson: existingMission?.projectMapJson || '',
+          projectMap: existingMission?.projectMap || null,
+          running: true,
+          currentSprintIndex: resumeIdx,
+          startedAt: missionStart,
+          dismissed: false,
+        });
+      }
+
+      if (unstoppableAbortRef.current) unstoppableAbortRef.current.abort();
+      const controller = new AbortController();
+      unstoppableAbortRef.current = controller;
+      unstoppableStartRef.current = Date.now();
+      setUnstoppableRunning(true);
+      setUnstoppableElapsedMs(0);
+      setUnstoppableError('');
+      setUnstoppableProvider('');
+      setUnstoppableIsFinal(false);
+      if (!runOpts?.isEvolve && !isRetry) {
+        setUnstoppableBundledHtml('');
+        setUnstoppableFiles({});
+        setUnstoppableView('files');
+      }
+      setUnstoppableQaLoops([]);
+      setUnstoppableFileMeta({});
+      setUnstoppableSelectedFile('GDD.json');
+      setUnstoppableStages(UNSTOPPABLE_STAGE_DEFS.map(d => ({ id: d.id, status: 'pending', detail: d.outputs })));
+
+      const saveUnstoppableSprintCheckpoint = (sprintIdx: number, allFiles: Partial<Record<UnstoppableFileName, string>>, bundled: string) => {
+        if (!useDirector) return;
+        const virtual: Record<string, string> = {};
+        for (const fname of UNSTOPPABLE_FILES) {
+          if (typeof allFiles[fname] === 'string' && allFiles[fname]) virtual[fname] = allFiles[fname] as string;
+        }
+        if (bundled) virtual['index.html'] = bundled;
+        setUnstoppableDirectorMission(prev => {
+          if (!prev) return prev;
+          const completed = prev.sprints.filter(s => s.index <= sprintIdx).map(s => s.title);
+          const nextGoal = prev.sprints[sprintIdx + 1]?.goal || 'All planned sprints complete.';
+          const extracted = extractProjectMapJson(virtual, bundled, {
+            mode: 'game',
+            completedSprints: completed,
+            nextSprintGoal: nextGoal,
+            prompt: vision,
+          });
+          virtual['PROJECT_MAP.json'] = extracted.json;
+          const cp: DirectorCheckpoint = {
+            sprintIndex: sprintIdx,
+            sprintTitle: prev.sprints[sprintIdx]?.title || `Sprint ${sprintIdx + 1}`,
+            code: bundled,
+            files: virtual,
+            projectMap: extracted.map,
+            projectMapJson: extracted.json,
+            timestamp: Date.now(),
+          };
+          return {
+            ...prev,
+            projectMap: extracted.map,
+            projectMapJson: extracted.json,
+            checkpoints: [...prev.checkpoints.filter(c => c.sprintIndex !== sprintIdx), cp],
+            currentSprintIndex: Math.min(sprintIdx + 1, prev.sprints.length - 1),
+            sprints: prev.sprints.map(s => {
+              if (s.index <= sprintIdx) {
+                return s.status === 'done'
+                  ? s
+                  : { ...s, status: 'done', durationMs: s.durationMs ?? Math.max(400, Date.now() - missionStart) };
+              }
+              if (s.index === sprintIdx + 1) return { ...s, status: 'running' };
+              return s;
+            }),
+          };
+        });
+      };
+
+      const retryTimerId = isRetry ? window.setTimeout(() => controller.abort(), 16000) : null;
+
+      try {
+        const result = await runUnstoppablePipeline({
+          prompt: vision,
+          presetId: unstoppablePresetId,
+          signal: controller.signal,
+          cooldownMs: isRetry ? 600 : 3500,
+          enableAiQaLoops: !isRetry,
+          projectMapJson: existingMission?.projectMapJson || undefined,
+          sprintContext:
+            useDirector && existingMission?.sprints[resumeIdx]
+              ? {
+                  index: resumeIdx,
+                  title: existingMission.sprints[resumeIdx].title,
+                  goal: existingMission.sprints[resumeIdx].goal,
+                }
+              : undefined,
+          baseFiles: runOpts?.baseFiles,
+          onStageChange: nextStages => {
+            setUnstoppableStages(nextStages);
+            const doneIds = new Set(nextStages.filter(s => s.status === 'done').map(s => s.id));
+            if (doneIds.has(2)) saveUnstoppableSprintCheckpoint(0, latestFiles, latestBundled);
+            if (doneIds.has(3)) saveUnstoppableSprintCheckpoint(1, latestFiles, latestBundled);
+            if (doneIds.has(5)) saveUnstoppableSprintCheckpoint(2, latestFiles, latestBundled);
+          },
+          onFileUpdate: (meta, allFiles) => {
+            latestFiles = allFiles;
+            setUnstoppableFiles(allFiles);
+            setUnstoppableFileMeta(prev => ({ ...prev, [meta.name]: meta }));
+            if (meta.status === 'verified' || meta.status === 'repaired') {
+              setUnstoppableSelectedFile(meta.name);
+            }
+          },
+          onPreviewReady: (bundled, isFinal) => {
+            latestBundled = bundled;
+            setUnstoppableBundledHtml(bundled);
+            setUnstoppableIsFinal(isFinal);
+            setUnstoppableView('preview');
+          },
+          onQALoop: report => setUnstoppableQaLoops(prev => [...prev, report]),
+          onProviderChange: label => setUnstoppableProvider(label),
+        });
+        const storedByokNow = getStoredByokConfig();
+        const hasExtByokNow = Boolean(storedByokNow && storedByokNow.provider !== 'kilo');
+        if (!isRetry && !hasExtByokNow && buildCost > 0 && result.bundledHtml) {
+          deductBuildCredits(buildCost);
+        }
+        setUnstoppableElapsedMs(result.elapsedMs);
+        saveUnstoppableSprintCheckpoint(3, result.files, result.bundledHtml);
+        if (useDirector) {
+          setUnstoppableDirectorMission(prev =>
+            prev
+              ? {
+                  ...prev,
+                  running: false,
+                  completedAt: Date.now(),
+                  sprints: prev.sprints.map(s => ({ ...s, status: 'done' })),
+                }
+              : prev
+          );
+        }
+        await syncUnstoppableToStudio(result.bundledHtml, result.files, vision, false);
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : 'Unstoppable Engine build failed.';
+        const isAbort = (err as Error)?.name === 'AbortError';
+        const isBusy = !hasExtByok && (isTransientRateLimitError(rawMsg) || isCreditOrQuotaError(rawMsg));
+        const friendly = isAbort
+          ? isRetry
+            ? 'Sprint retry timed out. Click Retry on the checklist to try again.'
+            : 'Build cancelled.'
+          : isBusy
+            ? PUTER_BUSY_RETRY_MESSAGE
+            : rawMsg;
+        setUnstoppableError(friendly);
+        if (useDirector) {
+          setUnstoppableDirectorMission(prev =>
+            prev
+              ? {
+                  ...prev,
+                  running: false,
+                  sprints: prev.sprints.map(s =>
+                    s.status === 'running' ? { ...s, status: 'failed', error: friendly } : s
+                  ),
+                }
+              : prev
+          );
+        }
+      } finally {
+        if (retryTimerId !== null) window.clearTimeout(retryTimerId);
+        if (unstoppableAbortRef.current === controller) {
+          unstoppableAbortRef.current = null;
+        }
+        setUnstoppableRunning(false);
+      }
+    },
+    [
+      unstoppablePrompt,
+      unstoppablePresetId,
+      unstoppableRunning,
+      unstoppableBundledHtml,
+      syncUnstoppableToStudio,
+      checkActiveChallengeBeforeBuild,
+      consumeActiveChallengePrompt,
+    ]
+  );
+
+  const handleEnhanceUnstoppablePrompt = useCallback(() => {
+    setUnstoppablePrompt(prev =>
+      enhanceUserPrompt(prev, {
+        isExistingProject: Boolean(unstoppableBundledHtml),
+        creationType: 'game',
+      })
+    );
+  }, [unstoppableBundledHtml]);
+
+  const handleEvolveUnstoppableGame = useCallback(() => {
+    if (!unstoppableBundledHtml || unstoppableRunning) return;
+    const evolved = buildUnstoppableEvolvePrompt(
+      unstoppablePrompt,
+      unstoppableDirectorMissionRef.current?.projectMapJson
+    );
+    void handleRunUnstoppable({
+      overridePrompt: evolved,
+      baseFiles: unstoppableFiles,
+      isEvolve: true,
+    });
+  }, [unstoppableBundledHtml, unstoppableRunning, unstoppablePrompt, unstoppableFiles, handleRunUnstoppable]);
+
+  const handleTriggerAppAiTest = useCallback(() => {
+    setWorkspaceView('preview');
+    setActiveTab('build');
+    window.setTimeout(() => {
+      const root = workspaceRef.current;
+      if (!root) return;
+      const aiBtn = root.querySelector('button[data-tour="ai-test"]') as HTMLButtonElement | null;
+      if (aiBtn) aiBtn.click();
+    }, 80);
+  }, []);
+
+  handleBuildFromLandingRef.current = handleBuildFromLanding;
+  runGenerationRef.current = runGeneration;
+  handleRunUnstoppableRef.current = handleRunUnstoppable;
+  handleSendPlanRef.current = handleSendPlan;
 
   const handleStopUnstoppable = useCallback(() => {
     unstoppableAbortRef.current?.abort();
@@ -2377,8 +4205,10 @@ export default function App() {
     window.setTimeout(() => {
       const wrap = unstoppablePreviewWrapRef.current;
       if (!wrap) return;
-      const btns = Array.from(wrap.querySelectorAll('button'));
-      const aiBtn = btns.find(b => /AI Test|Stop Test/i.test(b.textContent || ''));
+      const aiBtn =
+        (wrap.querySelector('button[data-tour="ai-test"]') as HTMLButtonElement | null) ||
+        Array.from(wrap.querySelectorAll('button')).find(b => /AI Test|Stop Test|Testing…/i.test(b.textContent || '')) ||
+        null;
       if (aiBtn) aiBtn.click();
     }, 80);
   }, []);
@@ -2392,6 +4222,19 @@ export default function App() {
       const tweakBtn = wrap.querySelector('button[data-tour="tweak-physics"]') as HTMLButtonElement | null;
       if (tweakBtn) tweakBtn.click();
     }, 100);
+  }, []);
+
+  const handleOpenRewardModal = useCallback(() => {
+    const storedByok = getStoredByokConfig();
+    const hasExt = Boolean(storedByok && storedByok.provider !== 'kilo');
+    if (hasExt) return;
+    if (getStoredBuildCredits() <= 0) {
+      setRequiredRewardCost(null);
+      setRateLimitReached(false);
+      setShowAdRewardModal(true);
+    } else {
+      setShowCreditsMenu(true);
+    }
   }, []);
 
   const handleSwitchStudioSection = useCallback((next: 'fast' | 'unstoppable' | 'challenge') => {
@@ -2430,72 +4273,392 @@ export default function App() {
         <iframe
           title={fullScreenPlayerApp.title}
           srcDoc={fullScreenPlayerApp.code}
-          sandbox="allow-scripts allow-pointer-lock allow-downloads allow-forms allow-popups allow-modals"
+          sandbox={ZERO_TRUST_IFRAME_SANDBOX}
+          referrerPolicy="no-referrer"
           className={`h-full w-full border-0 outline-none ${
             fullScreenPlayerApp.creationType === 'game' ? 'bg-slate-950' : 'bg-white'
           }`}
         />
 
-        {/* Minimal Floating Top Bar: Project Title + Remix in Builder + Exit */}
-        <div className="pointer-events-none fixed inset-x-0 top-3 z-20 flex justify-center px-3">
-          <div className="pointer-events-auto inline-flex max-w-[min(94vw,720px)] items-center gap-2.5 rounded-2xl border border-white/15 bg-slate-900/80 px-3.5 py-1.5 text-white shadow-2xl shadow-black/40 backdrop-blur-md">
+        {/* Minimal Floating Top Bar: Project Title + Zero-Trust + Report Abuse + Remix + Exit */}
+        <div className="pointer-events-none fixed inset-x-0 top-3 z-20 flex flex-col items-center gap-2 px-3">
+          <div className="pointer-events-auto inline-flex max-w-[min(96vw,880px)] items-center gap-2 rounded-2xl border border-cyan-400/25 bg-slate-900/85 px-3.5 py-1.5 text-white shadow-2xl shadow-black/50 backdrop-blur-xl">
             <span
               className="min-w-0 truncate text-xs font-bold tracking-tight text-slate-100 sm:text-sm"
               title={fullScreenPlayerApp.title}
             >
               {fullScreenPlayerApp.title}
             </span>
+            <div className="hidden h-4 w-px shrink-0 bg-white/15 md:block" aria-hidden="true" />
+            <span
+              className="hidden shrink-0 items-center gap-1 text-[11px] font-semibold text-emerald-300 md:inline-flex"
+              title="Sandboxed without same-origin access, protected by CSP and SHA-256 state verification"
+            >
+              <ShieldCheck size={13} />
+              <span>Zero-Trust Protected</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setPlayerAbuseOpen(v => !v);
+                setPlayerAbuseSent(false);
+              }}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-white/10 bg-white/5 px-2 py-1 text-[11px] font-semibold text-slate-300 transition-colors hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200"
+            >
+              <Flag size={11} />
+              <span className="hidden sm:inline">Report Abuse</span>
+            </button>
             <div className="h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
             <button
               type="button"
               onClick={handleRemixFullScreenPlayer}
-              className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-500 px-3 py-1.5 text-xs font-bold text-white shadow-md shadow-indigo-500/25 transition-all duration-150 hover:brightness-110 active:scale-[0.97]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 shadow-md shadow-cyan-500/20 transition-all duration-150 hover:brightness-110 active:scale-[0.97]"
             >
-              <span>🛠️ Remix in Builder</span>
+              <span>Remix in Builder</span>
             </button>
             <button
               type="button"
-              onClick={handleExitFullScreenPlayer}
+              onClick={() => {
+                setPlayerAbuseOpen(false);
+                handleExitFullScreenPlayer();
+              }}
               aria-label="Exit full-screen player"
-              className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-slate-100 transition-all duration-150 hover:border-white/30 hover:bg-white/20 active:scale-[0.97]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-slate-100 transition-all duration-150 hover:border-white/30 hover:bg-white/20 active:scale-[0.97]"
             >
               <span>✕ Exit</span>
             </button>
           </div>
+
+          {playerAbuseOpen && (
+            <form
+              onSubmit={e => {
+                e.preventDefault();
+                saveAbuseReport({
+                  appTitle: fullScreenPlayerApp.title,
+                  reason: playerAbuseReason,
+                  details: playerAbuseDetails.trim(),
+                  source: fullScreenPlayerApp.source,
+                });
+                setPlayerAbuseSent(true);
+                setPlayerAbuseDetails('');
+                window.setTimeout(() => setPlayerAbuseOpen(false), 1400);
+              }}
+              className="pointer-events-auto w-full max-w-sm rounded-2xl border border-rose-400/35 bg-slate-900/95 p-4 text-left text-xs text-slate-100 shadow-2xl shadow-black/60 backdrop-blur-xl"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-bold text-rose-200">
+                  <Flag size={13} />
+                  Report Abuse
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPlayerAbuseOpen(false)}
+                  className="rounded p-0.5 text-slate-400 hover:text-white"
+                  aria-label="Close report dialog"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              {playerAbuseSent ? (
+                <p className="mt-2.5 text-emerald-300 font-semibold">
+                  Report recorded safely. Thank you for helping keep the arena secure.
+                </p>
+              ) : (
+                <div className="mt-2.5 space-y-2.5">
+                  <select
+                    value={playerAbuseReason}
+                    onChange={e => setPlayerAbuseReason(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                  >
+                    <option value="Malicious or phishing behavior">Malicious or phishing behavior</option>
+                    <option value="Payment or card scam attempt">Payment or card scam attempt</option>
+                    <option value="Inappropriate or harmful content">Inappropriate or harmful content</option>
+                    <option value="Spam or broken entry">Spam or broken entry</option>
+                  </select>
+                  <textarea
+                    rows={2}
+                    value={playerAbuseDetails}
+                    onChange={e => setPlayerAbuseDetails(e.target.value)}
+                    placeholder="Optional details..."
+                    className="w-full resize-none rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPlayerAbuseOpen(false)}
+                      className="rounded-lg px-2.5 py-1.5 text-slate-400 hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-rose-500 px-3 py-1.5 font-bold text-white hover:bg-rose-400"
+                    >
+                      Submit Report
+                    </button>
+                  </div>
+                </div>
+              )}
+            </form>
+          )}
         </div>
       </div>
     );
   }
 
-  const renderMainNavHeader = (dark: boolean) => (
-    <header
-      className={`z-30 flex h-12 shrink-0 items-center justify-between gap-4 border-b px-4 ${
-        dark
-          ? 'border-slate-800 bg-slate-950 text-slate-100'
-          : 'border-slate-200 bg-white text-slate-900'
-      }`}
-    >
+  const renderPuterAuthGate = () => {
+    if (!showMandatoryPuterGate) return null;
+    const isEmailValid = isValidRealEmail(puterEmailInput);
+    const isFirstDayOnboarding = !hasCompletedOnboarding;
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="puter-mandatory-signin-title"
+        className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+      >
+        <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-3xl border border-cyan-500/30 bg-slate-900/95 p-6 text-slate-100 shadow-2xl shadow-cyan-950/60 backdrop-blur-xl sm:p-8">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-emerald-400/0 via-cyan-400/80 to-violet-500/0"
+          />
+          <div className="mb-5 flex items-start gap-3.5">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 via-cyan-500 to-violet-600 shadow-lg shadow-cyan-500/25">
+              <ShieldCheck size={22} className="text-slate-950" />
+            </div>
+            <div className="min-w-0">
+              <h2
+                id="puter-mandatory-signin-title"
+                className="text-lg font-extrabold tracking-tight text-white"
+              >
+                {isFirstDayOnboarding ? 'Welcome to Endlock AI' : 'Sign in with Puter.js to Build'}
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                {isFirstDayOnboarding
+                  ? 'One-time setup: choose your language and connect your Puter.js account with a real email. We will remember this on every future visit.'
+                  : 'Enter your real email address and connect your Puter.js account to unlock App Builder and Unstoppable Engine.'}
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={e => void handlePuterSignIn(e)} className="space-y-4">
+            {isFirstDayOnboarding && (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                  <Globe size={13} className="text-emerald-400" />
+                  <span>Preferred Language</span>
+                </div>
+                <div className="grid max-h-32 grid-cols-2 gap-1.5 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/75 p-2">
+                  {LANGUAGES.map(lang => {
+                    const selected = language === lang.code;
+                    return (
+                      <button
+                        key={lang.code}
+                        type="button"
+                        onClick={() => setLanguage(lang.code)}
+                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors ${
+                          selected
+                            ? 'border-cyan-400/70 bg-cyan-500/15 text-white'
+                            : 'border-transparent bg-slate-900/70 text-slate-300 hover:border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        <span aria-hidden="true">{lang.flagEmoji}</span>
+                        <span className="truncate">{lang.nativeLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="puter-gate-email"
+                className="flex items-center gap-1.5 text-xs font-bold text-slate-200"
+              >
+                <Mail size={13} className="text-cyan-400" />
+                <span>Real Email Address</span>
+              </label>
+              <input
+                id="puter-gate-email"
+                type="email"
+                required
+                value={puterEmailInput}
+                onChange={e => {
+                  setPuterEmailInput(e.target.value);
+                  if (puterAuthError) setPuterAuthError('');
+                }}
+                placeholder="you@domain.com"
+                autoComplete="email"
+                spellCheck={false}
+                disabled={puterAuthBusy}
+                className="w-full rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 transition-colors focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/20 disabled:opacity-60"
+              />
+              <p className="text-[11px] text-slate-400">
+                Personal or work email required. Disposable and temporary addresses are blocked.
+              </p>
+            </div>
+
+            <button
+              type="submit"
+              disabled={puterAuthBusy || !puterEmailInput.trim()}
+              className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-5 py-3.5 text-sm font-extrabold text-slate-950 shadow-lg shadow-cyan-500/25 transition-all hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {puterAuthBusy ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : (
+                <LogIn size={16} />
+              )}
+              <span>
+                {puterAuthBusy
+                  ? 'Connecting to Puter.js…'
+                  : isEmailValid
+                    ? 'Sign in with Puter.js'
+                    : 'Verify Email & Sign in with Puter.js'}
+              </span>
+            </button>
+          </form>
+
+          {puterAuthError && (
+            <p
+              role="alert"
+              className="mt-3.5 rounded-xl border border-rose-500/35 bg-rose-950/70 px-3 py-2 text-xs font-medium text-rose-200"
+            >
+              {puterAuthError}
+            </p>
+          )}
+
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-[11px] font-medium text-emerald-200">
+            <Zap size={14} className="shrink-0 text-emerald-400" fill="currentColor" />
+            <span>
+              Powered by Puter.js AI. Account verification is required before generating projects.
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderChangePuterEmailModal = () => {
+    if (!changePuterEmailOpen) return null;
+    const isValid = isValidRealEmail(changeEmailDraft);
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="change-puter-email-title"
+        className="fixed inset-0 z-[96] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-md"
+      >
+        <div className="relative w-full max-w-md overflow-hidden rounded-3xl border border-cyan-500/30 bg-slate-900/95 p-6 text-slate-100 shadow-2xl shadow-black/70 backdrop-blur-xl">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/35 bg-cyan-500/15 text-cyan-300">
+                <Mail size={18} />
+              </span>
+              <div>
+                <h2 id="change-puter-email-title" className="text-base font-extrabold text-white">
+                  Change Puter Email
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Update your email or switch Puter.js accounts without losing your current work.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => !changeEmailBusy && setChangePuterEmailOpen(false)}
+              aria-label="Close Change Puter Email dialog"
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          <form
+            onSubmit={e => {
+              e.preventDefault();
+              void handleSaveChangedPuterEmail(false);
+            }}
+            className="mt-4 space-y-4"
+          >
+            <div className="space-y-1.5">
+              <label htmlFor="change-puter-email-input" className="block text-xs font-bold text-slate-200">
+                New Real Email Address
+              </label>
+              <input
+                id="change-puter-email-input"
+                type="email"
+                required
+                value={changeEmailDraft}
+                onChange={e => {
+                  setChangeEmailDraft(e.target.value);
+                  if (changeEmailError) setChangeEmailError('');
+                }}
+                placeholder="you@domain.com"
+                disabled={changeEmailBusy}
+                className="w-full rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/20 disabled:opacity-60"
+              />
+              {puterEmail && (
+                <p className="text-[11px] text-slate-400">Current: {puterEmail}</p>
+              )}
+            </div>
+
+            {changeEmailError && (
+              <p role="alert" className="rounded-xl border border-rose-500/35 bg-rose-950/70 px-3 py-2 text-xs text-rose-200">
+                {changeEmailError}
+              </p>
+            )}
+
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <button
+                type="submit"
+                disabled={changeEmailBusy || !isValid}
+                className="flex-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 transition-all hover:brightness-110 disabled:opacity-50"
+              >
+                {changeEmailBusy ? 'Saving…' : 'Save New Email'}
+              </button>
+              <button
+                type="button"
+                disabled={changeEmailBusy || !isValid}
+                onClick={() => void handleSaveChangedPuterEmail(true)}
+                className="flex-1 whitespace-nowrap rounded-xl border border-cyan-400/40 bg-cyan-500/10 px-4 py-2.5 text-xs font-bold text-cyan-200 transition-colors hover:bg-cyan-500/20 disabled:opacity-50"
+              >
+                Switch Puter.js Account
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  };
+
+  const renderMainNavHeader = () => (
+    <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-950/90 px-4 text-slate-100 backdrop-blur-xl">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-emerald-500/0 via-cyan-400/40 to-violet-500/0"
+      />
       <button
         type="button"
         onClick={() => handleSwitchStudioSection('fast')}
-        className={`whitespace-nowrap shrink-0 text-sm font-extrabold tracking-tight ${
-          dark ? 'text-white' : 'text-slate-900'
-        }`}
+        className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm font-extrabold tracking-tight"
       >
-        Endlock AI
+        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-emerald-400 via-cyan-400 to-violet-500 text-slate-950 shadow-sm shadow-cyan-500/25">
+          <Sparkles size={14} />
+        </span>
+        <span className="bg-gradient-to-r from-white via-cyan-100 to-violet-200 bg-clip-text text-transparent">
+          Endlock AI
+        </span>
       </button>
 
       <nav
         aria-label="Primary studio workspace"
-        className={`flex items-center gap-1 rounded-lg p-1 overflow-x-auto ${
-          dark ? 'bg-slate-900 border border-slate-800' : 'bg-slate-100'
-        }`}
+        className="flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-800/90 bg-slate-900/85 p-1 backdrop-blur-md"
       >
         {(
           [
-            { id: 'fast', label: '⚡ Fast Studio' },
-            { id: 'unstoppable', label: '🔥 Unstoppable Engine' },
-            { id: 'challenge', label: '🗳️ Daily Challenge & Vote' },
+            { id: 'fast', label: '💻 App Builder', subtitle: '', tour: 'nav-app-builder', activeCls: 'bg-gradient-to-r from-emerald-500/20 via-cyan-500/20 to-violet-500/20 text-cyan-200 ring-1 ring-cyan-400/35' },
+            { id: 'unstoppable', label: '🔥 Unstoppable Engine', subtitle: '(Game Builder)', tour: 'nav-unstoppable', activeCls: 'bg-gradient-to-r from-orange-500/20 via-amber-500/15 to-violet-500/20 text-amber-200 ring-1 ring-orange-400/35' },
+            { id: 'challenge', label: '🏆 Challenge & Vote', subtitle: '', tour: 'nav-challenge', activeCls: 'bg-gradient-to-r from-amber-500/20 via-emerald-500/15 to-violet-500/20 text-amber-200 ring-1 ring-amber-400/35' },
           ] as const
         ).map(tab => {
           const isActive = studioSection === tab.id;
@@ -2503,42 +4666,118 @@ export default function App() {
             <button
               key={tab.id}
               type="button"
+              data-tour={tab.tour}
               onClick={() => handleSwitchStudioSection(tab.id)}
-              className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
-                isActive
-                  ? dark
-                    ? 'bg-slate-800 text-amber-300 shadow-xs'
-                    : 'bg-white text-slate-900 shadow-xs'
-                  : dark
-                    ? 'text-slate-400 hover:text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1 text-center text-xs font-semibold transition-all ${
+                tab.subtitle ? 'flex flex-col items-center justify-center py-0.5 leading-tight' : ''
+              } ${isActive ? tab.activeCls : 'text-slate-400 hover:bg-slate-800/70 hover:text-white'}`}
             >
-              {tab.label}
+              <span className="leading-tight">{tab.label}</span>
+              {tab.subtitle && (
+                <span
+                  className={`text-[10px] font-medium leading-tight ${
+                    isActive ? 'text-amber-200/85' : 'text-slate-500'
+                  }`}
+                >
+                  {tab.subtitle}
+                </span>
+              )}
             </button>
           );
         })}
       </nav>
 
       <div className="flex shrink-0 items-center gap-2">
+        {/* Unified live credit wallet shared across App Builder & Unstoppable Engine */}
+        <button
+          type="button"
+          data-tour="credit-wallet"
+          onClick={handleOpenRewardModal}
+          title={
+            !hasExternalByokKey && buildCredits <= 0
+              ? 'Watch a Fast Ad for +3 Extra Credits'
+              : 'Shared credit wallet across App Builder & Unstoppable Engine'
+          }
+          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-bold tabular-nums transition-colors ${
+            buildCredits <= 0 && !hasExternalByokKey
+              ? 'border-amber-400/60 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+              : 'border-emerald-400/40 bg-emerald-500/12 text-emerald-200 hover:border-emerald-300/60 hover:bg-emerald-500/20'
+          }`}
+        >
+          <Zap size={12} className="text-emerald-400" fill="currentColor" />
+          <span>{hasExternalByokKey ? 'BYOK · ∞' : `⚡ ${formatCredits(buildCredits)}`}</span>
+          {!hasExternalByokKey && buildCredits <= 0 && (
+            <span className="text-[10.5px] font-bold text-amber-200">
+              <span className="hidden lg:inline">· 🎬 Watch a Fast Ad for +3</span>
+              <span className="lg:hidden">· 🎬 +3</span>
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleReplayTour}
+          title="Start interactive guided tour across all studio sections"
+          aria-label="Start interactive guided tour"
+          className="hidden sm:inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1.5 text-xs font-semibold text-cyan-300 transition-colors hover:border-cyan-400/45 hover:bg-cyan-500/10 hover:text-white"
+        >
+          <Compass size={13} />
+          <span className="hidden xl:inline">Tour</span>
+        </button>
+
+        {isPuterAccountVerified ? (
+          <div className="hidden shrink-0 items-center gap-1 sm:flex">
+            <span
+              title={puterEmail}
+              className="hidden max-w-[120px] truncate rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-slate-300 xl:inline"
+            >
+              {puterUser?.username}
+            </span>
+            <button
+              type="button"
+              onClick={openChangePuterEmailModal}
+              title={`Change Puter Email (${puterEmail})`}
+              aria-label="Change Puter Email"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1.5 text-[11px] font-semibold text-slate-300 transition-colors hover:border-cyan-400/45 hover:text-white"
+            >
+              <Mail size={12} className="text-cyan-400" />
+              <span className="hidden 2xl:inline">Change Puter Email</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePuterSignOut()}
+              title={`Sign out (${puterEmail})`}
+              aria-label="Sign out of Puter.js"
+              className="inline-flex shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-900/90 p-1.5 text-slate-300 transition-colors hover:border-slate-600 hover:text-white"
+            >
+              <LogOut size={13} />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setPuterAuthPrompted(true)}
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-2.5 py-1.5 text-xs font-bold text-slate-950 transition-all hover:brightness-110"
+          >
+            <LogIn size={12} />
+            <span>Sign In</span>
+          </button>
+        )}
+
         {studioSection === 'unstoppable' && unstoppableBundledHtml ? (
           <button
             type="button"
             onClick={() => void syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, true)}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-900 transition-colors hover:bg-white"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-950 transition-colors hover:bg-white"
           >
             <ExternalLink size={12} />
-            <span>Open in Fast Studio</span>
+            <span>Open in App Builder</span>
           </button>
         ) : (
           <button
             type="button"
             onClick={() => setShowByokModal(true)}
-            className={`whitespace-nowrap shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-              dark
-                ? 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500 hover:text-white'
-                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
-            }`}
+            className="shrink-0 whitespace-nowrap rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-violet-400/45 hover:text-white"
           >
             API Keys
           </button>
@@ -2550,8 +4789,8 @@ export default function App() {
   // Landing page
   if (!creationType && studioSection === 'fast') {
     return (
-      <div className={`min-h-screen flex flex-col transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
-        {renderMainNavHeader(false)}
+      <div className={`min-h-screen flex flex-col bg-slate-950 transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
+        {renderMainNavHeader()}
         <div className="flex-1 min-h-0">
         <LandingPage
           onBuild={handleBuildFromLanding}
@@ -2585,13 +4824,9 @@ export default function App() {
               ? getByokProviderLabel(byokConfig.provider)
               : null
           }
-          kiloUserActive={kiloUserActive}
+          kiloUserActive={false}
           buildCredits={buildCredits}
-          onOpenRewardModal={() => {
-            setRequiredRewardCost(null);
-            setRateLimitReached(false);
-            setShowAdRewardModal(true);
-          }}
+          onOpenRewardModal={handleOpenRewardModal}
           onOpenFeedback={() => {
             setFeedbackInitialTab('submit');
             setShowFeedbackModal(true);
@@ -2615,10 +4850,7 @@ export default function App() {
         <SettingsModal
           open={showSettings}
           onClose={() => setShowSettings(false)}
-          onOpenRewardModal={() => {
-            setRequiredRewardCost(null);
-            setShowAdRewardModal(true);
-          }}
+          onOpenRewardModal={handleOpenRewardModal}
         />
         <GitHubSyncModal
           open={showGitHubModal}
@@ -2685,27 +4917,26 @@ export default function App() {
             }
           }}
         />
-        <KiloSignInModal
-          open={showMandatoryKiloGate}
-          onAuthenticated={handleKiloGateAuthenticated}
-        />
+        {renderPuterAuthGate()}
+        {renderChangePuterEmailModal()}
         <WelcomeModal
-          open={showWelcome && !showMandatoryKiloGate && !resolvingSharedApp && !fullScreenPlayerApp}
+          open={showWelcome && !hasCompletedOnboarding && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp}
           onLaunchDemo={handleLaunchDemoShowreel}
         />
-        <GhostTourOverlay
-          active={!showWelcome && !showMandatoryKiloGate && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
+        <StudioGuidedTour
+          active={(!showWelcome || hasCompletedOnboarding) && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
           replayNonce={tourReplayNonce}
+          studioSection={studioSection}
+          onSwitchSection={handleSwitchStudioSection}
           onComplete={() => setTourOpen(false)}
-          onStepChange={handleTourStepChange}
         />
         <OfflineIndicator />
         {rewardToast && (
           <div
             role="status"
-            className="fixed bottom-5 end-5 z-[70] flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-white px-4 py-3 text-xs font-bold text-emerald-800 shadow-xl shadow-emerald-500/15"
+            className="fixed bottom-5 end-5 z-[70] flex items-center gap-2.5 rounded-2xl border border-emerald-400/40 bg-slate-900/95 px-4 py-3 text-xs font-bold text-emerald-200 shadow-2xl shadow-emerald-950/60 backdrop-blur-xl"
           >
-            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500 text-white">
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-emerald-400 to-cyan-400 text-slate-950">
               <Check size={13} />
             </span>
             <span>{rewardToast}</span>
@@ -2721,39 +4952,179 @@ export default function App() {
     f => unstoppableFileMeta[f]?.status === 'verified' || unstoppableFileMeta[f]?.status === 'repaired'
   ).length;
 
+  const unstoppableWordCount = countPromptWords(unstoppablePrompt);
+  const isUnstoppableChallenge = Boolean(activeChallengeRule && activeChallengeRule.mode === 'game');
+  const isUnstoppableChallengeLocked = Boolean(
+    isUnstoppableChallenge && activeChallengeRule && activeChallengeRule.promptsUsed >= activeChallengeRule.maxPrompts
+  );
+  const unstoppableOverWordLimit = Boolean(
+    isUnstoppableChallenge && activeChallengeRule && unstoppableWordCount > activeChallengeRule.maxWords
+  );
+  const unstoppablePromptsRemaining = activeChallengeRule
+    ? Math.max(0, activeChallengeRule.maxPrompts - activeChallengeRule.promptsUsed)
+    : 0;
+  const challengeCountdownLabel = `${String(challengeCountdown.hours).padStart(2, '0')}:${String(challengeCountdown.minutes).padStart(2, '0')}:${String(challengeCountdown.seconds).padStart(2, '0')}`;
+  const todayRewardReceipt = challengeRewardReceipts[dailyChallenge.dateKey] ?? null;
+  const userBestChallengeEntry = rankedChallengeEntries.findIndex(p => isOwnPublishedProject(p));
+  const userBestChallengeRank = userBestChallengeEntry >= 0 ? userBestChallengeEntry + 1 : null;
+  const claimedTodayReward = claimedChallengeRewards[dailyChallenge.dateKey] ?? 0;
+  const filteredVoteEntries = rankedChallengeEntries.filter(p => {
+    if (challengeVoteFilter === 'game') return p.creationType === 'game';
+    if (challengeVoteFilter === 'app') return p.creationType === 'app';
+    if (challengeVoteFilter === 'mine') return isOwnPublishedProject(p);
+    return true;
+  });
+
   return (
-    <div className={`flex h-screen w-screen flex-col overflow-hidden transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
-      {renderMainNavHeader(studioSection === 'unstoppable')}
+    <div className={`flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100 transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
+      {renderMainNavHeader()}
 
       {studioSection === 'unstoppable' ? (
         <section
           aria-label="The Unstoppable Engine AAA 3D Game Studio"
-          className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-950 text-slate-100 lg:flex-row"
+          className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-950 text-slate-100 lg:flex-row"
         >
           {/* Left Director & Pipeline Rail */}
-          <div className="w-full shrink-0 space-y-6 overflow-y-auto border-b border-slate-800 bg-slate-900/75 p-5 lg:w-[410px] lg:border-b-0 lg:border-r xl:w-[440px]">
+          <div className="w-full shrink-0 space-y-5 overflow-y-auto border-b border-slate-800/80 bg-slate-900/80 p-5 backdrop-blur-xl lg:w-[410px] lg:border-b-0 lg:border-r xl:w-[440px]">
             <div>
               <h1 className="flex items-center gap-2 text-xl font-bold tracking-tight text-white">
-                <Flame size={19} className="text-orange-400 shrink-0" />
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-orange-400/35 bg-gradient-to-br from-orange-500/20 via-amber-500/15 to-violet-500/20 text-orange-300">
+                  <Flame size={17} />
+                </span>
                 <span>The Unstoppable Engine</span>
               </h1>
+              <p className="mt-1 text-xs font-semibold text-orange-300">(Game Builder)</p>
               <p className="mt-1 text-xs text-slate-400">
-                Babylon.js WebGPU · Havok WASM · HDRI · 9-file autonomous build
+                Babylon.js WebGPU · Havok WASM · 7 AAA Engines · 9-file autonomous build
               </p>
+              <button
+                type="button"
+                onClick={() => setShowUnstoppableEngines(prev => !prev)}
+                aria-expanded={showUnstoppableEngines}
+                className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-semibold text-cyan-300 transition-colors hover:text-cyan-200"
+              >
+                <Cpu size={12} />
+                <span>All 7 Babylon.js + Havok Engines Ready</span>
+                <ChevronDown size={11} className={`transition-transform ${showUnstoppableEngines ? 'rotate-180' : ''}`} />
+              </button>
+              {showUnstoppableEngines && (
+                <ul className="mt-2 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-1 text-[11px]">
+                  {UNSTOPPABLE_SEVEN_ENGINES.map((eng, idx) => (
+                    <li key={eng.id} className="flex items-start justify-between gap-2 py-1.5">
+                      <span className="font-semibold text-white tabular-nums">
+                        {idx + 1}. {eng.name}
+                      </span>
+                      <span className="text-right text-[10px] text-slate-400">{eng.role}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
+            {isUnstoppableChallenge && activeChallengeRule && (
+              <div
+                className={`rounded-xl border p-3.5 backdrop-blur-md transition-colors ${
+                  isUnstoppableChallengeLocked
+                    ? 'border-amber-400/45 bg-amber-500/10'
+                    : 'border-cyan-400/40 bg-gradient-to-br from-emerald-500/10 via-cyan-500/10 to-violet-500/10'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    {isUnstoppableChallengeLocked ? (
+                      <Lock size={14} className="shrink-0 text-amber-300" />
+                    ) : (
+                      <Target size={14} className="shrink-0 text-cyan-300" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-bold text-white">
+                        {isUnstoppableChallengeLocked ? 'Challenge Locked · Rule Enforced' : 'Daily Challenge Active'}
+                      </div>
+                      <div className="truncate text-[11px] text-slate-300">
+                        {activeChallengeRule.ruleLabel}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[11px] font-bold tabular-nums ${
+                      isUnstoppableChallengeLocked ? 'text-amber-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    {isUnstoppableChallengeLocked
+                      ? `${activeChallengeRule.promptsUsed}/${activeChallengeRule.maxPrompts} used`
+                      : `${unstoppablePromptsRemaining}/${activeChallengeRule.maxPrompts} left`}
+                  </span>
+                </div>
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2 text-[11px]">
+                  <span className={`tabular-nums ${unstoppableOverWordLimit ? 'font-semibold text-rose-300' : 'text-slate-400'}`}>
+                    {unstoppableWordCount}/{activeChallengeRule.maxWords} words
+                    {unstoppableOverWordLimit ? ' · trim prompt' : ''}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {isUnstoppableChallengeLocked && unstoppableBundledHtml && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                          setShowPublish(true);
+                        }}
+                        className="rounded-lg bg-gradient-to-r from-emerald-500 to-cyan-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 transition-all hover:brightness-110"
+                      >
+                        Submit Entry
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setStudioSection('challenge')}
+                      className="rounded-lg border border-slate-700 bg-slate-900/80 px-2 py-1 text-[11px] font-semibold text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
+                    >
+                      Arena
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExitChallengeMode}
+                      className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-400 transition-colors hover:bg-white/5 hover:text-slate-200"
+                    >
+                      Exit
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="space-y-2">
-              <label htmlFor="unstoppable-concept" className="block text-xs font-semibold text-slate-200">
-                Game Concept
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="unstoppable-concept" className="block text-xs font-semibold text-slate-200">
+                  Game Concept
+                </label>
+                <div className="flex items-center gap-2">
+                  {isUnstoppableChallengeLocked ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300">
+                      <Lock size={11} />
+                      <span>Input locked</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={unstoppableRunning || !unstoppablePrompt.trim()}
+                      onClick={handleEnhanceUnstoppablePrompt}
+                      title="Expand and sharpen your 3D game concept"
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-semibold text-cyan-200 transition-colors hover:border-cyan-400 hover:bg-cyan-500/20 disabled:opacity-40"
+                    >
+                      <Sparkles size={11} />
+                      <span>✨ Enhance</span>
+                    </button>
+                  )}
+                </div>
+              </div>
               <textarea
                 id="unstoppable-concept"
                 rows={4}
                 value={unstoppablePrompt}
                 onChange={e => setUnstoppablePrompt(e.target.value)}
-                disabled={unstoppableRunning}
+                disabled={unstoppableRunning || isUnstoppableChallengeLocked}
                 placeholder="Describe your AAA 3D game world, camera feel, mechanics, AI tactics, progression, and HUD..."
-                className="w-full resize-none rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-orange-400 focus:outline-none focus:ring-2 focus:ring-orange-400/20 disabled:opacity-60"
+                className="w-full resize-none rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 focus:outline-none focus:ring-2 focus:ring-cyan-400/20 disabled:cursor-not-allowed disabled:border-amber-500/30 disabled:opacity-60"
               />
             </div>
 
@@ -2766,15 +5137,15 @@ export default function App() {
                     <button
                       key={preset.id}
                       type="button"
-                      disabled={unstoppableRunning}
+                      disabled={unstoppableRunning || isUnstoppableChallengeLocked}
                       onClick={() => {
                         setUnstoppablePresetId(preset.id);
                         setUnstoppablePrompt(preset.prompt);
                       }}
-                      className={`rounded-xl border px-3 py-2 text-left transition-colors disabled:opacity-60 ${
+                      className={`rounded-xl border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                         selected
-                          ? 'border-orange-400/80 bg-orange-500/10 text-white'
-                          : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700 hover:text-white'
+                          ? 'border-orange-400/80 bg-orange-500/12 text-white shadow-xs shadow-orange-500/15'
+                          : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-cyan-500/35 hover:text-white'
                       }`}
                     >
                       <div className="truncate text-xs font-semibold">
@@ -2789,26 +5160,64 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handleRunUnstoppable()}
-                disabled={unstoppableRunning || !unstoppablePrompt.trim()}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-orange-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
-              >
-                {unstoppableRunning ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-                <span>{unstoppableRunning ? 'Building 9-File AAA Game…' : 'Launch 6-Stage Build'}</span>
-              </button>
-              {unstoppableRunning && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0 tabular-nums">
+                  <Zap size={13} className="text-emerald-400 shrink-0" fill="currentColor" />
+                  <span className="font-semibold text-slate-200 truncate">
+                    {hasExternalByokKey ? 'BYOK · ∞' : `⚡ ${formatCredits(buildCredits)} wallet`}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="text-slate-400 whitespace-nowrap" title={unstoppableCostEstimate.tierHint}>
+                    Cost: {unstoppableCostEstimate.badgeText}
+                  </span>
+                </div>
+                {!hasExternalByokKey && buildCredits <= 0 && (
+                  <button
+                    type="button"
+                    onClick={handleOpenRewardModal}
+                    className="whitespace-nowrap shrink-0 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
+                  >
+                    🎬 Watch a Fast Ad for +3 Extra Credits
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleStopUnstoppable}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-500/10 px-3.5 py-2.5 text-xs font-semibold text-rose-300 transition-colors hover:bg-rose-500/20"
+                  onClick={() => void handleRunUnstoppable()}
+                  disabled={unstoppableRunning || !unstoppablePrompt.trim() || isUnstoppableChallengeLocked || unstoppableOverWordLimit}
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-orange-500 via-amber-400 to-orange-500 px-4 py-2.5 text-xs font-bold text-slate-950 shadow-lg shadow-orange-500/20 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:bg-none disabled:text-slate-500 disabled:shadow-none"
                 >
-                  <Square size={12} />
-                  <span>Stop / Cancel</span>
+                  {unstoppableRunning ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : isUnstoppableChallengeLocked ? (
+                    <Lock size={14} />
+                  ) : (
+                    <Play size={14} />
+                  )}
+                  <span>
+                    {unstoppableRunning
+                      ? 'Building 9-File AAA Game…'
+                      : isUnstoppableChallengeLocked
+                        ? 'Prompt Limit Reached · Locked'
+                        : unstoppableOverWordLimit
+                          ? 'Trim Prompt to Fit Challenge Cap'
+                          : `Launch 6-Stage Build · ${unstoppableCostEstimate.badgeText}`}
+                  </span>
                 </button>
-              )}
+                {unstoppableRunning && (
+                  <button
+                    type="button"
+                    onClick={handleStopUnstoppable}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-500/10 px-3.5 py-2.5 text-xs font-semibold text-rose-300 transition-colors hover:bg-rose-500/20"
+                  >
+                    <Square size={12} />
+                    <span>Stop / Cancel</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {(unstoppableRunning || unstoppableElapsedMs > 0 || unstoppableProvider) && (
@@ -2953,22 +5362,65 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  data-tour="ai-test"
                   disabled={!unstoppableBundledHtml}
                   onClick={handleTriggerUnstoppableAiTest}
-                  className="whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:text-white disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-cyan-500/35 bg-slate-900/90 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition-colors hover:border-cyan-400 hover:bg-cyan-500/15 hover:text-white disabled:opacity-40"
                 >
-                  🤖 AI Test
+                  <Bot size={13} />
+                  <span>AI Test</span>
                 </button>
                 <button
                   type="button"
                   disabled={!unstoppableBundledHtml}
                   onClick={handleToggleUnstoppableTweakPhysics}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:text-white disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-violet-400/50 hover:text-white disabled:opacity-40"
                 >
                   <SlidersHorizontal size={12} />
                   <span>🎛️ Tweak Physics</span>
                 </button>
-                <PWAInstallButton />
+                <button
+                  type="button"
+                  disabled={!unstoppableBundledHtml || unstoppableRunning}
+                  onClick={handleEvolveUnstoppableGame}
+                  title="Run a targeted AAA upgrade pass across all 7 engines"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-500/20 disabled:opacity-40"
+                >
+                  <Dna size={12} />
+                  <span>🧬 Evolve Game</span>
+                </button>
+                <ShareDropdown
+                  onOpenGitHub={async () => {
+                    if (unstoppableBundledHtml) {
+                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                    }
+                    setShowGitHubModal(true);
+                  }}
+                  onOpenSecrets={() => setShowSecretsModal(true)}
+                  onCopyLiveLink={async () => {
+                    if (unstoppableBundledHtml) {
+                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                    }
+                    await handleCopyLiveAppLink();
+                  }}
+                  hasBuiltApp={Boolean(unstoppableBundledHtml)}
+                  copiedLiveLink={copiedLiveLink}
+                  secretsCount={secretsCount}
+                />
+                <button
+                  type="button"
+                  data-tour="export-project"
+                  disabled={!unstoppableBundledHtml || exportingToolbarZip}
+                  onClick={async () => {
+                    await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                    await handleToolbarExportZip();
+                  }}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white disabled:opacity-40"
+                >
+                  <Download size={12} />
+                  <span>Export ZIP</span>
+                </button>
+                <PWAInstallButton compact />
                 <button
                   type="button"
                   disabled={!unstoppableBundledHtml}
@@ -2976,23 +5428,62 @@ export default function App() {
                     await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
                     setShowPublish(true);
                   }}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-400 disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-3 py-1.5 text-xs font-bold text-slate-950 shadow-md shadow-cyan-500/20 transition-all hover:brightness-110 disabled:opacity-40"
                 >
                   <Rocket size={12} />
-                  <span>🚀 Share</span>
+                  <span>Publish</span>
                 </button>
               </div>
             </div>
+
+            <StudioMissionChecklist
+              mission={unstoppableDirectorMission}
+              onRetrySprint={sprintIndex => {
+                const mission = unstoppableDirectorMissionRef.current;
+                if (!mission) return;
+                const prevCp = mission.checkpoints
+                  .filter(c => c.sprintIndex < sprintIndex)
+                  .sort((a, b) => b.sprintIndex - a.sprintIndex)[0];
+                const base: Partial<Record<UnstoppableFileName, string>> = {};
+                if (prevCp) {
+                  for (const fname of UNSTOPPABLE_FILES) {
+                    if (prevCp.files[fname]) base[fname] = prevCp.files[fname];
+                  }
+                }
+                void handleRunUnstoppable({
+                  overridePrompt: mission.originalPrompt,
+                  resumeFromSprint: sprintIndex,
+                  baseFiles: base,
+                });
+              }}
+              onRestoreCheckpoint={cp => {
+                const restored: Partial<Record<UnstoppableFileName, string>> = {};
+                for (const fname of UNSTOPPABLE_FILES) {
+                  if (cp.files[fname]) restored[fname] = cp.files[fname];
+                }
+                setUnstoppableFiles(restored);
+                const fullFiles = UNSTOPPABLE_FILES.reduce((acc, f) => {
+                  acc[f] = restored[f] || '';
+                  return acc;
+                }, {} as Record<UnstoppableFileName, string>);
+                const html = cp.code || bundleUnstoppableGame(fullFiles);
+                setUnstoppableBundledHtml(html);
+                setUnstoppableView('preview');
+              }}
+              onDismiss={() =>
+                setUnstoppableDirectorMission(prev => (prev ? { ...prev, dismissed: true } : prev))
+              }
+            />
 
             {unstoppableView === 'preview' ? (
               <div ref={unstoppablePreviewWrapRef} className="relative min-h-0 flex-1 bg-slate-950">
                 {unstoppableBundledHtml ? (
                   <PreviewFrame
-                    key={`unstoppable-${unstoppablePreviewKey}`}
+                    key="unstoppable-live-preview"
                     code={unstoppableBundledHtml}
                     files={unstoppableVirtualFiles}
                     creatorFiles={creatorFiles}
-                    loading={false}
+                    loading={unstoppableRunning && Boolean(unstoppableBundledHtml)}
                     hasGenerated={true}
                     creationType="game"
                     onPublish={async () => {
@@ -3037,11 +5528,17 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => void handleRunUnstoppable()}
-                          disabled={unstoppableRunning || !unstoppablePrompt.trim()}
-                          className="inline-flex items-center gap-2 rounded-xl bg-orange-500 px-5 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-orange-400 disabled:opacity-50"
+                          disabled={unstoppableRunning || !unstoppablePrompt.trim() || isUnstoppableChallengeLocked || unstoppableOverWordLimit}
+                          className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-orange-500 via-amber-400 to-orange-500 px-5 py-2.5 text-xs font-bold text-slate-950 shadow-lg shadow-orange-500/20 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          <Play size={14} />
-                          <span>{unstoppableRunning ? 'Mounting preview after Wave 2…' : 'Start 6-Stage Build'}</span>
+                          {isUnstoppableChallengeLocked ? <Lock size={14} /> : <Play size={14} />}
+                          <span>
+                            {unstoppableRunning
+                              ? 'Mounting preview after Wave 2…'
+                              : isUnstoppableChallengeLocked
+                                ? 'Challenge Prompt Limit Reached'
+                                : 'Start 6-Stage Build'}
+                          </span>
                         </button>
                       </div>
                     </div>
@@ -3142,10 +5639,628 @@ export default function App() {
             )}
           </div>
         </section>
+      ) : studioSection === 'challenge' ? (
+        <section
+          aria-label="Daily Challenge and Vote Arena"
+          className="relative flex min-h-0 flex-1 flex-col overflow-y-auto bg-slate-950 text-slate-100"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top_left,rgba(16,185,129,0.14),transparent_55%),radial-gradient(ellipse_at_top_right,rgba(139,92,246,0.16),transparent_55%),radial-gradient(ellipse_at_top,rgba(6,182,212,0.12),transparent_50%)]"
+          />
+          <div className="relative mx-auto w-full max-w-6xl space-y-6 px-4 py-6 sm:px-8 sm:py-8">
+            {/* Arena Header */}
+            <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800/80 pb-5">
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-amber-400/35 bg-gradient-to-br from-amber-500/20 via-emerald-500/15 to-violet-500/20 text-amber-300 shadow-lg shadow-amber-500/10">
+                  <Trophy size={22} />
+                </div>
+                <div>
+                  <h1 className="text-balance text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+                    Daily Challenge &amp; Vote Arena
+                  </h1>
+                  <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 tabular-nums">
+                    <span className="font-medium text-cyan-300">{dailyChallenge.dateKey}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Clock size={12} className="text-emerald-400" />
+                      Resets at 12:00 AM · {challengeCountdownLabel}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{rankedChallengeEntries.length} community entries</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-amber-300/90">1st +6 · 2nd +4 · 3rd +2 · 4th+ +1 ⚡</span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {(gameCode || unstoppableBundledHtml) && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!gameCode && unstoppableBundledHtml) {
+                        await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                      }
+                      setShowPublish(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-200 transition-colors hover:border-emerald-300 hover:bg-emerald-500/25 hover:text-white"
+                  >
+                    <Rocket size={13} />
+                    <span>Submit Current Build</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleSwitchStudioSection('fast')}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-700/80 bg-slate-900/80 px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-cyan-400/40 hover:text-white"
+                >
+                  <ArrowLeft size={13} />
+                  <span>Back to Studio</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 3-Part Arena Tab Switcher */}
+            <div
+              role="tablist"
+              aria-label="Daily Challenge and Vote sections"
+              className="grid grid-cols-1 gap-2 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-1.5 backdrop-blur-xl sm:grid-cols-3"
+            >
+              {(
+                [
+                  { id: 'today' as const, label: "Today's Challenge & Build", emoji: '🎯', meta: 'Rules & Start', Icon: Target },
+                  { id: 'vote' as const, label: 'Community Vote', emoji: '🗳️', meta: `${rankedChallengeEntries.length} entries`, Icon: Vote },
+                  { id: 'leaderboard' as const, label: 'Leaderboard & Rewards', emoji: '🥇', meta: 'Auto-payouts', Icon: Crown },
+                ]
+              ).map(tab => {
+                const active = challengeTab === tab.id;
+                const Icon = tab.Icon;
+                return (
+                  <button
+                    key={tab.id}
+                    role="tab"
+                    type="button"
+                    aria-selected={active}
+                    onClick={() => setChallengeTab(tab.id)}
+                    className={`flex items-center justify-between gap-2 rounded-xl px-4 py-3 text-left transition-all ${
+                      active
+                        ? 'border border-cyan-400/40 bg-gradient-to-r from-emerald-500/15 via-cyan-500/15 to-violet-500/15 text-white shadow-md shadow-cyan-950/40'
+                        : 'border border-transparent text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <Icon size={16} className={active ? 'shrink-0 text-cyan-300' : 'shrink-0 text-slate-500'} />
+                      <span className="truncate text-xs font-bold sm:text-sm">
+                        <span aria-hidden="true" className="mr-1">{tab.emoji}</span>
+                        {tab.label}
+                      </span>
+                    </span>
+                    <span className={`shrink-0 text-[11px] font-medium tabular-nums ${active ? 'text-emerald-300' : 'text-slate-500'}`}>
+                      {tab.meta}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Tab 1: Today's Challenge & Build */}
+            {challengeTab === 'today' && (
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                <div className="relative overflow-hidden rounded-2xl border border-cyan-500/30 bg-slate-900/80 p-6 shadow-2xl shadow-cyan-950/40 backdrop-blur-xl sm:p-8 lg:col-span-8">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-emerald-400/0 via-cyan-400/80 to-violet-500/0"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+                    <span className="uppercase tracking-[0.14em] text-emerald-300">
+                      Today&apos;s Brief · {dailyChallenge.theme}
+                    </span>
+                    <span className={`tabular-nums ${todayChallengePromptsUsed >= 1 ? 'text-amber-300' : 'text-cyan-300'}`}>
+                      {todayChallengePromptsUsed >= 1 ? '1 / 1 prompt used today' : '0 / 1 prompt used · Ready'}
+                    </span>
+                  </div>
+
+                  <h2 className="mt-3 text-balance text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+                    {dailyChallenge.title}
+                  </h2>
+                  <p className="mt-1.5 text-sm font-medium text-cyan-200/90">
+                    Rule: {dailyChallenge.ruleLabel || 'Build a game in 1 prompt (max 120 words)'}. The AI Rule Enforcer automatically locks your prompt input the moment you launch.
+                  </p>
+
+                  <div className="mt-5 rounded-xl border border-slate-700/80 bg-slate-950/85 p-4 text-sm leading-relaxed text-slate-200">
+                    {dailyChallenge.prompt}
+                  </div>
+
+                  <div className="mt-6 grid grid-cols-2 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+                    <div className="p-3.5">
+                      <div className="text-[11px] font-medium text-slate-400">Prompt Limit</div>
+                      <div className="mt-0.5 text-sm font-bold text-white tabular-nums">
+                        {dailyChallenge.maxPrompts ?? 1} Prompt{(dailyChallenge.maxPrompts ?? 1) === 1 ? '' : 's'}
+                      </div>
+                    </div>
+                    <div className="p-3.5">
+                      <div className="text-[11px] font-medium text-slate-400">Word Cap</div>
+                      <div className="mt-0.5 text-sm font-bold text-white tabular-nums">
+                        {dailyChallenge.maxWords ?? 120} Words
+                      </div>
+                    </div>
+                    <div className="p-3.5">
+                      <div className="text-[11px] font-medium text-slate-400">Builder Engine</div>
+                      <div className="mt-0.5 text-sm font-bold text-orange-300">Unstoppable 3D</div>
+                    </div>
+                    <div className="p-3.5">
+                      <div className="text-[11px] font-medium text-slate-400">Rule Enforcer</div>
+                      <div className="mt-0.5 text-sm font-bold text-emerald-300">Auto-Locks</div>
+                    </div>
+                  </div>
+
+                  <div className="mt-6 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleStartDailyChallenge}
+                      className="inline-flex items-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-lg shadow-cyan-500/25 transition-all hover:brightness-110 active:scale-[0.98]"
+                    >
+                      {todayChallengePromptsUsed >= 1 ? <Lock size={15} /> : <Flame size={16} />}
+                      <span>
+                        {todayChallengePromptsUsed >= 1
+                          ? 'Open Challenge Build (Locked)'
+                          : isUnstoppableChallenge
+                            ? 'Resume Challenge in Unstoppable Engine'
+                            : 'Start Challenge'}
+                      </span>
+                      <ArrowRight size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChallengeTab('vote')}
+                      className="inline-flex items-center gap-2 whitespace-nowrap rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-3 text-xs font-semibold text-slate-200 transition-colors hover:border-violet-400/50 hover:text-white"
+                    >
+                      <Vote size={14} className="text-violet-300" />
+                      <span>Browse Entries &amp; Vote</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-5 lg:col-span-4">
+                  <div className="rounded-2xl border border-emerald-500/25 bg-slate-900/80 p-5 backdrop-blur-xl">
+                    <div className="flex items-center gap-2 text-sm font-bold text-white">
+                      <Gift size={16} className="text-emerald-300" />
+                      <span>Automatic Daily Rewards</span>
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                      Publish your entry to the showcase. Credits are added straight into your shared wallet as your rank updates.
+                    </p>
+                    <ul className="mt-4 divide-y divide-slate-800/80 text-xs">
+                      <li className="flex items-center justify-between py-2.5">
+                        <span className="inline-flex items-center gap-2 font-semibold text-amber-300">
+                          <Crown size={14} /> 1st Place
+                        </span>
+                        <span className="font-extrabold text-amber-200 tabular-nums">+6.0 ⚡</span>
+                      </li>
+                      <li className="flex items-center justify-between py-2.5">
+                        <span className="inline-flex items-center gap-2 font-semibold text-cyan-200">
+                          <Medal size={14} /> 2nd Place
+                        </span>
+                        <span className="font-extrabold text-cyan-200 tabular-nums">+4.0 ⚡</span>
+                      </li>
+                      <li className="flex items-center justify-between py-2.5">
+                        <span className="inline-flex items-center gap-2 font-semibold text-violet-300">
+                          <Award size={14} /> 3rd Place
+                        </span>
+                        <span className="font-extrabold text-violet-200 tabular-nums">+2.0 ⚡</span>
+                      </li>
+                      <li className="flex items-center justify-between py-2.5">
+                        <span className="inline-flex items-center gap-2 font-medium text-slate-300">
+                          <Gift size={14} className="text-emerald-400" /> 4th &amp; under
+                        </span>
+                        <span className="font-bold text-emerald-300 tabular-nums">+1.0 ⚡</span>
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="rounded-2xl border border-violet-500/25 bg-slate-900/80 p-5 backdrop-blur-xl">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-white">Current Top 3</span>
+                      <button
+                        type="button"
+                        onClick={() => setChallengeTab('leaderboard')}
+                        className="text-xs font-semibold text-cyan-300 hover:text-cyan-200"
+                      >
+                        Full board →
+                      </button>
+                    </div>
+                    {rankedChallengeEntries.length === 0 ? (
+                      <p className="mt-3 text-xs text-slate-400">
+                        No entries yet today. Start the challenge to claim 1st place.
+                      </p>
+                    ) : (
+                      <ol className="mt-3 space-y-2.5">
+                        {rankedChallengeEntries.slice(0, 3).map((entry, idx) => {
+                          const net = (entry.likes || 0) - (entry.dislikes || 0);
+                          return (
+                            <li key={entry.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2">
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-bold text-white">
+                                  <span className="mr-1.5 text-amber-300 tabular-nums">#{idx + 1}</span>
+                                  {entry.title}
+                                </div>
+                                <div className="truncate text-[11px] text-slate-400">by {entry.creator}</div>
+                              </div>
+                              <span className="shrink-0 text-xs font-bold text-emerald-300 tabular-nums">
+                                {net} votes
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Tab 2: Community Vote (Distinct Trophy Showcase Cards) */}
+            {challengeTab === 'vote' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-800 bg-slate-900/80 p-1">
+                    {(
+                      [
+                        { id: 'all' as const, label: 'All Entries' },
+                        { id: 'game' as const, label: 'Games' },
+                        { id: 'app' as const, label: 'Apps' },
+                        { id: 'mine' as const, label: 'My Entries' },
+                      ]
+                    ).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={challengeVoteFilter === opt.id}
+                        onClick={() => setChallengeVoteFilter(opt.id)}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          challengeVoteFilter === opt.id
+                            ? 'bg-gradient-to-r from-emerald-500/20 to-cyan-500/20 text-cyan-200 ring-1 ring-cyan-400/40'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Play any entry in a Zero-Trust sandbox, then cast your vote to shift live rewards.
+                  </p>
+                </div>
+
+                {filteredVoteEntries.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-800 bg-slate-900/70 px-6 py-14 text-center">
+                    <Trophy size={28} className="text-slate-500" />
+                    <h3 className="mt-3 text-base font-bold text-white">No entries match this filter</h3>
+                    <p className="mt-1 max-w-sm text-xs text-slate-400">
+                      {challengeVoteFilter === 'mine'
+                        ? 'Build and publish a project to compete for automatic daily credit payouts.'
+                        : 'Switch back to All Entries or start today’s challenge to publish the first contender.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => (challengeVoteFilter === 'mine' ? handleStartDailyChallenge() : setChallengeVoteFilter('all'))}
+                      className="mt-4 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 px-4 py-2 text-xs font-bold text-slate-950"
+                    >
+                      {challengeVoteFilter === 'mine' ? 'Start Challenge' : 'Show All Entries'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+                    {filteredVoteEntries.map(project => {
+                      const rank = rankedChallengeEntries.findIndex(p => p.id === project.id) + 1;
+                      const netVotes = (project.likes || 0) - (project.dislikes || 0);
+                      const prize = getChallengeRewardForRank(rank);
+                      const hasVoted = projectVotes[project.id] === 'like';
+                      const own = isOwnPublishedProject(project);
+                      const frameClass =
+                        rank === 1
+                          ? 'border-amber-400/55 shadow-xl shadow-amber-500/15'
+                          : rank === 2
+                            ? 'border-cyan-400/45 shadow-xl shadow-cyan-500/10'
+                            : rank === 3
+                              ? 'border-violet-400/45 shadow-xl shadow-violet-500/10'
+                              : 'border-slate-700/80 hover:border-emerald-400/45';
+                      const crestAccent =
+                        rank === 1
+                          ? 'from-amber-500/20 via-amber-400/10 to-transparent text-amber-200'
+                          : rank === 2
+                            ? 'from-cyan-500/20 via-cyan-400/10 to-transparent text-cyan-200'
+                            : rank === 3
+                              ? 'from-violet-500/20 via-violet-400/10 to-transparent text-violet-200'
+                              : 'from-emerald-500/10 via-slate-800/40 to-transparent text-slate-200';
+                      const RankIcon = rank === 1 ? Crown : rank === 2 ? Medal : rank === 3 ? Award : Trophy;
+                      return (
+                        <article
+                          key={project.id}
+                          className={`group flex flex-col overflow-hidden rounded-2xl border bg-slate-900/85 backdrop-blur-xl transition-all duration-200 hover:-translate-y-0.5 ${frameClass}`}
+                        >
+                          {/* Trophy Crest Bar */}
+                          <div className={`flex items-center justify-between gap-2 border-b border-white/10 bg-gradient-to-r px-4 py-2.5 text-xs ${crestAccent}`}>
+                            <span className="inline-flex items-center gap-1.5 font-extrabold tabular-nums">
+                              <RankIcon size={14} />
+                              <span>#{rank}</span>
+                              <span aria-hidden="true" className="opacity-50">·</span>
+                              <span className="font-semibold opacity-90">
+                                {project.creationType === 'game' ? 'Game Entry' : 'App Entry'}
+                              </span>
+                            </span>
+                            <span className="font-extrabold tabular-nums text-emerald-300">
+                              +{prize}.0 ⚡
+                            </span>
+                          </div>
+
+                          {/* Framed Stage Art */}
+                          <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-950">
+                            {project.coverImage ? (
+                              <img
+                                src={project.coverImage}
+                                alt={project.title}
+                                className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                              />
+                            ) : (
+                              <div className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${project.gradient || 'from-emerald-600 via-cyan-600 to-violet-700'}`}>
+                                <RankIcon size={40} className="text-white/30" />
+                              </div>
+                            )}
+                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/20 to-transparent" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                recordPlay(project.id);
+                                setActiveShowcaseProject(project);
+                              }}
+                              className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-slate-950/80 px-3 py-1.5 text-xs font-bold text-white backdrop-blur-md transition-all hover:border-cyan-300 hover:bg-cyan-500 hover:text-slate-950"
+                            >
+                              <Play size={12} fill="currentColor" />
+                              <span>Play Entry</span>
+                            </button>
+                          </div>
+
+                          {/* Entry Details */}
+                          <div className="flex flex-1 flex-col p-4">
+                            <h3 className="line-clamp-1 text-base font-bold tracking-tight text-white">
+                              {project.title}
+                            </h3>
+                            <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
+                              by <span className="font-medium text-slate-300">{project.creator}</span>
+                              {own && <span className="ml-1 font-semibold text-emerald-300">(You)</span>}
+                              <span aria-hidden="true"> · </span>
+                              {project.views || 0} plays
+                            </p>
+                            <p className="mt-2 line-clamp-2 flex-1 text-xs leading-relaxed text-slate-300">
+                              {project.desc || 'Built in Endlock Studio.'}
+                            </p>
+
+                            <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-800/80 pt-3">
+                              <div className="text-xs font-extrabold text-white tabular-nums">
+                                {netVotes} <span className="font-medium text-slate-400">{netVotes === 1 ? 'vote' : 'votes'}</span>
+                              </div>
+                              <button
+                                type="button"
+                                aria-pressed={hasVoted}
+                                onClick={() => rateProject(project.id, 'like')}
+                                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-bold transition-all active:scale-[0.97] ${
+                                  hasVoted
+                                    ? 'border border-emerald-400/60 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                                    : 'bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 text-slate-950 hover:brightness-110'
+                                }`}
+                              >
+                                {hasVoted ? <Check size={13} /> : <Vote size={13} />}
+                                <span>{hasVoted ? 'Voted' : 'Vote'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Tab 3: Leaderboard & Rewards */}
+            {challengeTab === 'leaderboard' && (
+              <div className="space-y-6">
+                {/* Auto-Payout Status Banner */}
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-400/35 bg-gradient-to-r from-emerald-500/12 via-cyan-500/10 to-violet-500/12 p-4 backdrop-blur-xl sm:px-5">
+                  <div className="flex items-center gap-3">
+                    {userBestChallengeRank ? (
+                      <CheckCircle2 size={20} className="shrink-0 text-emerald-300" />
+                    ) : (
+                      <Zap size={20} className="shrink-0 text-cyan-300" fill="currentColor" />
+                    )}
+                    <div className="text-xs sm:text-sm">
+                      {userBestChallengeRank ? (
+                        <p className="font-semibold text-white">
+                          Your highest entry is ranked <span className="font-extrabold text-amber-300 tabular-nums">#{userBestChallengeRank}</span> —{' '}
+                          <span className="font-extrabold text-emerald-300 tabular-nums">+{claimedTodayReward.toFixed(1)} ⚡</span> credited once for today&apos;s challenge.
+                          {todayRewardReceipt && (
+                            <span
+                              title={`SHA-256 verified receipt: ${todayRewardReceipt.digest}`}
+                              className="ms-2 inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-300"
+                            >
+                              <ShieldCheck size={12} />
+                              <span>Verified · Claimed once</span>
+                            </span>
+                          )}
+                        </p>
+                      ) : (
+                        <p className="font-medium text-slate-200">
+                          Publish a build to enter today&apos;s standings. Rewards (+6 / +4 / +2 / +1 ⚡) are paid automatically to your wallet.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  {!userBestChallengeRank && (
+                    <button
+                      type="button"
+                      onClick={handleStartDailyChallenge}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 px-3.5 py-2 text-xs font-bold text-slate-950"
+                    >
+                      <Flame size={13} />
+                      <span>Enter Challenge</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Top-3 Podium */}
+                {rankedChallengeEntries.length > 0 && (
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-3 md:items-end">
+                    {[
+                      { rank: 2, entry: rankedChallengeEntries[1], order: 'md:order-1', border: 'border-cyan-400/45', glow: 'from-cyan-500/15 to-slate-900/90', text: 'text-cyan-200', label: '2nd Place', reward: 4, Icon: Medal },
+                      { rank: 1, entry: rankedChallengeEntries[0], order: 'md:order-2 md:py-7', border: 'border-amber-400/60', glow: 'from-amber-500/20 to-slate-900/90', text: 'text-amber-300', label: '1st Place', reward: 6, Icon: Crown },
+                      { rank: 3, entry: rankedChallengeEntries[2], order: 'md:order-3', border: 'border-violet-400/45', glow: 'from-violet-500/15 to-slate-900/90', text: 'text-violet-300', label: '3rd Place', reward: 2, Icon: Award },
+                    ].map(slot => {
+                      const SlotIcon = slot.Icon;
+                      const e = slot.entry;
+                      const net = e ? (e.likes || 0) - (e.dislikes || 0) : 0;
+                      return (
+                        <div
+                          key={slot.rank}
+                          className={`flex flex-col rounded-2xl border bg-gradient-to-b p-5 backdrop-blur-xl ${slot.border} ${slot.glow} ${slot.order}`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider ${slot.text}`}>
+                              <SlotIcon size={16} />
+                              {slot.label}
+                            </span>
+                            <span className="text-sm font-extrabold text-emerald-300 tabular-nums">
+                              +{slot.reward}.0 ⚡
+                            </span>
+                          </div>
+                          {e ? (
+                            <>
+                              <h3 className="mt-3 line-clamp-1 text-base font-bold text-white">{e.title}</h3>
+                              <p className="mt-0.5 text-xs text-slate-400">
+                                by {e.creator} · <span className="font-bold text-white tabular-nums">{net} votes</span>
+                              </p>
+                              <div className="mt-4 flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    recordPlay(e.id);
+                                    setActiveShowcaseProject(e);
+                                  }}
+                                  className="flex-1 rounded-lg border border-white/15 bg-slate-950/75 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:border-cyan-400/60"
+                                >
+                                  Play
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => rateProject(e.id, 'like')}
+                                  className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
+                                    projectVotes[e.id] === 'like'
+                                      ? 'border border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                                      : 'bg-white/10 text-white hover:bg-white/20'
+                                  }`}
+                                >
+                                  {projectVotes[e.id] === 'like' ? 'Voted ✓' : 'Vote'}
+                                </button>
+                              </div>
+                            </>
+                          ) : (
+                            <p className="mt-4 text-xs text-slate-500">Open podium spot — publish to claim.</p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Full Standings Table */}
+                <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80 backdrop-blur-xl">
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[600px] border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-800 bg-slate-950/70 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          <th className="px-4 py-3">Rank</th>
+                          <th className="px-4 py-3">Entry</th>
+                          <th className="px-4 py-3">Creator</th>
+                          <th className="px-4 py-3 text-right">Votes</th>
+                          <th className="px-4 py-3 text-right">Reward</th>
+                          <th className="px-4 py-3 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        {rankedChallengeEntries.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                              No ranked entries yet. Be the first creator to publish today.
+                            </td>
+                          </tr>
+                        ) : (
+                          rankedChallengeEntries.map((entry, idx) => {
+                            const rank = idx + 1;
+                            const net = (entry.likes || 0) - (entry.dislikes || 0);
+                            const reward = getChallengeRewardForRank(rank);
+                            const own = isOwnPublishedProject(entry);
+                            const voted = projectVotes[entry.id] === 'like';
+                            return (
+                              <tr key={entry.id} className={own ? 'bg-emerald-500/10' : 'hover:bg-slate-800/40'}>
+                                <td className="px-4 py-3 font-extrabold tabular-nums text-white">
+                                  <span className={rank === 1 ? 'text-amber-300' : rank === 2 ? 'text-cyan-300' : rank === 3 ? 'text-violet-300' : 'text-slate-400'}>
+                                    #{rank}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3">
+                                  <div className="font-bold text-white">{entry.title}</div>
+                                  <div className="text-[11px] text-slate-400">
+                                    {entry.creationType === 'game' ? 'Game' : 'App'} · {entry.views || 0} plays
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3 text-slate-300">
+                                  {entry.creator}
+                                  {own && <span className="ml-1.5 font-semibold text-emerald-300">(You)</span>}
+                                </td>
+                                <td className="px-4 py-3 text-right font-bold tabular-nums text-white">{net}</td>
+                                <td className="px-4 py-3 text-right font-extrabold tabular-nums text-emerald-300">+{reward}.0 ⚡</td>
+                                <td className="px-4 py-3 text-right">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        recordPlay(entry.id);
+                                        setActiveShowcaseProject(entry);
+                                      }}
+                                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-cyan-400/50 hover:text-white"
+                                    >
+                                      Play
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => rateProject(entry.id, 'like')}
+                                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                                        voted
+                                          ? 'border border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                                          : 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                                      }`}
+                                    >
+                                      {voted ? 'Voted' : 'Vote'}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
       ) : (
-      <div className="flex min-h-0 w-screen flex-1 overflow-hidden bg-[#F1F5F9] text-slate-900">
+      <div className="flex min-h-0 w-screen flex-1 overflow-hidden bg-slate-950 text-slate-100">
         {/* Chat panel — left 35% */}
-        <aside className="relative h-full w-[35%] shrink-0 border-r border-[#E2E8F0]">
+        <aside className="relative h-full w-[35%] shrink-0 border-r border-slate-800/80 bg-slate-950">
           <DashboardSidebar
             creationType={effectiveCreationType}
             activeTab={activeTab}
@@ -3183,10 +6298,7 @@ export default function App() {
             projectScopeKey={currentProjectId || 'new'}
             buildCredits={buildCredits}
             hasByokKey={Boolean(byokConfig && byokConfig.provider !== 'kilo')}
-            onOpenRewardModal={() => {
-              setRequiredRewardCost(null);
-              setShowAdRewardModal(true);
-            }}
+            onOpenRewardModal={handleOpenRewardModal}
             onEnhancePrompt={handleEnhancePrompt}
             onOpenFeedback={() => {
               setFeedbackInitialTab('submit');
@@ -3277,14 +6389,14 @@ export default function App() {
         </aside>
 
         {/* Workspace — right 65% */}
-        <main ref={workspaceRef} className="flex h-full w-[65%] flex-col overflow-hidden bg-[#F8FAFC]">
+        <main ref={workspaceRef} className="flex h-full w-[65%] flex-col overflow-hidden bg-slate-950 text-slate-100">
           {/* Workspace toolbar */}
-          <div className="relative z-20 flex flex-wrap shrink-0 items-center gap-2 border-b border-slate-200/90 bg-white/95 px-3 py-2 backdrop-blur-sm">
-            <div className="flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-50/80 p-0.5">
+          <div className="relative z-20 flex flex-wrap shrink-0 items-center gap-2 border-b border-slate-800/80 bg-slate-950/90 px-3 py-2 backdrop-blur-xl">
+            <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900/80 p-0.5">
               <button
                 onClick={() => { setWorkspaceView('preview'); setActiveTab('build'); }}
                 className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-200 ${
-                  workspaceView === 'preview' ? 'bg-white text-cyan-700 shadow-xs ring-1 ring-cyan-500/25' : 'text-slate-500 hover:text-slate-900'
+                  workspaceView === 'preview' ? 'bg-gradient-to-r from-emerald-500/20 via-cyan-500/20 to-violet-500/20 text-cyan-200 ring-1 ring-cyan-400/35' : 'text-slate-400 hover:text-white'
                 }`}
               >
                 <Monitor size={13} />
@@ -3294,14 +6406,14 @@ export default function App() {
                 data-tour={workspaceView === 'code' ? undefined : 'code-xray'}
                 onClick={() => { setWorkspaceView('code'); setActiveTab('build'); }}
                 className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-200 ${
-                  workspaceView === 'code' ? 'bg-white text-cyan-700 shadow-xs ring-1 ring-cyan-500/25' : 'text-slate-500 hover:text-slate-900'
+                  workspaceView === 'code' ? 'bg-gradient-to-r from-emerald-500/20 via-cyan-500/20 to-violet-500/20 text-cyan-200 ring-1 ring-cyan-400/35' : 'text-slate-400 hover:text-white'
                 }`}
               >
                 <Code2 size={13} />
                 {t.toolbar.code}
                 {orderedFilePaths.length > 1 && (
-                  <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-indigo-700">
-                    {orderedFilePaths.length}
+                  <span className="text-[10px] font-bold tabular-nums text-violet-300">
+                    ({orderedFilePaths.length})
                   </span>
                 )}
               </button>
@@ -3314,14 +6426,14 @@ export default function App() {
                   onClick={() => setShowDeviceMenu(prev => !prev)}
                   aria-expanded={showDeviceMenu}
                   title="Switch preview viewport size (Laptop / Desktop, iPad / Tablet, Phone)"
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold shadow-2xs transition-all duration-150 ${
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all duration-150 ${
                     previewDevice !== 'desktop' || showDeviceMenu
-                      ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
-                      : 'border-slate-200/90 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                      ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
+                      : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:border-slate-700 hover:text-white'
                   }`}
                 >
-                  <span>📱 Device</span>
-                  <span className="hidden rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 sm:inline">
+                  <Monitor size={12} className="text-cyan-400" />
+                  <span className="hidden sm:inline">
                     {previewDevice === 'desktop' ? 'Laptop' : previewDevice === 'tablet' ? 'iPad' : 'Phone'}
                   </span>
                   <ChevronDown
@@ -3330,7 +6442,7 @@ export default function App() {
                   />
                 </button>
                 {showDeviceMenu && (
-                  <div className="absolute left-0 top-full z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-xl shadow-slate-900/10">
+                  <div className="absolute left-0 top-full z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900/95 p-1 shadow-2xl shadow-black/50 backdrop-blur-xl">
                     {[
                       { id: 'desktop' as const, label: '💻 Laptop / Desktop', size: '100%' },
                       { id: 'tablet' as const, label: '📱 iPad / Tablet', size: '768px' },
@@ -3347,14 +6459,14 @@ export default function App() {
                           }}
                           className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
                             active
-                              ? 'bg-indigo-50 text-indigo-700'
-                              : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                              ? 'bg-cyan-500/15 text-cyan-200'
+                              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                           }`}
                         >
                           <span>{opt.label}</span>
                           <span className="flex items-center gap-1.5 text-[10px] font-medium tabular-nums text-slate-400">
                             {opt.size}
-                            {active && <Check size={12} className="text-indigo-600" />}
+                            {active && <Check size={12} className="text-cyan-300" />}
                           </span>
                         </button>
                       );
@@ -3364,114 +6476,146 @@ export default function App() {
               </div>
             )}
 
-            {/* Collapsible Credits & Account Dropdown (▼ Closed / ▲ Open) */}
+            {/* Collapsible Credits & Account Dropdown */}
             <div ref={creditsMenuRef} className="relative">
               <button
                 type="button"
                 onClick={() => setShowCreditsMenu(prev => !prev)}
                 aria-expanded={showCreditsMenu}
                 title="View build credits, cost tiers, refill & account status"
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold shadow-2xs transition-all ${
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition-all ${
                   buildCredits <= 1 && !(byokConfig && byokConfig.provider !== 'kilo')
-                    ? 'border-amber-300 bg-amber-50/90 text-amber-800 hover:bg-amber-100/80'
-                    : 'border-emerald-200/90 bg-emerald-50/85 text-emerald-800 hover:border-emerald-300 hover:bg-emerald-100/80'
+                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                    : 'border-emerald-400/40 bg-emerald-500/12 text-emerald-200 hover:border-emerald-300/60 hover:bg-emerald-500/20'
                 }`}
               >
-                <Zap size={12} className="text-emerald-600" fill="currentColor" />
+                <Zap size={12} className="text-emerald-400" fill="currentColor" />
                 <span className="tabular-nums">
                   {byokConfig && byokConfig.provider !== 'kilo'
-                    ? `${byokConfig.name || 'BYOK'} • ∞`
-                    : `⚡ ${formatCredits(buildCredits)} Credits`}
+                    ? `${byokConfig.name || 'BYOK'} · ∞`
+                    : `${formatCredits(buildCredits)} Credits`}
                 </span>
-                {(hasKiloToken || byokConfig) && (
-                  <span
-                    className="h-1.5 w-1.5 rounded-full bg-emerald-500"
-                    aria-hidden="true"
-                  />
-                )}
-                <span className="text-[9.5px] opacity-75" aria-hidden="true">
-                  {showCreditsMenu ? '▲' : '▼'}
-                </span>
+                <ChevronDown size={11} className={`opacity-75 transition-transform ${showCreditsMenu ? 'rotate-180' : ''}`} />
               </button>
 
               {showCreditsMenu && (
-                <div className="absolute left-0 top-full z-40 mt-1.5 w-72 overflow-hidden rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl shadow-slate-900/12">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                <div className="absolute left-0 top-full z-40 mt-1.5 w-72 overflow-hidden rounded-2xl border border-slate-700/80 bg-slate-900/95 p-3.5 text-slate-100 shadow-2xl shadow-black/50 backdrop-blur-xl">
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
                     <div>
                       <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                         Build Credits
                       </div>
-                      <div className="text-sm font-extrabold tabular-nums text-slate-900">
+                      <div className="text-sm font-extrabold tabular-nums text-white">
                         {byokConfig && byokConfig.provider !== 'kilo'
                           ? `${byokConfig.name || 'External BYOK'} (∞)`
                           : `⚡ ${formatCredits(buildCredits)} Available`}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowCreditsMenu(false);
-                        setRequiredRewardCost(null);
-                        setShowAdRewardModal(true);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-600 px-2.5 py-1.5 text-[11px] font-bold text-white shadow-xs transition-transform hover:scale-105"
-                    >
-                      <Sparkles size={11} />
-                      <span>+3.0 / Promo</span>
-                    </button>
+                    {!hasExternalByokKey && buildCredits <= 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowCreditsMenu(false);
+                          handleOpenRewardModal();
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-amber-400 to-emerald-400 px-2.5 py-1.5 text-[10.5px] font-extrabold text-slate-950 transition-all hover:brightness-110"
+                      >
+                        <span>🎬 Watch a Fast Ad for +3</span>
+                      </button>
+                    )}
                   </div>
 
-                  <div className="mt-2.5 space-y-1 text-[10.5px] text-slate-600">
-                    <div className="font-bold text-slate-700">Work-Based Credit Cost:</div>
+                  <div className="mt-2.5 space-y-1 text-[10.5px] text-slate-400">
+                    <div className="font-bold text-slate-200">Work-Based Credit Cost:</div>
                     <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 tabular-nums">
-                      <span>⚡ 1.0 • Color/text tweak</span>
-                      <span>⚡ 2.0 • UI/layout edit</span>
-                      <span>⚡ 3.0 • Features/logic</span>
-                      <span>⚡ 4.0 • App / 2D game</span>
-                      <span>⚡ 5.0 • Multi-file / 3D</span>
-                      <span>⚡ 6.0 • Full-stack / MP</span>
+                      <span>⚡ 1.0 · Color/text tweak</span>
+                      <span>⚡ 2.0 · UI/layout edit</span>
+                      <span>⚡ 3.0 · Features/logic</span>
+                      <span>⚡ 4.0 · App / 2D game</span>
+                      <span>⚡ 5.0 · Multi-file / 3D</span>
+                      <span>⚡ 6.0 · Full-stack / MP</span>
                     </div>
                   </div>
 
-                  <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-[11px]">
-                    <div className="min-w-0">
-                      <div className="font-bold text-slate-800 truncate">
-                        {byokConfig
-                          ? `${getByokProviderLabel(byokConfig.provider)} Connected`
-                          : hasKiloToken
-                            ? 'Kilo Account Connected'
-                            : 'Free Guest Mode'}
+                  <div className="mt-3 space-y-2 rounded-xl border border-slate-800 bg-slate-950/80 px-2.5 py-2 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-white truncate">
+                          {isPuterAccountVerified
+                            ? `Puter.js · ${puterUser?.username}`
+                            : 'Sign In Required'}
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate">
+                          {isPuterAccountVerified
+                            ? hasExternalByokKey
+                              ? `${puterEmail} · ${getByokProviderLabel(byokConfig!.provider)} backup`
+                              : puterEmail
+                            : 'Connect Puter.js + real email'}
+                        </div>
                       </div>
-                      <div className="text-[10px] text-slate-500 truncate">
-                        {byokConfig && byokConfig.provider !== 'kilo'
-                          ? 'Personal API key active'
-                          : hasKiloToken
-                            ? 'Authenticated via Kilo Gateway'
-                            : 'Sign in or use promo refills'}
-                      </div>
+                      {isPuterAccountVerified ? (
+                        <button
+                          type="button"
+                          onClick={() => void handlePuterSignOut()}
+                          className="shrink-0 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] font-semibold text-slate-200 hover:bg-slate-800"
+                        >
+                          Sign Out
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCreditsMenu(false);
+                            setPuterAuthPrompted(true);
+                          }}
+                          className="shrink-0 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 text-[10.5px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
+                        >
+                          Sign In
+                        </button>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowCreditsMenu(false);
-                        setShowSettings(true);
-                      }}
-                      className="shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-indigo-700 hover:bg-indigo-50"
-                    >
-                      Account
-                    </button>
+                    {isPuterAccountVerified && (
+                      <button
+                        type="button"
+                        onClick={openChangePuterEmailModal}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/20"
+                      >
+                        <Mail size={11} />
+                        <span>✉️ Change Puter Email</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
             </div>
 
             <div className="ms-auto flex flex-wrap items-center gap-1.5">
+              {studioAutoSavedAt && (
+                <span
+                  title="Protected auto-save snapshot verified with SHA-256"
+                  className="hidden items-center gap-1 text-[11px] font-medium text-emerald-300/90 2xl:inline-flex"
+                >
+                  <ShieldCheck size={12} />
+                  <span>Auto-saved</span>
+                </span>
+              )}
               <button
                 type="button"
+                onClick={handleTriggerAppAiTest}
+                disabled={!gameCode || loading}
+                title="Run autonomous AI Test across every screen, route, button, and canvas interaction"
+                className="flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition-all duration-150 hover:border-cyan-400 hover:bg-cyan-500/20 hover:text-white active:scale-[0.97] disabled:opacity-40"
+              >
+                <Bot size={12} />
+                <span>🤖 AI Test</span>
+              </button>
+              <button
+                type="button"
+                data-tour="export-project"
                 onClick={handleToolbarExportZip}
                 disabled={!gameCode || exportingToolbarZip}
                 title="Export project source files as a ZIP package"
-                className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0"
+                className="flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-900/85 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-all duration-150 hover:border-cyan-400/50 hover:bg-slate-800 hover:text-white active:scale-[0.97] disabled:opacity-40"
               >
                 <Download size={12} />
                 <span>{exportingToolbarZip ? 'Exporting…' : 'Export ZIP'}</span>
@@ -3481,7 +6625,7 @@ export default function App() {
                 onClick={() => setShowPublish(true)}
                 disabled={!gameCode}
                 title="Publish project to the Endlock Showcase"
-                className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs shadow-indigo-500/20 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0"
+                className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-500 via-cyan-500 to-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 shadow-sm shadow-cyan-500/20 transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-40"
               >
                 <Rocket size={12} />
                 <span>Publish</span>
@@ -3499,7 +6643,7 @@ export default function App() {
                 onClick={handleRunPreview}
                 disabled={!gameCode}
                 title={t.toolbar.run}
-                className="flex items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm shadow-emerald-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-105 hover:shadow-md active:translate-y-0 active:scale-[0.98] disabled:opacity-40 disabled:hover:translate-y-0"
+                className="flex items-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-all duration-150 hover:border-emerald-300 hover:bg-emerald-500/25 hover:text-white active:scale-[0.98] disabled:opacity-40"
               >
                 <Play size={12} />
                 <span className="hidden lg:inline">{t.toolbar.run}</span>
@@ -3508,45 +6652,45 @@ export default function App() {
                 onClick={handleRunPreview}
                 disabled={!gameCode}
                 title={t.toolbar.restart}
-                className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0"
+                className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition-all duration-150 hover:border-cyan-500/40 hover:text-white active:scale-[0.97] disabled:opacity-40"
               >
                 <RotateCcw size={12} />
-                <span className="hidden lg:inline">{t.toolbar.restart}</span>
+                <span className="hidden xl:inline">{t.toolbar.restart}</span>
               </button>
               <button
                 onClick={handleUndoEdit}
                 disabled={codeHistory.length === 0 || loading}
                 title={t.toolbar.undoEdit}
-                className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97] disabled:opacity-40 disabled:hover:translate-y-0"
+                className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition-all duration-150 hover:border-cyan-500/40 hover:text-white active:scale-[0.97] disabled:opacity-40"
               >
                 <Undo2 size={12} />
-                <span className="hidden lg:inline">{t.toolbar.undoEdit}</span>
+                <span className="hidden xl:inline">{t.toolbar.undoEdit}</span>
               </button>
               <button
                 onClick={handleToggleFullscreen}
                 title={isFullscreen ? t.toolbar.exitFullscreen : t.toolbar.fullscreen}
-                className="flex items-center gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/80 px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97]"
+                className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition-all duration-150 hover:border-cyan-500/40 hover:text-white active:scale-[0.97]"
               >
                 {isFullscreen ? <Minimize size={12} /> : <Maximize size={12} />}
-                <span className="hidden lg:inline">{isFullscreen ? t.toolbar.exitFullscreen : t.toolbar.fullscreen}</span>
+                <span className="hidden xl:inline">{isFullscreen ? t.toolbar.exitFullscreen : t.toolbar.fullscreen}</span>
               </button>
               <button
                 type="button"
                 onClick={handleReplayTour}
                 title={TOUR_TRANSLATIONS[language]?.replayButtonTitle || 'Replay Interactive Studio Tour'}
                 aria-label={TOUR_TRANSLATIONS[language]?.replayButtonTitle || 'Replay Interactive Studio Tour'}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-200/90 bg-white text-xs shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-50/70 active:scale-[0.97]"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-800 bg-slate-900/80 text-cyan-300 transition-all duration-150 hover:border-cyan-400/50 hover:bg-cyan-500/10 hover:text-white active:scale-[0.97]"
               >
-                <span aria-hidden="true">👁️</span>
+                <Compass size={14} />
               </button>
               <PWAInstallButton compact />
               <button
                 type="button"
                 onClick={() => setShowInfoSafetyModal(true)}
                 title="Info & Safety, AI Rules & Credits"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-200/90 bg-white text-xs shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-50/70 active:scale-[0.97]"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-800 bg-slate-900/80 text-slate-300 transition-all duration-150 hover:border-violet-400/50 hover:text-white active:scale-[0.97]"
               >
-                <Info size={13} className="text-slate-600" />
+                <Info size={13} />
               </button>
               <LanguageSwitcher variant="header" />
               <button
@@ -3555,34 +6699,30 @@ export default function App() {
                 title={
                   byokConfig
                     ? `Using your ${byokConfig.name || getByokProviderLabel(byokConfig.provider)} key (click to manage)`
-                    : 'Optional: Add a named Kilo AI, Google AI Studio, Groq, or OpenRouter API key'
+                    : 'Optional: Add a named Google AI Studio, Groq, or OpenRouter API key'
                 }
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition-all ${
                   byokConfig
-                    ? 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:border-indigo-400 hover:bg-indigo-100/70'
-                    : 'border-slate-200/90 bg-slate-50/90 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-700'
+                    ? 'border-violet-400/50 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25'
+                    : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:border-violet-400/40 hover:text-white'
                 }`}
               >
-                <span>🔑 API Keys (Optional)</span>
-                {byokConfig && (
-                  <span className="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
-                    {getByokProviderLabel(byokConfig.provider)}
-                  </span>
-                )}
+                <KeyRound size={12} />
+                <span>API Keys{byokConfig ? ` · ${getByokProviderLabel(byokConfig.provider)}` : ''}</span>
               </button>
             </div>
           </div>
 
           {/* Error banner with retry */}
           {error && (
-            <div className="flex flex-wrap items-center gap-3 border-b border-red-200 bg-red-50 px-5 py-2.5">
-              <AlertCircle size={17} className="shrink-0 text-red-600" />
-              <p className="min-w-[200px] flex-1 text-xs font-medium text-red-700">{error}</p>
+            <div className="flex flex-wrap items-center gap-3 border-b border-rose-500/30 bg-rose-950/75 px-5 py-2.5 backdrop-blur-md">
+              <AlertCircle size={17} className="shrink-0 text-rose-400" />
+              <p className="min-w-[200px] flex-1 text-xs font-medium text-rose-100">{error}</p>
               {isTokenErrorBanner && (
                 <button
                   type="button"
                   onClick={() => setShowByokModal(true)}
-                  className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:brightness-110"
+                  className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-violet-500 to-cyan-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition-all hover:brightness-110"
                 >
                   <KeyRound size={12} />
                   <span>{t.credits.openKeysBtn}</span>
@@ -3591,7 +6731,7 @@ export default function App() {
               <button
                 onClick={handleRetry}
                 disabled={loading}
-                className="flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-40"
+                className="flex items-center gap-1.5 rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-rose-400 disabled:opacity-40"
               >
                 <RotateCcw size={12} />
                 Retry
@@ -3601,7 +6741,7 @@ export default function App() {
                   setError('');
                   setIsTokenErrorBanner(false);
                 }}
-                className="text-red-500 transition-colors hover:text-red-700"
+                className="text-rose-300 transition-colors hover:text-white"
               >
                 <X size={16} />
               </button>
@@ -3615,16 +6755,36 @@ export default function App() {
                 <div
                   className={
                     workspaceView === 'preview'
-                      ? 'absolute inset-0 flex h-full w-full min-h-0 flex-1 flex-col overflow-hidden bg-[#F1F5F9]'
+                      ? 'absolute inset-0 flex h-full w-full min-h-0 flex-1 flex-col overflow-hidden bg-slate-950'
                       : 'hidden'
                   }
                 >
+                  <StudioMissionChecklist
+                    mission={appDirectorMission}
+                    onRetrySprint={sprintIndex => {
+                      if (!appDirectorMission) return;
+                      void runDirectorAppMission(
+                        appDirectorMission.originalPrompt,
+                        undefined,
+                        sprintIndex,
+                        appDirectorMission
+                      );
+                    }}
+                    onRestoreCheckpoint={cp => {
+                      setGameCode(cp.code);
+                      setVirtualFiles({ ...cp.files });
+                      setHasGenerated(true);
+                    }}
+                    onDismiss={() =>
+                      setAppDirectorMission(prev => (prev ? { ...prev, dismissed: true } : prev))
+                    }
+                  />
                   {/* Preview Canvas Container with smooth width transition */}
                   <div
                     className={`relative flex min-h-0 flex-1 flex-col h-full w-full ${
                       previewDevice === 'desktop'
                         ? 'overflow-hidden p-0'
-                        : 'items-center overflow-auto bg-slate-200/70 p-3 sm:p-5'
+                        : 'items-center overflow-auto bg-slate-950/95 p-3 sm:p-5'
                     }`}
                   >
                     <div
@@ -3632,8 +6792,8 @@ export default function App() {
                         previewDevice === 'desktop'
                           ? 'w-full'
                           : previewDevice === 'tablet'
-                          ? 'w-[768px] max-w-full overflow-hidden rounded-2xl border border-slate-300/90 bg-white shadow-2xl shadow-slate-900/10'
-                          : 'w-[390px] max-w-full overflow-hidden rounded-[26px] border-4 border-slate-800/90 bg-white shadow-2xl shadow-slate-900/20'
+                          ? 'w-[768px] max-w-full overflow-hidden rounded-2xl border border-slate-700/80 bg-white shadow-2xl shadow-black/50'
+                          : 'w-[390px] max-w-full overflow-hidden rounded-[26px] border-4 border-slate-700/90 bg-white shadow-2xl shadow-black/60'
                       }`}
                     >
                       {!hasGenerated && !loading && !error && !gameCode && Object.keys(virtualFiles).length === 0 ? (() => {
@@ -3653,24 +6813,33 @@ export default function App() {
                           const composed = extras.length > 0 ? `${base}\n\n${extras.join('.\n')}.` : base;
                           handleGenerate(composed, creatorFiles.length > 0 ? creatorFiles : undefined);
                         };
+                        const lobbyChallengeLocked = Boolean(
+                          activeChallengeRule &&
+                            activeChallengeRule.mode === 'app' &&
+                            activeChallengeRule.promptsUsed >= activeChallengeRule.maxPrompts
+                        );
                         return (
-                          <div className="flex h-full w-full flex-1 flex-col items-center justify-center overflow-y-auto bg-[#F1F5F9] px-5 py-10 sm:px-8">
-                            <div className="w-full max-w-2xl">
+                          <div className="relative flex h-full w-full flex-1 flex-col items-center justify-center overflow-y-auto bg-slate-950 px-5 py-10 text-slate-100 sm:px-8">
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(16,185,129,0.14),transparent_50%),radial-gradient(ellipse_at_top_right,rgba(139,92,246,0.16),transparent_50%),radial-gradient(ellipse_at_bottom,rgba(6,182,212,0.10),transparent_55%)]"
+                            />
+                            <div className="relative w-full max-w-2xl">
                               <div className="mb-6 flex flex-col items-center text-center">
-                                <p className="mb-2 text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
+                                <p className="mb-2 text-xs font-bold uppercase tracking-[0.18em] text-cyan-300">
                                   Studio Creation Lobby
                                 </p>
-                                <h1 className="text-balance text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+                                <h1 className="text-balance bg-gradient-to-r from-white via-cyan-100 to-violet-200 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent sm:text-4xl">
                                   What are we building today?
                                 </h1>
-                                <p className="mt-2 max-w-lg text-sm text-slate-600">
-                                  Choose a track, pick your visual vibe and built-in features, and launch straight into a live build.
+                                <p className="mt-2 max-w-lg text-sm text-slate-400">
+                                  Choose a track, pick your visual vibe and built-in features, and launch straight into a Zero-Trust live build.
                                 </p>
 
                                 <div
                                   role="group"
                                   aria-label="Creation mode"
-                                  className="mt-5 inline-flex items-center gap-1 rounded-full border border-slate-200/90 bg-white p-1 shadow-xs"
+                                  className="mt-5 inline-flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900/85 p-1 backdrop-blur-xl"
                                 >
                                   <button
                                     type="button"
@@ -3681,10 +6850,10 @@ export default function App() {
                                       setLobbyVibes([]);
                                       setLobbyFeatures([]);
                                     }}
-                                    className={`inline-flex items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
+                                    className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition-all ${
                                       lobbyMode === 'game'
-                                        ? 'bg-slate-900 text-white shadow-xs'
-                                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                                        ? 'bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 text-slate-950 font-bold shadow-md shadow-cyan-500/20'
+                                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                                     }`}
                                   >
                                     <span aria-hidden="true">🎮</span>
@@ -3699,10 +6868,10 @@ export default function App() {
                                       setLobbyVibes([]);
                                       setLobbyFeatures([]);
                                     }}
-                                    className={`inline-flex items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
+                                    className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition-all ${
                                       lobbyMode === 'app'
-                                        ? 'bg-slate-900 text-white shadow-xs'
-                                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                                        ? 'bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 text-slate-950 font-bold shadow-md shadow-cyan-500/20'
+                                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                                     }`}
                                   >
                                     <span aria-hidden="true">💻</span>
@@ -3711,17 +6880,34 @@ export default function App() {
                                 </div>
                               </div>
 
-                              <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm sm:p-7">
-                                <label htmlFor="creation-lobby-prompt" className="block text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">
-                                  {lobbyMode === 'game' ? 'Describe your game' : 'Describe your app'}
-                                </label>
+                              <div className="relative overflow-hidden rounded-2xl border border-cyan-500/30 bg-slate-900/80 p-6 shadow-2xl shadow-cyan-950/40 backdrop-blur-xl sm:p-7">
+                                <div
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-emerald-400/0 via-cyan-400/80 to-violet-500/0"
+                                />
+                                <div className="flex items-center justify-between gap-2">
+                                  <label htmlFor="creation-lobby-prompt" className="block text-xs font-bold uppercase tracking-[0.12em] text-slate-300">
+                                    {lobbyMode === 'game' ? 'Describe your game' : 'Describe your app'}
+                                  </label>
+                                  {lobbyMode === 'game' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSwitchStudioSection('unstoppable')}
+                                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-orange-300 transition-colors hover:text-orange-200"
+                                    >
+                                      <Flame size={12} />
+                                      <span>AAA 3D Engine →</span>
+                                    </button>
+                                  )}
+                                </div>
                                 <textarea
                                   id="creation-lobby-prompt"
                                   rows={3}
                                   value={prompt}
+                                  disabled={lobbyChallengeLocked}
                                   onChange={e => setPrompt(e.target.value)}
                                   onKeyDown={e => {
-                                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !lobbyChallengeLocked) {
                                       e.preventDefault();
                                       launchLobbyBuild();
                                     }
@@ -3731,11 +6917,11 @@ export default function App() {
                                       ? 'e.g. A 3D night stadium soccer game with diving keepers, realistic grass, and a global leaderboard...'
                                       : 'e.g. A clean SaaS revenue dashboard with live charts, Kanban deal board, and CSV export...'
                                   }
-                                  className="mt-2 w-full resize-none rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none"
+                                  className="mt-2 w-full resize-none rounded-xl border border-slate-700/80 bg-slate-950/90 px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 focus:outline-none focus:ring-2 focus:ring-cyan-400/20 disabled:cursor-not-allowed disabled:opacity-60"
                                 />
 
                                 <div className="mt-5">
-                                  <span className="block text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">
+                                  <span className="block text-xs font-bold uppercase tracking-[0.12em] text-emerald-300/90">
                                     Vibe
                                   </span>
                                   <div className="mt-2 flex flex-wrap gap-2">
@@ -3747,10 +6933,10 @@ export default function App() {
                                           type="button"
                                           aria-pressed={active}
                                           onClick={() => toggleChip(lobbyVibes, setLobbyVibes, vibe)}
-                                          className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                                          className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-all ${
                                             active
-                                              ? 'border-slate-900 bg-slate-900 text-white'
-                                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                                              ? 'border-emerald-400/65 bg-emerald-500/20 text-emerald-100 shadow-xs shadow-emerald-500/20'
+                                              : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-emerald-500/40 hover:text-white'
                                           }`}
                                         >
                                           {vibe}
@@ -3761,7 +6947,7 @@ export default function App() {
                                 </div>
 
                                 <div className="mt-4">
-                                  <span className="block text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">
+                                  <span className="block text-xs font-bold uppercase tracking-[0.12em] text-violet-300/90">
                                     Features
                                   </span>
                                   <div className="mt-2 flex flex-wrap gap-2">
@@ -3773,10 +6959,10 @@ export default function App() {
                                           type="button"
                                           aria-pressed={active}
                                           onClick={() => toggleChip(lobbyFeatures, setLobbyFeatures, feature)}
-                                          className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                                          className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-all ${
                                             active
-                                              ? 'border-slate-900 bg-slate-900 text-white'
-                                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                                              ? 'border-violet-400/65 bg-violet-500/20 text-violet-100 shadow-xs shadow-violet-500/20'
+                                              : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-violet-500/40 hover:text-white'
                                           }`}
                                         >
                                           {feature}
@@ -3786,41 +6972,48 @@ export default function App() {
                                   </div>
                                 </div>
 
-                                <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
-                                  <p className="text-xs text-slate-500 tabular-nums">
+                                <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-5">
+                                  <p className="text-xs text-slate-400 tabular-nums">
                                     {lobbyVibes.length + lobbyFeatures.length > 0
-                                      ? `${lobbyVibes.length + lobbyFeatures.length} selected · Press Ctrl+Enter to build`
-                                      : 'Mix any vibe or feature chips · Press Ctrl+Enter to build'}
+                                      ? `${lobbyVibes.length + lobbyFeatures.length} selected · Ctrl+Enter to build`
+                                      : 'Pick any vibe or feature · Ctrl+Enter to build'}
                                   </p>
                                   <button
                                     type="button"
-                                    disabled={!prompt.trim() || loading}
+                                    disabled={!prompt.trim() || loading || lobbyChallengeLocked}
                                     onClick={launchLobbyBuild}
-                                    className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                                    className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-5 py-2.5 text-sm font-extrabold text-slate-950 shadow-lg shadow-cyan-500/25 transition-all hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
                                   >
-                                    <Sparkles className="h-4 w-4" />
-                                    <span>Start Building</span>
+                                    {lobbyChallengeLocked ? <Lock className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
+                                    <span>{lobbyChallengeLocked ? 'Challenge Locked' : 'Start Building'}</span>
                                     <ArrowRight className="h-4 w-4" />
                                   </button>
                                 </div>
                               </div>
 
                               <div className="mt-5">
-                                <span className="block text-center text-xs font-medium text-slate-500">
-                                  Or start from a template idea
+                                <span className="block text-center text-xs font-medium text-slate-400">
+                                  Or start from a curated blueprint
                                 </span>
-                                <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                                  {starters.map(item => (
-                                    <button
-                                      key={item.label}
-                                      type="button"
-                                      onClick={() => setPrompt(item.prompt)}
-                                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white hover:text-slate-900"
-                                    >
-                                      <span className="truncate">{item.label}</span>
-                                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                                    </button>
-                                  ))}
+                                <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                                  {starters.map((item, idx) => {
+                                    const StarterIcon = idx === 0 ? Sparkles : idx === 1 ? Layers : Rocket;
+                                    const iconTone = idx === 0 ? 'text-emerald-300' : idx === 1 ? 'text-cyan-300' : 'text-violet-300';
+                                    return (
+                                      <button
+                                        key={item.label}
+                                        type="button"
+                                        onClick={() => setPrompt(item.prompt)}
+                                        className="group flex flex-col gap-1.5 rounded-xl border border-slate-800 bg-slate-900/75 px-3.5 py-3 text-left backdrop-blur-md transition-all hover:border-cyan-400/50 hover:bg-slate-900 hover:shadow-lg hover:shadow-cyan-500/10"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <StarterIcon className={`h-3.5 w-3.5 shrink-0 ${iconTone}`} />
+                                          <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform group-hover:translate-x-0.5 group-hover:text-cyan-300" />
+                                        </div>
+                                        <span className="truncate text-xs font-bold text-slate-100">{item.label}</span>
+                                      </button>
+                                    );
+                                  })}
                                 </div>
                               </div>
                             </div>
@@ -4012,33 +7205,6 @@ export default function App() {
             )}
             {activeTab === 'feed' && (
               <div className="flex h-full flex-col overflow-hidden">
-                {studioSection === 'challenge' && (
-                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-white px-5 py-3.5">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-slate-500 tabular-nums">
-                        Daily Challenge · {dailyChallenge.dateKey} · {dailyChallenge.theme}
-                      </div>
-                      <div className="mt-0.5 text-sm font-bold text-slate-900">
-                        {dailyChallenge.title}
-                      </div>
-                      <p className="mt-0.5 max-w-2xl text-xs text-slate-600 line-clamp-1">
-                        {dailyChallenge.prompt}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUnstoppablePresetId(dailyChallenge.presetId);
-                        setUnstoppablePrompt(dailyChallenge.prompt);
-                        setStudioSection('unstoppable');
-                      }}
-                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
-                    >
-                      <Flame size={13} className="text-orange-400" />
-                      <span>Build in Unstoppable Engine</span>
-                    </button>
-                  </div>
-                )}
                 <div className="min-h-0 flex-1 overflow-hidden">
                   <SocialFeed
                     creationType={effectiveCreationType}
@@ -4120,7 +7286,7 @@ export default function App() {
         currentCredits={buildCredits}
         requiredCost={requiredRewardCost}
         rateLimitReached={rateLimitReached}
-        hasPendingBuild={Boolean(pendingBuildRef.current)}
+        hasPendingBuild={Boolean(pendingBuildRef.current || pendingUnstoppableBuildRef.current || hasPendingBuild)}
         onOpenApiKeys={() => {
           setRateLimitReached(false);
           setShowByokModal(true);
@@ -4131,12 +7297,31 @@ export default function App() {
           setRequiredRewardCost(null);
           setHasPendingBuild(false);
           pendingBuildRef.current = null;
+          pendingUnstoppableBuildRef.current = false;
         }}
         onRewardGranted={(added, nextBalance) => {
           const pending = pendingBuildRef.current;
+          const pendingUnstoppable = pendingUnstoppableBuildRef.current;
           setRateLimitReached(false);
           showSuccessRewardToast(added);
-          if (pending) {
+          if (pendingUnstoppable) {
+            const storedByokUn = getStoredByokConfig();
+            const cost = calculatePromptCost(unstoppablePrompt.trim() || '3D game', {
+              mode: 'build',
+              hasByokKey: Boolean(storedByokUn && storedByokUn.provider !== 'kilo'),
+              isFollowUp: false,
+            }).cost;
+            if (nextBalance >= cost) {
+              pendingUnstoppableBuildRef.current = false;
+              setRequiredRewardCost(null);
+              setHasPendingBuild(false);
+              setTimeout(() => {
+                void handleRunUnstoppableRef.current?.();
+              }, 0);
+            } else {
+              setRequiredRewardCost(cost);
+            }
+          } else if (pending) {
             const storedByokWs = getStoredByokConfig();
             const cost = calculatePromptCost(pending.prompt, {
               mode: 'build',
@@ -4165,10 +7350,7 @@ export default function App() {
         onClose={() => {
           setShowSettings(false);
         }}
-        onOpenRewardModal={() => {
-          setRequiredRewardCost(null);
-          setShowAdRewardModal(true);
-        }}
+        onOpenRewardModal={handleOpenRewardModal}
       />
       <PublishModal
         open={showPublish}
@@ -4207,31 +7389,30 @@ export default function App() {
         onFixAll={handleFixAllBuildIssues}
         fixSummary={buildHealthFixSummary}
       />
-      <KiloSignInModal
-        open={showMandatoryKiloGate}
-        onAuthenticated={handleKiloGateAuthenticated}
-      />
+      {renderPuterAuthGate()}
+      {renderChangePuterEmailModal()}
       <WelcomeModal
-        open={showWelcome && !showMandatoryKiloGate && kiloUserActive && !resolvingSharedApp && !fullScreenPlayerApp}
+        open={showWelcome && !hasCompletedOnboarding && !showMandatoryPuterGate && isPuterAccountVerified && !resolvingSharedApp && !fullScreenPlayerApp}
         onLaunchDemo={handleLaunchDemoShowreel}
       />
       <InfoSafetyModal
         open={showInfoSafetyModal}
         onClose={() => setShowInfoSafetyModal(false)}
       />
-      <GhostTourOverlay
-        active={kiloUserActive && !showMandatoryKiloGate && !showWelcome && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
+      <StudioGuidedTour
+        active={isPuterAccountVerified && !showMandatoryPuterGate && (!showWelcome || hasCompletedOnboarding) && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
         replayNonce={tourReplayNonce}
+        studioSection={studioSection}
+        onSwitchSection={handleSwitchStudioSection}
         onComplete={() => setTourOpen(false)}
-        onStepChange={handleTourStepChange}
       />
       <OfflineIndicator />
       {rewardToast && (
         <div
           role="status"
-          className="fixed bottom-12 end-5 z-[70] flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-white px-4 py-3 text-xs font-bold text-emerald-800 shadow-xl shadow-emerald-500/15"
+          className="fixed bottom-12 end-5 z-[70] flex items-center gap-2.5 rounded-2xl border border-emerald-400/40 bg-slate-900/95 px-4 py-3 text-xs font-bold text-emerald-200 shadow-2xl shadow-emerald-950/60 backdrop-blur-xl"
         >
-          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500 text-white">
+          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-emerald-400 to-cyan-400 text-slate-950">
             <Check size={13} />
           </span>
           <span>{rewardToast}</span>

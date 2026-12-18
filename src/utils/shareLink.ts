@@ -11,7 +11,13 @@ import { injectEndlockDbIntoHtml, sanitizeEndlockAppId } from '@/utils/endlockDb
 import {
   buildPreviewRuntimeHelpersScript,
   buildThreeJsScriptTags,
+  buildZeroTrustCspMetaTag,
+  buildZeroTrustShieldScript,
+  sanitizeUntrustedHtmlForZeroTrust,
+  ZERO_TRUST_IFRAME_SANDBOX,
 } from '@/utils/gameRuntimeHelpers';
+
+export { ZERO_TRUST_IFRAME_SANDBOX };
 
 export interface SharedAppData {
   appId: string;
@@ -155,10 +161,10 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function injectSharedRuntimeHelpers(html: string): string {
+function injectSharedRuntimeHelpers(html: string, title?: string): string {
   if (!html) return html;
 
-  let nextHtml = html;
+  let nextHtml = sanitizeUntrustedHtmlForZeroTrust(html).html;
   let replacedExistingThree = false;
   nextHtml = nextHtml.replace(
     /<script\b[^>]*\bsrc\s*=\s*["'][^"']*GLTFLoader(?:\.min)?\.js[^"']*["'][^>]*>\s*<\/script>/gi,
@@ -181,12 +187,19 @@ function injectSharedRuntimeHelpers(html: string): string {
     );
   const threeScriptTag = needsThreeScript ? buildThreeJsScriptTags() : '';
 
+  const cspMetaTag = /http-equiv\s*=\s*["']Content-Security-Policy["']/i.test(nextHtml)
+    ? ''
+    : buildZeroTrustCspMetaTag();
+  const zeroTrustScript = nextHtml.includes('__ENDLOCK_ZERO_TRUST_SHIELD__')
+    ? ''
+    : buildZeroTrustShieldScript({ showBadge: true, appTitle: title });
+
   // Never pass private creator secrets into public shared bundles
   const helpersScript = nextHtml.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')
     ? ''
     : buildPreviewRuntimeHelpersScript({});
 
-  const headPayload = `${threeScriptTag}${helpersScript}`;
+  const headPayload = `${cspMetaTag}${zeroTrustScript}${threeScriptTag}${helpersScript}`;
   if (!headPayload) return nextHtml;
   if (/<head[^>]*>/i.test(nextHtml)) {
     return nextHtml.replace(/<head[^>]*>/i, m => `${m}${headPayload}`);
@@ -201,7 +214,7 @@ export function prepareStandalonePlayHtml(input: {
 }): string {
   const appId = sanitizeEndlockAppId(input.appId, input.title);
   const sanitized = preFlightSanitizeHtml(sanitizeHtmlPreview(input.code || ''));
-  return injectSharedRuntimeHelpers(injectEndlockDbIntoHtml(sanitized, appId));
+  return injectSharedRuntimeHelpers(injectEndlockDbIntoHtml(sanitized, appId), input.title);
 }
 
 function finalizeSharedOutput(payload: CompactSharePayload): SharedAppData | null {
@@ -216,7 +229,7 @@ function finalizeSharedOutput(payload: CompactSharePayload): SharedAppData | nul
     const withDb = !isReactVirtualProject(cleanFiles)
       ? injectEndlockDbIntoHtml(preFlightSanitizeHtml(rawBundled), appId)
       : injectEndlockDbIntoHtml(rawBundled, appId);
-    const code = injectSharedRuntimeHelpers(withDb);
+    const code = injectSharedRuntimeHelpers(withDb, title);
     if (code.trim()) {
       return { appId, title, creationType, prompt, code, files: cleanFiles };
     }
@@ -227,7 +240,8 @@ function finalizeSharedOutput(payload: CompactSharePayload): SharedAppData | nul
       injectEndlockDbIntoHtml(
         preFlightSanitizeHtml(sanitizeHtmlPreview(payload.h)),
         appId
-      )
+      ),
+      title
     );
     return {
       appId,

@@ -26,6 +26,10 @@ import {
   Terminal,
   Trash2,
   Bot,
+  Flag,
+  Volume2,
+  VolumeX,
+  Music,
 } from 'lucide-react';
 import type { CreationType, PromptAttachment, VirtualFiles } from '@/types';
 import { BRAND_VIBES, getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
@@ -46,8 +50,17 @@ import {
 } from '@/utils/endlockDbScript';
 import {
   buildPreviewRuntimeHelpersScript,
+  buildProAudioConfigScript,
   buildThreeJsScriptTags,
+  buildZeroTrustCspMetaTag,
+  buildZeroTrustShieldScript,
   LUCIDE_CDN_URL,
+  promptRequestsAudioDisabled,
+  promptRequestsMusicDisabled,
+  sanitizeUntrustedCodeForZeroTrust,
+  sanitizeUntrustedHtmlForZeroTrust,
+  ZERO_TRUST_IFRAME_SANDBOX,
+  type ProAudioMood,
 } from '@/utils/gameRuntimeHelpers';
 import { ENGINE_HELPERS_SOURCE } from '@/utils/engineHelpersTemplate';
 import {
@@ -87,6 +100,7 @@ interface PreviewFrameProps {
   buildHealthAllClear?: boolean;
   onFixConsoleIssues?: (errors: string[]) => void;
   onAutoFixPlaytest?: (report: AiPlaytestReport) => void;
+  hideAiTest?: boolean;
 }
 
 export interface AiTestIssue {
@@ -1360,6 +1374,7 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
     CloudMultiplayerHelper: { join: 'joinRoom', connect: 'joinRoom', room: 'joinRoom', score: 'submitScore', saveScore: 'submitScore', leaderboard: 'getLeaderboard', topScores: 'getLeaderboard', scores: 'getLeaderboard', leave: 'leaveAll' },
     FinalAuditHelper: { verify: 'verifyAndPatch', audit: 'verifyAndPatch', check: 'verifyAndPatch', run: 'verifyAndPatch' },
     SoundHelper: { playSound: 'play', playSfx: 'play', sfx: 'play', trigger: 'play', mute: 'setMuted', toggleMute: 'setMuted' },
+    ProAudioEngine: { playSound: 'play', playSfx: 'play', sfx: 'play', trigger: 'play', setMood: 'setMusicMood', mood: 'setMusicMood', startMusic: 'setMusicMood', playMusic: 'setMusicMood', mute: 'setMuted', setVolume: 'setSfxVolume' },
     AssetHelper: { createTerrain: 'createLowPolyTerrain', createPlayer: 'createCharacter', createHero: 'createCharacter', createEnemy: 'createCharacter', createSky: 'setSkybox', setSky: 'setSkybox', createGround: 'createArena', createFloor: 'createArena', createMap: 'createArena', createVehicle: 'createCar', loadModel: 'loadGLB', loadGltf: 'loadGLB', loadGLTF: 'loadGLB', load3DModel: 'loadGLB' },
     EffectsHelper: { particles: 'spawnParticles', createParticles: 'spawnParticles', burst: 'spawnParticles', explode: 'spawnParticles', spawn: 'spawnParticles', bloom: 'addBloom', studioLighting: 'applyStudioLighting', setupLighting: 'applyStudioLighting', lighting: 'applyStudioLighting', applyLighting: 'applyStudioLighting' },
     GameHelper: { updateScore: 'setScore', addScore: 'setScore', score: 'setScore', updateHealth: 'setHealth', setHP: 'setHealth', toast: 'showToast', notify: 'showToast', createMiniMap: 'initMiniMap', endGame: 'gameOver', titleOverlay: 'initTitleOverlay', createTitleOverlay: 'initTitleOverlay', showTitleOverlay: 'initTitleOverlay', startOverlay: 'initTitleOverlay' },
@@ -1508,9 +1523,13 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
           }
           if (bestKey) return t[bestKey].bind(t);
           if (name === 'EnterpriseAppKernel') {
-            if (prop === 'auth') return { signIn: async function(){ return { user: { username: 'Guest' } }; } };
-            if (prop === 'db') return { get: async function(){ return []; }, set: async function(){ return true; } };
+            if (prop === 'auth') return { signIn: async function(){ return { user: { username: 'Guest' } }; }, getUser: async function(){ return { username: 'Guest', role: 'Admin' }; }, signOut: async function(){ return true; } };
+            if (prop === 'db') return { get: async function(){ return []; }, set: async function(){ return true; }, remove: async function(){ return true; } };
             if (prop === 'files') return { save: async function(){ return true; } };
+            if (prop === 'payment') return { getSettings: function(){ return { links: {}, approvalEnabled: false, spendingLimit: 100, escrowEnabled: true }; }, configure: function(){ return {}; }, getWallet: function(){ return { balance: 0, currency: 'USD' }; }, getLedger: function(){ return []; }, getPendingApprovals: function(){ return []; }, verifyLedger: function(){ return { valid: true, count: 0, brokenIndex: -1 }; }, calculateTotals: function(){ return { subtotal: 0, discount: 0, tax: 0, total: 0 }; }, checkout: async function(){ return { ok: false, error: 'PaymentEngine unavailable' }; }, approveOrder: async function(){ return { ok: false }; }, rejectOrder: async function(){ return { ok: false }; }, releaseEscrow: async function(){ return { ok: false }; }, refundEscrow: async function(){ return { ok: false }; }, renderCheckout: function(){}, renderAdminPanel: function(){} };
+            if (prop === 'security') return { ROLES: ['Admin','Moderator','Seller','Member'], getRole: function(){ return 'Admin'; }, setRole: function(){ return 'Admin'; }, getUser: function(){ return { username: 'Guest', role: 'Admin' }; }, onRoleChange: function(){ return function(){}; }, hasRole: function(){ return true; }, can: function(){ return true; }, canAccessRoute: function(){ return true; }, setRouteRoles: function(){}, guardAction: function(_p, fn){ return fn || function(){}; }, applyDomGuards: function(){}, renderRoleSwitcher: function(){}, sanitize: function(v){ return typeof v === 'string' ? v.replace(/[<>]/g, '') : v; }, escapeHtml: function(v){ return String(v == null ? '' : v); }, validateEmail: function(){ return true; }, validateUrl: function(){ return false; }, validatePrice: function(v){ return { valid: Number(v) >= 0, value: Number(v) || 0 }; }, validateForm: function(){ return { valid: true, errors: {} }; }, scanForCardFields: function(){ return { safe: true, flaggedCount: 0, fields: [] }; }, rateLimit: function(){ return true; }, logAudit: async function(){ return null; }, getAuditLog: function(){ return []; }, verifyAuditLog: function(){ return { valid: true, count: 0, brokenIndex: -1 }; }, renderAuditLog: function(){} };
+            if (prop === 'workflow') return { onEvent: function(){ return function(){}; }, addRule: function(){ return ''; }, removeRule: function(){}, toggleRule: function(){}, getRules: function(){ return []; }, getRunHistory: function(){ return []; }, emit: async function(){ return []; }, registerDefaultOrderAutomations: function(){}, askCopilot: async function(){ return { answer: 'Copilot offline.', source: 'offline', stats: {} }; }, renderCopilot: function(){}, mountCopilotButton: function(){} };
+            if (prop === 'docs') return { generateInvoice: async function(){ return false; }, exportPDF: async function(){ return false; }, exportExcel: async function(){ return false; }, importSpreadsheet: async function(){ return { ok: false, rows: [], columns: [], count: 0 }; }, parseCsv: function(){ return []; }, queueWrite: function(){}, getPendingSyncCount: function(){ return 0; }, getOfflineQueue: function(){ return []; }, syncOfflineQueue: async function(){ return { synced: 0, remaining: 0, online: true }; }, onSyncChange: function(){ return function(){}; }, renderSyncBadge: function(){}, renderImportButton: function(){} };
             if (prop === 'chart' || prop === 'table' || prop === 'exportExcel' || prop === 'exportPDF') {
               return function() { return Promise.resolve(null); };
             }
@@ -1537,14 +1556,15 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
   var HELPER_NAMES = [
     'BabylonAAAKernel','AAAKernel','EnterpriseAppKernel',
     'TextureHelper','SpriteGenHelper','RealismHelper','SmoothEngine','CloudMultiplayerHelper','FinalAuditHelper',
-    'AssetHelper','SoundHelper','EffectsHelper','JuiceHelper','ControlHelper',
+    'AssetHelper','SoundHelper','ProAudioEngine','EffectsHelper','JuiceHelper','ControlHelper',
     'GameHelper','GameMaster','PeerHelper','CombatHelper','PlatformerHelper',
     'VehicleHelper','StrategyHelper','StoryHelper','VoxelHelper','WorldHelper',
     'PuzzleHelper','TycoonHelper','SportsHelper','RhythmHelper','PartyHelper',
     'UIHelper','AppHelper','DataHelper','AppDesignHelper','SafePaymentHelper','AppSafetyHelper','AppProHelper',
     'MediaHelper','FileHelper',
     'BusinessHelper','AIToolHelper','CommerceHelper','ProductivityHelper',
-    'CommunityHelper','EndlockAI','EndlockDB'
+    'CommunityHelper','EndlockAI','EndlockDB',
+    'ZeroTrustShield','ExternalWidgetHelper','ServerlessCloudKernel'
   ];
 
   function wrapAllHelpers() {
@@ -1563,7 +1583,8 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
 })();
 <\/script>\n`;
 
-// On-demand Babylon.js WebGPU + Havok WASM + Photorealistic HDRI & Real .glb/PBR Asset Kernel
+// On-demand Complete 7-Engine Zero-Key Babylon.js WebGPU + Havok WASM AAA Game Studio Kernel
+// Engines: graphics, color, movement, fx, locker, forge, hub
 const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
 (function() {
   if (window.__ENDLOCK_BABYLON_KERNEL_INSTALLED__) return;
@@ -1575,12 +1596,14 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     loaders: 'https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js',
     havok: 'https://cdn.babylonjs.com/havok/HavokPhysics_umd.js',
     havokWasm: 'https://cdn.babylonjs.com/havok/HavokPhysics.wasm',
-    env: ASSET_BASE + 'environmentSpecular.env'
+    env: ASSET_BASE + 'environmentSpecular.env',
+    flare: ASSET_BASE + 'textures/flare.png'
   };
 
   var ASSETS = {
     baseUrl: ASSET_BASE,
     env: CDN.env,
+    flare: CDN.flare,
     meshes: {
       hvGirl: 'meshes/HVGirl.glb',
       dummy: 'meshes/dummy3.babylon',
@@ -1590,12 +1613,39 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     textures: {
       grass: { albedo: 'textures/grass.jpg', normal: 'textures/grassn.png' },
       floor: { albedo: 'textures/floor.png', normal: 'textures/floor_bump.PNG' },
-      rock: { albedo: 'textures/rock.png', normal: 'textures/rockn.png' }
+      rock: { albedo: 'textures/rock.png', normal: 'textures/rockn.png' },
+      sand: { albedo: 'textures/sand.jpg', normal: 'textures/rockn.png' }
     }
   };
 
+  var SKIN_STORAGE_KEY = 'endlock_playerSkin.json';
+  var MAP_STORAGE_KEY = 'endlock_playerMap.json';
   var loadPromise = null;
   var havokPromise = null;
+  var activeCtx = null;
+
+  function safeHex(hex, fallback) {
+    var s = String(hex || '').trim();
+    return /^#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$/.test(s) ? s : (fallback || '#38bdf8');
+  }
+
+  function hexToColor3(B, hex, linear) {
+    var c = B.Color3.FromHexString(safeHex(hex, '#38bdf8'));
+    if (linear && typeof c.toLinearSpace === 'function') {
+      try { return c.toLinearSpace(); } catch (e) {}
+    }
+    return c;
+  }
+
+  function makeEl(tag, styles, text) {
+    var el = document.createElement(tag);
+    if (styles && el.style) {
+      var keys = Object.keys(styles);
+      for (var i = 0; i < keys.length; i++) el.style[keys[i]] = styles[keys[i]];
+    }
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
 
   function loadScriptOnce(url, optional) {
     return new Promise(function(resolve, reject) {
@@ -1674,6 +1724,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     if (existing) return existing;
     var c = document.createElement('canvas');
     c.id = 'renderCanvas';
+    c.setAttribute('tabindex', '0');
     c.style.width = '100%';
     c.style.height = '100%';
     c.style.display = 'block';
@@ -1683,19 +1734,52 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     return c;
   }
 
+  function createParticleTexture(B, scene, kind) {
+    try {
+      if (kind !== 'confetti' && B.Texture) {
+        return new B.Texture(CDN.flare, scene, false, false, undefined, undefined, function() {});
+      }
+      if (B.DynamicTexture) {
+        var dt = new B.DynamicTexture('ptex_' + (kind || 'flare') + '_' + Math.random().toString(36).slice(2, 6), 64, scene, true);
+        var c2d = dt.getContext();
+        c2d.clearRect(0, 0, 64, 64);
+        if (kind === 'confetti') {
+          c2d.fillStyle = '#ffffff';
+          c2d.fillRect(10, 18, 44, 28);
+        } else {
+          var g = c2d.createRadialGradient(32, 32, 2, 32, 32, 30);
+          g.addColorStop(0, 'rgba(255,255,255,1)');
+          g.addColorStop(0.4, 'rgba(255,255,255,0.65)');
+          g.addColorStop(1, 'rgba(255,255,255,0)');
+          c2d.fillStyle = g;
+          c2d.fillRect(0, 0, 64, 64);
+        }
+        dt.hasAlpha = true;
+        dt.update();
+        return dt;
+      }
+    } catch (e) {}
+    return null;
+  }
+
   function createPBRMaterial(scene, name, presetOrOpts) {
     var B = window.BABYLON;
     if (!B || !scene) return null;
     var opts = typeof presetOrOpts === 'string' ? { preset: presetOrOpts } : (presetOrOpts || {});
     var mat = new B.PBRMaterial(name || ('pbr_' + Math.random().toString(36).slice(2, 7)), scene);
+    mat.unlit = false;
     mat.metallic = typeof opts.metallic === 'number' ? opts.metallic : 0.08;
     mat.roughness = typeof opts.roughness === 'number' ? opts.roughness : 0.72;
+    mat.environmentIntensity = typeof opts.environmentIntensity === 'number' ? opts.environmentIntensity : 1.05;
     if (opts.color) {
-      mat.albedoColor = typeof opts.color === 'string' ? B.Color3.FromHexString(opts.color) : opts.color;
+      mat.albedoColor = typeof opts.color === 'string' ? hexToColor3(B, opts.color, opts.linear !== false) : opts.color;
     }
     if (opts.emissive) {
-      mat.emissiveColor = typeof opts.emissive === 'string' ? B.Color3.FromHexString(opts.emissive) : opts.emissive;
+      mat.emissiveColor = typeof opts.emissive === 'string' ? hexToColor3(B, opts.emissive, true) : opts.emissive;
+      if (typeof opts.emissiveIntensity === 'number') mat.emissiveIntensity = opts.emissiveIntensity;
     }
+    if (typeof opts.alpha === 'number') mat.alpha = opts.alpha;
+    if (opts.backFaceCulling === false) mat.backFaceCulling = false;
     var presetKey = opts.preset && ASSETS.textures[opts.preset] ? opts.preset : null;
     var albedoPath = opts.albedoUrl || (presetKey ? ASSET_BASE + ASSETS.textures[presetKey].albedo : '');
     var normalPath = opts.normalUrl || (presetKey ? ASSET_BASE + ASSETS.textures[presetKey].normal : '');
@@ -1739,21 +1823,23 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
   function buildProceduralFallbackActor(scene, name, colorHex) {
     var B = window.BABYLON;
     var root = new B.TransformNode(name || 'actorFallback', scene);
-    var body = B.MeshBuilder.CreateCapsule(name + '_body', { radius: 0.36, height: 1.45, tessellation: 14 }, scene);
+    var body = B.MeshBuilder.CreateCapsule(name + '_body', { radius: 0.36, height: 1.45, tessellation: 16 }, scene);
     body.position.y = 0.78;
     body.parent = root;
-    var head = B.MeshBuilder.CreateSphere(name + '_head', { diameter: 0.44, segments: 14 }, scene);
+    var head = B.MeshBuilder.CreateSphere(name + '_head', { diameter: 0.44, segments: 16 }, scene);
     head.position.y = 1.66;
     head.parent = root;
-    var mat = new B.PBRMaterial(name + '_mat', scene);
-    mat.albedoColor = B.Color3.FromHexString(colorHex || '#38bdf8');
-    mat.roughness = 0.42;
-    mat.metallic = 0.22;
+    var visor = B.MeshBuilder.CreateBox(name + '_visor', { width: 0.34, height: 0.12, depth: 0.24 }, scene);
+    visor.position.set(0, 1.68, 0.14);
+    visor.parent = root;
+    var mat = createProMaterialOnScene(scene, name + '_mat', colorHex || '#38bdf8', { roughness: 0.38, metallic: 0.24, rimColor: '#e0f2fe', rimIntensity: 0.45 });
+    var visorMat = createProMaterialOnScene(scene, name + '_visor_mat', '#0f172a', { roughness: 0.12, metallic: 0.85, emissive: colorHex || '#38bdf8', emissiveIntensity: 0.7 });
     body.material = mat;
     head.material = mat;
+    visor.material = visorMat;
     body.receiveShadows = true;
     head.receiveShadows = true;
-    return { root: root, meshes: [body, head] };
+    return { root: root, meshes: [body, head, visor] };
   }
 
   function loadModel(scene, keyOrUrl, opts) {
@@ -1768,7 +1854,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       rootUrl = slash >= 0 ? relOrUrl.slice(0, slash + 1) : '';
       fileName = slash >= 0 ? relOrUrl.slice(slash + 1) : relOrUrl;
     }
-    var scaleVal = typeof opts.scale === 'number' ? opts.scale : (keyOrUrl === 'hvGirl' ? 0.12 : 1);
+    var scaleVal = typeof opts.scale === 'number' ? opts.scale : (keyOrUrl === 'hvGirl' || fileName.indexOf('HVGirl') !== -1 ? 0.12 : 1);
     var makeController = function(root, meshes, anims) {
       var current = null;
       function play(clipName, loop) {
@@ -1828,6 +1914,332 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       });
   }
 
+  // -------------------------------------------------------------------------
+  // ENGINE 2 HELPER: ColorEngine Linear PBR + FresnelParameters Rim Glow
+  // -------------------------------------------------------------------------
+  var COLOR_GRADES = {
+    champions_night: {
+      globalHue: 214, globalDensity: 24, globalSaturation: 18, globalExposure: 4,
+      highlightsHue: 45, highlightsDensity: 22, highlightsSaturation: 16, highlightsExposure: 10,
+      midtonesHue: 210, midtonesDensity: 12, midtonesSaturation: 10,
+      shadowsHue: 228, shadowsDensity: 36, shadowsSaturation: 24,
+      exposure: 1.08, contrast: 1.18
+    },
+    sunset_royale: {
+      globalHue: 24, globalDensity: 26, globalSaturation: 24, globalExposure: 6,
+      highlightsHue: 38, highlightsDensity: 34, highlightsSaturation: 28, highlightsExposure: 12,
+      midtonesHue: 18, midtonesDensity: 18, midtonesSaturation: 16,
+      shadowsHue: 262, shadowsDensity: 30, shadowsSaturation: 22,
+      exposure: 1.12, contrast: 1.16
+    },
+    cyber_neon: {
+      globalHue: 276, globalDensity: 28, globalSaturation: 36, globalExposure: 2,
+      highlightsHue: 188, highlightsDensity: 40, highlightsSaturation: 42, highlightsExposure: 14,
+      midtonesHue: 292, midtonesDensity: 20, midtonesSaturation: 24,
+      shadowsHue: 238, shadowsDensity: 46, shadowsSaturation: 32,
+      exposure: 1.06, contrast: 1.24
+    },
+    desert_arena: {
+      globalHue: 36, globalDensity: 22, globalSaturation: 14, globalExposure: 8,
+      highlightsHue: 48, highlightsDensity: 26, highlightsSaturation: 18, highlightsExposure: 10,
+      midtonesHue: 32, midtonesDensity: 16, midtonesSaturation: 12,
+      shadowsHue: 208, shadowsDensity: 24, shadowsSaturation: 14,
+      exposure: 1.1, contrast: 1.14
+    }
+  };
+
+  function createProMaterialOnScene(scene, name, hex, opts) {
+    var B = window.BABYLON;
+    if (!B || !scene) return null;
+    opts = opts || {};
+    var safe = safeHex(hex, '#38bdf8');
+    var mat = createPBRMaterial(scene, name, Object.assign({}, opts, { color: safe, linear: true }));
+    if (!mat) return null;
+    mat.unlit = false;
+    var rimHex = safeHex(opts.rimColor || '#ffffff', '#ffffff');
+    var rimIntensity = typeof opts.rimIntensity === 'number' ? opts.rimIntensity : 0.42;
+    var rimPower = typeof opts.rimPower === 'number' ? opts.rimPower : 2.6;
+    var rimBias = typeof opts.rimBias === 'number' ? opts.rimBias : 0.12;
+    // Physically-based PBR sheen rim highlight
+    try {
+      if (mat.sheen && rimIntensity > 0) {
+        mat.sheen.isEnabled = true;
+        mat.sheen.intensity = Math.max(0, Math.min(1, rimIntensity));
+        mat.sheen.color = hexToColor3(B, rimHex, true);
+        mat.sheen.roughness = typeof opts.rimRoughness === 'number' ? opts.rimRoughness : 0.28;
+      }
+      if (opts.clearCoat && mat.clearCoat) {
+        mat.clearCoat.isEnabled = true;
+        mat.clearCoat.intensity = typeof opts.clearCoat === 'number' ? opts.clearCoat : 0.55;
+        mat.clearCoat.roughness = 0.15;
+      }
+    } catch (e) {}
+    // Explicit FresnelParameters rim-glow descriptor
+    try {
+      if (typeof B.FresnelParameters === 'function') {
+        var fp = new B.FresnelParameters();
+        fp.isEnabled = true;
+        fp.bias = rimBias;
+        fp.power = rimPower;
+        fp.leftColor = hexToColor3(B, rimHex, true).scale(Math.max(0.25, rimIntensity));
+        fp.rightColor = B.Color3.Black();
+        mat.emissiveFresnelParameters = fp;
+        mat.metadata = Object.assign({}, mat.metadata || {}, { rimFresnel: fp, linearPBR: true });
+      }
+    } catch (e) {}
+    return mat;
+  }
+
+  // -------------------------------------------------------------------------
+  // ENGINE 1 HELPER: GraphicsEngine Presets
+  // -------------------------------------------------------------------------
+  var GRAPHICS_PRESETS = {
+    stadium_night: {
+      clear: [0.025, 0.045, 0.095, 1.0],
+      fog: [0.03, 0.055, 0.11], fogDensity: 0.0042,
+      envIntensity: 1.05, skyBlur: 0.28,
+      hemiIntensity: 0.58, hemiDiffuse: '#a5c4ff', hemiGround: '#162033',
+      sunDir: [-0.45, -1.0, -0.35], sunPos: [34, 68, 28], sunColor: '#eef4ff', sunIntensity: 2.35,
+      bloomThreshold: 0.72, bloomWeight: 0.42, exposure: 1.08, contrast: 1.18,
+      vignetteWeight: 1.8, vignetteStretch: 0.35
+    },
+    golden_hour: {
+      clear: [0.16, 0.11, 0.14, 1.0],
+      fog: [0.42, 0.26, 0.2], fogDensity: 0.0036,
+      envIntensity: 1.18, skyBlur: 0.22,
+      hemiIntensity: 0.72, hemiDiffuse: '#ffdcb4', hemiGround: '#322230',
+      sunDir: [-0.78, -0.46, -0.42], sunPos: [62, 34, 34], sunColor: '#ffbe76', sunIntensity: 2.65,
+      bloomThreshold: 0.76, bloomWeight: 0.38, exposure: 1.12, contrast: 1.15,
+      vignetteWeight: 1.55, vignetteStretch: 0.3
+    },
+    cyberpunk_neon: {
+      clear: [0.02, 0.015, 0.06, 1.0],
+      fog: [0.06, 0.02, 0.13], fogDensity: 0.0056,
+      envIntensity: 0.92, skyBlur: 0.34,
+      hemiIntensity: 0.48, hemiDiffuse: '#7dd3fc', hemiGround: '#3b0764',
+      sunDir: [-0.38, -0.92, -0.55], sunPos: [28, 56, 40], sunColor: '#f0abfc', sunIntensity: 2.1,
+      bloomThreshold: 0.58, bloomWeight: 0.58, exposure: 1.06, contrast: 1.24,
+      vignetteWeight: 2.15, vignetteStretch: 0.42
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // ENGINE 5 HELPER: SkinEngine Defaults & Validation (playerSkin.json)
+  // -------------------------------------------------------------------------
+  var DEFAULT_SKIN = {
+    version: 1,
+    model: 'hvGirl',
+    pattern: 'stripes',
+    primary: '#2563eb',
+    secondary: '#f8fafc',
+    accent: '#38bdf8',
+    number: '10',
+    metallic: 0.26,
+    roughness: 0.38
+  };
+  var VALID_MODELS = { hvGirl: true, dummy: true, plane: true };
+  var VALID_PATTERNS = { stripes: true, chevron: true, carbon: true, armor: true, camo: true, solid: true };
+
+  function normalizeSkin(raw) {
+    var src = raw && typeof raw === 'object' ? raw : {};
+    var numStr = String(src.number !== undefined ? src.number : DEFAULT_SKIN.number).replace(/[^0-9A-Za-z]/g, '').slice(0, 2) || '10';
+    return {
+      version: 1,
+      model: VALID_MODELS[src.model] ? src.model : DEFAULT_SKIN.model,
+      pattern: VALID_PATTERNS[src.pattern] ? src.pattern : DEFAULT_SKIN.pattern,
+      primary: safeHex(src.primary, DEFAULT_SKIN.primary),
+      secondary: safeHex(src.secondary, DEFAULT_SKIN.secondary),
+      accent: safeHex(src.accent, DEFAULT_SKIN.accent),
+      number: numStr.toUpperCase(),
+      metallic: typeof src.metallic === 'number' && isFinite(src.metallic) ? Math.max(0, Math.min(1, src.metallic)) : DEFAULT_SKIN.metallic,
+      roughness: typeof src.roughness === 'number' && isFinite(src.roughness) ? Math.max(0.08, Math.min(1, src.roughness)) : DEFAULT_SKIN.roughness
+    };
+  }
+
+  function loadSavedSkin() {
+    try {
+      var raw = localStorage.getItem(SKIN_STORAGE_KEY);
+      if (raw) {
+        var parsed = normalizeSkin(JSON.parse(raw));
+        window.playerSkin = parsed;
+        return parsed;
+      }
+    } catch (e) {}
+    var def = normalizeSkin(DEFAULT_SKIN);
+    window.playerSkin = def;
+    return def;
+  }
+
+  function saveSkinData(skin) {
+    var norm = normalizeSkin(skin);
+    window.playerSkin = norm;
+    try { localStorage.setItem(SKIN_STORAGE_KEY, JSON.stringify(norm)); } catch (e) {}
+    try { window.dispatchEvent(new CustomEvent('endlock:skinSaved', { detail: norm })); } catch (e) {}
+    return norm;
+  }
+
+  function createSkinDynamicTexture(B, scene, skin, name) {
+    if (!B || !scene || typeof B.DynamicTexture !== 'function') return null;
+    try {
+      var s = normalizeSkin(skin);
+      var size = 512;
+      var tex = new B.DynamicTexture(name || ('skinTex_' + Math.random().toString(36).slice(2, 6)), size, scene, true);
+      var c = tex.getContext();
+      c.fillStyle = s.primary;
+      c.fillRect(0, 0, size, size);
+
+      if (s.pattern === 'stripes') {
+        c.fillStyle = s.secondary;
+        for (var x = 0; x < size; x += 64) c.fillRect(x, 0, 28, size);
+        c.fillStyle = s.accent;
+        for (var ax = 28; ax < size; ax += 64) c.fillRect(ax, 0, 6, size);
+      } else if (s.pattern === 'chevron') {
+        c.strokeStyle = s.secondary;
+        c.lineWidth = 26;
+        for (var y = -64; y < size + 128; y += 78) {
+          c.beginPath();
+          c.moveTo(0, y);
+          c.lineTo(size / 2, y + 64);
+          c.lineTo(size, y);
+          c.stroke();
+        }
+        c.strokeStyle = s.accent;
+        c.lineWidth = 8;
+        c.beginPath();
+        c.moveTo(0, size * 0.42);
+        c.lineTo(size / 2, size * 0.56);
+        c.lineTo(size, size * 0.42);
+        c.stroke();
+      } else if (s.pattern === 'carbon') {
+        c.fillStyle = s.secondary;
+        c.globalAlpha = 0.22;
+        for (var cy = 0; cy < size; cy += 16) {
+          for (var cx = 0; cx < size; cx += 16) {
+            if (((cx + cy) / 16) % 2 === 0) c.fillRect(cx, cy, 8, 8);
+          }
+        }
+        c.globalAlpha = 1;
+        c.fillStyle = s.accent;
+        c.fillRect(0, size * 0.46, size, 12);
+        c.fillRect(0, size * 0.51, size, 4);
+      } else if (s.pattern === 'armor') {
+        c.strokeStyle = s.secondary;
+        c.lineWidth = 6;
+        for (var gy = 32; gy < size; gy += 64) {
+          c.strokeRect(24, gy, size - 48, 44);
+        }
+        c.fillStyle = s.accent;
+        c.fillRect(size * 0.44, 0, size * 0.12, size);
+        c.fillStyle = s.secondary;
+        c.fillRect(size * 0.48, 0, size * 0.04, size);
+      } else if (s.pattern === 'camo') {
+        var colors = [s.secondary, s.accent, '#0f172a'];
+        for (var k = 0; k < 42; k++) {
+          c.fillStyle = colors[k % colors.length];
+          c.globalAlpha = 0.45;
+          var rx = ((k * 97) % size);
+          var ry = ((k * 151) % size);
+          var rw = 44 + ((k * 31) % 86);
+          var rh = 28 + ((k * 47) % 64);
+          c.beginPath();
+          c.ellipse(rx, ry, rw, rh, (k % 6) * 0.5, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.globalAlpha = 1;
+      }
+
+      // Trim band & crisp chest number badge
+      c.fillStyle = s.accent;
+      c.fillRect(0, 0, size, 18);
+      c.fillRect(0, size - 18, size, 18);
+      c.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      c.beginPath();
+      c.arc(size / 2, size / 2, 72, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = s.accent;
+      c.lineWidth = 6;
+      c.stroke();
+      c.fillStyle = '#ffffff';
+      c.font = '800 72px system-ui, -apple-system, sans-serif';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(s.number, size / 2, size / 2 + 4);
+      tex.update();
+      return tex;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // ENGINE 6 HELPER: Procedural Heightmap Generator (Zero CORS/404)
+  // -------------------------------------------------------------------------
+  function seededRand(seed) {
+    var s = (Number(seed) || 1337) % 2147483647;
+    if (s <= 0) s += 2147483646;
+    return function() {
+      s = (s * 16807) % 2147483647;
+      return (s - 1) / 2147483646;
+    };
+  }
+
+  function sampleBiomeHeight01(nx, nz, biome, seed) {
+    // nx, nz in [-1, 1]; keep central gameplay bowl flat for clean playability
+    var r = Math.hypot(nx, nz);
+    var flatR = biome === 'stadium' ? 0.56 : 0.42;
+    if (r <= flatR) return 0;
+    var t = Math.min(1, (r - flatR) / (1.05 - flatR));
+    var smooth = t * t * (3 - 2 * t);
+    var phase = (Number(seed) || 7) * 0.37;
+    if (biome === 'stadium') {
+      // Stepped stadium bowl seating tiers
+      return Math.min(1, Math.floor(smooth * 7) / 7 * 0.85 + smooth * 0.15);
+    }
+    if (biome === 'desert') {
+      var dune = 0.5 + 0.5 * Math.sin(nx * 5.2 + nz * 2.4 + phase) * Math.cos(nz * 3.8 - phase);
+      return smooth * (0.35 + 0.65 * dune);
+    }
+    if (biome === 'neon_city') {
+      var terrace = 0.25 + 0.25 * Math.floor((0.5 + 0.5 * Math.sin(nx * 4 + phase) * Math.cos(nz * 4)) * 3);
+      return smooth * terrace;
+    }
+    if (biome === 'island') {
+      return smooth * (0.2 + 0.35 * Math.max(0, Math.sin(nx * 4.5 + phase) * Math.cos(nz * 4.5 - phase)));
+    }
+    // alpine default: rolling ridges
+    var h1 = Math.sin(nx * 5.5 + phase) * Math.cos(nz * 4.8 - phase);
+    var h2 = 0.5 * Math.sin((nx - nz) * 10.2 + phase * 1.7);
+    return Math.max(0, Math.min(1, smooth * (0.45 + 0.38 * h1 + 0.17 * h2)));
+  }
+
+  function buildHeightMapDataUrl(biome, seed) {
+    try {
+      var c = document.createElement('canvas');
+      var res = 96;
+      c.width = res;
+      c.height = res;
+      var ctx2 = c.getContext && c.getContext('2d');
+      if (!ctx2 || !ctx2.createImageData) return null;
+      var img = ctx2.createImageData(res, res);
+      for (var y = 0; y < res; y++) {
+        var nz = (y / (res - 1)) * 2 - 1;
+        for (var x = 0; x < res; x++) {
+          var nx = (x / (res - 1)) * 2 - 1;
+          var v = Math.round(sampleBiomeHeight01(nx, -nz, biome, seed) * 255);
+          var idx = (y * res + x) * 4;
+          img.data[idx] = v;
+          img.data[idx + 1] = v;
+          img.data[idx + 2] = v;
+          img.data[idx + 3] = 255;
+        }
+      }
+      ctx2.putImageData(img, 0, 0);
+      return c.toDataURL('image/png');
+    } catch (e) {
+      return null;
+    }
+  }
+
   function createGround(scene, opts) {
     var B = window.BABYLON;
     opts = opts || {};
@@ -1835,15 +2247,1588 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     var height = Number(opts.height || opts.size) || 120;
     var ground = B.MeshBuilder.CreateGround(opts.name || 'ground', { width: width, height: height, subdivisions: opts.subdivisions || 4 }, scene);
     ground.receiveShadows = true;
-    ground.material = createPBRMaterial(scene, (opts.name || 'ground') + '_mat', {
+    ground.material = createProMaterialOnScene(scene, (opts.name || 'ground') + '_mat', opts.color || '#ffffff', {
       preset: opts.texture || opts.preset || 'grass',
       repeat: opts.repeat || Math.max(4, Math.round(Math.max(width, height) / 6)),
       roughness: typeof opts.roughness === 'number' ? opts.roughness : 0.85,
       metallic: typeof opts.metallic === 'number' ? opts.metallic : 0.04,
-      color: opts.color
+      rimIntensity: 0.12
     });
     var body = opts.physics !== false ? createPhysicsBody(scene, ground, 'BOX', { mass: 0, restitution: opts.restitution ?? 0.15, friction: opts.friction ?? 0.8 }) : null;
     return { mesh: ground, body: body };
+  }
+
+  // -------------------------------------------------------------------------
+  // Attach all 7 Sub-Engines to an initialized context (ctx)
+  // -------------------------------------------------------------------------
+  function createSubEngines(ctx) {
+    var B = ctx.BABYLON;
+    var scene = ctx.scene;
+
+    // 1) GraphicsEngine
+    var graphicsState = {
+      preset: 'stadium_night',
+      hasCascadedShadows: false,
+      hasSSAO2: false,
+      hasPipeline: Boolean(ctx.pipeline),
+      autoFpsActive: false
+    };
+
+    function registerShadowCaster(target) {
+      if (!target) return;
+      var list = Array.isArray(target) ? target : (target.meshes ? target.meshes : [target]);
+      for (var i = 0; i < list.length; i++) {
+        var m = list[i];
+        if (!m) continue;
+        if (ctx.shadowCasters.indexOf(m) === -1) ctx.shadowCasters.push(m);
+        try { m.receiveShadows = true; } catch (e) {}
+        if (ctx.shadowGenerator && typeof ctx.shadowGenerator.addShadowCaster === 'function') {
+          try { ctx.shadowGenerator.addShadowCaster(m, true); } catch (e) {}
+        }
+      }
+    }
+
+    function ensureSSAO2(cam) {
+      if (ctx.ssao2) return ctx.ssao2;
+      try {
+        var supported = B.SSAO2RenderingPipeline && (B.SSAO2RenderingPipeline.IsSupported !== false);
+        if (!supported || ctx.rendererType === 'webgpu') return null;
+        var cams = cam ? [cam] : (scene.cameras && scene.cameras.length ? scene.cameras.slice() : []);
+        if (!cams.length) return null;
+        var ssao = new B.SSAO2RenderingPipeline('aaaSSAO2', scene, { ssaoRatio: 0.5, blurRatio: 1.0 }, cams, false);
+        ssao.radius = 1.6;
+        ssao.totalStrength = 1.15;
+        ssao.expensiveBlur = true;
+        ssao.samples = 16;
+        ssao.maxZ = 180;
+        ctx.ssao2 = ssao;
+        graphicsState.hasSSAO2 = true;
+        return ssao;
+      } catch (e) {
+        graphicsState.hasSSAO2 = false;
+        return null;
+      }
+    }
+
+    function enableAutoFPS(targetFps) {
+      if (graphicsState.autoFpsActive || !B.SceneOptimizer || !B.SceneOptimizerOptions) return ctx.optimizer;
+      try {
+        var fps = Number(targetFps) || 45;
+        var opt = B.SceneOptimizerOptions.ModerateDegradationAllowed
+          ? B.SceneOptimizerOptions.ModerateDegradationAllowed(fps)
+          : new B.SceneOptimizerOptions(fps, 2500);
+        opt.targetFrameRate = fps;
+        var optimizer = new B.SceneOptimizer(scene, opt);
+        optimizer.start();
+        ctx.optimizer = optimizer;
+        graphicsState.autoFpsActive = true;
+        return optimizer;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function applyGraphicsPreset(presetName) {
+      var key = String(presetName || 'stadium_night').toLowerCase().trim();
+      var p = GRAPHICS_PRESETS[key] || GRAPHICS_PRESETS.stadium_night;
+      graphicsState.preset = GRAPHICS_PRESETS[key] ? key : 'stadium_night';
+      try {
+        scene.clearColor = new B.Color4(p.clear[0], p.clear[1], p.clear[2], p.clear[3]);
+        if (B.Scene && B.Scene.FOGMODE_EXP2 !== undefined) {
+          scene.fogMode = B.Scene.FOGMODE_EXP2;
+          scene.fogColor = new B.Color3(p.fog[0], p.fog[1], p.fog[2]);
+          scene.fogDensity = p.fogDensity;
+        }
+        if (!ctx.envTexture && B.CubeTexture && B.CubeTexture.CreateFromPrefilteredData) {
+          ctx.envTexture = B.CubeTexture.CreateFromPrefilteredData(CDN.env, scene);
+          scene.environmentTexture = ctx.envTexture;
+        }
+        scene.environmentIntensity = p.envIntensity;
+        if (ctx.hemiLight) {
+          ctx.hemiLight.intensity = p.hemiIntensity;
+          ctx.hemiLight.diffuse = hexToColor3(B, p.hemiDiffuse, true);
+          ctx.hemiLight.groundColor = hexToColor3(B, p.hemiGround, true);
+        }
+        if (ctx.sunLight) {
+          ctx.sunLight.direction = new B.Vector3(p.sunDir[0], p.sunDir[1], p.sunDir[2]).normalize();
+          ctx.sunLight.position = new B.Vector3(p.sunPos[0], p.sunPos[1], p.sunPos[2]);
+          ctx.sunLight.diffuse = hexToColor3(B, p.sunColor, true);
+          ctx.sunLight.intensity = p.sunIntensity;
+          ctx.sunLight.shadowMinZ = 1;
+          ctx.sunLight.shadowMaxZ = 180;
+        }
+        // CascadedShadowGenerator(2048, sun) PCF soft shadows (with safe ShadowGenerator fallback)
+        if (ctx.sunLight && !graphicsState.hasCascadedShadows) {
+          try {
+            if (typeof B.CascadedShadowGenerator === 'function') {
+              if (ctx.shadowGenerator && typeof ctx.shadowGenerator.dispose === 'function') {
+                try { ctx.shadowGenerator.dispose(); } catch (e) {}
+              }
+              var csm = new B.CascadedShadowGenerator(2048, ctx.sunLight);
+              csm.numCascades = 4;
+              csm.lambda = 0.72;
+              csm.usePercentageCloserFiltering = true;
+              if (B.ShadowGenerator) csm.filteringQuality = B.ShadowGenerator.QUALITY_MEDIUM;
+              csm.bias = 0.0006;
+              csm.normalBias = 0.02;
+              csm.shadowMaxZ = 180;
+              csm.autoCalcDepthBounds = false;
+              ctx.shadowGenerator = csm;
+              graphicsState.hasCascadedShadows = true;
+            }
+          } catch (e) {
+            if (!ctx.shadowGenerator && typeof B.ShadowGenerator === 'function') {
+              try {
+                var sg = new B.ShadowGenerator(2048, ctx.sunLight);
+                sg.usePercentageCloserFiltering = true;
+                ctx.shadowGenerator = sg;
+              } catch (e2) {}
+            }
+          }
+          // Re-attach registered casters
+          if (ctx.shadowGenerator && ctx.shadowCasters.length) {
+            for (var i = 0; i < ctx.shadowCasters.length; i++) {
+              try { ctx.shadowGenerator.addShadowCaster(ctx.shadowCasters[i], true); } catch (e) {}
+            }
+          }
+        }
+        // DefaultRenderingPipeline: 4x MSAA, FXAA, bloom, sharpen, ACES, vignette
+        var pipe = ctx.attachPipeline(ctx.camera);
+        if (pipe) {
+          pipe.samples = 4;
+          pipe.fxaaEnabled = true;
+          pipe.bloomEnabled = true;
+          pipe.bloomThreshold = p.bloomThreshold;
+          pipe.bloomWeight = p.bloomWeight;
+          pipe.bloomKernel = 64;
+          pipe.sharpenEnabled = true;
+          if (pipe.sharpen) {
+            pipe.sharpen.edgeAmount = 0.28;
+            pipe.sharpen.colorAmount = 1.0;
+          }
+          if (pipe.imageProcessing) {
+            pipe.imageProcessingEnabled = true;
+            pipe.imageProcessing.toneMappingEnabled = true;
+            if (B.ImageProcessingConfiguration) {
+              pipe.imageProcessing.toneMappingType = B.ImageProcessingConfiguration.TONEMAPPING_ACES;
+            }
+            pipe.imageProcessing.exposure = p.exposure;
+            pipe.imageProcessing.contrast = p.contrast;
+            pipe.imageProcessing.vignetteEnabled = true;
+            pipe.imageProcessing.vignetteWeight = p.vignetteWeight;
+            pipe.imageProcessing.vignetteStretch = p.vignetteStretch;
+            pipe.imageProcessing.vignetteColor = new B.Color4(0, 0, 0, 0.85);
+          }
+          graphicsState.hasPipeline = true;
+        }
+        ensureSSAO2(ctx.camera);
+        enableAutoFPS(45);
+      } catch (e) {}
+      return graphicsState;
+    }
+
+    var graphics = {
+      applyPreset: applyGraphicsPreset,
+      registerShadowCaster: registerShadowCaster,
+      enableAutoFPS: enableAutoFPS,
+      ensureSSAO2: ensureSSAO2,
+      getState: function() { return Object.assign({}, graphicsState); }
+    };
+
+    // 2) ColorEngine
+    var activeGrade = 'champions_night';
+    function applyColorGrade(gradeName) {
+      var key = String(gradeName || 'champions_night').toLowerCase().trim();
+      var g = COLOR_GRADES[key] || COLOR_GRADES.champions_night;
+      activeGrade = COLOR_GRADES[key] ? key : 'champions_night';
+      try {
+        var curves = typeof B.ColorCurves === 'function' ? new B.ColorCurves() : null;
+        if (curves) {
+          curves.globalHue = g.globalHue;
+          curves.globalDensity = g.globalDensity;
+          curves.globalSaturation = g.globalSaturation;
+          curves.globalExposure = g.globalExposure;
+          curves.highlightsHue = g.highlightsHue;
+          curves.highlightsDensity = g.highlightsDensity;
+          curves.highlightsSaturation = g.highlightsSaturation;
+          curves.highlightsExposure = g.highlightsExposure;
+          curves.midtonesHue = g.midtonesHue;
+          curves.midtonesDensity = g.midtonesDensity;
+          curves.midtonesSaturation = g.midtonesSaturation;
+          curves.shadowsHue = g.shadowsHue;
+          curves.shadowsDensity = g.shadowsDensity;
+          curves.shadowsSaturation = g.shadowsSaturation;
+        }
+        var ip = (ctx.pipeline && ctx.pipeline.imageProcessing) || scene.imageProcessingConfiguration;
+        if (ip) {
+          if (curves) {
+            ip.colorCurves = curves;
+            ip.colorCurvesEnabled = true;
+          }
+          ip.exposure = g.exposure;
+          ip.contrast = g.contrast;
+        }
+      } catch (e) {}
+      return activeGrade;
+    }
+
+    var color = {
+      applyColorGrade: applyColorGrade,
+      createProMaterial: function(name, hex, opts) { return createProMaterialOnScene(scene, name, hex, opts); },
+      getGrade: function() { return activeGrade; },
+      GRADES: Object.keys(COLOR_GRADES)
+    };
+
+    // 3) MovementPhysicsEngine
+    function createProCharacterController(mesh, opts) {
+      opts = opts || {};
+      var speed = Number(opts.speed) || 11;
+      var sprintMult = Number(opts.sprintMultiplier) || 1.48;
+      var accel = Number(opts.acceleration) || 44;
+      var decel = Number(opts.deceleration) || 34;
+      var airCtrl = typeof opts.airControl === 'number' ? opts.airControl : 0.45;
+      var jumpForce = Number(opts.jumpForce) || 9.2;
+      var coyoteMax = typeof opts.coyoteTime === 'number' ? opts.coyoteTime : 0.15;
+      var jumpBufMax = typeof opts.jumpBufferTime === 'number' ? opts.jumpBufferTime : 0.12;
+      var gravity = Math.abs(Number(opts.gravity) || 24);
+      var groundY = typeof opts.groundY === 'number' ? opts.groundY : 0;
+      var capsuleH = Number(opts.height) || 1.75;
+      var capsuleR = Number(opts.radius) || 0.42;
+
+      var collider = null;
+      var aggregate = null;
+      var hasHavok = Boolean(ctx.physicsReady && B.PhysicsAggregate && B.PhysicsShapeType);
+      if (hasHavok && opts.usePhysics !== false) {
+        try {
+          collider = B.MeshBuilder.CreateCapsule('proCtrlCol_' + Math.random().toString(36).slice(2, 6), { height: capsuleH, radius: capsuleR }, scene);
+          collider.isVisible = false;
+          collider.isPickable = false;
+          var startPos = (mesh && mesh.position) ? mesh.position : { x: 0, y: 0, z: 0 };
+          collider.position.set(startPos.x || 0, (startPos.y || groundY) + capsuleH * 0.5, startPos.z || 0);
+          aggregate = new B.PhysicsAggregate(collider, B.PhysicsShapeType.CAPSULE, {
+            mass: typeof opts.mass === 'number' ? opts.mass : 1.2,
+            restitution: typeof opts.restitution === 'number' ? opts.restitution : 0.02,
+            friction: typeof opts.friction === 'number' ? opts.friction : 0.35
+          }, scene);
+          if (aggregate && aggregate.body) {
+            // Lock rotational inertia to (0,0,0) so characters never tip over
+            if (typeof aggregate.body.setMassProperties === 'function') {
+              aggregate.body.setMassProperties({ inertia: new B.Vector3(0, 0, 0) });
+            }
+            if (typeof aggregate.body.setAngularDamping === 'function') {
+              aggregate.body.setAngularDamping(100);
+            }
+          }
+        } catch (e) {
+          if (collider && collider.dispose) try { collider.dispose(); } catch (e2) {}
+          collider = null;
+          aggregate = null;
+        }
+      }
+
+      var vx = 0, vy = 0, vz = 0;
+      var grounded = true;
+      var coyoteTimer = coyoteMax;
+      var jumpBuffer = 0;
+      var currentYaw = (mesh && mesh.rotation && typeof mesh.rotation.y === 'number') ? mesh.rotation.y : 0;
+
+      function update(dt, input) {
+        dt = Math.min(0.05, Math.max(0.001, Number(dt) || 0.016));
+        input = input || {};
+        var ix = Number(input.x) || 0;
+        var iz = Number(input.z) || 0;
+        var mag = Math.hypot(ix, iz);
+        if (mag > 1) { ix /= mag; iz /= mag; mag = 1; }
+        var sprinting = Boolean(input.sprint) && mag > 0.1;
+        var maxSpd = (Number(input.speedOverride) || speed) * (sprinting ? sprintMult : 1.0);
+        var tx = ix * maxSpd;
+        var tz = iz * maxSpd;
+        var rate = (mag > 0.05 ? accel : decel) * (grounded ? 1 : airCtrl);
+        var blend = Math.min(1, rate * dt);
+        vx += (tx - vx) * blend;
+        vz += (tz - vz) * blend;
+        if (mag <= 0.02 && Math.hypot(vx, vz) < 0.08) { vx = 0; vz = 0; }
+
+        if (input.jumpPressed || input.jump) jumpBuffer = jumpBufMax;
+        else jumpBuffer = Math.max(0, jumpBuffer - dt);
+
+        var jumped = false;
+        if (aggregate && aggregate.body && collider) {
+          try {
+            var curVel = aggregate.body.getLinearVelocity ? aggregate.body.getLinearVelocity() : { x: vx, y: vy, z: vz };
+            var curY = collider.position.y - capsuleH * 0.5;
+            grounded = curY <= groundY + 0.14 && curVel.y <= 0.25;
+            if (grounded) coyoteTimer = coyoteMax;
+            else coyoteTimer = Math.max(0, coyoteTimer - dt);
+            var nextVy = curVel.y;
+            if (jumpBuffer > 0 && coyoteTimer > 0) {
+              nextVy = jumpForce;
+              coyoteTimer = 0;
+              jumpBuffer = 0;
+              grounded = false;
+              jumped = true;
+            }
+            aggregate.body.setLinearVelocity(new B.Vector3(vx, nextVy, vz));
+            if (collider.rotationQuaternion) collider.rotationQuaternion.set(0, 0, 0, 1);
+            if (mesh && mesh.position) {
+              mesh.position.x = collider.position.x;
+              mesh.position.y = Math.max(groundY, curY);
+              mesh.position.z = collider.position.z;
+            }
+            vy = nextVy;
+          } catch (e) {}
+        } else if (mesh && mesh.position) {
+          if (grounded) coyoteTimer = coyoteMax;
+          else coyoteTimer = Math.max(0, coyoteTimer - dt);
+          if (jumpBuffer > 0 && coyoteTimer > 0) {
+            vy = jumpForce;
+            coyoteTimer = 0;
+            jumpBuffer = 0;
+            grounded = false;
+            jumped = true;
+          }
+          vy -= gravity * dt;
+          mesh.position.x += vx * dt;
+          mesh.position.y += vy * dt;
+          mesh.position.z += vz * dt;
+          if (mesh.position.y <= groundY) {
+            mesh.position.y = groundY;
+            vy = 0;
+            grounded = true;
+          }
+        }
+
+        if (mag > 0.08 && mesh) {
+          var targetYaw = Math.atan2(vx, vz);
+          var diff = targetYaw - currentYaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          currentYaw += diff * Math.min(1, dt * 14);
+          try {
+            mesh.rotationQuaternion = null;
+            if (mesh.rotation) mesh.rotation.y = currentYaw;
+          } catch (e) {}
+        }
+
+        return {
+          speed: Math.hypot(vx, vz),
+          grounded: grounded,
+          sprinting: sprinting,
+          jumped: jumped,
+          coyoteTimer: coyoteTimer,
+          velocity: { x: vx, y: vy, z: vz }
+        };
+      }
+
+      function teleport(x, y, z) {
+        vx = 0; vy = 0; vz = 0;
+        grounded = true;
+        coyoteTimer = coyoteMax;
+        var ty = typeof y === 'number' ? y : groundY;
+        if (mesh && mesh.position) mesh.position.set(x || 0, ty, z || 0);
+        if (collider && collider.position) collider.position.set(x || 0, ty + capsuleH * 0.5, z || 0);
+        if (aggregate && aggregate.body) {
+          try {
+            aggregate.body.setLinearVelocity(new B.Vector3(0, 0, 0));
+            if (typeof aggregate.body.setAngularVelocity === 'function') aggregate.body.setAngularVelocity(new B.Vector3(0, 0, 0));
+          } catch (e) {}
+        }
+      }
+
+      return {
+        mesh: mesh,
+        collider: collider,
+        aggregate: aggregate,
+        coyoteTime: coyoteMax,
+        update: update,
+        teleport: teleport,
+        getVelocity: function() { return { x: vx, y: vy, z: vz }; },
+        isGrounded: function() { return grounded; },
+        dispose: function() {
+          try { if (aggregate) aggregate.dispose(); } catch (e) {}
+          try { if (collider) collider.dispose(); } catch (e) {}
+        }
+      };
+    }
+
+    function applyMagnusCurve(ballAggregate, spinVec, dt) {
+      if (!ballAggregate || !spinVec) return { x: 0, y: 0, z: 0 };
+      try {
+        var step = Math.min(0.05, Math.max(0.004, Number(dt) || 0.016));
+        var hasBody = Boolean(ballAggregate.body && typeof ballAggregate.body.getLinearVelocity === 'function');
+        var v = hasBody ? ballAggregate.body.getLinearVelocity() : (ballAggregate.velocity || { x: 0, y: 0, z: 0 });
+        var speed = Math.hypot(v.x || 0, v.y || 0, v.z || 0);
+        if (speed < 0.4) return { x: 0, y: 0, z: 0 };
+        var wx = Number(spinVec.x) || 0;
+        var wy = Number(spinVec.y) || 0;
+        var wz = Number(spinVec.z) || 0;
+        // Magnus force: k * (omega x v)
+        var k = 0.055;
+        var fx = k * (wy * (v.z || 0) - wz * (v.y || 0));
+        var fy = k * (wz * (v.x || 0) - wx * (v.z || 0));
+        var fz = k * (wx * (v.y || 0) - wy * (v.x || 0));
+        // Knuckleball flutter when spin is very low and velocity is high
+        var spinMag = Math.hypot(wx, wy, wz);
+        if (spinMag < 0.85 && speed > 9.5) {
+          var tNow = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.014;
+          var wobble = Math.sin(tNow) * 0.42 * (speed / 18);
+          var invSpd = 1 / speed;
+          fx += -(v.z || 0) * invSpd * wobble;
+          fz += (v.x || 0) * invSpd * wobble;
+          fy += Math.cos(tNow * 1.35) * 0.25;
+        }
+        var maxF = 28;
+        var fMag = Math.hypot(fx, fy, fz);
+        if (fMag > maxF) { var s = maxF / fMag; fx *= s; fy *= s; fz *= s; }
+        if (hasBody && typeof ballAggregate.body.applyForce === 'function' && B.Vector3) {
+          var pos = ballAggregate.transformNode && ballAggregate.transformNode.getAbsolutePosition
+            ? ballAggregate.transformNode.getAbsolutePosition()
+            : B.Vector3.Zero();
+          ballAggregate.body.applyForce(new B.Vector3(fx, fy, fz), pos);
+        } else if (ballAggregate.velocity) {
+          ballAggregate.velocity.x += fx * step;
+          ballAggregate.velocity.y = (ballAggregate.velocity.y || 0) + fy * step;
+          ballAggregate.velocity.z += fz * step;
+        }
+        return { x: fx, y: fy, z: fz };
+      } catch (e) {
+        return { x: 0, y: 0, z: 0 };
+      }
+    }
+
+    var movement = {
+      createProCharacterController: createProCharacterController,
+      applyMagnusCurve: applyMagnusCurve
+    };
+
+    // 4) CreativityEngine
+    function stopWeather() {
+      if (ctx.weather) {
+        try { ctx.weather.stop(); ctx.weather.dispose(); } catch (e) {}
+        ctx.weather = null;
+      }
+      ctx.weatherType = 'none';
+    }
+
+    function spawnWeather(type, areaSize) {
+      var mode = String(type || 'rain').toLowerCase().trim();
+      stopWeather();
+      if (mode === 'none' || mode === 'clear' || !B.ParticleSystem) return null;
+      try {
+        var area = Math.max(20, Math.min(260, Number(areaSize) || 96));
+        var half = area * 0.5;
+        var isConfetti = mode === 'confetti';
+        var ps = new B.ParticleSystem('weather_' + mode, isConfetti ? 600 : 1600, scene);
+        ps.particleTexture = createParticleTexture(B, scene, isConfetti ? 'confetti' : 'rain');
+        ps.emitter = new B.Vector3(0, isConfetti ? 18 : 28, 0);
+        ps.minEmitBox = new B.Vector3(-half, 0, -half);
+        ps.maxEmitBox = new B.Vector3(half, 3, half);
+        if (isConfetti) {
+          ps.color1 = new B.Color4(1, 0.28, 0.48, 1);
+          ps.color2 = new B.Color4(0.22, 0.78, 1, 1);
+          ps.colorDead = new B.Color4(0.98, 0.78, 0.18, 0);
+          ps.minSize = 0.22; ps.maxSize = 0.48;
+          ps.minLifeTime = 2.8; ps.maxLifeTime = 5.4;
+          ps.emitRate = 170;
+          ps.gravity = new B.Vector3(0, -2.8, 0);
+          ps.direction1 = new B.Vector3(-2.5, -1, -2.5);
+          ps.direction2 = new B.Vector3(2.5, 1.5, 2.5);
+          ps.minAngularSpeed = -6; ps.maxAngularSpeed = 6;
+        } else {
+          ps.color1 = new B.Color4(0.68, 0.84, 1.0, 0.58);
+          ps.color2 = new B.Color4(0.86, 0.94, 1.0, 0.42);
+          ps.colorDead = new B.Color4(0.6, 0.78, 1.0, 0);
+          ps.minSize = 0.7; ps.maxSize = 1.2;
+          ps.minScaleX = 0.04; ps.maxScaleX = 0.07;
+          ps.minScaleY = 1.1; ps.maxScaleY = 1.85;
+          ps.minLifeTime = 0.65; ps.maxLifeTime = 1.15;
+          ps.emitRate = 850;
+          ps.gravity = new B.Vector3(-1.8, -32, 0.6);
+          ps.direction1 = new B.Vector3(-0.8, -18, -0.4);
+          ps.direction2 = new B.Vector3(0.4, -24, 0.4);
+        }
+        ps.start();
+        ctx.weather = ps;
+        ctx.weatherType = isConfetti ? 'confetti' : 'rain';
+        return ps;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function triggerImpactJuice(pos, intensity, colorHex) {
+      var power = Math.max(0.2, Math.min(2.5, Number(intensity) || 1.0));
+      var now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      // 45ms hit-stop slow-motion freeze (scaled gently by intensity, anchored at 45ms)
+      var hitStopMs = Math.round(45 * Math.max(0.75, Math.min(1.6, power)));
+      ctx.hitStopUntil = Math.max(ctx.hitStopUntil, now + hitStopMs);
+      // Directional camera shake
+      var dx = (pos && pos.dir && Number(pos.dir.x)) || (Math.random() - 0.5);
+      var dy = 0.35;
+      var dz = (pos && pos.dir && Number(pos.dir.z)) || (Math.random() - 0.5);
+      var dLen = Math.hypot(dx, dy, dz) || 1;
+      ctx.shake.intensity = Math.max(ctx.shake.intensity, Math.min(1.4, 0.32 * power));
+      ctx.shake.dx = dx / dLen;
+      ctx.shake.dy = dy / dLen;
+      ctx.shake.dz = dz / dLen;
+      try {
+        if (window.GameEngine && typeof window.GameEngine.addCameraShake === 'function') {
+          window.GameEngine.addCameraShake(0.28 * power);
+        }
+      } catch (e) {}
+      // Spark burst particle system
+      try {
+        if (B.ParticleSystem) {
+          var count = Math.round(32 * power);
+          var ps = new B.ParticleSystem('impact_' + now, count, scene);
+          ps.particleTexture = createParticleTexture(B, scene, 'flare');
+          ps.emitter = new B.Vector3((pos && pos.x) || 0, ((pos && pos.y) || 0) + 0.85, (pos && pos.z) || 0);
+          var col = hexToColor3(B, colorHex || '#38bdf8', false);
+          ps.color1 = new B.Color4(col.r, col.g, col.b, 1);
+          ps.color2 = new B.Color4(1, 0.96, 0.85, 1);
+          ps.colorDead = new B.Color4(col.r, col.g, col.b, 0);
+          ps.minSize = 0.14; ps.maxSize = 0.44 * Math.min(1.5, power);
+          ps.minLifeTime = 0.14; ps.maxLifeTime = 0.42;
+          ps.emitRate = 480;
+          ps.minEmitPower = 5 * power; ps.maxEmitPower = 14 * power;
+          ps.gravity = new B.Vector3(0, -14, 0);
+          ps.direction1 = new B.Vector3(-1, 0.8, -1);
+          ps.direction2 = new B.Vector3(1, 2.2, 1);
+          if (B.ParticleSystem.BLENDMODE_ADD !== undefined) ps.blendMode = B.ParticleSystem.BLENDMODE_ADD;
+          ps.targetStopDuration = 0.1;
+          ps.disposeOnStop = true;
+          ps.start();
+        }
+      } catch (e) {}
+      return { hitStopMs: hitStopMs, shake: ctx.shake.intensity };
+    }
+
+    var fx = {
+      spawnWeather: spawnWeather,
+      stopWeather: stopWeather,
+      triggerImpactJuice: triggerImpactJuice,
+      getWeather: function() { return ctx.weatherType || 'none'; }
+    };
+
+    // 5) SkinEngine (The Locker Character Studio)
+    var lockerState = {
+      open: false,
+      root: null,
+      camera: null,
+      prevCamera: null,
+      heroCtrl: null,
+      lights: [],
+      ui: null,
+      draft: loadSavedSkin(),
+      onClose: null,
+      onSave: null
+    };
+
+    function applySkinToCtrl(ctrlOrMeshes, skin) {
+      var s = normalizeSkin(skin || loadSavedSkin());
+      var meshes = Array.isArray(ctrlOrMeshes) ? ctrlOrMeshes : (ctrlOrMeshes && ctrlOrMeshes.meshes ? ctrlOrMeshes.meshes : []);
+      if (!meshes.length) return s;
+      var tex = createSkinDynamicTexture(B, scene, s, 'playerSkinTex');
+      var mat = createProMaterialOnScene(scene, 'playerSkinMat_' + Math.random().toString(36).slice(2, 6), '#ffffff', {
+        metallic: s.metallic,
+        roughness: s.roughness,
+        rimColor: s.accent,
+        rimIntensity: 0.58,
+        clearCoat: 0.3
+      });
+      if (mat && tex) mat.albedoTexture = tex;
+      for (var i = 0; i < meshes.length; i++) {
+        var m = meshes[i];
+        if (!m || !m.material) continue;
+        var mn = String(m.name || '').toLowerCase();
+        if (mn.indexOf('visor') !== -1 || mn.indexOf('eye') !== -1 || mn.indexOf('hair') !== -1) continue;
+        try { m.material = mat; } catch (e) {}
+      }
+      return s;
+    }
+
+    function disposeLockerHero() {
+      if (lockerState.heroCtrl && lockerState.heroCtrl.root) {
+        try { lockerState.heroCtrl.root.dispose(false, false); } catch (e) {}
+      }
+      lockerState.heroCtrl = null;
+    }
+
+    function spawnLockerHero(skin) {
+      disposeLockerHero();
+      if (!lockerState.root) return Promise.resolve(null);
+      return loadModel(scene, skin.model || 'hvGirl', {
+        name: 'lockerHero',
+        position: { x: 0, y: 0.16, z: 0 },
+        fallbackColor: skin.primary,
+        initialAnimation: 'Idle'
+      }).then(function(ctrl) {
+        if (!lockerState.open || !lockerState.root) {
+          try { if (ctrl.root) ctrl.root.dispose(false, false); } catch (e) {}
+          return null;
+        }
+        ctrl.root.parent = lockerState.root;
+        applySkinToCtrl(ctrl, skin);
+        lockerState.heroCtrl = ctrl;
+        return ctrl;
+      });
+    }
+
+    function closeLocker() {
+      if (!lockerState.open) return;
+      lockerState.open = false;
+      disposeLockerHero();
+      for (var i = 0; i < lockerState.lights.length; i++) {
+        try { lockerState.lights[i].dispose(); } catch (e) {}
+      }
+      lockerState.lights = [];
+      if (lockerState.root) {
+        try { lockerState.root.dispose(false, true); } catch (e) {}
+        lockerState.root = null;
+      }
+      if (lockerState.ui && lockerState.ui.parentNode) {
+        lockerState.ui.parentNode.removeChild(lockerState.ui);
+      }
+      lockerState.ui = null;
+      if (lockerState.camera) {
+        try { lockerState.camera.detachControl(); lockerState.camera.dispose(); } catch (e) {}
+        lockerState.camera = null;
+      }
+      if (lockerState.prevCamera) {
+        try { scene.activeCamera = lockerState.prevCamera; } catch (e) {}
+      }
+      var cb = lockerState.onClose;
+      lockerState.onClose = null;
+      if (typeof cb === 'function') try { cb(); } catch (e) {}
+    }
+
+    function openLocker(opts) {
+      opts = opts || {};
+      if (lockerState.open) return;
+      if (forgeState.open) closeForge();
+      lockerState.open = true;
+      lockerState.draft = normalizeSkin(loadSavedSkin());
+      lockerState.onClose = opts.onClose || null;
+      lockerState.onSave = opts.onSave || null;
+      lockerState.prevCamera = scene.activeCamera || ctx.camera;
+
+      var ORIGIN_Y = 420;
+      try {
+        var root = new B.TransformNode('endlockLockerStudio', scene);
+        root.position.set(0, ORIGIN_Y, 0);
+        lockerState.root = root;
+
+        var backdrop = B.MeshBuilder.CreateCylinder('lockerBackdrop', { diameter: 22, height: 12, tessellation: 32, sideOrientation: B.Mesh ? B.Mesh.BACKSIDE : 1 }, scene);
+        backdrop.position.y = 5;
+        backdrop.parent = root;
+        backdrop.material = createProMaterialOnScene(scene, 'lockerBgMat', '#0b1120', { roughness: 0.92, metallic: 0.08, rimIntensity: 0.1 });
+
+        var pedestal = B.MeshBuilder.CreateCylinder('lockerPedestal', { diameterTop: 2.8, diameterBottom: 3.3, height: 0.32, tessellation: 36 }, scene);
+        pedestal.position.y = 0;
+        pedestal.parent = root;
+        pedestal.material = createProMaterialOnScene(scene, 'lockerPedMat', '#1e293b', { roughness: 0.25, metallic: 0.82, rimColor: '#38bdf8', rimIntensity: 0.65 });
+
+        var ring = B.MeshBuilder.CreateTorus('lockerRing', { diameter: 2.9, thickness: 0.07, tessellation: 40 }, scene);
+        ring.position.y = 0.17;
+        ring.parent = root;
+        ring.material = createProMaterialOnScene(scene, 'lockerRingMat', '#38bdf8', { roughness: 0.18, metallic: 0.6, emissive: '#38bdf8', emissiveIntensity: 1.4 });
+
+        var keyLight = new B.PointLight('lockerKey', new B.Vector3(3.2, ORIGIN_Y + 3.6, 3.8), scene);
+        keyLight.diffuse = hexToColor3(B, '#fff7ed', true);
+        keyLight.intensity = 18;
+        keyLight.range = 18;
+        var rimLight = new B.PointLight('lockerRim', new B.Vector3(-2.6, ORIGIN_Y + 3.0, -3.4), scene);
+        rimLight.diffuse = hexToColor3(B, lockerState.draft.accent, true);
+        rimLight.intensity = 22;
+        rimLight.range = 18;
+        lockerState.lights = [keyLight, rimLight];
+
+        var cam = new B.ArcRotateCamera('lockerCam', -Math.PI / 2, 1.32, 4.3, new B.Vector3(0, ORIGIN_Y + 1.05, 0), scene);
+        cam.lowerRadiusLimit = 2.6;
+        cam.upperRadiusLimit = 7.0;
+        cam.minZ = 0.1;
+        if (ctx.canvas) try { cam.attachControl(ctx.canvas, true); } catch (e) {}
+        lockerState.camera = cam;
+        scene.activeCamera = cam;
+        spawnLockerHero(lockerState.draft);
+      } catch (e) {}
+
+      // Safe glassmorphic DOM Locker panel (no raw HTML injection)
+      try {
+        var panel = makeEl('div', {
+          position: 'fixed', top: '20px', right: '20px', bottom: '20px', width: 'min(320px, calc(100vw - 40px))',
+          zIndex: '60', display: 'flex', flexDirection: 'column', gap: '14px', padding: '20px',
+          borderRadius: '20px', border: '1px solid rgba(255,255,255,0.16)',
+          background: 'rgba(15,23,42,0.82)', backdropFilter: 'blur(18px)', color: '#f8fafc',
+          fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif", overflowY: 'auto',
+          boxShadow: '0 24px 60px rgba(0,0,0,0.45)', pointerEvents: 'auto'
+        });
+        panel.id = 'endlock-locker-ui';
+
+        var heading = makeEl('div', { fontSize: '18px', fontWeight: '800', letterSpacing: '-0.02em' }, 'The Locker · Skin Studio');
+        var sub = makeEl('div', { fontSize: '12px', color: '#94a3b8', marginTop: '-8px' }, 'Drag to inspect hero · saves playerSkin.json');
+        panel.appendChild(heading);
+        panel.appendChild(sub);
+
+        function addChipGroup(label, items, currentVal, onPick) {
+          var wrap = makeEl('div', { display: 'flex', flexDirection: 'column', gap: '6px' });
+          wrap.appendChild(makeEl('div', { fontSize: '11px', fontWeight: '700', color: '#cbd5e1', textTransform: 'uppercase', letterSpacing: '0.06em' }, label));
+          var grid = makeEl('div', { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' });
+          var btns = [];
+          items.forEach(function(it) {
+            var b = makeEl('button', {
+              padding: '8px 6px', borderRadius: '10px', fontSize: '11px', fontWeight: '700', cursor: 'pointer',
+              border: it.id === currentVal ? '1px solid #38bdf8' : '1px solid rgba(255,255,255,0.14)',
+              background: it.id === currentVal ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.06)',
+              color: '#f8fafc'
+            }, it.label);
+            b.type = 'button';
+            b.addEventListener('click', function() {
+              btns.forEach(function(x) {
+                x.style.border = x === b ? '1px solid #38bdf8' : '1px solid rgba(255,255,255,0.14)';
+                x.style.background = x === b ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.06)';
+              });
+              onPick(it.id);
+            });
+            btns.push(b);
+            grid.appendChild(b);
+          });
+          wrap.appendChild(grid);
+          panel.appendChild(wrap);
+        }
+
+        function addColorRow(label, currentHex, onPick) {
+          var row = makeEl('div', { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' });
+          row.appendChild(makeEl('span', { fontSize: '12px', fontWeight: '600', color: '#e2e8f0' }, label));
+          var swatches = makeEl('div', { display: 'flex', gap: '6px', alignItems: 'center' });
+          var palette = ['#2563eb', '#e11d48', '#10b981', '#f59e0b', '#7c3aed', '#0f172a', '#f8fafc'];
+          palette.forEach(function(hex) {
+            var sw = makeEl('button', {
+              width: '22px', height: '22px', borderRadius: '6px', background: hex, cursor: 'pointer',
+              border: hex.toLowerCase() === currentHex.toLowerCase() ? '2px solid #38bdf8' : '1px solid rgba(255,255,255,0.35)'
+            });
+            sw.type = 'button';
+            sw.title = hex;
+            sw.addEventListener('click', function() {
+              Array.prototype.forEach.call(swatches.children, function(ch) { ch.style.border = '1px solid rgba(255,255,255,0.35)'; });
+              sw.style.border = '2px solid #38bdf8';
+              onPick(hex);
+            });
+            swatches.appendChild(sw);
+          });
+          row.appendChild(swatches);
+          panel.appendChild(row);
+        }
+
+        addChipGroup('Hero Rig', [
+          { id: 'hvGirl', label: 'Striker' },
+          { id: 'dummy', label: 'Tactical' },
+          { id: 'plane', label: 'Aero' }
+        ], lockerState.draft.model, function(id) {
+          lockerState.draft.model = id;
+          spawnLockerHero(lockerState.draft);
+        });
+
+        addChipGroup('Pattern', [
+          { id: 'stripes', label: 'Stripes' },
+          { id: 'chevron', label: 'Chevron' },
+          { id: 'carbon', label: 'Carbon' },
+          { id: 'armor', label: 'Armor' },
+          { id: 'camo', label: 'Camo' },
+          { id: 'solid', label: 'Solid' }
+        ], lockerState.draft.pattern, function(id) {
+          lockerState.draft.pattern = id;
+          if (lockerState.heroCtrl) applySkinToCtrl(lockerState.heroCtrl, lockerState.draft);
+        });
+
+        var colorWrap = makeEl('div', { display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '4px' });
+        panel.appendChild(colorWrap);
+        var refreshColors = function() {
+          if (lockerState.heroCtrl) applySkinToCtrl(lockerState.heroCtrl, lockerState.draft);
+          if (lockerState.lights[1]) lockerState.lights[1].diffuse = hexToColor3(B, lockerState.draft.accent, true);
+        };
+        addColorRow('Primary', lockerState.draft.primary, function(h) { lockerState.draft.primary = h; refreshColors(); });
+        addColorRow('Secondary', lockerState.draft.secondary, function(h) { lockerState.draft.secondary = h; refreshColors(); });
+        addColorRow('Accent', lockerState.draft.accent, function(h) { lockerState.draft.accent = h; refreshColors(); });
+
+        var numRow = makeEl('div', { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' });
+        numRow.appendChild(makeEl('label', { fontSize: '12px', fontWeight: '600', color: '#e2e8f0' }, 'Kit / Unit #'));
+        var numInput = document.createElement('input');
+        numInput.type = 'text';
+        numInput.maxLength = 2;
+        numInput.value = lockerState.draft.number;
+        Object.assign(numInput.style, {
+          width: '68px', padding: '6px 10px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.2)',
+          background: 'rgba(2,6,23,0.75)', color: '#ffffff', fontSize: '13px', fontWeight: '800', textAlign: 'center'
+        });
+        numInput.addEventListener('input', function() {
+          lockerState.draft.number = numInput.value.replace(/[^0-9A-Za-z]/g, '').slice(0, 2).toUpperCase() || '10';
+          numInput.value = lockerState.draft.number;
+          if (lockerState.heroCtrl) applySkinToCtrl(lockerState.heroCtrl, lockerState.draft);
+        });
+        numRow.appendChild(numInput);
+        panel.appendChild(numRow);
+
+        var actions = makeEl('div', { marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '10px' });
+        var saveBtn = makeEl('button', {
+          padding: '11px', borderRadius: '12px', border: 'none', cursor: 'pointer',
+          background: '#38bdf8', color: '#0f172a', fontWeight: '800', fontSize: '13px'
+        }, 'Save & Equip Skin');
+        saveBtn.type = 'button';
+        saveBtn.addEventListener('click', function() {
+          var saved = saveSkinData(lockerState.draft);
+          if (typeof lockerState.onSave === 'function') try { lockerState.onSave(saved); } catch (e) {}
+          closeLocker();
+        });
+        var backBtn = makeEl('button', {
+          padding: '10px', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.18)', cursor: 'pointer',
+          background: 'rgba(255,255,255,0.06)', color: '#e2e8f0', fontWeight: '700', fontSize: '12px'
+        }, 'Back to Hub');
+        backBtn.type = 'button';
+        backBtn.addEventListener('click', closeLocker);
+        actions.appendChild(saveBtn);
+        actions.appendChild(backBtn);
+        panel.appendChild(actions);
+
+        (document.body || document.documentElement).appendChild(panel);
+        lockerState.ui = panel;
+      } catch (e) {}
+    }
+
+    var locker = {
+      open: openLocker,
+      close: closeLocker,
+      isOpen: function() { return lockerState.open; },
+      loadSkin: loadSavedSkin,
+      saveSkin: saveSkinData,
+      exportSkinJson: function() { return JSON.stringify(loadSavedSkin(), null, 2); },
+      createSkinTexture: function(skin, name) { return createSkinDynamicTexture(B, scene, skin, name); },
+      applySkin: applySkinToCtrl
+    };
+
+    // 6) MapEngine (The Forge World Builder)
+    var forgeState = {
+      open: false,
+      ui: null,
+      terrain: null,
+      collider: null,
+      propMeshes: [],
+      stats: { biome: 'stadium', instanceCount: 0, hasCollider: false, size: 160, maxHeight: 16 },
+      onClose: null
+    };
+
+    function disposeForgedMap() {
+      for (var i = 0; i < forgeState.propMeshes.length; i++) {
+        try { forgeState.propMeshes[i].dispose(); } catch (e) {}
+      }
+      forgeState.propMeshes = [];
+      if (forgeState.collider) {
+        try { forgeState.collider.dispose(); } catch (e) {}
+        forgeState.collider = null;
+      }
+      if (forgeState.terrain) {
+        try { forgeState.terrain.dispose(); } catch (e) {}
+        forgeState.terrain = null;
+      }
+    }
+
+    function scatterThinInstances(biome, size, maxHeight, propCount, seed) {
+      var rand = seededRand(seed || 2026);
+      var count = Math.max(1000, Math.min(3000, Number(propCount) || 1080));
+      var half = size * 0.48;
+      var innerR = biome === 'stadium' ? size * 0.29 : size * 0.22;
+      var matsA = new Float32Array(count * 16);
+      var colorsA = new Float32Array(count * 4);
+      var tmpMat = new B.Matrix();
+      var tmpScale = new B.Vector3();
+      var tmpRot = new B.Quaternion();
+      var tmpPos = new B.Vector3();
+
+      var baseMesh;
+      if (biome === 'stadium') {
+        baseMesh = B.MeshBuilder.CreateBox('forgeSeats', { width: 1.4, height: 0.75, depth: 0.9 }, scene);
+        baseMesh.material = createProMaterialOnScene(scene, 'forgeSeatMat', '#ffffff', { roughness: 0.42, metallic: 0.22, rimIntensity: 0.25 });
+      } else if (biome === 'neon_city') {
+        baseMesh = B.MeshBuilder.CreateBox('forgeTowers', { width: 2.6, height: 6.5, depth: 2.6 }, scene);
+        baseMesh.material = createProMaterialOnScene(scene, 'forgeTowerMat', '#1e293b', { roughness: 0.28, metallic: 0.72, rimColor: '#38bdf8', rimIntensity: 0.55 });
+      } else {
+        baseMesh = B.MeshBuilder.CreateCylinder('forgeTrees', { diameterTop: 0.15, diameterBottom: 2.2, height: 4.8, tessellation: 6 }, scene);
+        baseMesh.material = createProMaterialOnScene(scene, 'forgeTreeMat', biome === 'desert' ? '#d97706' : '#15803d', { roughness: 0.72, metallic: 0.05, rimIntensity: 0.22 });
+      }
+      baseMesh.receiveShadows = true;
+
+      for (var i = 0; i < count; i++) {
+        var ang = rand() * Math.PI * 2;
+        var rad = innerR + Math.sqrt(rand()) * (half - innerR);
+        var px = Math.cos(ang) * rad;
+        var pz = Math.sin(ang) * rad;
+        var nx = px / (size * 0.5);
+        var nz = pz / (size * 0.5);
+        var py = sampleBiomeHeight01(nx, nz, biome, seed) * maxHeight;
+        var sy = biome === 'neon_city' ? (0.8 + rand() * 3.4) : (biome === 'stadium' ? 1.0 : (0.75 + rand() * 1.15));
+        var sxz = biome === 'neon_city' ? (0.8 + rand() * 1.1) : (biome === 'stadium' ? 1.0 : (0.8 + rand() * 0.7));
+        tmpScale.set(sxz, sy, sxz);
+        var yaw = biome === 'stadium' ? (-ang + Math.PI / 2) : (rand() * Math.PI * 2);
+        if (B.Quaternion && B.Quaternion.RotationYawPitchRollToRef) {
+          B.Quaternion.RotationYawPitchRollToRef(yaw, 0, 0, tmpRot);
+        }
+        var yOffset = biome === 'neon_city' ? sy * 3.2 : (biome === 'stadium' ? 0.35 : sy * 2.2);
+        tmpPos.set(px, py + yOffset, pz);
+        B.Matrix.ComposeToRef(tmpScale, tmpRot, tmpPos, tmpMat);
+        tmpMat.copyToArray(matsA, i * 16);
+
+        var ci = i * 4;
+        if (biome === 'stadium') {
+          var tier = Math.floor(rand() * 3);
+          colorsA[ci] = tier === 0 ? 0.16 : (tier === 1 ? 0.92 : 0.22);
+          colorsA[ci + 1] = tier === 0 ? 0.48 : (tier === 1 ? 0.26 : 0.74);
+          colorsA[ci + 2] = tier === 0 ? 0.92 : (tier === 1 ? 0.36 : 0.96);
+          colorsA[ci + 3] = 1;
+        } else if (biome === 'neon_city') {
+          colorsA[ci] = 0.12 + rand() * 0.25;
+          colorsA[ci + 1] = 0.18 + rand() * 0.38;
+          colorsA[ci + 2] = 0.32 + rand() * 0.55;
+          colorsA[ci + 3] = 1;
+        } else {
+          var shade = 0.75 + rand() * 0.45;
+          colorsA[ci] = shade;
+          colorsA[ci + 1] = shade;
+          colorsA[ci + 2] = shade * 0.92;
+          colorsA[ci + 3] = 1;
+        }
+      }
+
+      if (typeof baseMesh.thinInstanceSetBuffer === 'function') {
+        baseMesh.thinInstanceSetBuffer('matrix', matsA, 16, true);
+        baseMesh.thinInstanceSetBuffer('color', colorsA, 4, true);
+        if (typeof baseMesh.thinInstanceRefreshBoundingInfo === 'function') {
+          try { baseMesh.thinInstanceRefreshBoundingInfo(false); } catch (e) {}
+        }
+      }
+      baseMesh.alwaysSelectAsActiveMesh = true;
+      baseMesh.isPickable = false;
+      forgeState.propMeshes.push(baseMesh);
+      return count;
+    }
+
+    function bakeTerrainCollider(mesh) {
+      if (!mesh || !ctx.physicsReady) return false;
+      if (forgeState.collider) {
+        try { forgeState.collider.dispose(); } catch (e) {}
+        forgeState.collider = null;
+      }
+      var agg = createPhysicsBody(scene, mesh, 'MESH', { mass: 0, friction: 0.85, restitution: 0.12 }) ||
+        createPhysicsBody(scene, mesh, 'BOX', { mass: 0, friction: 0.85, restitution: 0.12 });
+      forgeState.collider = agg;
+      forgeState.stats.hasCollider = Boolean(agg);
+      return Boolean(agg);
+    }
+
+    function buildMap(opts) {
+      opts = opts || {};
+      var biome = String(opts.biome || 'stadium').toLowerCase().trim();
+      var size = Math.max(80, Math.min(320, Number(opts.size) || 160));
+      var maxHeight = Math.max(2, Math.min(48, Number(opts.maxHeight) || (biome === 'stadium' ? 14 : 20)));
+      var propCount = Math.max(1000, Math.min(3000, Number(opts.propCount) || 1080));
+      var seed = Number(opts.seed) || 2026;
+
+      disposeForgedMap();
+
+      // Hide legacy flat arenaGround if present so there is no z-fighting
+      try {
+        var oldGround = scene.getMeshByName && scene.getMeshByName('arenaGround');
+        if (oldGround) oldGround.setEnabled(false);
+      } catch (e) {}
+
+      var texPreset = biome === 'desert' ? 'sand' : (biome === 'neon_city' ? 'floor' : 'grass');
+      var terrainTint = biome === 'neon_city' ? '#334155' : (biome === 'desert' ? '#f5d0a9' : '#d1fae5');
+      var terrainMat = createProMaterialOnScene(scene, 'forgeTerrainMat', terrainTint, {
+        preset: texPreset,
+        repeat: Math.max(10, Math.round(size / 8)),
+        roughness: 0.88,
+        metallic: biome === 'neon_city' ? 0.25 : 0.04,
+        rimIntensity: 0.08
+      });
+
+      var heightMapSrc = opts.heightMapUrl || buildHeightMapDataUrl(biome, seed);
+      var terrain = null;
+      var readyResolve;
+      var readyPromise = new Promise(function(res) { readyResolve = res; });
+
+      try {
+        if (heightMapSrc && B.MeshBuilder && typeof B.MeshBuilder.CreateGroundFromHeightMap === 'function') {
+          terrain = B.MeshBuilder.CreateGroundFromHeightMap('forgeTerrain', heightMapSrc, {
+            width: size,
+            height: size,
+            subdivisions: opts.subdivisions || 64,
+            minHeight: 0,
+            maxHeight: maxHeight,
+            updatable: false,
+            onReady: function(mesh) {
+              try {
+                mesh.receiveShadows = true;
+                bakeTerrainCollider(mesh);
+              } catch (e) {}
+              if (readyResolve) readyResolve(forgeState.stats);
+            }
+          }, scene);
+        } else {
+          terrain = B.MeshBuilder.CreateGround('forgeTerrain', { width: size, height: size, subdivisions: 8 }, scene);
+          bakeTerrainCollider(terrain);
+          readyResolve(forgeState.stats);
+        }
+        if (terrain) {
+          terrain.material = terrainMat;
+          terrain.receiveShadows = true;
+          forgeState.terrain = terrain;
+        }
+      } catch (e) {
+        readyResolve(forgeState.stats);
+      }
+
+      var placed = 0;
+      try {
+        placed = scatterThinInstances(biome, size, maxHeight, propCount, seed);
+      } catch (e) {}
+
+      forgeState.stats = {
+        biome: biome,
+        instanceCount: placed,
+        hasCollider: forgeState.stats.hasCollider,
+        size: size,
+        maxHeight: maxHeight,
+        seed: seed
+      };
+      try { localStorage.setItem(MAP_STORAGE_KEY, JSON.stringify({ biome: biome, size: size, maxHeight: maxHeight, propCount: placed, seed: seed })); } catch (e) {}
+      return Object.assign({ terrain: terrain, ready: readyPromise }, forgeState.stats);
+    }
+
+    function closeForge() {
+      if (!forgeState.open) return;
+      forgeState.open = false;
+      if (forgeState.ui && forgeState.ui.parentNode) forgeState.ui.parentNode.removeChild(forgeState.ui);
+      forgeState.ui = null;
+      var cb = forgeState.onClose;
+      forgeState.onClose = null;
+      if (typeof cb === 'function') try { cb(); } catch (e) {}
+    }
+
+    function openForge(opts) {
+      opts = opts || {};
+      if (forgeState.open) return;
+      if (lockerState.open) closeLocker();
+      forgeState.open = true;
+      forgeState.onClose = opts.onClose || null;
+
+      try {
+        var panel = makeEl('div', {
+          position: 'fixed', top: '20px', right: '20px', bottom: '20px', width: 'min(320px, calc(100vw - 40px))',
+          zIndex: '60', display: 'flex', flexDirection: 'column', gap: '14px', padding: '20px',
+          borderRadius: '20px', border: '1px solid rgba(255,255,255,0.16)',
+          background: 'rgba(15,23,42,0.82)', backdropFilter: 'blur(18px)', color: '#f8fafc',
+          fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif", overflowY: 'auto',
+          boxShadow: '0 24px 60px rgba(0,0,0,0.45)', pointerEvents: 'auto'
+        });
+        panel.id = 'endlock-forge-ui';
+        panel.appendChild(makeEl('div', { fontSize: '18px', fontWeight: '800' }, 'The Forge · World Builder'));
+        var statsLine = makeEl('div', { fontSize: '12px', color: '#94a3b8', marginTop: '-8px' },
+          forgeState.stats.instanceCount + ' thin instances · static Havok collider');
+        panel.appendChild(statsLine);
+
+        var curBiome = forgeState.stats.biome || 'stadium';
+        var curCount = Math.max(1000, forgeState.stats.instanceCount || 1080);
+        var curHeight = forgeState.stats.maxHeight || 16;
+
+        var bGrid = makeEl('div', { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' });
+        var biomes = [
+          { id: 'stadium', label: 'Stadium Bowl' },
+          { id: 'alpine', label: 'Alpine Valley' },
+          { id: 'neon_city', label: 'Neon City' },
+          { id: 'desert', label: 'Desert Dunes' }
+        ];
+        var bBtns = [];
+        biomes.forEach(function(bm) {
+          var b = makeEl('button', {
+            padding: '10px 8px', borderRadius: '10px', fontSize: '12px', fontWeight: '700', cursor: 'pointer',
+            border: bm.id === curBiome ? '1px solid #f59e0b' : '1px solid rgba(255,255,255,0.14)',
+            background: bm.id === curBiome ? 'rgba(245,158,11,0.2)' : 'rgba(255,255,255,0.06)',
+            color: '#f8fafc'
+          }, bm.label);
+          b.type = 'button';
+          b.addEventListener('click', function() {
+            curBiome = bm.id;
+            bBtns.forEach(function(x) {
+              x.style.border = x === b ? '1px solid #f59e0b' : '1px solid rgba(255,255,255,0.14)';
+              x.style.background = x === b ? 'rgba(245,158,11,0.2)' : 'rgba(255,255,255,0.06)';
+            });
+          });
+          bBtns.push(b);
+          bGrid.appendChild(b);
+        });
+        panel.appendChild(bGrid);
+
+        var countLabel = makeEl('div', { fontSize: '12px', fontWeight: '600', color: '#e2e8f0' }, 'Instanced Props: ' + curCount);
+        var countRange = document.createElement('input');
+        countRange.type = 'range'; countRange.min = '1000'; countRange.max = '2400'; countRange.step = '100'; countRange.value = String(curCount);
+        countRange.style.width = '100%';
+        countRange.addEventListener('input', function() {
+          curCount = Number(countRange.value);
+          countLabel.textContent = 'Instanced Props: ' + curCount;
+        });
+        panel.appendChild(countLabel);
+        panel.appendChild(countRange);
+
+        var hLabel = makeEl('div', { fontSize: '12px', fontWeight: '600', color: '#e2e8f0' }, 'Terrain Elevation: ' + curHeight + 'm');
+        var hRange = document.createElement('input');
+        hRange.type = 'range'; hRange.min = '4'; hRange.max = '36'; hRange.step = '2'; hRange.value = String(curHeight);
+        hRange.style.width = '100%';
+        hRange.addEventListener('input', function() {
+          curHeight = Number(hRange.value);
+          hLabel.textContent = 'Terrain Elevation: ' + curHeight + 'm';
+        });
+        panel.appendChild(hLabel);
+        panel.appendChild(hRange);
+
+        var actions = makeEl('div', { marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' });
+        var buildBtn = makeEl('button', {
+          padding: '11px', borderRadius: '12px', border: 'none', cursor: 'pointer',
+          background: '#f59e0b', color: '#0f172a', fontWeight: '800', fontSize: '13px'
+        }, 'Rebuild 3D Map');
+        buildBtn.type = 'button';
+        buildBtn.addEventListener('click', function() {
+          var res = buildMap({ biome: curBiome, propCount: curCount, maxHeight: curHeight, seed: Math.floor(Math.random() * 99999) });
+          statsLine.textContent = res.instanceCount + ' thin instances · ' + curBiome;
+          if (curBiome === 'neon_city') { applyGraphicsPreset('cyberpunk_neon'); applyColorGrade('cyber_neon'); }
+          else if (curBiome === 'desert') { applyGraphicsPreset('golden_hour'); applyColorGrade('desert_arena'); }
+          else if (curBiome === 'alpine') { applyGraphicsPreset('golden_hour'); applyColorGrade('sunset_royale'); }
+          else { applyGraphicsPreset('stadium_night'); applyColorGrade('champions_night'); }
+        });
+        var backBtn = makeEl('button', {
+          padding: '10px', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.18)', cursor: 'pointer',
+          background: 'rgba(255,255,255,0.06)', color: '#e2e8f0', fontWeight: '700', fontSize: '12px'
+        }, 'Back to Hub');
+        backBtn.type = 'button';
+        backBtn.addEventListener('click', closeForge);
+        actions.appendChild(buildBtn);
+        actions.appendChild(backBtn);
+        panel.appendChild(actions);
+
+        (document.body || document.documentElement).appendChild(panel);
+        forgeState.ui = panel;
+      } catch (e) {}
+    }
+
+    var forge = {
+      buildMap: buildMap,
+      open: openForge,
+      close: closeForge,
+      isOpen: function() { return forgeState.open; },
+      getStats: function() { return Object.assign({}, forgeState.stats); }
+    };
+
+    // 7) LobbyEngine (The Hub 3D Party Lobby + PeerHelper WebRTC Squad)
+    var SQUAD_SLOTS = [
+      { x: -2.2, y: 0, z: -0.9 },
+      { x: 2.2, y: 0, z: -0.9 },
+      { x: -4.1, y: 0, z: -1.8 },
+      { x: 4.1, y: 0, z: -1.8 }
+    ];
+    var hubState = {
+      open: false,
+      stageMesh: null,
+      stageRing: null,
+      heroCtrl: null,
+      squad: {},
+      squadUi: null,
+      squadOpen: false,
+      squadStatus: 'Solo',
+      roomCode: '',
+      peerWired: false,
+      fallbackUi: null,
+      onPlay: null,
+      opts: {}
+    };
+
+    function refreshSquadCounter() {
+      var count = 1 + Object.keys(hubState.squad).length;
+      var badge = document.getElementById('hub-squad-status');
+      if (badge) {
+        badge.textContent = hubState.roomCode
+          ? ('Room ' + hubState.roomCode + ' · ' + count + '/5 in squad')
+          : ('Squad ' + count + '/5 · Ready');
+      }
+    }
+
+    function addSquadMember(peerId, skin, _label) {
+      var id = String(peerId || ('peer_' + Object.keys(hubState.squad).length));
+      if (hubState.squad[id]) {
+        if (skin) applySkinToCtrl(hubState.squad[id].ctrl, skin);
+        return Promise.resolve(hubState.squad[id]);
+      }
+      var slotIdx = Object.keys(hubState.squad).length % SQUAD_SLOTS.length;
+      var slot = SQUAD_SLOTS[slotIdx];
+      var norm = normalizeSkin(skin || { primary: '#f43f5e', accent: '#fbbf24' });
+      return loadModel(scene, norm.model, {
+        name: 'squad_' + id,
+        position: slot,
+        fallbackColor: norm.primary,
+        initialAnimation: 'Idle',
+        shadowGenerator: ctx.shadowGenerator
+      }).then(function(ctrl) {
+        applySkinToCtrl(ctrl, norm);
+        registerShadowCaster(ctrl);
+        if (!hubState.open && ctrl.root && typeof ctrl.root.setEnabled === 'function') {
+          ctrl.root.setEnabled(false);
+        }
+        hubState.squad[id] = { id: id, ctrl: ctrl, slot: slot };
+        refreshSquadCounter();
+        return hubState.squad[id];
+      });
+    }
+
+    function removeSquadMember(peerId) {
+      var id = String(peerId || '');
+      var entry = hubState.squad[id];
+      if (!entry) return;
+      try { if (entry.ctrl && entry.ctrl.root) entry.ctrl.root.dispose(false, false); } catch (e) {}
+      delete hubState.squad[id];
+      refreshSquadCounter();
+    }
+
+    function clearSquadMembers() {
+      var ids = Object.keys(hubState.squad);
+      for (var i = 0; i < ids.length; i++) removeSquadMember(ids[i]);
+    }
+
+    function wirePeerHelper() {
+      if (hubState.peerWired || !window.PeerHelper) return;
+      hubState.peerWired = true;
+      var ph = window.PeerHelper;
+      try {
+        if (typeof ph.onConnect === 'function') {
+          ph.onConnect(function(conn) {
+            var pid = (conn && conn.peer) || ('friend_' + (Object.keys(hubState.squad).length + 1));
+            try { ph.send({ type: 'endlock_hub_skin', skin: loadSavedSkin() }); } catch (e) {}
+            addSquadMember(pid, { primary: '#10b981', accent: '#34d399', number: String(Object.keys(hubState.squad).length + 2) });
+          });
+        }
+        if (typeof ph.onReceive === 'function') {
+          ph.onReceive(function(data, conn) {
+            if (!data || typeof data !== 'object') return;
+            if (data.type === 'endlock_hub_skin' && data.skin) {
+              var pid = (conn && conn.peer) || 'friend_1';
+              addSquadMember(pid, data.skin);
+            }
+          });
+        }
+        if (typeof ph.onDisconnect === 'function') {
+          ph.onDisconnect(function(conn) {
+            if (conn && conn.peer) removeSquadMember(conn.peer);
+            else clearSquadMembers();
+          });
+        }
+      } catch (e) {}
+    }
+
+    function toggleSquadDrawer(force) {
+      var show = typeof force === 'boolean' ? force : !hubState.squadOpen;
+      hubState.squadOpen = show;
+      if (!show) {
+        if (hubState.squadUi && hubState.squadUi.parentNode) hubState.squadUi.parentNode.removeChild(hubState.squadUi);
+        hubState.squadUi = null;
+        return;
+      }
+      if (hubState.squadUi) return;
+      wirePeerHelper();
+      try {
+        var box = makeEl('div', {
+          position: 'fixed', bottom: '92px', right: '24px', width: 'min(300px, calc(100vw - 48px))',
+          zIndex: '62', display: 'flex', flexDirection: 'column', gap: '10px', padding: '16px',
+          borderRadius: '18px', border: '1px solid rgba(255,255,255,0.18)',
+          background: 'rgba(15,23,42,0.88)', backdropFilter: 'blur(18px)', color: '#f8fafc',
+          fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif", boxShadow: '0 20px 50px rgba(0,0,0,0.45)',
+          pointerEvents: 'auto'
+        });
+        box.id = 'endlock-squad-ui';
+        box.appendChild(makeEl('div', { fontSize: '14px', fontWeight: '800' }, 'Squad Room Code (WebRTC)'));
+        var status = makeEl('div', { fontSize: '11px', color: '#94a3b8' },
+          hubState.roomCode ? ('Hosting / Joined: ' + hubState.roomCode) : 'Invite friends to appear beside you in 3D.');
+        box.appendChild(status);
+
+        var hostBtn = makeEl('button', {
+          padding: '9px', borderRadius: '10px', border: 'none', cursor: 'pointer',
+          background: '#6366f1', color: '#ffffff', fontWeight: '700', fontSize: '12px'
+        }, hubState.roomCode ? ('Copy Code: ' + hubState.roomCode) : 'Host Squad Room');
+        hostBtn.type = 'button';
+        hostBtn.addEventListener('click', function() {
+          if (hubState.roomCode) {
+            try { if (navigator.clipboard) navigator.clipboard.writeText(hubState.roomCode); } catch (e) {}
+            status.textContent = 'Copied room code ' + hubState.roomCode;
+            return;
+          }
+          if (!window.PeerHelper || typeof window.PeerHelper.host !== 'function') {
+            status.textContent = 'WebRTC squad unavailable offline.';
+            return;
+          }
+          status.textContent = 'Creating room…';
+          Promise.resolve(window.PeerHelper.host()).then(function(code) {
+            hubState.roomCode = String(code || '').trim().toUpperCase().slice(0, 6);
+            hostBtn.textContent = 'Copy Code: ' + hubState.roomCode;
+            status.textContent = 'Share code ' + hubState.roomCode + ' with friends.';
+            refreshSquadCounter();
+          }).catch(function() {
+            status.textContent = 'Could not open room right now.';
+          });
+        });
+        box.appendChild(hostBtn);
+
+        var joinRow = makeEl('div', { display: 'flex', gap: '6px' });
+        var codeIn = document.createElement('input');
+        codeIn.type = 'text'; codeIn.maxLength = 4; codeIn.placeholder = '4-LETTER CODE';
+        Object.assign(codeIn.style, {
+          flex: '1', padding: '8px 10px', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.2)',
+          background: 'rgba(2,6,23,0.78)', color: '#fff', fontSize: '12px', fontWeight: '700',
+          letterSpacing: '0.12em', textTransform: 'uppercase'
+        });
+        var joinBtn = makeEl('button', {
+          padding: '8px 12px', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.2)',
+          background: 'rgba(255,255,255,0.08)', color: '#fff', fontWeight: '700', fontSize: '12px', cursor: 'pointer'
+        }, 'Join');
+        joinBtn.type = 'button';
+        joinBtn.addEventListener('click', function() {
+          var clean = codeIn.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
+          if (!clean) { status.textContent = 'Enter a 4-letter room code.'; return; }
+          if (!window.PeerHelper || typeof window.PeerHelper.join !== 'function') {
+            status.textContent = 'WebRTC squad unavailable offline.';
+            return;
+          }
+          status.textContent = 'Joining ' + clean + '…';
+          Promise.resolve(window.PeerHelper.join(clean)).then(function() {
+            hubState.roomCode = clean;
+            status.textContent = 'Connected to room ' + clean + '!';
+            refreshSquadCounter();
+            try { window.PeerHelper.send({ type: 'endlock_hub_skin', skin: loadSavedSkin() }); } catch (e) {}
+          }).catch(function() {
+            status.textContent = 'Could not reach room ' + clean + '.';
+          });
+        });
+        joinRow.appendChild(codeIn);
+        joinRow.appendChild(joinBtn);
+        box.appendChild(joinRow);
+
+        var closeBtn = makeEl('button', {
+          padding: '7px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.14)',
+          background: 'transparent', color: '#cbd5e1', fontSize: '11px', fontWeight: '600', cursor: 'pointer'
+        }, 'Close');
+        closeBtn.type = 'button';
+        closeBtn.addEventListener('click', function() { toggleSquadDrawer(false); });
+        box.appendChild(closeBtn);
+
+        (document.body || document.documentElement).appendChild(box);
+        hubState.squadUi = box;
+      } catch (e) {}
+    }
+
+    function ensureHubStage() {
+      if (hubState.stageMesh) return;
+      try {
+        var stage = B.MeshBuilder.CreateCylinder('hubStage', { diameterTop: 6.2, diameterBottom: 7.0, height: 0.22, tessellation: 48 }, scene);
+        stage.position.set(0, -0.09, 0);
+        stage.receiveShadows = true;
+        stage.material = createProMaterialOnScene(scene, 'hubStageMat', '#0f172a', { roughness: 0.26, metallic: 0.78, rimColor: '#38bdf8', rimIntensity: 0.55 });
+        var ring = B.MeshBuilder.CreateTorus('hubStageRing', { diameter: 6.25, thickness: 0.08, tessellation: 48 }, scene);
+        ring.position.set(0, 0.03, 0);
+        ring.material = createProMaterialOnScene(scene, 'hubStageRingMat', (hubState.opts && hubState.opts.accent) || '#38bdf8', {
+          roughness: 0.16, metallic: 0.6, emissive: (hubState.opts && hubState.opts.accent) || '#38bdf8', emissiveIntensity: 1.5
+        });
+        hubState.stageMesh = stage;
+        hubState.stageRing = ring;
+      } catch (e) {}
+    }
+
+    function refreshHubHeroSkin() {
+      var skin = loadSavedSkin();
+      if (hubState.heroCtrl) applySkinToCtrl(hubState.heroCtrl, skin);
+      try {
+        if (window.GameEntities && typeof window.GameEntities.getPlayer === 'function') {
+          var p = window.GameEntities.getPlayer();
+          if (p && p.ctrl) applySkinToCtrl(p.ctrl, skin);
+        }
+      } catch (e) {}
+      try {
+        if (window.PeerHelper && window.PeerHelper.isConnected) {
+          window.PeerHelper.send({ type: 'endlock_hub_skin', skin: skin });
+        }
+      } catch (e) {}
+    }
+
+    function mountFallbackHubUi(opts) {
+      if (hubState.fallbackUi || document.querySelector('[data-hub-action="locker"]')) return;
+      try {
+        var accent = safeHex(opts && opts.accent, '#38bdf8');
+        var bar = makeEl('div', {
+          position: 'fixed', bottom: '22px', right: '22px', zIndex: '55',
+          display: 'flex', flexWrap: 'wrap', gap: '8px', pointerEvents: 'auto',
+          fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif"
+        });
+        bar.id = 'endlock-hub-ui';
+        var mkBtn = function(label, primary, action) {
+          var b = makeEl('button', {
+            padding: '10px 14px', borderRadius: '12px', fontSize: '12px', fontWeight: '800', cursor: 'pointer',
+            border: primary ? 'none' : '1px solid rgba(255,255,255,0.2)',
+            background: primary ? accent : 'rgba(15,23,42,0.78)', backdropFilter: 'blur(14px)',
+            color: primary ? '#0f172a' : '#f8fafc', letterSpacing: '0.02em'
+          }, label);
+          b.type = 'button';
+          b.setAttribute('data-hub-action', action);
+          if (primary) b.setAttribute('data-play-btn', '1');
+          return b;
+        };
+        var playB = mkBtn('PLAY MATCH', true, 'play');
+        playB.addEventListener('click', function() { dismissHub(); });
+        var lockB = mkBtn('LOCKER / SKIN', false, 'locker');
+        lockB.addEventListener('click', function() { openLocker({ onSave: refreshHubHeroSkin }); });
+        var forgeB = mkBtn('MAP / FORGE', false, 'forge');
+        forgeB.addEventListener('click', function() { openForge(); });
+        var squadB = mkBtn('SQUAD ROOM CODE', false, 'squad');
+        squadB.addEventListener('click', function() { toggleSquadDrawer(); });
+        bar.appendChild(lockB);
+        bar.appendChild(forgeB);
+        bar.appendChild(squadB);
+        bar.appendChild(playB);
+        (document.body || document.documentElement).appendChild(bar);
+        hubState.fallbackUi = bar;
+      } catch (e) {}
+    }
+
+    function openHub(opts) {
+      opts = opts || {};
+      hubState.opts = opts;
+      hubState.onPlay = typeof opts.onPlay === 'function' ? opts.onPlay : hubState.onPlay;
+      hubState.open = true;
+      wirePeerHelper();
+      ensureHubStage();
+      if (hubState.stageMesh) hubState.stageMesh.setEnabled(true);
+      if (hubState.stageRing) hubState.stageRing.setEnabled(true);
+      // Enable squad avatars
+      Object.keys(hubState.squad).forEach(function(id) {
+        var r = hubState.squad[id].ctrl && hubState.squad[id].ctrl.root;
+        if (r && r.setEnabled) r.setEnabled(true);
+      });
+      // Reuse existing player hero if present so no duplicate hero sits at origin
+      var existingPlayer = null;
+      try {
+        existingPlayer = window.GameEntities && window.GameEntities.getPlayer ? window.GameEntities.getPlayer() : null;
+      } catch (e) {}
+      if (existingPlayer && existingPlayer.ctrl) {
+        applySkinToCtrl(existingPlayer.ctrl, loadSavedSkin());
+        if (existingPlayer.ctrl.play) existingPlayer.ctrl.play('Idle', true);
+      } else if (!hubState.heroCtrl) {
+        var sk = loadSavedSkin();
+        loadModel(scene, opts.heroModel || sk.model, {
+          name: 'hubHero',
+          position: { x: 0, y: 0.04, z: 0 },
+          fallbackColor: sk.primary,
+          initialAnimation: 'Idle',
+          shadowGenerator: ctx.shadowGenerator
+        }).then(function(ctrl) {
+          applySkinToCtrl(ctrl, sk);
+          registerShadowCaster(ctrl);
+          hubState.heroCtrl = ctrl;
+          if (!hubState.open && ctrl.root && ctrl.root.setEnabled) ctrl.root.setEnabled(false);
+        });
+      }
+      if (ctx.camera && !lockerState.open) {
+        try {
+          scene.activeCamera = ctx.camera;
+          ctx.camera.radius = 6.2;
+          ctx.camera.beta = 1.28;
+          if (ctx.camera.target && ctx.camera.target.set) ctx.camera.target.set(0, 1.05, 0);
+        } catch (e) {}
+      }
+      mountFallbackHubUi(opts);
+      refreshSquadCounter();
+      return hubState;
+    }
+
+    function dismissHub(dOpts) {
+      dOpts = dOpts || {};
+      var wasOpen = hubState.open;
+      hubState.open = false;
+      toggleSquadDrawer(false);
+      if (lockerState.open) closeLocker();
+      if (forgeState.open) closeForge();
+      if (hubState.fallbackUi && hubState.fallbackUi.parentNode) {
+        hubState.fallbackUi.parentNode.removeChild(hubState.fallbackUi);
+      }
+      hubState.fallbackUi = null;
+      if (hubState.stageMesh) try { hubState.stageMesh.setEnabled(false); } catch (e) {}
+      if (hubState.stageRing) try { hubState.stageRing.setEnabled(false); } catch (e) {}
+      if (hubState.heroCtrl && hubState.heroCtrl.root) {
+        try { hubState.heroCtrl.root.dispose(false, false); } catch (e) {}
+        hubState.heroCtrl = null;
+      }
+      // Keep squad avatars hidden during solo match unless user manages them in gameplay
+      Object.keys(hubState.squad).forEach(function(id) {
+        var r = hubState.squad[id].ctrl && hubState.squad[id].ctrl.root;
+        if (r && r.setEnabled) r.setEnabled(false);
+      });
+      var startEl = document.getElementById('screen-start');
+      if (startEl && startEl.style) {
+        startEl.classList.add('hidden');
+        startEl.style.setProperty('display', 'none', 'important');
+        startEl.style.visibility = 'hidden';
+        startEl.style.pointerEvents = 'none';
+        startEl.setAttribute('aria-hidden', 'true');
+      }
+      if (ctx.camera) {
+        try {
+          scene.activeCamera = ctx.camera;
+          if (ctx.canvas && ctx.camera.attachControl) ctx.camera.attachControl(ctx.canvas, true);
+        } catch (e) {}
+      }
+      if (ctx.canvas) {
+        try {
+          if (!ctx.canvas.hasAttribute('tabindex')) ctx.canvas.setAttribute('tabindex', '0');
+          ctx.canvas.focus({ preventScroll: true });
+        } catch (e) {}
+      }
+      try { if (window.focus) window.focus(); } catch (e) {}
+      if (!dOpts.silent && wasOpen && typeof hubState.onPlay === 'function') {
+        try { hubState.onPlay(); } catch (e) {}
+      }
+    }
+
+    var hub = {
+      open: openHub,
+      dismiss: dismissHub,
+      close: dismissHub,
+      isOpen: function() { return hubState.open; },
+      toggleSquad: toggleSquadDrawer,
+      addSquadMember: addSquadMember,
+      removeSquadMember: removeSquadMember,
+      refreshHeroSkin: refreshHubHeroSkin,
+      getState: function() {
+        return {
+          open: hubState.open,
+          roomCode: hubState.roomCode,
+          squadCount: 1 + Object.keys(hubState.squad).length
+        };
+      }
+    };
+
+    ctx.lockerState = lockerState;
+    ctx.hubState = hubState;
+
+    return {
+      graphics: graphics,
+      color: color,
+      movement: movement,
+      fx: fx,
+      locker: locker,
+      forge: forge,
+      hub: hub
+    };
   }
 
   function init(canvasOrSelector, opts) {
@@ -1888,7 +3873,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           });
         }
         var scene = new B.Scene(engine);
-        scene.clearColor = new B.Color4(0.05, 0.08, 0.14, 1.0);
+        scene.clearColor = new B.Color4(0.03, 0.05, 0.1, 1.0);
         scene.collisionsEnabled = true;
 
         var camera = null;
@@ -1906,21 +3891,28 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         }
 
         var hemi = new B.HemisphericLight('aaaHemi', new B.Vector3(0, 1, 0), scene);
-        hemi.intensity = typeof opts.hemiIntensity === 'number' ? opts.hemiIntensity : 0.65;
+        hemi.intensity = typeof opts.hemiIntensity === 'number' ? opts.hemiIntensity : 0.6;
         hemi.groundColor = new B.Color3(0.14, 0.16, 0.22);
 
         var sun = new B.DirectionalLight('aaaSun', new B.Vector3(-0.55, -1.0, -0.45), scene);
         sun.position = new B.Vector3(36, 62, 32);
-        sun.intensity = typeof opts.sunIntensity === 'number' ? opts.sunIntensity : 1.85;
-        sun.shadowMinZ = 2;
+        sun.intensity = typeof opts.sunIntensity === 'number' ? opts.sunIntensity : 2.1;
+        sun.shadowMinZ = 1;
         sun.shadowMaxZ = 180;
 
         var shadowGenerator = null;
         try {
-          shadowGenerator = new B.ShadowGenerator(opts.shadowMapSize || 2048, sun);
+          if (typeof B.CascadedShadowGenerator === 'function') {
+            shadowGenerator = new B.CascadedShadowGenerator(opts.shadowMapSize || 2048, sun);
+            shadowGenerator.numCascades = 4;
+            shadowGenerator.lambda = 0.72;
+            shadowGenerator.autoCalcDepthBounds = false;
+          } else {
+            shadowGenerator = new B.ShadowGenerator(opts.shadowMapSize || 2048, sun);
+          }
           shadowGenerator.usePercentageCloserFiltering = true;
-          shadowGenerator.filteringQuality = B.ShadowGenerator.QUALITY_MEDIUM;
-          shadowGenerator.bias = 0.0005;
+          if (B.ShadowGenerator) shadowGenerator.filteringQuality = B.ShadowGenerator.QUALITY_MEDIUM;
+          shadowGenerator.bias = 0.0006;
         } catch (e) {}
 
         var envTexture = null;
@@ -1928,9 +3920,9 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         try {
           envTexture = B.CubeTexture.CreateFromPrefilteredData(opts.envUrl || CDN.env, scene);
           scene.environmentTexture = envTexture;
-          scene.environmentIntensity = typeof opts.environmentIntensity === 'number' ? opts.environmentIntensity : 1.0;
+          scene.environmentIntensity = typeof opts.environmentIntensity === 'number' ? opts.environmentIntensity : 1.05;
           if (opts.skybox !== false) {
-            skybox = scene.createDefaultSkybox(envTexture, true, opts.skyboxSize || 1000, typeof opts.skyboxBlur === 'number' ? opts.skyboxBlur : 0.22);
+            skybox = scene.createDefaultSkybox(envTexture, true, opts.skyboxSize || 1000, typeof opts.skyboxBlur === 'number' ? opts.skyboxBlur : 0.24);
           }
         } catch (e) {}
 
@@ -1946,15 +3938,22 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             pipeline.samples = typeof opts.samples === 'number' ? opts.samples : 4;
             pipeline.fxaaEnabled = true;
             pipeline.bloomEnabled = opts.bloomEnabled !== false;
-            pipeline.bloomThreshold = typeof opts.bloomThreshold === 'number' ? opts.bloomThreshold : 0.8;
-            pipeline.bloomWeight = typeof opts.bloomWeight === 'number' ? opts.bloomWeight : 0.35;
+            pipeline.bloomThreshold = typeof opts.bloomThreshold === 'number' ? opts.bloomThreshold : 0.76;
+            pipeline.bloomWeight = typeof opts.bloomWeight === 'number' ? opts.bloomWeight : 0.38;
             pipeline.bloomKernel = typeof opts.bloomKernel === 'number' ? opts.bloomKernel : 64;
+            pipeline.sharpenEnabled = true;
+            if (pipeline.sharpen) {
+              pipeline.sharpen.edgeAmount = 0.25;
+              pipeline.sharpen.colorAmount = 1.0;
+            }
             if (pipeline.imageProcessing) {
               pipeline.imageProcessingEnabled = true;
               pipeline.imageProcessing.toneMappingEnabled = true;
               pipeline.imageProcessing.toneMappingType = B.ImageProcessingConfiguration.TONEMAPPING_ACES;
-              pipeline.imageProcessing.exposure = typeof opts.exposure === 'number' ? opts.exposure : 1.05;
-              pipeline.imageProcessing.contrast = typeof opts.contrast === 'number' ? opts.contrast : 1.1;
+              pipeline.imageProcessing.exposure = typeof opts.exposure === 'number' ? opts.exposure : 1.06;
+              pipeline.imageProcessing.contrast = typeof opts.contrast === 'number' ? opts.contrast : 1.14;
+              pipeline.imageProcessing.vignetteEnabled = true;
+              pipeline.imageProcessing.vignetteWeight = 1.65;
             }
           } catch (e) {}
           return pipeline;
@@ -1976,6 +3975,41 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             }
           }
 
+          var ctx = {
+            BABYLON: B,
+            canvas: canvas,
+            engine: engine,
+            scene: scene,
+            camera: camera,
+            hemiLight: hemi,
+            sunLight: sun,
+            shadowGenerator: shadowGenerator,
+            shadowCasters: [],
+            envTexture: envTexture,
+            skybox: skybox,
+            pipeline: pipeline,
+            ssao2: null,
+            optimizer: null,
+            weather: null,
+            weatherType: 'none',
+            hitStopUntil: 0,
+            shake: { intensity: 0, dx: 0, dy: 0, dz: 0 },
+            physicsReady: physicsReady,
+            rendererType: rendererType,
+            attachPipeline: attachPipeline
+          };
+
+          var engines = createSubEngines(ctx);
+          activeCtx = Object.assign(ctx, engines);
+          // Bind live 7 engines directly onto global BabylonAAAKernel
+          kernel.graphics = engines.graphics;
+          kernel.color = engines.color;
+          kernel.movement = engines.movement;
+          kernel.fx = engines.fx;
+          kernel.locker = engines.locker;
+          kernel.forge = engines.forge;
+          kernel.hub = engines.hub;
+
           window.__ENDLOCK_BABYLON_ACTIVE__ = true;
           window.__ENDLOCK_BABYLON_SCENE__ = scene;
 
@@ -1987,10 +4021,40 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           var readySent = false;
           function run(onTick) {
             engine.runRenderLoop(function() {
-              var dt = Math.min(0.033, Math.max(0.001, (engine.getDeltaTime() || 16.6) / 1000));
+              var rawDt = Math.min(0.033, Math.max(0.001, (engine.getDeltaTime() || 16.6) / 1000));
+              var now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+              var dt = now < ctx.hitStopUntil ? rawDt * 0.04 : rawDt;
+
+              // Gentle Locker studio turntable rotation
+              if (ctx.lockerState && ctx.lockerState.open && ctx.lockerState.heroCtrl && ctx.lockerState.heroCtrl.root) {
+                try {
+                  ctx.lockerState.heroCtrl.root.rotationQuaternion = null;
+                  ctx.lockerState.heroCtrl.root.rotation.y += rawDt * 0.42;
+                } catch (e) {}
+              } else if (ctx.hubState && ctx.hubState.open && camera && typeof camera.alpha === 'number') {
+                // Subtle cinematic orbit in The Hub 3D party lobby
+                camera.alpha += rawDt * 0.14;
+              }
+
+              // Directional hit-stop camera shake decay
+              if (ctx.shake.intensity > 0.002 && scene.activeCamera && scene.activeCamera.target) {
+                var amt = ctx.shake.intensity;
+                var jitter = (Math.random() - 0.5) * 0.8 + 0.2;
+                scene.activeCamera.target.x += ctx.shake.dx * amt * jitter * 0.35;
+                scene.activeCamera.target.y += ctx.shake.dy * amt * jitter * 0.25;
+                scene.activeCamera.target.z += ctx.shake.dz * amt * jitter * 0.35;
+                ctx.shake.intensity = Math.max(0, ctx.shake.intensity - rawDt * 3.4);
+              }
+
+              // Keep weather emitter centered near active camera target
+              if (ctx.weather && ctx.weather.emitter && camera && camera.target) {
+                ctx.weather.emitter.x = camera.target.x || 0;
+                ctx.weather.emitter.z = camera.target.z || 0;
+              }
+
               if (typeof onTick === 'function') {
                 try { onTick(dt, scene, engine); } catch (err) {
-                  if (window.console && console.error) console.error('[BabylonAAAKernel tick]', err);
+                  if (window.console && console.warn) console.warn('[BabylonAAAKernel tick]', err && err.message ? err.message : err);
                 }
               }
               if (scene.activeCamera || (scene.cameras && scene.cameras.length > 0)) {
@@ -2011,7 +4075,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             camera: camera,
             hemiLight: hemi,
             sunLight: sun,
-            shadowGenerator: shadowGenerator,
+            shadowGenerator: ctx.shadowGenerator,
             envTexture: envTexture,
             skybox: skybox,
             pipeline: pipeline,
@@ -2020,22 +4084,32 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             physicsReady: physicsReady,
             rendererType: rendererType,
             ASSETS: ASSETS,
+            graphics: engines.graphics,
+            color: engines.color,
+            movement: engines.movement,
+            fx: engines.fx,
+            locker: engines.locker,
+            forge: engines.forge,
+            hub: engines.hub,
             attachPipeline: attachPipeline,
-            addShadowCaster: function(mesh) {
-              if (shadowGenerator && mesh && typeof shadowGenerator.addShadowCaster === 'function') {
-                try { shadowGenerator.addShadowCaster(mesh, true); } catch (e) {}
-              }
-            },
+            addShadowCaster: engines.graphics.registerShadowCaster,
             createPhysicsBody: function(mesh, shape, bodyOpts) { return createPhysicsBody(scene, mesh, shape, bodyOpts); },
             createPBRMaterial: function(name, matOpts) { return createPBRMaterial(scene, name, matOpts); },
+            createProMaterial: engines.color.createProMaterial,
             createGround: function(gOpts) { return createGround(scene, gOpts); },
             loadModel: function(keyOrUrl, mOpts) {
-              var merged = Object.assign({ shadowGenerator: shadowGenerator }, mOpts || {});
+              var merged = Object.assign({ shadowGenerator: ctx.shadowGenerator }, mOpts || {});
               return loadModel(scene, keyOrUrl, merged);
             },
             run: run,
             dispose: function() {
               window.removeEventListener('resize', onResize);
+              try { engines.fx.stopWeather(); } catch (e) {}
+              try { engines.locker.close(); } catch (e) {}
+              try { engines.forge.close(); } catch (e) {}
+              try { engines.hub.dismiss({ silent: true }); } catch (e) {}
+              try { if (ctx.optimizer) ctx.optimizer.stop(); } catch (e) {}
+              try { if (ctx.ssao2) ctx.ssao2.dispose(); } catch (e) {}
               try { engine.stopRenderLoop(); } catch (e) {}
               try { scene.dispose(); } catch (e) {}
               try { engine.dispose(); } catch (e) {}
@@ -2046,15 +4120,27 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     });
   }
 
+  // Safe pre-init facade so calling any of the 7 sub-engines before init() never throws
+  var noop = function() { return null; };
   var kernel = {
     CDN: CDN,
     ASSETS: ASSETS,
     ensureLoaded: ensureLoaded,
     init: init,
     loadModel: loadModel,
+    getScene: function() { return activeCtx ? activeCtx.scene : null; },
+    getCamera: function() { return activeCtx ? ((activeCtx.scene && activeCtx.scene.activeCamera) || activeCtx.camera || null) : null; },
     createPBRMaterial: createPBRMaterial,
+    createProMaterial: function(scene, name, hex, opts) { return createProMaterialOnScene(scene || (activeCtx && activeCtx.scene), name, hex, opts); },
     createPhysicsBody: createPhysicsBody,
-    createGround: createGround
+    createGround: createGround,
+    graphics: { applyPreset: noop, registerShadowCaster: noop, enableAutoFPS: noop, getState: function() { return { preset: 'stadium_night', hasCascadedShadows: false, hasSSAO2: false, hasPipeline: false, autoFpsActive: false }; } },
+    color: { applyColorGrade: noop, createProMaterial: function(n, h, o) { return activeCtx ? createProMaterialOnScene(activeCtx.scene, n, h, o) : null; }, getGrade: function() { return 'champions_night'; }, GRADES: Object.keys(COLOR_GRADES) },
+    movement: { createProCharacterController: noop, applyMagnusCurve: function() { return { x: 0, y: 0, z: 0 }; } },
+    fx: { spawnWeather: noop, stopWeather: noop, triggerImpactJuice: function() { return { hitStopMs: 45, shake: 0 }; }, getWeather: function() { return 'none'; } },
+    locker: { open: noop, close: noop, isOpen: function() { return false; }, loadSkin: loadSavedSkin, saveSkin: saveSkinData, exportSkinJson: function() { return JSON.stringify(loadSavedSkin(), null, 2); }, createSkinTexture: noop, applySkin: noop },
+    forge: { buildMap: function() { return { instanceCount: 0, hasCollider: false }; }, open: noop, close: noop, isOpen: function() { return false; }, getStats: function() { return { biome: 'stadium', instanceCount: 0, hasCollider: false }; } },
+    hub: { open: noop, dismiss: noop, close: noop, isOpen: function() { return false; }, toggleSquad: noop, addSquadMember: noop, removeSquadMember: noop, refreshHeroSkin: noop, getState: function() { return { open: false, roomCode: '', squadCount: 1 }; } }
   };
 
   window.BabylonAAAKernel = kernel;
@@ -2062,166 +4148,2053 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
 })()
 ` + '</script>\n';
 
-const ENTERPRISE_APP_KERNEL_SCRIPT = `<script>/* __ENDLOCK_ENTERPRISE_APP_KERNEL__ */
+// Pre-Compiled Zero-Key 4-Engine Enterprise App Kernel (window.EnterpriseAppKernel)
+// Engines: payment (PaymentEngine), security (SecurityEngine), workflow (WorkflowEngine), docs (DataDocEngine)
+const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_APP_KERNEL__ */
 (function(){
   if (window.__ENDLOCK_ENTERPRISE_KERNEL_INSTALLED__) return;
   window.__ENDLOCK_ENTERPRISE_KERNEL_INSTALLED__ = true;
 
   var CDN = {
-    chart: 'https://cdn.jsdelivr.net/npm/chart.js',
-    gridjs: 'https://cdn.jsdelivr.net/npm/gridjs/dist/gridjs.umd.js',
-    gridjsCss: 'https://cdn.jsdelivr.net/npm/gridjs/dist/theme/mermaid.min.css',
+    puter: 'https://js.puter.com/v2/',
+    chart: 'https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js',
+    gridjs: 'https://cdn.jsdelivr.net/npm/gridjs@6.2.0/dist/gridjs.umd.js',
+    gridjsCss: 'https://cdn.jsdelivr.net/npm/gridjs@6.2.0/dist/theme/mermaid.min.css',
     xlsx: 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
     jspdf: 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'
   };
 
-  function loadScript(url) {
-    return new Promise(function(resolve, reject) {
-      if (document.querySelector('script[src="' + url + '"]')) { resolve(); return; }
-      var s = document.createElement('script');
-      s.src = url;
-      s.onload = function() { resolve(); };
-      s.onerror = function() { reject(new Error('Failed to load ' + url)); };
-      document.head.appendChild(s);
+  var scriptPromises = {};
+  function loadScript(url, timeoutMs) {
+    if (scriptPromises[url]) return scriptPromises[url];
+    scriptPromises[url] = new Promise(function(resolve) {
+      try {
+        if (document.querySelector('script[src="' + url + '"]')) { resolve(true); return; }
+        var s = document.createElement('script');
+        s.src = url;
+        s.async = true;
+        var done = false;
+        var finish = function(ok) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          if (!ok) delete scriptPromises[url];
+          resolve(ok);
+        };
+        var timer = setTimeout(function() { finish(false); }, timeoutMs || 8000);
+        s.onload = function() { finish(true); };
+        s.onerror = function() { finish(false); };
+        (document.head || document.documentElement).appendChild(s);
+      } catch (e) { resolve(false); }
     });
+    return scriptPromises[url];
   }
 
   function loadCss(url) {
-    if (document.querySelector('link[href="' + url + '"]')) return;
-    var l = document.createElement('link');
-    l.rel = 'stylesheet';
-    l.href = url;
-    document.head.appendChild(l);
+    try {
+      if (document.querySelector('link[href="' + url + '"]')) return;
+      var l = document.createElement('link');
+      l.rel = 'stylesheet';
+      l.href = url;
+      (document.head || document.documentElement).appendChild(l);
+    } catch (e) {}
   }
 
-  var auth = {
-    signIn: async function() {
-      try {
-        if (window.puter && window.puter.auth && window.puter.auth.signIn) {
-          return await window.puter.auth.signIn();
-        }
-      } catch (e) {}
-      return { user: { username: 'GuestUser', email: 'guest@endlock.ai' } };
+  function resolveEl(target) {
+    if (!target) return null;
+    if (typeof target === 'string') return document.querySelector(target);
+    return target.nodeType === 1 ? target : null;
+  }
+
+  function clearEl(el) {
+    if (!el) return;
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function makeEl(tag, styles, text, attrs) {
+    var el = document.createElement(tag);
+    if (styles) {
+      Object.keys(styles).forEach(function(k) {
+        try { el.style[k] = styles[k]; } catch (e) {}
+      });
     }
-  };
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    if (attrs) {
+      Object.keys(attrs).forEach(function(k) {
+        if (k === 'className') el.className = attrs[k];
+        else if (k === 'type' || k === 'value' || k === 'placeholder' || k === 'disabled' || k === 'checked' || k === 'href' || k === 'target' || k === 'rel' || k === 'accept' || k === 'min' || k === 'max' || k === 'step' || k === 'id' || k === 'name') {
+          el[k] = attrs[k];
+        } else {
+          el.setAttribute(k, String(attrs[k]));
+        }
+      });
+    }
+    return el;
+  }
+
+  function readLocalJson(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      if (raw === null || raw === undefined) return fallback;
+      return JSON.parse(raw);
+    } catch (e) { return fallback; }
+  }
+
+  function writeLocalJson(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch (e) { return false; }
+  }
+
+  function fnv1aHex(str) {
+    var h = 0x811c9dc5;
+    var s = String(str || '');
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul ? Math.imul(h, 0x01000193) : ((h * 0x01000193) >>> 0);
+    }
+    return ('00000000' + (h >>> 0).toString(16)).slice(-8).toUpperCase();
+  }
+
+  function isOnline() {
+    try { return typeof navigator === 'undefined' || navigator.onLine !== false; } catch (e) { return true; }
+  }
+
+  function downloadBlob(filename, content, mime) {
+    try {
+      var blob = new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function() { try { URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function toast(message, type) {
+    try {
+      if (window.AppProHelper && typeof window.AppProHelper.toast === 'function') {
+        window.AppProHelper.toast(String(message || ''), type || 'info');
+        return;
+      }
+      var host = document.getElementById('endlock-ent-toasts');
+      if (!host) {
+        host = makeEl('div', {
+          position: 'fixed', bottom: '20px', right: '20px', zIndex: '9999',
+          display: 'flex', flexDirection: 'column', gap: '8px', pointerEvents: 'none',
+          fontFamily: "'Plus Jakarta Sans', 'Inter', system-ui, sans-serif", maxWidth: '340px'
+        }, null, { id: 'endlock-ent-toasts' });
+        document.body.appendChild(host);
+      }
+      var accent = type === 'success' ? '#10b981' : (type === 'error' ? '#ef4444' : (type === 'warning' ? '#f59e0b' : '#6366f1'));
+      var item = makeEl('div', {
+        pointerEvents: 'auto', padding: '10px 14px', borderRadius: '12px',
+        background: 'rgba(15,23,42,0.95)', color: '#f8fafc', fontSize: '13px', fontWeight: '600',
+        border: '1px solid rgba(148,163,184,0.2)', borderLeft: '3px solid ' + accent,
+        boxShadow: '0 10px 28px rgba(0,0,0,0.35)'
+      }, String(message || ''));
+      host.appendChild(item);
+      setTimeout(function() { if (item.parentNode) item.parentNode.removeChild(item); }, 3400);
+    } catch (e) {}
+  }
+
+  function formatMoney(amount, currency) {
+    var cur = String(currency || 'USD').toUpperCase();
+    var num = Number(amount) || 0;
+    try {
+      return new Intl.NumberFormat('en-US', { style: 'currency', currency: cur }).format(num);
+    } catch (e) {
+      return cur + ' ' + num.toFixed(2);
+    }
+  }
+
+  function csvSafeCell(val) {
+    var s = val === null || val === undefined ? '' : String(val);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  // Soft-load Puter.js in background if absent and online
+  var puterBooted = false;
+  function ensurePuter() {
+    if (window.puter) return Promise.resolve(true);
+    if (puterBooted || !isOnline()) return Promise.resolve(Boolean(window.puter));
+    puterBooted = true;
+    return loadScript(CDN.puter, 6000);
+  }
+
+  // -------------------------------------------------------------------------
+  // Core Storage + Offline Sync Queue plumbing
+  // -------------------------------------------------------------------------
+  var OFFLINE_QUEUE_KEY = 'endlock_offline_sync_queue';
+  var syncListeners = [];
+  var syncQueue = readLocalJson(OFFLINE_QUEUE_KEY, []);
+  if (!Array.isArray(syncQueue)) syncQueue = [];
+
+  function notifySyncListeners() {
+    var info = { count: syncQueue.length, online: isOnline() };
+    for (var i = 0; i < syncListeners.length; i++) {
+      try { syncListeners[i](info); } catch (e) {}
+    }
+  }
+
+  function queueWrite(key, val, op) {
+    var k = String(key || '');
+    if (!k) return;
+    var action = op === 'remove' ? 'remove' : 'set';
+    syncQueue = syncQueue.filter(function(item) { return item.key !== k; });
+    syncQueue.push({ key: k, op: action, val: action === 'set' ? val : null, ts: Date.now() });
+    writeLocalJson(OFFLINE_QUEUE_KEY, syncQueue);
+    notifySyncListeners();
+  }
+
+  async function syncOfflineQueue() {
+    if (!isOnline() || !syncQueue.length) {
+      return { synced: 0, remaining: syncQueue.length, online: isOnline() };
+    }
+    var kv = window.puter && window.puter.kv;
+    if (!kv) {
+      return { synced: 0, remaining: syncQueue.length, online: true };
+    }
+    var synced = 0;
+    var remaining = [];
+    for (var i = 0; i < syncQueue.length; i++) {
+      var item = syncQueue[i];
+      try {
+        if (item.op === 'remove' && typeof kv.del === 'function') {
+          await kv.del('endlock_' + item.key);
+        } else {
+          await kv.set('endlock_' + item.key, JSON.stringify(item.val));
+        }
+        synced++;
+      } catch (e) {
+        remaining.push(item);
+      }
+    }
+    syncQueue = remaining;
+    writeLocalJson(OFFLINE_QUEUE_KEY, syncQueue);
+    notifySyncListeners();
+    if (synced > 0 && workflow && typeof workflow.emit === 'function') {
+      try { workflow.emit('OFFLINE_SYNC_COMPLETE', { synced: synced, remaining: remaining.length }); } catch (e) {}
+    }
+    return { synced: synced, remaining: remaining.length, online: true };
+  }
+
+  window.addEventListener('online', function() { notifySyncListeners(); syncOfflineQueue(); });
+  window.addEventListener('offline', function() { notifySyncListeners(); });
 
   var db = {
     get: async function(key) {
+      var k = String(key || '');
       try {
-        if (window.puter && window.puter.kv) {
-          var val = await window.puter.kv.get(key);
-          if (val !== null && val !== undefined) return typeof val === 'string' ? JSON.parse(val) : val;
+        if (isOnline() && window.puter && window.puter.kv && typeof window.puter.kv.get === 'function') {
+          var val = await window.puter.kv.get('endlock_' + k);
+          if (val !== null && val !== undefined) {
+            var parsed = typeof val === 'string' ? JSON.parse(val) : val;
+            writeLocalJson('endlock_db_' + k, parsed);
+            return parsed;
+          }
         }
       } catch (e) {}
-      var local = localStorage.getItem('endlock_db_' + key);
-      return local ? JSON.parse(local) : null;
+      return readLocalJson('endlock_db_' + k, null);
     },
     set: async function(key, val) {
+      var k = String(key || '');
+      writeLocalJson('endlock_db_' + k, val);
       try {
-        if (window.puter && window.puter.kv) {
-          await window.puter.kv.set(key, JSON.stringify(val));
+        if (isOnline() && window.puter && window.puter.kv && typeof window.puter.kv.set === 'function') {
+          await window.puter.kv.set('endlock_' + k, JSON.stringify(val));
+          return true;
         }
       } catch (e) {}
-      localStorage.setItem('endlock_db_' + key, JSON.stringify(val));
+      queueWrite(k, val, 'set');
+      return true;
+    },
+    remove: async function(key) {
+      var k = String(key || '');
+      try { localStorage.removeItem('endlock_db_' + k); } catch (e) {}
+      try {
+        if (isOnline() && window.puter && window.puter.kv && typeof window.puter.kv.del === 'function') {
+          await window.puter.kv.del('endlock_' + k);
+          return true;
+        }
+      } catch (e) {}
+      queueWrite(k, null, 'remove');
       return true;
     }
   };
 
   var files = {
     save: async function(name, data) {
+      var safeName = String(name || 'file.txt').replace(/[\\/]+/g, '_');
+      var payload = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
       try {
-        if (window.puter && window.puter.fs) {
-          return await window.puter.fs.write(name, typeof data === 'string' ? data : JSON.stringify(data));
+        if (window.puter && window.puter.fs && typeof window.puter.fs.write === 'function') {
+          await window.puter.fs.write(safeName, payload);
+          return true;
         }
       } catch (e) {}
-      var blob = new Blob([typeof data === 'string' ? data : JSON.stringify(data, null, 2)], { type: 'text/plain' });
-      var url = URL.createObjectURL(blob);
-      var a = document.createElement('a');
-      a.href = url;
-      a.download = name;
-      a.click();
+      return downloadBlob(safeName, payload, 'text/plain;charset=utf-8');
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 2) SecurityEngine (RBAC, Sanitizer, Validators, Rate Limiter, Audit Log)
+  // -------------------------------------------------------------------------
+  var ROLES = ['Admin', 'Moderator', 'Seller', 'Member'];
+  var ROLE_LABELS = { Admin: 'Admin', Moderator: 'Moderator', Seller: 'Seller / Creator', Member: 'Member' };
+  var rolePermissions = {
+    Admin: ['*'],
+    Moderator: ['records:read','records:create','records:update','records:delete','orders:read','orders:approve','escrow:release','escrow:refund','audit:read','reports:export','workflows:run'],
+    Seller: ['records:read','records:create','records:update','orders:read','orders:create','escrow:view','reports:export','docs:import'],
+    Member: ['records:read','orders:create','orders:read_own','reports:export']
+  };
+  var routeRoles = {
+    '/security': ['Admin', 'Moderator'],
+    '/audit': ['Admin', 'Moderator'],
+    '/admin': ['Admin']
+  };
+  var currentUser = { username: 'Workspace Owner', email: 'owner@workspace.local', isGuest: true };
+  var currentRole = normalizeRole(readLocalJson('endlock_sec_role', 'Admin'));
+  var roleListeners = [];
+  var rateBuckets = {};
+  var AUDIT_KEY = 'security_audit_log';
+  var auditStore = readLocalJson('endlock_db_' + AUDIT_KEY, { anchorHash: 'GENESIS', entries: [] });
+  if (!auditStore || !Array.isArray(auditStore.entries)) auditStore = { anchorHash: 'GENESIS', entries: [] };
+
+  function normalizeRole(r) {
+    var s = String(r || '').trim().toLowerCase();
+    if (s === 'admin' || s === 'administrator' || s === 'owner' || s === 'parent') return 'Admin';
+    if (s === 'moderator' || s === 'mod' || s === 'manager') return 'Moderator';
+    if (s === 'seller' || s === 'creator' || s === 'seller/creator' || s === 'vendor') return 'Seller';
+    if (s === 'member' || s === 'user' || s === 'viewer' || s === 'youth' || s === 'team') return 'Member';
+    return 'Member';
+  }
+
+  function sanitizeString(str) {
+    var s = String(str === null || str === undefined ? '' : str);
+    s = s.replace(/<script[\s\S]*?<\/script>/gi, '');
+    s = s.replace(/<style[\s\S]*?<\/style>/gi, '');
+    s = s.replace(/<iframe[\s\S]*?<\/iframe>/gi, '');
+    s = s.replace(/<[^>]*>/g, '');
+    s = s.replace(/on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    s = s.replace(/(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/gi, '');
+    return s.trim();
+  }
+
+  function sanitize(input, depth) {
+    if ((depth || 0) > 6) return '';
+    if (typeof input === 'string') return sanitizeString(input);
+    if (Array.isArray(input)) return input.map(function(x) { return sanitize(x, (depth || 0) + 1); });
+    if (input && typeof input === 'object') {
+      var out = {};
+      Object.keys(input).forEach(function(k) {
+        out[sanitizeString(k)] = sanitize(input[k], (depth || 0) + 1);
+      });
+      return out;
+    }
+    return input;
+  }
+
+  function escapeHtml(str) {
+    return String(str === null || str === undefined ? '' : str)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function validateEmail(email) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(email || '').trim());
+  }
+
+  function validateUrl(url, opts) {
+    var raw = String(url || '').trim();
+    if (!raw) return false;
+    try {
+      var u = new URL(raw);
+      if (opts && opts.allowHttp) return (u.protocol === 'https:' || u.protocol === 'http:') && Boolean(u.hostname);
+      return u.protocol === 'https:' && Boolean(u.hostname);
+    } catch (e) { return false; }
+  }
+
+  function validatePrice(val, opts) {
+    opts = opts || {};
+    var n = Number(val);
+    var min = typeof opts.min === 'number' ? opts.min : 0;
+    var max = typeof opts.max === 'number' ? opts.max : 10000000;
+    if (!isFinite(n) || isNaN(n)) return { valid: false, value: 0, error: 'Price must be a valid number.' };
+    if (n < min) return { valid: false, value: n, error: 'Price must be at least ' + min + '.' };
+    if (n > max) return { valid: false, value: n, error: 'Price exceeds maximum allowed.' };
+    return { valid: true, value: Math.round(n * 100) / 100 };
+  }
+
+  var CARD_FIELD_RE = /(?:card[\s_-]?num|cc[\s_-]?num|credit[\s_-]?card|cvv|cvc|security[\s_-]?code|card[\s_-]?exp|expir(?:y|ation)|^pan$)/i;
+
+  function validateForm(values, schema) {
+    var errors = {};
+    var cleaned = {};
+    values = values || {};
+    schema = schema || {};
+    Object.keys(schema).forEach(function(field) {
+      var rule = schema[field] || {};
+      var raw = values[field];
+      if (rule.forbidCardFields !== false && CARD_FIELD_RE.test(field)) {
+        errors[field] = 'Raw credit card fields are forbidden.';
+        return;
+      }
+      if (rule.required && (raw === undefined || raw === null || String(raw).trim() === '')) {
+        errors[field] = (rule.label || field) + ' is required.';
+        return;
+      }
+      if (raw === undefined || raw === null || String(raw).trim() === '') {
+        cleaned[field] = '';
+        return;
+      }
+      if (rule.type === 'email') {
+        var em = String(raw).trim();
+        if (!validateEmail(em)) errors[field] = 'Enter a valid email address.';
+        cleaned[field] = em;
+      } else if (rule.type === 'url') {
+        var u = String(raw).trim();
+        if (!validateUrl(u, { allowHttp: rule.allowHttp })) errors[field] = 'Enter a valid HTTPS URL.';
+        cleaned[field] = u;
+      } else if (rule.type === 'price') {
+        var pr = validatePrice(raw, rule);
+        if (!pr.valid) errors[field] = pr.error;
+        cleaned[field] = pr.value;
+      } else if (rule.type === 'number') {
+        var num = Number(raw);
+        if (!isFinite(num)) errors[field] = 'Enter a valid number.';
+        else if (typeof rule.min === 'number' && num < rule.min) errors[field] = 'Minimum is ' + rule.min + '.';
+        else if (typeof rule.max === 'number' && num > rule.max) errors[field] = 'Maximum is ' + rule.max + '.';
+        cleaned[field] = num;
+      } else {
+        var s = sanitizeString(raw);
+        if (typeof rule.minLength === 'number' && s.length < rule.minLength) errors[field] = 'Must be at least ' + rule.minLength + ' characters.';
+        if (typeof rule.maxLength === 'number' && s.length > rule.maxLength) errors[field] = 'Must be at most ' + rule.maxLength + ' characters.';
+        cleaned[field] = s;
+      }
+    });
+    return { valid: Object.keys(errors).length === 0, errors: errors, values: cleaned };
+  }
+
+  function scanForCardFields(root) {
+    var scope = resolveEl(root) || document;
+    var inputs = scope.querySelectorAll ? scope.querySelectorAll('input, textarea') : [];
+    var flagged = [];
+    for (var i = 0; i < inputs.length; i++) {
+      var inp = inputs[i];
+      var ac = (inp.getAttribute && inp.getAttribute('autocomplete')) || '';
+      var sig = [inp.name, inp.id, inp.placeholder, ac].join(' ');
+      if (/^cc-/i.test(ac) || CARD_FIELD_RE.test(sig)) {
+        flagged.push(inp.name || inp.id || inp.placeholder || 'input#' + i);
+      }
+    }
+    return { safe: flagged.length === 0, flaggedCount: flagged.length, fields: flagged };
+  }
+
+  function rateLimit(actionKey, maxPerWindow, windowMs) {
+    var key = String(actionKey || 'default');
+    var limit = Math.max(1, Number(maxPerWindow) || 15);
+    var win = Math.max(500, Number(windowMs) || 60000);
+    var now = Date.now();
+    var arr = (rateBuckets[key] || []).filter(function(ts) { return now - ts < win; });
+    if (arr.length >= limit) {
+      rateBuckets[key] = arr;
+      return false;
+    }
+    arr.push(now);
+    rateBuckets[key] = arr;
+    return true;
+  }
+
+  function computeAuditHash(prevHash, entry) {
+    var payload = [prevHash, entry.id, entry.ts, entry.actor, entry.role, entry.event, JSON.stringify(entry.details || {})].join('|');
+    return fnv1aHex(payload);
+  }
+
+  async function logAudit(event, details) {
+    var prevHash = auditStore.entries.length ? auditStore.entries[auditStore.entries.length - 1].hash : (auditStore.anchorHash || 'GENESIS');
+    var entry = {
+      id: 'AUD-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(),
+      ts: new Date().toISOString(),
+      actor: sanitizeString((currentUser && (currentUser.username || currentUser.email)) || 'Guest'),
+      role: currentRole,
+      event: sanitizeString(event || 'EVENT').toUpperCase(),
+      details: sanitize(details || {}),
+      prevHash: prevHash,
+      hash: ''
+    };
+    entry.hash = computeAuditHash(prevHash, entry);
+    auditStore.entries.push(entry);
+    if (auditStore.entries.length > 500) {
+      var dropped = auditStore.entries.shift();
+      if (dropped) auditStore.anchorHash = dropped.hash;
+    }
+    await db.set(AUDIT_KEY, auditStore);
+    return entry;
+  }
+
+  function verifyAuditLog() {
+    var prev = auditStore.anchorHash || 'GENESIS';
+    for (var i = 0; i < auditStore.entries.length; i++) {
+      var e = auditStore.entries[i];
+      if (e.prevHash !== prev) return { valid: false, count: auditStore.entries.length, brokenIndex: i };
+      var expected = computeAuditHash(prev, e);
+      if (e.hash !== expected) return { valid: false, count: auditStore.entries.length, brokenIndex: i };
+      prev = e.hash;
+    }
+    return { valid: true, count: auditStore.entries.length, brokenIndex: -1 };
+  }
+
+  function getAuditLog(filter) {
+    filter = filter || {};
+    var list = auditStore.entries.slice().reverse();
+    if (filter.event) list = list.filter(function(e) { return e.event === String(filter.event).toUpperCase(); });
+    if (filter.role) list = list.filter(function(e) { return e.role === normalizeRole(filter.role); });
+    if (filter.limit) list = list.slice(0, Number(filter.limit));
+    return list;
+  }
+
+  function can(permission) {
+    var perms = rolePermissions[currentRole] || [];
+    if (perms.indexOf('*') !== -1) return true;
+    return perms.indexOf(String(permission || '')) !== -1;
+  }
+
+  function hasRole(allowed, opts) {
+    var list = (Array.isArray(allowed) ? allowed : String(allowed || '').split(',')).map(normalizeRole);
+    if (!opts || !opts.exact) {
+      if (currentRole === 'Admin') return true;
+    }
+    return list.indexOf(currentRole) !== -1;
+  }
+
+  function canAccessRoute(path) {
+    var p = String(path || '/overview').replace(/^#/, '');
+    var allowed = routeRoles[p];
+    if (!allowed || !allowed.length) return true;
+    return hasRole(allowed);
+  }
+
+  function applyDomGuards(root) {
+    var scope = resolveEl(root) || document;
+    var nodes = scope.querySelectorAll ? scope.querySelectorAll('[data-requires-role],[data-requires-perm]') : [];
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      var reqRole = el.getAttribute('data-requires-role');
+      var reqPerm = el.getAttribute('data-requires-perm');
+      var mode = el.getAttribute('data-guard-mode') || 'hide';
+      var ok = true;
+      if (reqRole && !hasRole(reqRole)) ok = false;
+      if (reqPerm && !can(reqPerm)) ok = false;
+      if (mode === 'lock') {
+        el.disabled = !ok;
+        el.style.opacity = ok ? '' : '0.45';
+        el.style.pointerEvents = ok ? '' : 'none';
+        el.setAttribute('aria-disabled', ok ? 'false' : 'true');
+      } else {
+        if (ok) {
+          if (el.getAttribute('data-prev-display') !== null) {
+            el.style.display = el.getAttribute('data-prev-display');
+          } else {
+            el.style.display = '';
+          }
+          el.removeAttribute('aria-hidden');
+        } else {
+          if (el.getAttribute('data-prev-display') === null) {
+            el.setAttribute('data-prev-display', el.style.display || '');
+          }
+          el.style.display = 'none';
+          el.setAttribute('aria-hidden', 'true');
+        }
+      }
+    }
+  }
+
+  function setRole(role, opts) {
+    var next = normalizeRole(role);
+    var prev = currentRole;
+    currentRole = next;
+    writeLocalJson('endlock_sec_role', next);
+    currentUser = Object.assign({}, currentUser, { role: next });
+    applyDomGuards(document);
+    if (!opts || !opts.silent) {
+      if (prev !== next) {
+        logAudit('ROLE_CHANGED', { from: prev, to: next });
+        toast('Active role switched to ' + (ROLE_LABELS[next] || next), 'info');
+      }
+    }
+    for (var i = 0; i < roleListeners.length; i++) {
+      try { roleListeners[i](next, prev); } catch (e) {}
+    }
+    if (workflow && typeof workflow.emit === 'function' && prev !== next && (!opts || !opts.silent)) {
+      try { workflow.emit('ROLE_CHANGED', { from: prev, to: next, user: currentUser }); } catch (e) {}
+    }
+    return next;
+  }
+
+  function guardAction(permission, fn, opts) {
+    return function() {
+      var allowed = opts && opts.roles ? hasRole(opts.roles) : can(permission);
+      if (!allowed) {
+        toast((opts && opts.message) || ('Access denied: requires permission (' + permission + ').'), 'warning');
+        logAudit('ACCESS_DENIED', { permission: permission, requiredRoles: opts && opts.roles });
+        return null;
+      }
+      return typeof fn === 'function' ? fn.apply(this, arguments) : true;
+    };
+  }
+
+  function renderRoleSwitcher(container) {
+    var host = resolveEl(container);
+    if (!host) return null;
+    clearEl(host);
+    var wrap = makeEl('div', { display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '12px' });
+    var lbl = makeEl('span', { color: '#94a3b8', fontWeight: '600' }, 'Role:');
+    var sel = makeEl('select', {
+      background: '#0f172a', color: '#f8fafc', border: '1px solid rgba(148,163,184,0.3)',
+      borderRadius: '8px', padding: '5px 10px', fontSize: '12px', fontWeight: '600', cursor: 'pointer'
+    }, null, { 'aria-label': 'Preview active role' });
+    ROLES.forEach(function(r) {
+      var opt = makeEl('option', null, ROLE_LABELS[r] || r, { value: r });
+      if (r === currentRole) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    sel.addEventListener('change', function() { setRole(sel.value); });
+    wrap.appendChild(lbl);
+    wrap.appendChild(sel);
+    host.appendChild(wrap);
+    return wrap;
+  }
+
+  function renderAuditLog(container) {
+    var host = resolveEl(container);
+    if (!host) return null;
+    clearEl(host);
+    var wrap = makeEl('div', { display: 'flex', flexDirection: 'column', gap: '12px', color: '#e2e8f0' });
+    var top = makeEl('div', { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px' });
+    var check = verifyAuditLog();
+    var status = makeEl('div', {
+      fontSize: '12px', fontWeight: '700', padding: '4px 10px', borderRadius: '8px',
+      background: check.valid ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.15)',
+      color: check.valid ? '#34d399' : '#f87171',
+      border: '1px solid ' + (check.valid ? 'rgba(16,185,129,0.35)' : 'rgba(239,68,68,0.35)')
+    }, check.valid ? ('Audit Chain Verified · ' + check.count + ' events') : ('Chain Mismatch at #' + check.brokenIndex));
+    var controls = makeEl('div', { display: 'flex', gap: '8px', alignItems: 'center' });
+    var filterSel = makeEl('select', {
+      background: '#0f172a', color: '#f8fafc', border: '1px solid rgba(148,163,184,0.25)',
+      borderRadius: '8px', padding: '5px 8px', fontSize: '12px'
+    });
+    ['', 'USER_LOGIN', 'ORDER_PAID', 'ORDER_PENDING_APPROVAL', 'ORDER_APPROVED', 'ORDER_REJECTED', 'ESCROW_RELEASED', 'ROLE_CHANGED', 'RECORD_DELETED', 'ACCESS_DENIED'].forEach(function(ev) {
+      filterSel.appendChild(makeEl('option', null, ev || 'All Events', { value: ev }));
+    });
+    var expBtn = makeEl('button', {
+      background: '#4f46e5', color: '#fff', border: 'none', borderRadius: '8px',
+      padding: '6px 10px', fontSize: '12px', fontWeight: '600', cursor: 'pointer'
+    }, 'Export PDF', { type: 'button' });
+    expBtn.addEventListener('click', function() {
+      var rows = getAuditLog({ event: filterSel.value || undefined }).map(function(e) {
+        return { Time: e.ts.slice(0, 19).replace('T', ' '), Actor: e.actor, Role: e.role, Event: e.event, Hash: e.hash };
+      });
+      docs.exportPDF('Security Audit Trail', rows);
+    });
+    controls.appendChild(filterSel);
+    controls.appendChild(expBtn);
+    top.appendChild(status);
+    top.appendChild(controls);
+
+    var tableWrap = makeEl('div', { overflowX: 'auto', border: '1px solid rgba(148,163,184,0.18)', borderRadius: '12px', background: 'rgba(15,23,42,0.65)' });
+    function paintRows() {
+      clearEl(tableWrap);
+      var rows = getAuditLog({ event: filterSel.value || undefined, limit: 40 });
+      if (!rows.length) {
+        tableWrap.appendChild(makeEl('div', { padding: '20px', textAlign: 'center', fontSize: '13px', color: '#94a3b8' }, 'No audit events recorded yet.'));
+        return;
+      }
+      var tbl = makeEl('table', { width: '100%', borderCollapse: 'collapse', fontSize: '12px' });
+      var thead = makeEl('thead');
+      var htr = makeEl('tr', { borderBottom: '1px solid rgba(148,163,184,0.18)', textAlign: 'left', color: '#94a3b8' });
+      ['Time', 'Actor', 'Role', 'Event', 'Details', 'Hash'].forEach(function(h) {
+        htr.appendChild(makeEl('th', { padding: '9px 12px', fontWeight: '600' }, h));
+      });
+      thead.appendChild(htr);
+      tbl.appendChild(thead);
+      var tbody = makeEl('tbody');
+      rows.forEach(function(e) {
+        var tr = makeEl('tr', { borderBottom: '1px solid rgba(148,163,184,0.1)' });
+        tr.appendChild(makeEl('td', { padding: '8px 12px', whiteSpace: 'nowrap', color: '#94a3b8', fontVariantNumeric: 'tabular-nums' }, e.ts.slice(0, 19).replace('T', ' ')));
+        tr.appendChild(makeEl('td', { padding: '8px 12px', fontWeight: '600' }, e.actor));
+        tr.appendChild(makeEl('td', { padding: '8px 12px' }, e.role));
+        tr.appendChild(makeEl('td', { padding: '8px 12px', fontWeight: '700', color: e.event === 'ACCESS_DENIED' ? '#f87171' : '#38bdf8' }, e.event));
+        tr.appendChild(makeEl('td', { padding: '8px 12px', color: '#cbd5e1', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, JSON.stringify(e.details || {})));
+        tr.appendChild(makeEl('td', { padding: '8px 12px', fontFamily: 'monospace', color: '#64748b' }, e.hash));
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      tableWrap.appendChild(tbl);
+    }
+    filterSel.addEventListener('change', paintRows);
+    paintRows();
+    wrap.appendChild(top);
+    wrap.appendChild(tableWrap);
+    host.appendChild(wrap);
+    return wrap;
+  }
+
+  async function syncAuthUser() {
+    try {
+      if (window.puter && window.puter.auth && typeof window.puter.auth.getUser === 'function') {
+        var u = await window.puter.auth.getUser();
+        if (u && (u.username || u.email)) {
+          currentUser = { username: u.username || u.email, email: u.email || '', isGuest: false, role: currentRole };
+        }
+      }
+    } catch (e) {}
+    return currentUser;
+  }
+
+  var security = {
+    ROLES: ROLES,
+    ROLE_LABELS: ROLE_LABELS,
+    getUser: function() { return Object.assign({}, currentUser, { role: currentRole }); },
+    getRole: function() { return currentRole; },
+    setRole: setRole,
+    onRoleChange: function(cb) {
+      if (typeof cb === 'function') roleListeners.push(cb);
+      return function() { roleListeners = roleListeners.filter(function(x) { return x !== cb; }); };
+    },
+    hasRole: hasRole,
+    can: can,
+    definePermissions: function(map) {
+      if (map && typeof map === 'object') Object.keys(map).forEach(function(k) { rolePermissions[normalizeRole(k)] = Array.isArray(map[k]) ? map[k] : []; });
+    },
+    setRouteRoles: function(map) {
+      if (map && typeof map === 'object') Object.keys(map).forEach(function(k) { routeRoles[k] = Array.isArray(map[k]) ? map[k] : [map[k]]; });
+    },
+    canAccessRoute: canAccessRoute,
+    guardAction: guardAction,
+    applyDomGuards: applyDomGuards,
+    renderRoleSwitcher: renderRoleSwitcher,
+    sanitize: sanitize,
+    escapeHtml: escapeHtml,
+    validateEmail: validateEmail,
+    validateUrl: validateUrl,
+    validatePrice: validatePrice,
+    validateForm: validateForm,
+    scanForCardFields: scanForCardFields,
+    rateLimit: rateLimit,
+    logAudit: logAudit,
+    getAuditLog: getAuditLog,
+    verifyAuditLog: verifyAuditLog,
+    renderAuditLog: renderAuditLog,
+    syncAuthUser: syncAuthUser
+  };
+
+  // -------------------------------------------------------------------------
+  // Auth (integrated with SecurityEngine + Puter.js)
+  // -------------------------------------------------------------------------
+  var auth = {
+    signIn: async function() {
+      try {
+        await ensurePuter();
+        if (window.puter && window.puter.auth && typeof window.puter.auth.signIn === 'function') {
+          var res = await window.puter.auth.signIn();
+          var u = await syncAuthUser();
+          await logAudit('USER_LOGIN', { provider: 'puter', username: u.username });
+          if (workflow) workflow.emit('USER_LOGIN', { user: u });
+          return res || { user: u };
+        }
+      } catch (e) {}
+      currentUser = { username: 'GuestUser', email: 'guest@workspace.local', isGuest: true, role: currentRole };
+      await logAudit('USER_LOGIN', { provider: 'guest', username: currentUser.username });
+      return { user: currentUser };
+    },
+    getUser: async function() {
+      await syncAuthUser();
+      return Object.assign({}, currentUser, { role: currentRole });
+    },
+    signOut: async function() {
+      try {
+        if (window.puter && window.puter.auth && typeof window.puter.auth.signOut === 'function') {
+          await window.puter.auth.signOut();
+        }
+      } catch (e) {}
+      await logAudit('USER_LOGOUT', { username: currentUser.username });
+      currentUser = { username: 'GuestUser', email: 'guest@workspace.local', isGuest: true, role: currentRole };
       return true;
     }
   };
 
+  // -------------------------------------------------------------------------
+  // 1) PaymentEngine (External Links, Wallet/Escrow Ledger, Approval Queue)
+  // -------------------------------------------------------------------------
+  var PAYMENT_KEY = 'payment_state';
+  var EXTERNAL_PROVIDERS = [
+    { id: 'stripe', label: 'Stripe Payment Link' },
+    { id: 'paypal', label: 'PayPal.me / Link' },
+    { id: 'mada', label: 'Mada Payment Link' },
+    { id: 'stcpay', label: 'STC Pay Link' },
+    { id: 'applepay', label: 'Apple Pay Hosted Link' }
+  ];
+  var defaultPayState = {
+    settings: {
+      currency: 'USD',
+      taxRate: 0,
+      escrowEnabled: true,
+      approvalEnabled: false,
+      spendingLimit: 100,
+      requireApprovalForRoles: ['Member'],
+      links: { stripe: '', paypal: '', mada: '', stcpay: '', applepay: '' }
+    },
+    wallet: { balance: 500, currency: 'USD' },
+    promoCodes: {
+      SAVE10: { type: 'percent', value: 10 },
+      WELCOME20: { type: 'percent', value: 20 }
+    },
+    ledger: []
+  };
+  var payState = readLocalJson('endlock_db_' + PAYMENT_KEY, null);
+  if (!payState || typeof payState !== 'object') {
+    payState = JSON.parse(JSON.stringify(defaultPayState));
+  } else {
+    payState.settings = Object.assign({}, defaultPayState.settings, payState.settings || {});
+    payState.settings.links = Object.assign({}, defaultPayState.settings.links, payState.settings.links || {});
+    payState.wallet = Object.assign({}, defaultPayState.wallet, payState.wallet || {});
+    payState.promoCodes = Object.assign({}, defaultPayState.promoCodes, payState.promoCodes || {});
+    if (!Array.isArray(payState.ledger)) payState.ledger = [];
+  }
+
+  async function persistPayment() {
+    await db.set(PAYMENT_KEY, payState);
+  }
+
+  function computeTxHash(prevHash, tx) {
+    return fnv1aHex([prevHash, tx.id, tx.total, tx.currency, tx.method, tx.createdAt, tx.buyer].join('|'));
+  }
+
+  function makeTxId(total, method) {
+    var d = new Date();
+    var ymd = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+    var rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+    var sig = fnv1aHex(ymd + '|' + total + '|' + method + '|' + Date.now() + '|' + rand);
+    return 'TXN-' + ymd + '-' + rand + '-' + sig;
+  }
+
+  function calculateTotals(opts) {
+    opts = opts || {};
+    var items = Array.isArray(opts.items) ? opts.items : [];
+    var subtotal = 0;
+    items.forEach(function(it) {
+      var qty = Math.max(0, Number(it.qty !== undefined ? it.qty : 1) || 0);
+      var price = Math.max(0, Number(it.price) || 0);
+      subtotal += qty * price;
+    });
+    subtotal = Math.round(subtotal * 100) / 100;
+    var code = String(opts.promoCode || '').trim().toUpperCase();
+    var promo = code && payState.promoCodes[code];
+    var discount = 0;
+    var discountCode = '';
+    if (promo) {
+      discountCode = code;
+      if (promo.type === 'fixed') discount = Math.min(subtotal, Math.max(0, Number(promo.value) || 0));
+      else discount = subtotal * (Math.min(100, Math.max(0, Number(promo.value) || 0)) / 100);
+    }
+    discount = Math.round(discount * 100) / 100;
+    var rate = typeof opts.taxRate === 'number' ? Math.max(0, Math.min(0.5, opts.taxRate)) : (Number(payState.settings.taxRate) || 0);
+    var tax = Math.round(Math.max(0, subtotal - discount) * rate * 100) / 100;
+    var total = Math.round(Math.max(0, subtotal - discount + tax) * 100) / 100;
+    return { subtotal: subtotal, discount: discount, discountCode: discountCode, tax: tax, total: total };
+  }
+
+  function configurePayment(opts) {
+    opts = opts || {};
+    if (typeof opts.currency === 'string' && /^[A-Za-z]{3}$/.test(opts.currency.trim())) {
+      payState.settings.currency = opts.currency.trim().toUpperCase();
+      payState.wallet.currency = payState.settings.currency;
+    }
+    if (typeof opts.taxRate === 'number' && isFinite(opts.taxRate)) {
+      payState.settings.taxRate = Math.max(0, Math.min(0.5, opts.taxRate));
+    }
+    if (typeof opts.escrowEnabled === 'boolean') payState.settings.escrowEnabled = opts.escrowEnabled;
+    if (typeof opts.approvalEnabled === 'boolean') payState.settings.approvalEnabled = opts.approvalEnabled;
+    if (typeof opts.spendingLimit === 'number' && isFinite(opts.spendingLimit)) {
+      payState.settings.spendingLimit = Math.max(0, opts.spendingLimit);
+    }
+    if (Array.isArray(opts.requireApprovalForRoles)) {
+      payState.settings.requireApprovalForRoles = opts.requireApprovalForRoles.map(normalizeRole);
+    }
+    if (opts.links && typeof opts.links === 'object') {
+      EXTERNAL_PROVIDERS.forEach(function(p) {
+        if (opts.links[p.id] !== undefined) {
+          var raw = String(opts.links[p.id] || '').trim();
+          payState.settings.links[p.id] = raw && validateUrl(raw) ? raw : '';
+        }
+      });
+    }
+    persistPayment();
+    logAudit('SETTINGS_UPDATED', { section: 'payment', approvalEnabled: payState.settings.approvalEnabled, spendingLimit: payState.settings.spendingLimit });
+    return JSON.parse(JSON.stringify(payState.settings));
+  }
+
+  async function topUpWallet(amount, note) {
+    var pr = validatePrice(amount, { min: 0.01, max: 1000000 });
+    if (!pr.valid) return { ok: false, error: pr.error };
+    payState.wallet.balance = Math.round((payState.wallet.balance + pr.value) * 100) / 100;
+    await persistPayment();
+    await logAudit('WALLET_TOPUP', { amount: pr.value, note: sanitizeString(note || 'Manual credit') });
+    toast('Added ' + formatMoney(pr.value, payState.wallet.currency) + ' to wallet', 'success');
+    return { ok: true, balance: payState.wallet.balance };
+  }
+
+  function hasForbiddenCardInput(obj) {
+    if (!obj || typeof obj !== 'object') return false;
+    var keys = Object.keys(obj);
+    for (var i = 0; i < keys.length; i++) {
+      if (CARD_FIELD_RE.test(keys[i])) return true;
+    }
+    return false;
+  }
+
+  async function checkout(opts) {
+    opts = opts || {};
+    if (hasForbiddenCardInput(opts)) {
+      await logAudit('ACCESS_DENIED', { reason: 'raw_card_field_blocked' });
+      return { ok: false, error: 'Raw credit card inputs are strictly forbidden. Use hosted payment links or wallet credits.' };
+    }
+    if (!rateLimit('payment_checkout', 12, 60000)) {
+      return { ok: false, error: 'Too many checkout attempts. Please wait a moment.' };
+    }
+    var rawItems = Array.isArray(opts.items) ? opts.items : [];
+    if (!rawItems.length) return { ok: false, error: 'Add at least one item to checkout.' };
+    var items = [];
+    for (var i = 0; i < rawItems.length; i++) {
+      var it = rawItems[i] || {};
+      var pr = validatePrice(it.price, { min: 0 });
+      if (!pr.valid) return { ok: false, error: 'Invalid item price: ' + pr.error };
+      var qty = Math.max(1, Math.min(9999, Math.round(Number(it.qty !== undefined ? it.qty : 1) || 1)));
+      items.push({ id: it.id, name: sanitizeString(it.name || it.title || 'Item'), qty: qty, price: pr.value });
+    }
+    var method = String(opts.method || 'wallet').toLowerCase().trim();
+    if (method === 'credits') method = 'wallet';
+    var currency = String(opts.currency || payState.settings.currency || 'USD').toUpperCase();
+    var totals = calculateTotals({ items: items, promoCode: opts.promoCode, taxRate: opts.taxRate });
+    var buyer = sanitizeString(opts.buyer || (currentUser && (currentUser.username || currentUser.email)) || 'Guest');
+    var seller = sanitizeString(opts.seller || 'Workspace Store');
+    var useEscrow = opts.useEscrow !== undefined ? Boolean(opts.useEscrow) : Boolean(payState.settings.escrowEnabled);
+    var externalUrl = '';
+    if (method !== 'wallet') {
+      var candidate = opts.externalUrl || (payState.settings.links && payState.settings.links[method]) || '';
+      if (candidate && validateUrl(candidate)) externalUrl = candidate;
+    }
+
+    var roleNeedsApproval = (payState.settings.requireApprovalForRoles || ['Member']).indexOf(currentRole) !== -1;
+    var limit = Number(payState.settings.spendingLimit) || 0;
+    var needsApproval = Boolean(
+      payState.settings.approvalEnabled &&
+      (opts.requireApproval || (roleNeedsApproval && (limit <= 0 || totals.total > limit)))
+    );
+
+    if (!needsApproval && method === 'wallet' && payState.wallet.balance < totals.total) {
+      return { ok: false, error: 'Insufficient wallet balance (' + formatMoney(payState.wallet.balance, currency) + ').' };
+    }
+
+    var status = needsApproval
+      ? 'Pending Approval'
+      : (useEscrow ? 'Held in Escrow' : (method === 'wallet' ? 'Paid' : 'Awaiting External Payment'));
+
+    if (!needsApproval && method === 'wallet') {
+      payState.wallet.balance = Math.round((payState.wallet.balance - totals.total) * 100) / 100;
+    }
+
+    var prevHash = payState.ledger.length ? payState.ledger[payState.ledger.length - 1].hash : 'LEDGER_GENESIS';
+    var tx = {
+      id: makeTxId(totals.total, method),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      buyer: buyer,
+      seller: seller,
+      description: sanitizeString(opts.description || items.map(function(x) { return x.name; }).join(', ')),
+      items: items,
+      subtotal: totals.subtotal,
+      discount: totals.discount,
+      discountCode: totals.discountCode,
+      tax: totals.tax,
+      total: totals.total,
+      currency: currency,
+      method: method,
+      externalUrl: externalUrl,
+      status: status,
+      escrow: useEscrow ? { heldAt: needsApproval ? null : new Date().toISOString(), releasedAt: null, refundedAt: null } : null,
+      history: [{ at: new Date().toISOString(), status: status, by: buyer, role: currentRole }],
+      prevHash: prevHash,
+      hash: ''
+    };
+    tx.hash = computeTxHash(prevHash, tx);
+    payState.ledger.push(tx);
+    await persistPayment();
+
+    if (needsApproval) {
+      await logAudit('ORDER_PENDING_APPROVAL', { txId: tx.id, total: tx.total, method: method, limit: limit });
+      toast('Order ' + tx.id + ' sent for Parent/Admin approval.', 'info');
+      if (workflow) workflow.emit('ORDER_PENDING_APPROVAL', { transaction: tx, items: items, total: tx.total });
+    } else {
+      await logAudit('ORDER_PAID', { txId: tx.id, total: tx.total, method: method, status: status });
+      toast(status === 'Held in Escrow' ? ('Payment held in escrow (' + tx.id + ')') : ('Order recorded (' + tx.id + ')'), 'success');
+      if (workflow) workflow.emit('ORDER_PAID', { transaction: tx, items: items, total: tx.total });
+    }
+    return { ok: true, status: status, transaction: tx, paymentUrl: externalUrl };
+  }
+
+  function findTx(txId) {
+    for (var i = 0; i < payState.ledger.length; i++) {
+      if (payState.ledger[i].id === txId) return payState.ledger[i];
+    }
+    return null;
+  }
+
+  async function approveOrder(txId) {
+    if (!can('orders:approve') && !hasRole(['Admin', 'Moderator'])) {
+      toast('Only Admin or Moderator can approve orders.', 'warning');
+      await logAudit('ACCESS_DENIED', { action: 'approveOrder', txId: txId });
+      return { ok: false, error: 'Unauthorized' };
+    }
+    var tx = findTx(txId);
+    if (!tx || tx.status !== 'Pending Approval') return { ok: false, error: 'Order is not pending approval.' };
+    if (tx.method === 'wallet') {
+      if (payState.wallet.balance < tx.total) return { ok: false, error: 'Insufficient wallet balance to approve.' };
+      payState.wallet.balance = Math.round((payState.wallet.balance - tx.total) * 100) / 100;
+    }
+    tx.status = tx.escrow ? 'Held in Escrow' : (tx.method === 'wallet' ? 'Paid' : 'Awaiting External Payment');
+    if (tx.escrow) tx.escrow.heldAt = new Date().toISOString();
+    tx.updatedAt = new Date().toISOString();
+    tx.history.push({ at: tx.updatedAt, status: tx.status, by: currentUser.username, role: currentRole, note: 'Approved' });
+    await persistPayment();
+    await logAudit('ORDER_APPROVED', { txId: tx.id, total: tx.total, newStatus: tx.status });
+    await logAudit('ORDER_PAID', { txId: tx.id, total: tx.total, approvedBy: currentUser.username });
+    toast('Approved order ' + tx.id, 'success');
+    if (workflow) {
+      workflow.emit('ORDER_APPROVED', { transaction: tx });
+      workflow.emit('ORDER_PAID', { transaction: tx, items: tx.items, total: tx.total });
+    }
+    return { ok: true, transaction: tx };
+  }
+
+  async function rejectOrder(txId, reason) {
+    if (!can('orders:approve') && !hasRole(['Admin', 'Moderator'])) {
+      toast('Only Admin or Moderator can reject orders.', 'warning');
+      await logAudit('ACCESS_DENIED', { action: 'rejectOrder', txId: txId });
+      return { ok: false, error: 'Unauthorized' };
+    }
+    var tx = findTx(txId);
+    if (!tx || tx.status !== 'Pending Approval') return { ok: false, error: 'Order is not pending approval.' };
+    tx.status = 'Rejected';
+    tx.updatedAt = new Date().toISOString();
+    tx.history.push({ at: tx.updatedAt, status: 'Rejected', by: currentUser.username, role: currentRole, note: sanitizeString(reason || 'Rejected by approver') });
+    await persistPayment();
+    await logAudit('ORDER_REJECTED', { txId: tx.id, reason: sanitizeString(reason || '') });
+    toast('Rejected order ' + tx.id, 'warning');
+    if (workflow) workflow.emit('ORDER_REJECTED', { transaction: tx, reason: reason });
+    return { ok: true, transaction: tx };
+  }
+
+  async function releaseEscrow(txId, opts) {
+    var tx = findTx(txId);
+    if (!tx || tx.status !== 'Held in Escrow') return { ok: false, error: 'Transaction is not held in escrow.' };
+    var allowed = can('escrow:release') || hasRole(['Admin', 'Moderator']) || (opts && opts.asBuyer);
+    if (!allowed) {
+      toast('Permission required to release escrow.', 'warning');
+      await logAudit('ACCESS_DENIED', { action: 'releaseEscrow', txId: txId });
+      return { ok: false, error: 'Unauthorized' };
+    }
+    tx.status = 'Released on Delivery';
+    tx.updatedAt = new Date().toISOString();
+    if (tx.escrow) tx.escrow.releasedAt = tx.updatedAt;
+    tx.history.push({ at: tx.updatedAt, status: tx.status, by: currentUser.username, role: currentRole });
+    await persistPayment();
+    await logAudit('ESCROW_RELEASED', { txId: tx.id, total: tx.total, seller: tx.seller });
+    toast('Escrow released on delivery (' + tx.id + ')', 'success');
+    if (workflow) workflow.emit('ESCROW_RELEASED', { transaction: tx });
+    return { ok: true, transaction: tx };
+  }
+
+  async function refundEscrow(txId, reason) {
+    if (!can('escrow:refund') && !hasRole(['Admin', 'Moderator'])) {
+      toast('Only Admin or Moderator can refund escrow.', 'warning');
+      return { ok: false, error: 'Unauthorized' };
+    }
+    var tx = findTx(txId);
+    if (!tx || tx.status !== 'Held in Escrow') return { ok: false, error: 'Transaction is not held in escrow.' };
+    if (tx.method === 'wallet') {
+      payState.wallet.balance = Math.round((payState.wallet.balance + tx.total) * 100) / 100;
+    }
+    tx.status = 'Refunded';
+    tx.updatedAt = new Date().toISOString();
+    if (tx.escrow) tx.escrow.refundedAt = tx.updatedAt;
+    tx.history.push({ at: tx.updatedAt, status: 'Refunded', by: currentUser.username, role: currentRole, note: sanitizeString(reason || 'Refunded') });
+    await persistPayment();
+    await logAudit('ESCROW_REFUNDED', { txId: tx.id, total: tx.total, reason: sanitizeString(reason || '') });
+    toast('Refunded ' + tx.id, 'info');
+    if (workflow) workflow.emit('ESCROW_REFUNDED', { transaction: tx });
+    return { ok: true, transaction: tx };
+  }
+
+  function verifyLedger() {
+    var prev = 'LEDGER_GENESIS';
+    for (var i = 0; i < payState.ledger.length; i++) {
+      var tx = payState.ledger[i];
+      if (tx.prevHash !== prev || tx.hash !== computeTxHash(prev, tx)) {
+        return { valid: false, count: payState.ledger.length, brokenIndex: i };
+      }
+      prev = tx.hash;
+    }
+    return { valid: true, count: payState.ledger.length, brokenIndex: -1 };
+  }
+
+  function statusBadgeColor(status) {
+    if (status === 'Paid' || status === 'Released on Delivery') return { bg: 'rgba(16,185,129,0.16)', fg: '#34d399' };
+    if (status === 'Held in Escrow') return { bg: 'rgba(56,189,248,0.16)', fg: '#38bdf8' };
+    if (status === 'Pending Approval' || status === 'Awaiting External Payment') return { bg: 'rgba(245,158,11,0.16)', fg: '#fbbf24' };
+    return { bg: 'rgba(239,68,68,0.16)', fg: '#f87171' };
+  }
+
+  function renderCheckout(container, opts) {
+    var host = resolveEl(container);
+    if (!host) return null;
+    opts = opts || {};
+    var items = Array.isArray(opts.items) && opts.items.length ? opts.items : [{ name: opts.title || 'Standard Order', qty: 1, price: 49 }];
+    var currency = opts.currency || payState.settings.currency || 'USD';
+    var promoCode = '';
+    var selectedMethod = 'wallet';
+    var lastTx = null;
+
+    function paint() {
+      clearEl(host);
+      var card = makeEl('div', {
+        background: 'rgba(15,23,42,0.75)', border: '1px solid rgba(148,163,184,0.2)',
+        borderRadius: '16px', padding: '18px', color: '#f8fafc', display: 'flex', flexDirection: 'column', gap: '12px'
+      });
+      var hdr = makeEl('div', { display: 'flex', justifyContent: 'space-between', alignItems: 'center' });
+      hdr.appendChild(makeEl('h3', { margin: '0', fontSize: '15px', fontWeight: '700' }, opts.heading || 'Safe Checkout'));
+      hdr.appendChild(makeEl('span', { fontSize: '11px', color: '#34d399', fontWeight: '600' }, 'PCI-Safe · No Card Inputs'));
+      card.appendChild(hdr);
+
+      var list = makeEl('div', { display: 'flex', flexDirection: 'column', gap: '6px', borderBottom: '1px solid rgba(148,163,184,0.14)', paddingBottom: '10px' });
+      items.forEach(function(it) {
+        var row = makeEl('div', { display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#cbd5e1' });
+        row.appendChild(makeEl('span', null, (it.qty || 1) + 'x ' + sanitizeString(it.name || 'Item')));
+        row.appendChild(makeEl('span', { fontVariantNumeric: 'tabular-nums', fontWeight: '600', color: '#f8fafc' }, formatMoney((it.qty || 1) * (Number(it.price) || 0), currency)));
+        list.appendChild(row);
+      });
+      card.appendChild(list);
+
+      var promoRow = makeEl('div', { display: 'flex', gap: '8px' });
+      var promoInp = makeEl('input', {
+        flex: '1', background: '#020617', border: '1px solid rgba(148,163,184,0.25)',
+        borderRadius: '8px', padding: '7px 10px', color: '#f8fafc', fontSize: '12px'
+      }, null, { type: 'text', placeholder: 'Promo code (e.g. SAVE10)', value: promoCode });
+      var promoBtn = makeEl('button', {
+        background: '#334155', color: '#f8fafc', border: 'none', borderRadius: '8px',
+        padding: '7px 12px', fontSize: '12px', fontWeight: '600', cursor: 'pointer'
+      }, 'Apply', { type: 'button' });
+      promoBtn.addEventListener('click', function() { promoCode = promoInp.value.trim().toUpperCase(); paint(); });
+      promoRow.appendChild(promoInp);
+      promoRow.appendChild(promoBtn);
+      card.appendChild(promoRow);
+
+      var methodSel = makeEl('select', {
+        background: '#020617', border: '1px solid rgba(148,163,184,0.25)',
+        borderRadius: '8px', padding: '8px 10px', color: '#f8fafc', fontSize: '12px', fontWeight: '600'
+      }, null, { 'aria-label': 'Payment method' });
+      methodSel.appendChild(makeEl('option', null, 'Built-In Wallet (' + formatMoney(payState.wallet.balance, currency) + ')', { value: 'wallet' }));
+      EXTERNAL_PROVIDERS.forEach(function(p) {
+        var hasLink = Boolean(payState.settings.links[p.id]);
+        var opt = makeEl('option', null, p.label + (hasLink ? ' (Ready)' : ' (Configure in Admin)'), { value: p.id });
+        methodSel.appendChild(opt);
+      });
+      methodSel.value = selectedMethod;
+      methodSel.addEventListener('change', function() { selectedMethod = methodSel.value; paint(); });
+      card.appendChild(methodSel);
+
+      var totals = calculateTotals({ items: items, promoCode: promoCode, taxRate: opts.taxRate });
+      var sumBox = makeEl('div', { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px', color: '#94a3b8' });
+      var addLine = function(k, v, bold) {
+        var r = makeEl('div', { display: 'flex', justifyContent: 'space-between', fontWeight: bold ? '800' : '500', color: bold ? '#f8fafc' : '#94a3b8', fontSize: bold ? '14px' : '12px', marginTop: bold ? '4px' : '0' });
+        r.appendChild(makeEl('span', null, k));
+        r.appendChild(makeEl('span', { fontVariantNumeric: 'tabular-nums' }, v));
+        sumBox.appendChild(r);
+      };
+      addLine('Subtotal', formatMoney(totals.subtotal, currency));
+      if (totals.discount > 0) addLine('Discount (' + totals.discountCode + ')', '-' + formatMoney(totals.discount, currency));
+      if (totals.tax > 0) addLine('Tax', formatMoney(totals.tax, currency));
+      addLine('Total', formatMoney(totals.total, currency), true);
+      card.appendChild(sumBox);
+
+      var notes = [];
+      if (payState.settings.escrowEnabled) notes.push('Protected by Escrow (released on delivery)');
+      if (payState.settings.approvalEnabled) notes.push('Approval queue active above ' + formatMoney(payState.settings.spendingLimit, currency));
+      if (notes.length) card.appendChild(makeEl('div', { fontSize: '11px', color: '#94a3b8' }, notes.join(' · ')));
+
+      var errEl = makeEl('div', { fontSize: '12px', color: '#f87171', display: 'none' });
+      card.appendChild(errEl);
+
+      var submitBtn = makeEl('button', {
+        background: '#4f46e5', color: '#fff', border: 'none', borderRadius: '10px',
+        padding: '10px 14px', fontSize: '13px', fontWeight: '700', cursor: 'pointer'
+      }, selectedMethod === 'wallet' ? ('Pay ' + formatMoney(totals.total, currency) + ' with Wallet') : 'Create Hosted Checkout Order', { type: 'button' });
+      submitBtn.addEventListener('click', async function() {
+        var res = await checkout({ items: items, method: selectedMethod, promoCode: promoCode, currency: currency, seller: opts.seller, description: opts.description });
+        if (!res.ok) {
+          errEl.textContent = res.error;
+          errEl.style.display = 'block';
+          return;
+        }
+        lastTx = res.transaction;
+        paint();
+        if (typeof opts.onSuccess === 'function') opts.onSuccess(res);
+      });
+      card.appendChild(submitBtn);
+
+      if (lastTx) {
+        var okBox = makeEl('div', {
+          background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)',
+          borderRadius: '10px', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px'
+        });
+        okBox.appendChild(makeEl('div', { fontWeight: '700', color: '#34d399' }, lastTx.status + ' · ' + lastTx.id));
+        var actRow = makeEl('div', { display: 'flex', gap: '8px', flexWrap: 'wrap' });
+        if (lastTx.externalUrl) {
+          var extA = makeEl('a', {
+            background: '#0ea5e9', color: '#fff', padding: '5px 10px', borderRadius: '7px',
+            textDecoration: 'none', fontWeight: '700', fontSize: '11px'
+          }, 'Open Hosted Payment Link', { href: lastTx.externalUrl, target: '_blank', rel: 'noopener noreferrer' });
+          actRow.appendChild(extA);
+        }
+        var pdfBtn = makeEl('button', {
+          background: '#1e293b', color: '#f8fafc', border: '1px solid rgba(148,163,184,0.25)',
+          padding: '5px 10px', borderRadius: '7px', fontWeight: '600', fontSize: '11px', cursor: 'pointer'
+        }, 'Download PDF Receipt', { type: 'button' });
+        pdfBtn.addEventListener('click', function() { docs.generateInvoice(lastTx); });
+        actRow.appendChild(pdfBtn);
+        okBox.appendChild(actRow);
+        card.appendChild(okBox);
+      }
+
+      host.appendChild(card);
+    }
+    paint();
+    return { refresh: paint };
+  }
+
+  function renderAdminPanel(container) {
+    var host = resolveEl(container);
+    if (!host) return null;
+    function paint() {
+      clearEl(host);
+      var wrap = makeEl('div', { display: 'flex', flexDirection: 'column', gap: '16px', color: '#f8fafc' });
+
+      // Approval Queue
+      var pending = payState.ledger.filter(function(t) { return t.status === 'Pending Approval'; }).reverse();
+      var qCard = makeEl('div', { background: 'rgba(15,23,42,0.75)', border: '1px solid rgba(148,163,184,0.2)', borderRadius: '14px', padding: '16px' });
+      qCard.appendChild(makeEl('h4', { margin: '0 0 10px', fontSize: '14px', fontWeight: '700' }, 'Parent / Admin Approval Queue (' + pending.length + ')'));
+      if (!pending.length) {
+        qCard.appendChild(makeEl('div', { fontSize: '12px', color: '#94a3b8' }, 'No orders awaiting approval.'));
+      } else {
+        pending.forEach(function(tx) {
+          var row = makeEl('div', { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '8px 0', borderTop: '1px solid rgba(148,163,184,0.12)' });
+          row.appendChild(makeEl('div', { fontSize: '12px' }, tx.id + ' · ' + tx.buyer + ' · ' + formatMoney(tx.total, tx.currency) + ' (' + tx.description + ')'));
+          var btns = makeEl('div', { display: 'flex', gap: '6px' });
+          var okB = makeEl('button', { background: '#10b981', color: '#fff', border: 'none', borderRadius: '7px', padding: '5px 10px', fontSize: '11px', fontWeight: '700', cursor: 'pointer' }, 'Approve', { type: 'button' });
+          okB.addEventListener('click', async function() { await approveOrder(tx.id); paint(); });
+          var noB = makeEl('button', { background: '#ef4444', color: '#fff', border: 'none', borderRadius: '7px', padding: '5px 10px', fontSize: '11px', fontWeight: '700', cursor: 'pointer' }, 'Reject', { type: 'button' });
+          noB.addEventListener('click', async function() { await rejectOrder(tx.id); paint(); });
+          btns.appendChild(okB); btns.appendChild(noB);
+          row.appendChild(btns);
+          qCard.appendChild(row);
+        });
+      }
+      wrap.appendChild(qCard);
+
+      // Escrow & Ledger
+      var lCard = makeEl('div', { background: 'rgba(15,23,42,0.75)', border: '1px solid rgba(148,163,184,0.2)', borderRadius: '14px', padding: '16px' });
+      var lTop = makeEl('div', { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' });
+      var v = verifyLedger();
+      lTop.appendChild(makeEl('h4', { margin: '0', fontSize: '14px', fontWeight: '700' }, 'Escrow & Transaction Ledger (' + v.count + ')'));
+      lTop.appendChild(makeEl('span', { fontSize: '11px', fontWeight: '700', color: v.valid ? '#34d399' : '#f87171' }, v.valid ? 'Ledger Hash Verified' : 'Integrity Warning'));
+      lCard.appendChild(lTop);
+      var rows = payState.ledger.slice().reverse().slice(0, 20);
+      if (!rows.length) {
+        lCard.appendChild(makeEl('div', { fontSize: '12px', color: '#94a3b8' }, 'No transactions recorded yet.'));
+      } else {
+        rows.forEach(function(tx) {
+          var row = makeEl('div', { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '8px 0', borderTop: '1px solid rgba(148,163,184,0.12)', fontSize: '12px' });
+          var info = makeEl('div', { display: 'flex', flexDirection: 'column', gap: '2px' });
+          info.appendChild(makeEl('span', { fontWeight: '700', fontFamily: 'monospace' }, tx.id));
+          info.appendChild(makeEl('span', { color: '#94a3b8' }, tx.buyer + ' · ' + tx.method.toUpperCase() + ' · ' + formatMoney(tx.total, tx.currency)));
+          var right = makeEl('div', { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' });
+          var c = statusBadgeColor(tx.status);
+          right.appendChild(makeEl('span', { background: c.bg, color: c.fg, padding: '3px 8px', borderRadius: '7px', fontSize: '11px', fontWeight: '700' }, tx.status));
+          if (tx.status === 'Held in Escrow') {
+            var relB = makeEl('button', { background: '#0ea5e9', color: '#fff', border: 'none', borderRadius: '7px', padding: '4px 9px', fontSize: '11px', fontWeight: '700', cursor: 'pointer' }, 'Release on Delivery', { type: 'button' });
+            relB.addEventListener('click', async function() { await releaseEscrow(tx.id); paint(); });
+            var refB = makeEl('button', { background: '#475569', color: '#fff', border: 'none', borderRadius: '7px', padding: '4px 9px', fontSize: '11px', fontWeight: '600', cursor: 'pointer' }, 'Refund', { type: 'button' });
+            refB.addEventListener('click', async function() { await refundEscrow(tx.id); paint(); });
+            right.appendChild(relB); right.appendChild(refB);
+          }
+          var invB = makeEl('button', { background: '#1e293b', color: '#e2e8f0', border: '1px solid rgba(148,163,184,0.25)', borderRadius: '7px', padding: '4px 8px', fontSize: '11px', cursor: 'pointer' }, 'PDF', { type: 'button' });
+          invB.addEventListener('click', function() { docs.generateInvoice(tx); });
+          right.appendChild(invB);
+          row.appendChild(info); row.appendChild(right);
+          lCard.appendChild(row);
+        });
+      }
+      wrap.appendChild(lCard);
+
+      // Admin Settings (External Links + Approval Workflow)
+      if (hasRole(['Admin'])) {
+        var sCard = makeEl('div', { background: 'rgba(15,23,42,0.75)', border: '1px solid rgba(148,163,184,0.2)', borderRadius: '14px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' });
+        sCard.appendChild(makeEl('h4', { margin: '0', fontSize: '14px', fontWeight: '700' }, 'Admin Payment & Approval Settings'));
+        var toggles = makeEl('div', { display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '12px', alignItems: 'center' });
+        var mkChk = function(label, checked) {
+          var l = makeEl('label', { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' });
+          var cb = makeEl('input', null, null, { type: 'checkbox', checked: checked });
+          l.appendChild(cb); l.appendChild(makeEl('span', null, label));
+          toggles.appendChild(l);
+          return cb;
+        };
+        var cbEscrow = mkChk('Enable Escrow Ledger', payState.settings.escrowEnabled);
+        var cbApproval = mkChk('Parent / Admin Approval Queue', payState.settings.approvalEnabled);
+        var limInp = makeEl('input', { width: '90px', background: '#020617', border: '1px solid rgba(148,163,184,0.25)', borderRadius: '7px', padding: '4px 8px', color: '#f8fafc', fontSize: '12px' }, null, { type: 'number', min: '0', value: String(payState.settings.spendingLimit) });
+        var limLbl = makeEl('label', { display: 'inline-flex', alignItems: 'center', gap: '6px' });
+        limLbl.appendChild(makeEl('span', null, 'Limit:')); limLbl.appendChild(limInp);
+        toggles.appendChild(limLbl);
+        sCard.appendChild(toggles);
+
+        var linkInputs = {};
+        EXTERNAL_PROVIDERS.forEach(function(p) {
+          var r = makeEl('div', { display: 'flex', flexDirection: 'column', gap: '3px' });
+          r.appendChild(makeEl('label', { fontSize: '11px', color: '#94a3b8' }, p.label + ' (HTTPS)'));
+          var inp = makeEl('input', { background: '#020617', border: '1px solid rgba(148,163,184,0.25)', borderRadius: '8px', padding: '6px 10px', color: '#f8fafc', fontSize: '12px' }, null, { type: 'url', placeholder: 'https://...', value: payState.settings.links[p.id] || '' });
+          linkInputs[p.id] = inp;
+          r.appendChild(inp);
+          sCard.appendChild(r);
+        });
+        var saveB = makeEl('button', { alignSelf: 'flex-start', background: '#4f46e5', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 14px', fontSize: '12px', fontWeight: '700', cursor: 'pointer' }, 'Save Payment Settings', { type: 'button' });
+        saveB.addEventListener('click', function() {
+          var links = {};
+          EXTERNAL_PROVIDERS.forEach(function(p) { links[p.id] = linkInputs[p.id].value; });
+          configurePayment({ escrowEnabled: cbEscrow.checked, approvalEnabled: cbApproval.checked, spendingLimit: Number(limInp.value) || 0, links: links });
+          toast('Payment settings saved.', 'success');
+          paint();
+        });
+        sCard.appendChild(saveB);
+        wrap.appendChild(sCard);
+      }
+      host.appendChild(wrap);
+    }
+    paint();
+    return { refresh: paint };
+  }
+
+  var payment = {
+    PROVIDERS: EXTERNAL_PROVIDERS,
+    getSettings: function() { return JSON.parse(JSON.stringify(payState.settings)); },
+    configure: configurePayment,
+    setPromoCodes: function(map) {
+      if (map && typeof map === 'object') { payState.promoCodes = Object.assign({}, payState.promoCodes, map); persistPayment(); }
+    },
+    getWallet: function() { return Object.assign({}, payState.wallet); },
+    topUpWallet: topUpWallet,
+    calculateTotals: calculateTotals,
+    checkout: checkout,
+    getLedger: function() { return payState.ledger.slice().reverse(); },
+    getPendingApprovals: function() { return payState.ledger.filter(function(t) { return t.status === 'Pending Approval'; }).reverse(); },
+    approveOrder: approveOrder,
+    rejectOrder: rejectOrder,
+    releaseEscrow: releaseEscrow,
+    refundEscrow: refundEscrow,
+    verifyLedger: verifyLedger,
+    renderCheckout: renderCheckout,
+    renderAdminPanel: renderAdminPanel
+  };
+
+  // -------------------------------------------------------------------------
+  // 4) DataDocEngine (PDF Invoices/Reports, Excel Import/Export, Offline Sync)
+  // -------------------------------------------------------------------------
+  function parseCsv(text) {
+    var src = String(text || '').replace(/^\uFEFF/, '');
+    var rows = [];
+    var row = [];
+    var cur = '';
+    var inQuotes = false;
+    for (var i = 0; i < src.length; i++) {
+      var ch = src[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (src[i + 1] === '"') { cur += '"'; i++; }
+          else inQuotes = false;
+        } else cur += ch;
+      } else {
+        if (ch === '"') inQuotes = true;
+        else if (ch === ',') { row.push(cur); cur = ''; }
+        else if (ch === '\n' || ch === '\r') {
+          if (ch === '\r' && src[i + 1] === '\n') i++;
+          row.push(cur); cur = '';
+          if (row.some(function(c) { return c.trim() !== ''; })) rows.push(row);
+          row = [];
+        } else cur += ch;
+      }
+    }
+    row.push(cur);
+    if (row.some(function(c) { return c.trim() !== ''; })) rows.push(row);
+    if (rows.length < 2) return [];
+    var headers = rows[0].map(function(h) { return sanitizeString(h) || 'col'; });
+    return rows.slice(1).map(function(r) {
+      var obj = {};
+      for (var c = 0; c < headers.length; c++) {
+        var val = sanitizeString(r[c] !== undefined ? r[c] : '');
+        if (/^[=+\-@\t\r]/.test(val)) val = val.replace(/^[=+\-@\t\r]+/, '');
+        obj[headers[c]] = val;
+      }
+      return obj;
+    });
+  }
+
+  async function exportExcel(filename, rows, sheetName) {
+    var list = Array.isArray(rows) ? rows : [];
+    var safeName = String(filename || 'export').replace(/[\\/]+/g, '_');
+    var loaded = await loadScript(CDN.xlsx);
+    if (loaded && window.XLSX) {
+      try {
+        var cleanRows = list.map(function(r) { return sanitize(r); });
+        var ws = window.XLSX.utils.json_to_sheet(cleanRows);
+        var wb = window.XLSX.utils.book_new();
+        window.XLSX.utils.book_append_sheet(wb, ws, String(sheetName || 'Data').slice(0, 31));
+        window.XLSX.writeFile(wb, safeName.endsWith('.xlsx') ? safeName : safeName + '.xlsx');
+        await logAudit('DATA_EXPORTED', { format: 'xlsx', filename: safeName, count: list.length });
+        return true;
+      } catch (e) {}
+    }
+    // Offline CSV fallback with formula-injection safety
+    var headers = list.length ? Object.keys(list[0]) : [];
+    var lines = [headers.map(csvSafeCell).join(',')];
+    list.forEach(function(r) {
+      lines.push(headers.map(function(h) { return csvSafeCell(r[h]); }).join(','));
+    });
+    var ok = downloadBlob(safeName.replace(/\.xlsx$/i, '') + '.csv', lines.join('\n'), 'text/csv;charset=utf-8');
+    if (ok) await logAudit('DATA_EXPORTED', { format: 'csv', filename: safeName, count: list.length });
+    return ok;
+  }
+
+  async function importSpreadsheet(fileOrText) {
+    try {
+      var rows = [];
+      if (typeof fileOrText === 'string') {
+        rows = parseCsv(fileOrText);
+      } else if (fileOrText && typeof fileOrText.name === 'string') {
+        var lower = fileOrText.name.toLowerCase();
+        if (lower.endsWith('.csv') || lower.endsWith('.txt')) {
+          var txt = await fileOrText.text();
+          rows = parseCsv(txt);
+        } else {
+          var loaded = await loadScript(CDN.xlsx);
+          if (!loaded || !window.XLSX) return { ok: false, rows: [], columns: [], count: 0, error: 'SheetJS unavailable offline. Upload a .csv file instead.' };
+          var buf = await fileOrText.arrayBuffer();
+          var wb = window.XLSX.read(buf, { type: 'array' });
+          var firstSheet = wb.SheetNames[0];
+          var rawRows = firstSheet ? window.XLSX.utils.sheet_to_json(wb.Sheets[firstSheet], { defval: '' }) : [];
+          rows = rawRows.slice(0, 5000).map(function(r) {
+            var clean = {};
+            Object.keys(r || {}).forEach(function(k) {
+              var v = r[k];
+              if (typeof v === 'string') {
+                v = sanitizeString(v);
+                if (/^[=+\-@\t\r]/.test(v)) v = v.replace(/^[=+\-@\t\r]+/, '');
+              }
+              clean[sanitizeString(k)] = v;
+            });
+            return clean;
+          });
+        }
+      } else {
+        return { ok: false, rows: [], columns: [], count: 0, error: 'Provide a .xlsx or .csv file.' };
+      }
+      var cols = rows.length ? Object.keys(rows[0]) : [];
+      await logAudit('DATA_IMPORTED', { count: rows.length, columns: cols.slice(0, 12) });
+      if (workflow) workflow.emit('DATA_IMPORTED', { count: rows.length, rows: rows });
+      return { ok: true, rows: rows, columns: cols, count: rows.length };
+    } catch (e) {
+      return { ok: false, rows: [], columns: [], count: 0, error: (e && e.message) || 'Import failed.' };
+    }
+  }
+
+  async function generateInvoice(txOrOpts) {
+    var d = txOrOpts || {};
+    var invNo = sanitizeString(d.invoiceNumber || d.id || ('INV-' + Date.now().toString(36).toUpperCase()));
+    var company = sanitizeString(d.company || d.seller || document.title || 'Enterprise Workspace');
+    var customer = sanitizeString(d.customer || d.buyer || 'Customer');
+    var currency = String(d.currency || 'USD').toUpperCase();
+    var items = Array.isArray(d.items) ? d.items : [];
+    var status = sanitizeString(d.status || 'Paid');
+    var dateStr = String(d.date || d.createdAt || new Date().toISOString()).slice(0, 10);
+    var total = Number(d.total !== undefined ? d.total : items.reduce(function(a, b) { return a + (Number(b.price) || 0) * (Number(b.qty) || 1); }, 0));
+
+    var loaded = await loadScript(CDN.jspdf);
+    if (loaded && window.jspdf && window.jspdf.jsPDF) {
+      try {
+        var doc = new window.jspdf.jsPDF();
+        doc.setFillColor(15, 23, 42);
+        doc.rect(0, 0, 210, 34, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(18);
+        doc.text(company.slice(0, 42), 14, 16);
+        doc.setFontSize(10);
+        doc.text('INVOICE / RECEIPT  ·  ' + invNo, 14, 24);
+        doc.setTextColor(15, 23, 42);
+        doc.setFontSize(11);
+        doc.text('Billed To: ' + customer, 14, 46);
+        doc.text('Date: ' + dateStr, 14, 53);
+        doc.text('Status: ' + status, 140, 46);
+        if (d.method) doc.text('Method: ' + String(d.method).toUpperCase(), 140, 53);
+        var y = 68;
+        doc.setFillColor(241, 245, 249);
+        doc.rect(14, y - 6, 182, 9, 'F');
+        doc.setFontSize(10);
+        doc.text('Item', 16, y);
+        doc.text('Qty', 130, y);
+        doc.text('Amount', 164, y);
+        y += 9;
+        items.forEach(function(it) {
+          var q = Number(it.qty) || 1;
+          var p = Number(it.price) || 0;
+          doc.text(sanitizeString(it.name || 'Item').slice(0, 55), 16, y);
+          doc.text(String(q), 130, y);
+          doc.text(formatMoney(q * p, currency), 164, y);
+          y += 7;
+          if (y > 265) { doc.addPage(); y = 20; }
+        });
+        y += 6;
+        doc.setDrawColor(203, 213, 225);
+        doc.line(120, y, 196, y);
+        y += 8;
+        if (Number(d.discount) > 0) { doc.text('Discount: -' + formatMoney(d.discount, currency), 130, y); y += 6; }
+        if (Number(d.tax) > 0) { doc.text('Tax: ' + formatMoney(d.tax, currency), 130, y); y += 6; }
+        doc.setFontSize(13);
+        doc.text('Total: ' + formatMoney(total, currency), 130, y + 2);
+        doc.setFontSize(8);
+        doc.setTextColor(100, 116, 139);
+        doc.text('Reference: ' + invNo + (d.hash ? ('  ·  Integrity Hash: ' + d.hash) : ''), 14, 284);
+        doc.save(invNo.toLowerCase().replace(/[^a-z0-9_-]+/g, '_') + '.pdf');
+        await logAudit('DATA_EXPORTED', { format: 'pdf_invoice', ref: invNo });
+        return true;
+      } catch (e) {}
+    }
+    // Offline plain-text receipt fallback
+    var txt = [
+      company,
+      'INVOICE / RECEIPT: ' + invNo,
+      'Date: ' + dateStr + ' | Status: ' + status,
+      'Billed To: ' + customer,
+      '----------------------------------------'
+    ].concat(items.map(function(it) {
+      return (it.qty || 1) + 'x ' + sanitizeString(it.name || 'Item') + ' — ' + formatMoney((Number(it.qty) || 1) * (Number(it.price) || 0), currency);
+    })).concat([
+      '----------------------------------------',
+      'TOTAL: ' + formatMoney(total, currency),
+      d.hash ? ('Integrity Hash: ' + d.hash) : ''
+    ]).join('\n');
+    return downloadBlob(invNo.toLowerCase() + '.txt', txt, 'text/plain;charset=utf-8');
+  }
+
+  async function exportPDF(title, rows) {
+    var list = Array.isArray(rows) ? rows : [];
+    var safeTitle = sanitizeString(title || 'Enterprise Report');
+    var loaded = await loadScript(CDN.jspdf);
+    if (loaded && window.jspdf && window.jspdf.jsPDF) {
+      try {
+        var doc = new window.jspdf.jsPDF();
+        doc.setFillColor(15, 23, 42);
+        doc.rect(0, 0, 210, 26, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(15);
+        doc.text(safeTitle.slice(0, 52), 14, 15);
+        doc.setFontSize(8);
+        doc.text('Generated ' + new Date().toISOString().slice(0, 10) + ' · ' + list.length + ' rows', 14, 21);
+        doc.setTextColor(15, 23, 42);
+        doc.setFontSize(9);
+        var y = 36;
+        var headers = list.length ? Object.keys(list[0]).slice(0, 7) : [];
+        doc.text(headers.join(' | ').slice(0, 105), 14, y);
+        y += 6;
+        doc.line(14, y - 3, 196, y - 3);
+        list.slice(0, 120).forEach(function(row) {
+          var line = headers.map(function(h) { return sanitizeString(row[h] !== undefined ? row[h] : ''); }).join(' | ');
+          doc.text(line.slice(0, 105), 14, y);
+          y += 6;
+          if (y > 282) { doc.addPage(); y = 18; }
+        });
+        doc.save(safeTitle.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '.pdf');
+        await logAudit('DATA_EXPORTED', { format: 'pdf', title: safeTitle, count: list.length });
+        return true;
+      } catch (e) {}
+    }
+    return exportExcel(safeTitle.toLowerCase().replace(/[^a-z0-9]+/g, '_'), list);
+  }
+
+  function renderSyncBadge(container) {
+    var host = resolveEl(container);
+    if (!host) return null;
+    function paint() {
+      clearEl(host);
+      var online = isOnline();
+      var n = syncQueue.length;
+      var btn = makeEl('button', {
+        display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 10px',
+        borderRadius: '8px', fontSize: '11px', fontWeight: '700', cursor: n ? 'pointer' : 'default',
+        border: '1px solid rgba(148,163,184,0.22)',
+        background: !online ? 'rgba(245,158,11,0.14)' : (n ? 'rgba(56,189,248,0.14)' : 'rgba(16,185,129,0.12)'),
+        color: !online ? '#fbbf24' : (n ? '#38bdf8' : '#34d399')
+      }, !online ? ('Offline · ' + n + ' queued') : (n ? (n + ' queued · Sync') : 'Synced'), { type: 'button' });
+      btn.addEventListener('click', async function() {
+        var r = await syncOfflineQueue();
+        if (r.synced > 0) toast('Synced ' + r.synced + ' offline changes.', 'success');
+      });
+      host.appendChild(btn);
+    }
+    paint();
+    syncListeners.push(paint);
+    return { refresh: paint };
+  }
+
+  function renderImportButton(container, onImported) {
+    var host = resolveEl(container);
+    if (!host) return null;
+    clearEl(host);
+    var inp = makeEl('input', { display: 'none' }, null, { type: 'file', accept: '.xlsx,.xls,.csv' });
+    var btn = makeEl('button', {
+      background: '#0f172a', color: '#e2e8f0', border: '1px solid rgba(148,163,184,0.3)',
+      borderRadius: '8px', padding: '7px 12px', fontSize: '12px', fontWeight: '600', cursor: 'pointer'
+    }, 'Import Excel / CSV', { type: 'button' });
+    btn.addEventListener('click', function() { inp.click(); });
+    inp.addEventListener('change', async function() {
+      var f = inp.files && inp.files[0];
+      if (!f) return;
+      var res = await importSpreadsheet(f);
+      inp.value = '';
+      if (!res.ok) { toast(res.error || 'Import failed', 'error'); return; }
+      toast('Imported ' + res.count + ' rows cleanly.', 'success');
+      if (typeof onImported === 'function') onImported(res);
+    });
+    host.appendChild(inp);
+    host.appendChild(btn);
+    return btn;
+  }
+
+  var docs = {
+    generateInvoice: generateInvoice,
+    exportPDF: exportPDF,
+    exportExcel: exportExcel,
+    importSpreadsheet: importSpreadsheet,
+    parseCsv: parseCsv,
+    queueWrite: queueWrite,
+    getPendingSyncCount: function() { return syncQueue.length; },
+    getOfflineQueue: function() { return syncQueue.slice(); },
+    syncOfflineQueue: syncOfflineQueue,
+    onSyncChange: function(cb) {
+      if (typeof cb === 'function') syncListeners.push(cb);
+      return function() { syncListeners = syncListeners.filter(function(x) { return x !== cb; }); };
+    },
+    renderSyncBadge: renderSyncBadge,
+    renderImportButton: renderImportButton
+  };
+
+  // -------------------------------------------------------------------------
+  // 3) WorkflowEngine (Trigger -> Condition -> Action & Ask AI Co-Pilot)
+  // -------------------------------------------------------------------------
+  var rules = [];
+  var runHistory = [];
+
+  function matchCondition(cond, payload) {
+    if (!cond) return true;
+    if (typeof cond === 'function') return Boolean(cond(payload));
+    if (typeof cond === 'object' && cond.field) {
+      var val = payload && payload[cond.field];
+      var op = cond.op || '===';
+      if (op === '>' || op === 'gt') return Number(val) > Number(cond.value);
+      if (op === '>=' || op === 'gte') return Number(val) >= Number(cond.value);
+      if (op === '<' || op === 'lt') return Number(val) < Number(cond.value);
+      if (op === '<=' || op === 'lte') return Number(val) <= Number(cond.value);
+      if (op === '!=' || op === '!==' || op === 'ne') return val !== cond.value;
+      if (op === 'includes') return String(val || '').toLowerCase().indexOf(String(cond.value || '').toLowerCase()) !== -1;
+      return val === cond.value;
+    }
+    return true;
+  }
+
+  function addRule(rule) {
+    rule = rule || {};
+    var id = rule.id || ('rule_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5));
+    rules = rules.filter(function(r) { return r.id !== id; });
+    rules.push({
+      id: id,
+      name: sanitizeString(rule.name || rule.trigger || 'Automation Rule'),
+      trigger: String(rule.trigger || '*').toUpperCase(),
+      condition: rule.condition || null,
+      action: typeof rule.action === 'function' ? rule.action : function() {},
+      enabled: rule.enabled !== false,
+      runs: 0
+    });
+    return id;
+  }
+
+  function onEvent(eventName, handlerOrRule) {
+    var trig = String(eventName || '*').toUpperCase();
+    var id = typeof handlerOrRule === 'function'
+      ? addRule({ name: 'On ' + trig, trigger: trig, action: handlerOrRule })
+      : addRule(Object.assign({}, handlerOrRule, { trigger: trig }));
+    return function() { rules = rules.filter(function(r) { return r.id !== id; }); };
+  }
+
+  async function emitEvent(eventName, payload) {
+    var trig = String(eventName || '').toUpperCase();
+    var results = [];
+    var helpers = { toast: toast, logAudit: logAudit, emit: emitEvent, db: db, docs: docs, payment: payment, security: security };
+    for (var i = 0; i < rules.length; i++) {
+      var r = rules[i];
+      if (!r.enabled) continue;
+      if (r.trigger !== '*' && r.trigger !== trig) continue;
+      try {
+        if (!matchCondition(r.condition, payload)) continue;
+        await r.action(payload, helpers);
+        r.runs++;
+        var rec = { id: r.id, name: r.name, trigger: trig, at: new Date().toISOString(), ok: true };
+        runHistory.unshift(rec);
+        if (runHistory.length > 60) runHistory.pop();
+        results.push(rec);
+      } catch (err) {
+        var fail = { id: r.id, name: r.name, trigger: trig, at: new Date().toISOString(), ok: false, error: (err && err.message) || String(err) };
+        runHistory.unshift(fail);
+        if (window.console && console.warn) console.warn('[WorkflowEngine]', r.name, fail.error);
+        results.push(fail);
+      }
+    }
+    return results;
+  }
+
+  function registerDefaultOrderAutomations(opts) {
+    opts = opts || {};
+    addRule({
+      id: 'builtin_order_inventory',
+      name: 'Deduct inventory on paid order',
+      trigger: 'ORDER_PAID',
+      action: async function(payload) {
+        var items = (payload && payload.items) || [];
+        var records = typeof opts.getRecords === 'function' ? opts.getRecords() : (window.AppStore && window.AppStore.getState ? window.AppStore.getState().records : []);
+        if (!Array.isArray(records) || !items.length) return;
+        var changed = false;
+        var next = records.map(function(rec) {
+          var copy = Object.assign({}, rec);
+          items.forEach(function(it) {
+            var match = (it.id !== undefined && String(copy.id) === String(it.id)) ||
+              (copy.title && it.name && String(copy.title).toLowerCase() === String(it.name).toLowerCase());
+            if (match && typeof copy.stock === 'number') {
+              copy.stock = Math.max(0, copy.stock - (Number(it.qty) || 1));
+              changed = true;
+            }
+          });
+          return copy;
+        });
+        if (changed) {
+          if (typeof opts.saveRecords === 'function') await opts.saveRecords(next);
+          else if (window.AppStore && window.AppStore.setState) await window.AppStore.setState({ records: next });
+        }
+        if (typeof opts.onRefresh === 'function') opts.onRefresh();
+      }
+    });
+    addRule({
+      id: 'builtin_order_notify',
+      name: 'Notify & queue receipt on paid order',
+      trigger: 'ORDER_PAID',
+      action: function(payload) {
+        var tx = payload && payload.transaction;
+        if (tx) toast('Workflow: Order ' + tx.id + ' processed (' + formatMoney(tx.total, tx.currency) + ').', 'success');
+      }
+    });
+  }
+
+  function summarizeLiveDataset(data) {
+    var rows = Array.isArray(data) ? data : (window.AppStore && window.AppStore.getState ? window.AppStore.getState().records : []);
+    if (!Array.isArray(rows)) rows = [];
+    var byStatus = {};
+    var byCat = {};
+    var totalValue = 0;
+    var valueField = '';
+    var lowStock = 0;
+    rows.forEach(function(r) {
+      if (!r || typeof r !== 'object') return;
+      var st = String(r.status || 'Active');
+      byStatus[st] = (byStatus[st] || 0) + 1;
+      var cat = String(r.category || r.type || 'General');
+      byCat[cat] = (byCat[cat] || 0) + 1;
+      var num = r.budget !== undefined ? r.budget : (r.revenue !== undefined ? r.revenue : (r.amount !== undefined ? r.amount : r.price));
+      if (num !== undefined && isFinite(Number(num))) {
+        totalValue += Number(num);
+        if (!valueField) valueField = r.budget !== undefined ? 'budget' : (r.revenue !== undefined ? 'revenue' : (r.amount !== undefined ? 'amount' : 'price'));
+      }
+      if (typeof r.stock === 'number' && r.stock <= 5) lowStock++;
+    });
+    var topCat = Object.keys(byCat).sort(function(a, b) { return byCat[b] - byCat[a]; })[0] || 'General';
+    var ledger = payState.ledger || [];
+    var escrowTotal = ledger.filter(function(t) { return t.status === 'Held in Escrow'; }).reduce(function(a, b) { return a + (Number(b.total) || 0); }, 0);
+    var pendingApprovals = ledger.filter(function(t) { return t.status === 'Pending Approval'; }).length;
+    var projected = Math.round(totalValue * 1.12 * 100) / 100;
+    return { count: rows.length, byStatus: byStatus, byCat: byCat, topCat: topCat, totalValue: Math.round(totalValue * 100) / 100, valueField: valueField || 'value', avgValue: rows.length ? Math.round((totalValue / rows.length) * 100) / 100 : 0, lowStock: lowStock, ledgerCount: ledger.length, escrowTotal: escrowTotal, pendingApprovals: pendingApprovals, projectedNextPeriod: projected };
+  }
+
+  function buildOfflineAnswer(question, stats) {
+    var q = String(question || '').toLowerCase();
+    var cur = payState.settings.currency || 'USD';
+    if (/forecast|predict|next|project|growth/.test(q)) {
+      return 'Smart Forecast: Across ' + stats.count + ' active records (total ' + stats.valueField + ' ' + formatMoney(stats.totalValue, cur) + ', avg ' + formatMoney(stats.avgValue, cur) + '), a conservative +12% next-period projection is ' + formatMoney(stats.projectedNextPeriod, cur) + '. Leading category is ' + stats.topCat + '.';
+    }
+    if (/risk|pending|approv|escrow|stock|alert/.test(q)) {
+      return 'Risks & Queue: ' + stats.pendingApprovals + ' orders pending approval, ' + formatMoney(stats.escrowTotal, cur) + ' currently held in escrow, and ' + stats.lowStock + ' low-stock items (<= 5). Audit chain integrity is ' + (verifyAuditLog().valid ? 'verified.' : 'flagged for review.');
+    }
+    if (/categor|top|break|dist/.test(q)) {
+      var parts = Object.keys(stats.byCat).sort(function(a, b) { return stats.byCat[b] - stats.byCat[a]; }).slice(0, 4).map(function(k) { return k + ': ' + stats.byCat[k]; });
+      return 'Top Categories: ' + (parts.length ? parts.join(', ') : 'No categorized records yet') + '.';
+    }
+    var stParts = Object.keys(stats.byStatus).map(function(k) { return k + ' (' + stats.byStatus[k] + ')'; });
+    return 'Executive Summary: ' + stats.count + ' records totaling ' + formatMoney(stats.totalValue, cur) + ' (' + stats.valueField + '). Statuses: ' + (stParts.join(', ') || 'None') + '. Top category: ' + stats.topCat + '. Escrow held: ' + formatMoney(stats.escrowTotal, cur) + ' · Pending approvals: ' + stats.pendingApprovals + '.';
+  }
+
+  async function askCopilot(question, opts) {
+    opts = opts || {};
+    var q = sanitizeString(question || 'Give me an executive summary and forecast.');
+    var stats = summarizeLiveDataset(opts.data);
+    var offline = buildOfflineAnswer(q, stats);
+    if (isOnline() && window.puter && window.puter.ai && typeof window.puter.ai.chat === 'function') {
+      try {
+        var sysPrompt = 'You are a concise, data-driven AI Co-Pilot inside "' + sanitizeString(document.title || 'Workspace') + '". Answer in 2-4 crisp plain-text sentences using ONLY these live metrics: ' + JSON.stringify(stats) + '\nUser question: ' + q;
+        var res = await Promise.race([
+          window.puter.ai.chat(sysPrompt),
+          new Promise(function(_, rej) { setTimeout(function() { rej(new Error('timeout')); }, 15000); })
+        ]);
+        var text = typeof res === 'string'
+          ? res
+          : (res && res.message && typeof res.message.content === 'string' ? res.message.content : (res && typeof res.text === 'string' ? res.text : ''));
+        if (text && text.trim().length > 4) {
+          return { answer: sanitizeString(text), source: 'puter', stats: stats };
+        }
+      } catch (e) {}
+    }
+    return { answer: offline, source: 'offline', stats: stats };
+  }
+
+  function renderCopilot(container, opts) {
+    opts = opts || {};
+    var host = resolveEl(container);
+    var isInline = opts.mode === 'inline' && Boolean(host);
+    if (!isInline) {
+      var existing = document.getElementById('endlock-copilot-fab');
+      if (existing) return existing;
+    }
+    var panel = makeEl('div', isInline ? {
+      background: 'rgba(15,23,42,0.75)', border: '1px solid rgba(148,163,184,0.2)',
+      borderRadius: '16px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px', color: '#f8fafc'
+    } : {
+      position: 'fixed', bottom: '74px', right: '20px', width: '340px', maxWidth: 'calc(100vw - 32px)',
+      maxHeight: '460px', zIndex: '9990', background: 'rgba(15,23,42,0.96)',
+      border: '1px solid rgba(148,163,184,0.28)', borderRadius: '16px', padding: '14px',
+      display: 'none', flexDirection: 'column', gap: '10px', color: '#f8fafc',
+      boxShadow: '0 20px 50px rgba(0,0,0,0.45)', backdropFilter: 'blur(14px)'
+    });
+    var hdr = makeEl('div', { display: 'flex', justifyContent: 'space-between', alignItems: 'center' });
+    hdr.appendChild(makeEl('div', { fontSize: '13px', fontWeight: '800' }, '✨ Ask AI Co-Pilot'));
+    hdr.appendChild(makeEl('span', { fontSize: '10px', color: '#94a3b8' }, 'Smart Forecast'));
+    panel.appendChild(hdr);
+
+    var chips = makeEl('div', { display: 'flex', flexWrap: 'wrap', gap: '6px' });
+    var log = makeEl('div', {
+      flex: '1', minHeight: isInline ? '140px' : '180px', maxHeight: '240px', overflowY: 'auto',
+      display: 'flex', flexDirection: 'column', gap: '8px', paddingRight: '4px'
+    });
+    function addMsg(role, text, src) {
+      var b = makeEl('div', {
+        padding: '8px 10px', borderRadius: '10px', fontSize: '12px', lineHeight: '1.45',
+        alignSelf: role === 'user' ? 'flex-end' : 'flex-start', maxWidth: '90%',
+        background: role === 'user' ? '#4f46e5' : 'rgba(30,41,59,0.9)', color: '#f8fafc'
+      }, text);
+      if (src) b.title = src === 'puter' ? 'Powered by Puter AI' : 'Offline Smart Summary';
+      log.appendChild(b);
+      log.scrollTop = log.scrollHeight;
+    }
+    addMsg('ai', 'Ask anything about your live records, revenue forecast, escrow balance, or pending approvals.');
+
+    async function send(q) {
+      var text = String(q || '').trim();
+      if (!text) return;
+      addMsg('user', text);
+      var res = await askCopilot(text, opts);
+      addMsg('ai', res.answer, res.source);
+    }
+
+    ['Executive Summary', 'Revenue Forecast', 'Pending & Risks', 'Top Categories'].forEach(function(label) {
+      var c = makeEl('button', {
+        background: 'rgba(99,102,241,0.16)', color: '#c7d2fe', border: '1px solid rgba(99,102,241,0.3)',
+        borderRadius: '8px', padding: '4px 8px', fontSize: '11px', fontWeight: '600', cursor: 'pointer'
+      }, label, { type: 'button' });
+      c.addEventListener('click', function() { send(label); });
+      chips.appendChild(c);
+    });
+    panel.appendChild(chips);
+    panel.appendChild(log);
+
+    var form = makeEl('form', { display: 'flex', gap: '6px' });
+    var inp = makeEl('input', {
+      flex: '1', background: '#020617', border: '1px solid rgba(148,163,184,0.25)',
+      borderRadius: '8px', padding: '7px 10px', color: '#f8fafc', fontSize: '12px'
+    }, null, { type: 'text', placeholder: 'Ask for a forecast or summary...' });
+    var go = makeEl('button', {
+      background: '#4f46e5', color: '#fff', border: 'none', borderRadius: '8px',
+      padding: '7px 12px', fontSize: '12px', fontWeight: '700', cursor: 'pointer'
+    }, 'Ask', { type: 'submit' });
+    form.addEventListener('submit', function(ev) {
+      ev.preventDefault();
+      var v = inp.value; inp.value = '';
+      send(v);
+    });
+    form.appendChild(inp); form.appendChild(go);
+    panel.appendChild(form);
+
+    if (isInline) {
+      clearEl(host);
+      host.appendChild(panel);
+      return panel;
+    }
+    var fab = makeEl('button', {
+      position: 'fixed', bottom: '20px', right: '20px', zIndex: '9991',
+      background: 'linear-gradient(135deg,#4f46e5,#0ea5e9)', color: '#fff', border: 'none',
+      borderRadius: '14px', padding: '10px 16px', fontSize: '12px', fontWeight: '800',
+      cursor: 'pointer', boxShadow: '0 10px 26px rgba(79,70,229,0.4)'
+    }, '✨ Ask AI Co-Pilot', { type: 'button', id: 'endlock-copilot-fab' });
+    fab.addEventListener('click', function() {
+      panel.style.display = panel.style.display === 'none' ? 'flex' : 'none';
+    });
+    (document.body || document.documentElement).appendChild(panel);
+    (document.body || document.documentElement).appendChild(fab);
+    return { button: fab, panel: panel };
+  }
+
+  var workflow = {
+    onEvent: onEvent,
+    addRule: addRule,
+    removeRule: function(id) { rules = rules.filter(function(r) { return r.id !== id; }); },
+    toggleRule: function(id, enabled) {
+      rules.forEach(function(r) { if (r.id === id) r.enabled = enabled === undefined ? !r.enabled : Boolean(enabled); });
+    },
+    getRules: function() { return rules.map(function(r) { return { id: r.id, name: r.name, trigger: r.trigger, enabled: r.enabled, runs: r.runs }; }); },
+    getRunHistory: function() { return runHistory.slice(); },
+    emit: emitEvent,
+    registerDefaultOrderAutomations: registerDefaultOrderAutomations,
+    summarizeLiveDataset: summarizeLiveDataset,
+    askCopilot: askCopilot,
+    renderCopilot: renderCopilot,
+    mountCopilotButton: function(opts) { return renderCopilot(null, Object.assign({}, opts || {}, { mode: 'floating' })); }
+  };
+
+  // -------------------------------------------------------------------------
+  // Chart.js & Grid.js Helpers (with offline native fallbacks)
+  // -------------------------------------------------------------------------
   async function chart(canvasEl, config) {
-    await loadScript(CDN.chart);
-    var canvas = typeof canvasEl === 'string' ? document.querySelector(canvasEl) : canvasEl;
+    var canvas = resolveEl(canvasEl);
     if (!canvas) return null;
-    if (window.Chart) {
-      return new window.Chart(canvas, config);
+    if (canvas.__endlockChart && typeof canvas.__endlockChart.destroy === 'function') {
+      try { canvas.__endlockChart.destroy(); } catch (e) {}
+      canvas.__endlockChart = null;
+    }
+    var loaded = await loadScript(CDN.chart);
+    if (loaded && window.Chart) {
+      try {
+        var inst = new window.Chart(canvas, config);
+        canvas.__endlockChart = inst;
+        return inst;
+      } catch (e) {}
     }
     return null;
   }
 
   async function table(containerEl, columns, rows) {
-    loadCss(CDN.gridjsCss);
-    await loadScript(CDN.gridjs);
-    var el = typeof containerEl === 'string' ? document.querySelector(containerEl) : containerEl;
+    var el = resolveEl(containerEl);
     if (!el) return null;
-    el.innerHTML = '';
-    if (window.gridjs) {
-      var grid = new window.gridjs.Grid({
-        columns: columns,
-        data: rows,
-        search: true,
-        sort: true,
-        pagination: { limit: 5 },
-        style: {
-          table: { 'width': '100%', 'font-family': 'inherit', 'font-size': '13px' }
-        }
-      });
-      grid.render(el);
-      return grid;
+    clearEl(el);
+    loadCss(CDN.gridjsCss);
+    var loaded = await loadScript(CDN.gridjs);
+    var cols = Array.isArray(columns) ? columns : [];
+    var data = Array.isArray(rows) ? rows : [];
+    if (loaded && window.gridjs) {
+      try {
+        var grid = new window.gridjs.Grid({
+          columns: cols,
+          data: data,
+          search: true,
+          sort: true,
+          pagination: { limit: 8 },
+          style: { table: { width: '100%', 'font-family': 'inherit', 'font-size': '13px' } }
+        });
+        grid.render(el);
+        return grid;
+      } catch (e) {}
     }
-    return null;
+    // Offline native table fallback (100% safe DOM)
+    var wrap = makeEl('div', { overflowX: 'auto', border: '1px solid rgba(148,163,184,0.2)', borderRadius: '12px' });
+    var tbl = makeEl('table', { width: '100%', borderCollapse: 'collapse', fontSize: '13px', color: '#e2e8f0' });
+    var thead = makeEl('thead');
+    var htr = makeEl('tr', { borderBottom: '1px solid rgba(148,163,184,0.2)', textAlign: 'left', color: '#94a3b8' });
+    cols.forEach(function(c) {
+      var label = typeof c === 'string' ? c : (c && c.name) || '';
+      htr.appendChild(makeEl('th', { padding: '10px 12px', fontWeight: '600' }, label));
+    });
+    thead.appendChild(htr); tbl.appendChild(thead);
+    var tbody = makeEl('tbody');
+    data.forEach(function(r) {
+      var tr = makeEl('tr', { borderBottom: '1px solid rgba(148,163,184,0.1)' });
+      cols.forEach(function(c, idx) {
+        var key = typeof c === 'string' ? c : (c && c.id);
+        var val = Array.isArray(r) ? r[idx] : (key !== undefined ? r[key] : r[Object.keys(r)[idx]]);
+        tr.appendChild(makeEl('td', { padding: '9px 12px' }, val === undefined || val === null ? '' : String(val)));
+      });
+      tbody.appendChild(tr);
+    });
+    tbl.appendChild(tbody); wrap.appendChild(tbl); el.appendChild(wrap);
+    return tbl;
   }
 
-  async function exportExcel(filename, rows) {
-    await loadScript(CDN.xlsx);
-    if (window.XLSX) {
-      var ws = window.XLSX.utils.json_to_sheet(rows);
-      var wb = window.XLSX.utils.book_new();
-      window.XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
-      window.XLSX.writeFile(wb, filename.endsWith('.xlsx') ? filename : filename + '.xlsx');
-      return true;
-    }
-    return false;
-  }
-
-  async function exportPDF(title, rows) {
-    await loadScript(CDN.jspdf);
-    if (window.jspdf && window.jspdf.jsPDF) {
-      var doc = new window.jspdf.jsPDF();
-      doc.setFontSize(18);
-      doc.text(title || 'Report', 14, 20);
-      doc.setFontSize(11);
-      var y = 30;
-      var headers = rows && rows.length ? Object.keys(rows[0]) : [];
-      doc.text(headers.join(' | '), 14, y);
-      y += 8;
-      (rows || []).slice(0, 30).forEach(function(row) {
-        var line = headers.map(function(h) { return String(row[h] !== undefined ? row[h] : ''); }).join(' | ');
-        doc.text(line.slice(0, 95), 14, y);
-        y += 7;
-        if (y > 280) { doc.addPage(); y = 20; }
-      });
-      doc.save((title || 'report').toLowerCase().replace(/\\s+/g, '_') + '.pdf');
-      return true;
-    }
-    return false;
-  }
+  // Hydrate persisted state from puter.kv when available (silent, non-blocking)
+  setTimeout(function() {
+    ensurePuter().then(function() {
+      syncAuthUser();
+      if (isOnline() && syncQueue.length) syncOfflineQueue();
+    }).catch(function() {});
+  }, 50);
 
   window.EnterpriseAppKernel = {
+    version: '2.0.0',
     auth: auth,
     db: db,
     files: files,
     chart: chart,
     table: table,
     exportExcel: exportExcel,
-    exportPDF: exportPDF
+    exportPDF: exportPDF,
+    toast: toast,
+    payment: payment,
+    security: security,
+    workflow: workflow,
+    docs: docs
   };
-})()
+})();
 ` + '</script>\n';
 
 // Automatic Pre-Render Final Audit Gate (window.FinalAuditHelper)
@@ -2497,6 +6470,7 @@ function buildAuditBootstrapScript(prompt?: string, sourceCode?: string): string
     'SmoothEngine',
     'RealismHelper',
     'SoundHelper',
+    'ProAudioEngine',
     'TextureHelper',
     'ControlHelper',
     'GameHelper',
@@ -3319,6 +7293,36 @@ const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
 
   window.addEventListener('message', function(ev) {
     if (!ev || !ev.data || typeof ev.data !== 'object') return;
+    if (ev.data.__focusPlayGame) {
+      try {
+        var playEl = document.querySelector('#btn-play, [data-play-btn="1"], button[data-hub-action="play"]');
+        if (!playEl) {
+          var btns = document.querySelectorAll('button, [role="button"]');
+          for (var fi = 0; fi < btns.length; fi++) {
+            var b = btns[fi];
+            var br = b.getBoundingClientRect ? b.getBoundingClientRect() : null;
+            if (!br || br.width < 20 || br.height < 16) continue;
+            var txt = String(b.textContent || '').trim();
+            if (/^(?:play(?:\s+now|\s+match|\s+game)?|enter\s*game|play\s*\/\s*enter\s*game|start(?:\s+game|\s+match)?|launch)$/i.test(txt)) {
+              playEl = b;
+              break;
+            }
+          }
+        }
+        if (playEl && typeof playEl.focus === 'function') {
+          var pr = playEl.getBoundingClientRect ? playEl.getBoundingClientRect() : null;
+          if (pr && pr.width > 0 && pr.height > 0) {
+            playEl.focus({ preventScroll: true });
+            return;
+          }
+        }
+        var cv = document.getElementById('renderCanvas') || document.querySelector('canvas');
+        if (cv && typeof cv.focus === 'function') {
+          if (!cv.hasAttribute('tabindex')) cv.setAttribute('tabindex', '0');
+          cv.focus({ preventScroll: true });
+        }
+      } catch (e) {}
+    }
     if (ev.data.__runAiTestInspector) {
       startInspector(ev.data.runId || String(Date.now()), ev.data.mode || 'game', ev.data.maxDurationMs || 45000);
     }
@@ -3364,9 +7368,12 @@ function injectErrorHook(
   appId: string,
   appSecrets?: Record<string, string>,
   creatorFiles?: PromptAttachment[],
-  prompt?: string
+  prompt?: string,
+  creationType?: CreationType,
+  showInlineMixer = false
 ): string {
   let sanitized = ensureBalancedScriptTags(preFlightSanitizeHtml(code));
+  sanitized = sanitizeUntrustedHtmlForZeroTrust(sanitized).html;
   // Sanitize inline <style> blocks (strip accidental nested <style> tags/fences & balance braces)
   sanitized = sanitized.replace(
     /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
@@ -3383,6 +7390,7 @@ function injectErrorHook(
         /\bsrc\s*=/i.test(openTag) ||
         /\btype\s*=\s*["'](?:application\/json|importmap|ld\+json)["']/i.test(openTag) ||
         openTag.includes('peerjs') ||
+        /\bdata-unstoppable-(?:file|gate)\s*=/i.test(openTag) ||
         body.includes('__gameError') ||
         body.includes('__ENDLOCK_') ||
         body.includes('__ENDLOCK_THREE_POLYFILL__') ||
@@ -3395,7 +7403,7 @@ function injectErrorHook(
       const cleanBody = verifyAndRepairJavaScriptSyntax(sanitizeScriptTypeScript(body), isModule);
       const safeBody = cleanBody.replace(/<\/script/gi, '<\\/script');
       let guardedBody = safeBody;
-      if (!isModule && !/^\s*(?:import|export)\s+/m.test(cleanBody)) {
+      if (!isModule && !/^\s*(?:import|export)\s+/m.test(cleanBody) && !/^\s*try\s*\{/.test(cleanBody)) {
         guardedBody = `\ntry {\n${safeBody}\n} catch (err) {\n  console.warn('[Endlock Auto-Heal]', err && err.message ? err.message : err);\n}\n`;
       }
       return `${openTag}${guardedBody}${closeTag}`;
@@ -3428,6 +7436,53 @@ function injectErrorHook(
     needsBabylonKernel && !withDb.includes('__ENDLOCK_BABYLON_AAA_KERNEL__')
       ? BABYLON_AAA_KERNEL_SCRIPT
       : '';
+  const needsEnterpriseKernel =
+    !withDb.includes('__ENDLOCK_ENTERPRISE_APP_KERNEL__') &&
+    ((!needsBabylonKernel &&
+      !needsThreeScript &&
+      !replacedExistingThree &&
+      !withDb.includes('ENDLOCK_UNSTOPPABLE_BUNDLE')) ||
+      /\b(?:EnterpriseAppKernel|__ENDLOCK_ENTERPRISE_APP__|APP_BLUEPRINT)\b/.test(withDb));
+  const enterpriseKernelScript = needsEnterpriseKernel ? ENTERPRISE_APP_KERNEL_SCRIPT : '';
+  const needsPlayGateSafety =
+    !withDb.includes('__ENDLOCK_UNSTOPPABLE_LAUNCH_GATE__') &&
+    (withDb.includes('ENDLOCK_UNSTOPPABLE_BUNDLE') ||
+      /\bid\s*=\s*["'](?:btn-play|screen-start|title-screen|start-screen)["']/i.test(withDb));
+  const playGateScript = needsPlayGateSafety
+    ? `<script data-unstoppable-gate="1">/* __ENDLOCK_UNSTOPPABLE_LAUNCH_GATE__ */
+(function(){
+  if(window.__ENDLOCK_UNSTOPPABLE_LAUNCH_GATE_INSTALLED__)return;
+  window.__ENDLOCK_UNSTOPPABLE_LAUNCH_GATE_INSTALLED__=true;
+  var SEL=['#screen-start','#endlock-hub-ui','[data-screen="start"]','[data-screen="hub"]','#title-screen','#start-screen','.title-overlay'];
+  var RE=/^\\s*(?:play(?:\\s+match|\\s+now|\\s+again)?|enter\\s*game|play\\s*[—\\-/]\\s*enter\\s*game|start(?:\\s+match|\\s+game)?|launch)\\s*$/i;
+  var busy=false;
+  function hide(el){if(!el||!el.style)return;try{el.classList.add('hidden');el.style.setProperty('display','none','important');el.style.visibility='hidden';el.style.pointerEvents='none';el.setAttribute('aria-hidden','true');}catch(e){}}
+  function vis(el){if(!el||!el.style)return false;if(el.getAttribute('aria-hidden')==='true'||el.style.display==='none'||el.style.visibility==='hidden'||(el.classList&&el.classList.contains('hidden')))return false;try{var cs=window.getComputedStyle&&window.getComputedStyle(el);if(cs&&(cs.display==='none'||cs.visibility==='hidden'||cs.opacity==='0'))return false;}catch(e){}return true;}
+  function focusC(){try{var c=document.getElementById('renderCanvas')||document.querySelector('canvas');if(c){if(!c.hasAttribute('tabindex'))c.setAttribute('tabindex','0');c.style.pointerEvents='auto';c.style.touchAction='none';if(c.focus){try{c.focus({preventScroll:true});}catch(e){c.focus();}}var st=window.GameEngine&&window.GameEngine.state;if(st&&st.camera&&st.camera.attachControl){try{st.camera.attachControl(c,true);}catch(e){}}}if(window.focus){try{window.focus();}catch(e){}}}catch(e){}}
+  function enter(ev){try{if(ev&&ev.preventDefault)ev.preventDefault();}catch(e){}try{var K=window.BabylonAAAKernel;if(K&&K.hub&&K.hub.dismiss)K.hub.dismiss({silent:true});if(K&&K.locker&&K.locker.close)K.locker.close();if(K&&K.forge&&K.forge.close)K.forge.close();}catch(e){}for(var i=0;i<SEL.length;i++){var ns=document.querySelectorAll(SEL[i]);for(var j=0;j<ns.length;j++)hide(ns[j]);}hide(document.getElementById('screen-pause'));hide(document.getElementById('screen-end'));var h=document.getElementById('hud-layer');if(h&&h.style){try{h.classList.remove('hidden');h.style.setProperty('display',h.getAttribute('data-display')||'flex','important');h.style.visibility='visible';h.style.pointerEvents='none';h.setAttribute('aria-hidden','false');}catch(e){}}focusC();var playing=false;try{playing=Boolean(window.Gameplay&&window.Gameplay.getState&&window.Gameplay.getState().phase==='playing');}catch(e){}if(!playing&&!busy){busy=true;try{if(window.Gameplay&&window.Gameplay.start)window.Gameplay.start();else{if(window.GameEngine&&window.GameEngine.setPaused)window.GameEngine.setPaused(false);if(window.EventBus&&window.EventBus.emit)window.EventBus.emit((window.GameEvents&&window.GameEvents.MATCH_START)||'MATCH_START',{});}}catch(e){}setTimeout(function(){busy=false;},120);}setTimeout(focusC,30);}
+  window.__endlockEnterGame=enter;
+  document.addEventListener('click',function(ev){var t=ev&&ev.target;if(!t||!t.closest)return;var b=t.closest('#btn-play,[data-play-btn],#screen-start button,[data-screen="start"] button,#title-screen button,#start-screen button');if(!b)return;if(b.id==='btn-play'||b.hasAttribute('data-play-btn')||RE.test((b.textContent||'').trim()))enter(ev);},false);
+  window.addEventListener('keydown',function(ev){if(!ev||(ev.key!=='Enter'&&ev.code!=='Space'&&ev.key!==' '))return;var tg=ev.target&&ev.target.tagName?ev.target.tagName.toLowerCase():'';if(tg==='input'||tg==='textarea'||tg==='select')return;for(var i=0;i<SEL.length;i++){if(vis(document.querySelector(SEL[i]))){enter(ev);return;}}},false);
+  var prep=function(){var c=document.getElementById('renderCanvas')||document.querySelector('canvas');if(c){if(!c.hasAttribute('tabindex'))c.setAttribute('tabindex','0');c.style.touchAction='none';c.addEventListener('pointerdown',focusC,{passive:true});}var b=document.getElementById('btn-play');if(b&&b.style){b.style.pointerEvents='auto';b.style.cursor='pointer';}};
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',prep);else prep();
+})();
+<` + `/script>\n`
+    : '';
+  const inferredAudioMode: 'game' | 'app' =
+    creationType === 'game' ||
+    needsBabylonKernel ||
+    needsThreeScript ||
+    replacedExistingThree ||
+    withDb.includes('ENDLOCK_UNSTOPPABLE_BUNDLE')
+      ? 'game'
+      : 'app';
+  const audioConfigScript = withDb.includes('__ENDLOCK_AUDIO_CONFIG__')
+    ? ''
+    : buildProAudioConfigScript({
+        prompt,
+        mode: inferredAudioMode,
+        showInlineMixer,
+      });
   const helpersScript = withDb.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')
     ? ''
     : buildPreviewRuntimeHelpersScript(appSecrets, creatorFiles);
@@ -3437,7 +7492,13 @@ function injectErrorHook(
   const inspectorScript = withDb.includes('__ENDLOCK_AI_TEST_INSPECTOR__') ? '' : AI_TEST_INSPECTOR_SCRIPT;
   const designSystemTags = buildDesignSystemHeadTags(withDb, Boolean(helpersScript));
   const errorHook = withDb.includes('__gameError') ? '' : ERROR_HOOK;
-  const headPayload = `${errorHook}${designSystemTags}${threeScriptTag}${babylonKernelScript}${helpersScript}${hardeningScript}${auditMetaScript}${auditGateScript}${inspectorScript}`;
+  const zeroTrustCspMeta = /http-equiv\s*=\s*["']Content-Security-Policy["']/i.test(withDb)
+    ? ''
+    : buildZeroTrustCspMetaTag();
+  const zeroTrustShieldScript = withDb.includes('__ENDLOCK_ZERO_TRUST_SHIELD__')
+    ? ''
+    : buildZeroTrustShieldScript({ showBadge: false, appTitle: prompt || appId });
+  const headPayload = `${zeroTrustCspMeta}${zeroTrustShieldScript}${errorHook}${designSystemTags}${threeScriptTag}${babylonKernelScript}${enterpriseKernelScript}${audioConfigScript}${helpersScript}${hardeningScript}${playGateScript}${auditMetaScript}${auditGateScript}${inspectorScript}`;
   if (!headPayload) return withDb;
   if (/<head[^>]*>/i.test(withDb)) {
     return withDb.replace(/<head[^>]*>/i, (m) => `${m}${headPayload}`);
@@ -3451,7 +7512,8 @@ function buildImportMapPreviewHtml(
   appId: string,
   appSecrets?: Record<string, string>,
   creatorFiles?: PromptAttachment[],
-  prompt?: string
+  prompt?: string,
+  showInlineMixer = false
 ): string {
   const dbScriptTag = buildEndlockDbBootstrapScript(appId);
   const cleanFiles = sanitizeVirtualFiles(rawFiles, creationType);
@@ -3507,6 +7569,10 @@ function buildImportMapPreviewHtml(
   const runtimeHelpersScript = buildPreviewRuntimeHelpersScript(appSecrets, creatorFiles);
   const threeHeadScript = usesThree ? buildThreeJsScriptTags().trim() : '';
   const babylonHeadScript = usesBabylon ? BABYLON_AAA_KERNEL_SCRIPT.trim() : '';
+  const enterpriseHeadScript =
+    (creationType !== 'game' && !usesBabylon && !usesThree) || /\bEnterpriseAppKernel\b/.test(allSource)
+      ? ENTERPRISE_APP_KERNEL_SCRIPT.trim()
+      : '';
   const auditMetaScript = buildAuditBootstrapScript(prompt, allSource);
 
   return `<!DOCTYPE html>
@@ -3514,13 +7580,17 @@ function buildImportMapPreviewHtml(
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    ${buildZeroTrustCspMetaTag().trim()}
     <title>Endlock Preview</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    ${buildZeroTrustShieldScript({ showBadge: false, appTitle: prompt || appId }).trim()}
     ${dbScriptTag}
     ${threeHeadScript}
     ${babylonHeadScript}
+    ${enterpriseHeadScript}
+    ${buildProAudioConfigScript({ prompt, mode: creationType === 'game' ? 'game' : 'app', showInlineMixer }).trim()}
     ${runtimeHelpersScript}
     ${RUNTIME_HARDENING_SCRIPT}
     ${auditMetaScript}
@@ -3917,6 +7987,7 @@ export function PreviewFrame({
   buildHealthAllClear = true,
   onFixConsoleIssues,
   onAutoFixPlaytest,
+  hideAiTest = false,
 }: PreviewFrameProps) {
   const { t } = useLanguage();
   const [internalVibe, setInternalVibe] = useState<BrandVibeId | null>(null);
@@ -3980,6 +8051,81 @@ export function PreviewFrame({
   const [playtestChecked, setPlaytestChecked] = useState({ done: 0, total: 0 });
   const [playtestAction, setPlaytestAction] = useState('Starting inspection…');
   const [playtestReport, setPlaytestReport] = useState<AiPlaytestReport | null>(null);
+  const [showAbuseModal, setShowAbuseModal] = useState(false);
+  const [abuseReason, setAbuseReason] = useState('Phishing / Scam');
+  const audioMixerRef = useRef<HTMLDivElement>(null);
+  const [showAudioMixer, setShowAudioMixer] = useState(false);
+  const [audioSfxVolume, setAudioSfxVolume] = useState<number>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('endlock_pro_audio_mixer_v1') || '{}');
+      return typeof saved.sfxVolume === 'number' ? Math.max(0, Math.min(1, saved.sfxVolume)) : 0.78;
+    } catch {
+      return 0.78;
+    }
+  });
+  const [audioMusicVolume, setAudioMusicVolume] = useState<number>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('endlock_pro_audio_mixer_v1') || '{}');
+      return typeof saved.musicVolume === 'number' ? Math.max(0, Math.min(1, saved.musicVolume)) : 0.36;
+    } catch {
+      return 0.36;
+    }
+  });
+  const [audioMuted, setAudioMuted] = useState<boolean>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('endlock_pro_audio_mixer_v1') || '{}');
+      return Boolean(saved.muted);
+    } catch {
+      return false;
+    }
+  });
+  const audioDisabledByPrompt = useMemo(() => promptRequestsAudioDisabled(prompt), [prompt]);
+  const musicDisabledByPrompt = useMemo(() => promptRequestsMusicDisabled(prompt), [prompt]);
+  const [audioOverrideEnabled, setAudioOverrideEnabled] = useState<boolean | null>(null);
+  const effectiveAudioEnabled =
+    audioOverrideEnabled !== null ? audioOverrideEnabled : !audioDisabledByPrompt;
+  const [audioMood, setAudioMood] = useState<ProAudioMood>(() =>
+    isGame && !musicDisabledByPrompt ? 'calm' : 'off'
+  );
+  useEffect(() => {
+    setAudioOverrideEnabled(null);
+    setAudioMood(isGame && !musicDisabledByPrompt ? 'calm' : 'off');
+  }, [prompt, isGame, musicDisabledByPrompt]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'endlock_pro_audio_mixer_v1',
+        JSON.stringify({ sfxVolume: audioSfxVolume, musicVolume: audioMusicVolume, muted: audioMuted })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [audioSfxVolume, audioMusicVolume, audioMuted]);
+  const postAudioMixer = useCallback(
+    (patch?: { enabled?: boolean; sfxVolume?: number; musicVolume?: number; muted?: boolean; mood?: ProAudioMood; testSfx?: string }) => {
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          {
+            __proAudioMixer: {
+              enabled: patch?.enabled ?? effectiveAudioEnabled,
+              sfxVolume: patch?.sfxVolume ?? audioSfxVolume,
+              musicVolume: patch?.musicVolume ?? audioMusicVolume,
+              muted: patch?.muted ?? (audioMuted || !(patch?.enabled ?? effectiveAudioEnabled)),
+              ...(patch?.mood !== undefined ? { mood: patch.mood } : {}),
+              ...(patch?.testSfx ? { testSfx: patch.testSfx } : {}),
+            },
+          },
+          '*'
+        );
+      } catch {
+        // ignore cross-origin postMessage
+      }
+    },
+    [effectiveAudioEnabled, audioSfxVolume, audioMusicVolume, audioMuted]
+  );
+  const postAudioMixerRef = useRef(postAudioMixer);
+  postAudioMixerRef.current = postAudioMixer;
+  const [abuseSubmitted, setAbuseSubmitted] = useState(false);
   const playtestRunIdRef = useRef<string | null>(null);
   const playtestTimeoutRef = useRef<number | null>(null);
   const consoleErrorsRef = useRef<PreviewConsoleEntry[]>([]);
@@ -4019,8 +8165,13 @@ export function PreviewFrame({
       for (const [fp, content] of Object.entries(nextSanitized)) {
         if (/\.js$/i.test(fp) && typeof content === 'string') {
           const stripped = sanitizeScriptTypeScript(content);
-          const isMod = /^\s*(?:import|export)\s+/m.test(stripped);
-          nextSanitized[fp] = sanitizeGeneratedJS(stripped, isMod).replace(/<\/script/gi, '<\\/script');
+          const zt = sanitizeUntrustedCodeForZeroTrust(stripped).code;
+          const isMod = /^\s*(?:import|export)\s+/m.test(zt);
+          nextSanitized[fp] = sanitizeGeneratedJS(zt, isMod).replace(/<\/script/gi, '<\\/script');
+        } else if (/\.(?:ts|tsx|jsx)$/i.test(fp) && typeof content === 'string') {
+          nextSanitized[fp] = sanitizeUntrustedCodeForZeroTrust(content).code;
+        } else if (/\.html?$/i.test(fp) && typeof content === 'string') {
+          nextSanitized[fp] = sanitizeUntrustedHtmlForZeroTrust(content).html;
         } else if (/\.css$/i.test(fp) && typeof content === 'string') {
           nextSanitized[fp] = sanitizeInlineCssBlock(content);
         }
@@ -4067,8 +8218,27 @@ export function PreviewFrame({
       return displayedCode;
     }
     if (!isCompleteHtmlDocument(displayedCode)) return '';
-    return injectErrorHook(displayedCode, resolvedAppId, runtimeSecrets, creatorFiles, lastPromptRef.current);
-  }, [displayedCode, activeFiles, resolvedAppId, runtimeSecrets, creatorFiles]);
+    return injectErrorHook(displayedCode, resolvedAppId, runtimeSecrets, creatorFiles, lastPromptRef.current, creationType, false);
+  }, [displayedCode, activeFiles, resolvedAppId, runtimeSecrets, creatorFiles, creationType]);
+
+  // Freeze the live iframe srcDoc while follow-up edits run so preview stays visible and reloads once ready
+  const [committedSrcDoc, setCommittedSrcDoc] = useState<string>(() => srcDocHtml);
+  const lastLoadedSrcDocRef = useRef<string>('');
+  useEffect(() => {
+    if (!loading) {
+      if (srcDocHtml) {
+        setCommittedSrcDoc(srcDocHtml);
+      } else if (!code?.trim() && (!files || Object.keys(files).length === 0)) {
+        setCommittedSrcDoc('');
+        lastLoadedSrcDocRef.current = '';
+      }
+    } else if (!committedSrcDoc && srcDocHtml) {
+      setCommittedSrcDoc(srcDocHtml);
+    }
+  }, [loading, srcDocHtml, code, files, committedSrcDoc]);
+
+  const activeSrcDoc = loading ? committedSrcDoc : srcDocHtml || committedSrcDoc;
+  const isHotReloadEditing = loading && Boolean(committedSrcDoc);
 
   const clearRevealTimer = useCallback(() => {
     if (revealTimerRef.current !== null) {
@@ -4207,7 +8377,11 @@ export function PreviewFrame({
 
   useEffect(() => {
     clearRevealTimer();
-    if (!srcDocHtml || loading || hasError) {
+    if (!activeSrcDoc || loading || (hasError && !committedSrcDoc)) {
+      setIsIframeRendering(false);
+      return;
+    }
+    if (lastLoadedSrcDocRef.current === activeSrcDoc) {
       setIsIframeRendering(false);
       return;
     }
@@ -4219,9 +8393,10 @@ export function PreviewFrame({
       clearRevealTimer();
       window.clearTimeout(safetyTimer);
     };
-  }, [srcDocHtml, loading, hasError, clearRevealTimer]);
+  }, [activeSrcDoc, loading, hasError, committedSrcDoc, clearRevealTimer]);
 
   const handleIframeLoad = useCallback(() => {
+    lastLoadedSrcDocRef.current = activeSrcDoc;
     scheduleReveal(180);
     if (iframeRef.current) {
       iframeRef.current.focus();
@@ -4229,15 +8404,24 @@ export function PreviewFrame({
         iframeRef.current.contentWindow?.postMessage({ __runFinalAudit: true, prompt: lastPromptRef.current }, '*');
         iframeRef.current.contentWindow?.postMessage({ __setInspect3D: inspect3D }, '*');
         iframeRef.current.contentWindow?.postMessage({ __requestGameConfig: true }, '*');
+        iframeRef.current.contentWindow?.postMessage({ __focusPlayGame: true }, '*');
         const preset = getBrandVibeById(activeVibe);
         if (preset) {
           iframeRef.current.contentWindow?.postMessage({ __setBrandVibe: preset }, '*');
         }
+        postAudioMixer();
+        window.setTimeout(() => {
+          try {
+            iframeRef.current?.contentWindow?.postMessage({ __focusPlayGame: true }, '*');
+          } catch {
+            // ignore cross-origin postMessage
+          }
+        }, 220);
       } catch {
         // ignore cross-origin postMessage
       }
     }
-  }, [scheduleReveal, inspect3D, activeVibe]);
+  }, [activeSrcDoc, scheduleReveal, inspect3D, activeVibe, postAudioMixer]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
@@ -4276,7 +8460,25 @@ export function PreviewFrame({
         total?: number;
         action?: string;
         report?: Partial<AiPlaytestReport>;
+        __zeroTrustReportAbuse?: boolean;
+        __proAudioState?: {
+          mood?: ProAudioMood;
+          muted?: boolean;
+          enabled?: boolean;
+        };
       };
+      if (payload.__zeroTrustReportAbuse) {
+        setAbuseSubmitted(true);
+        window.setTimeout(() => setAbuseSubmitted(false), 3200);
+        return;
+      }
+      if (payload.__proAudioState && typeof payload.__proAudioState === 'object') {
+        const st = payload.__proAudioState;
+        if (st.mood === 'calm' || st.mood === 'intense' || st.mood === 'victory' || st.mood === 'off') {
+          setAudioMood(st.mood);
+        }
+        return;
+      }
       if (payload.__previewReady) {
         scheduleReveal(150);
         try {
@@ -4286,6 +8488,7 @@ export function PreviewFrame({
           if (preset) {
             iframeRef.current?.contentWindow?.postMessage({ __setBrandVibe: preset }, '*');
           }
+          postAudioMixerRef.current();
         } catch {
           // ignore cross-origin postMessage
         }
@@ -4525,6 +8728,24 @@ export function PreviewFrame({
     };
   }, [showExportMenu]);
 
+  useEffect(() => {
+    if (!showAudioMixer) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (audioMixerRef.current && !audioMixerRef.current.contains(e.target as Node)) {
+        setShowAudioMixer(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowAudioMixer(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showAudioMixer]);
+
   const triggerBlobDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -4545,13 +8766,13 @@ export function PreviewFrame({
     const standaloneHtml = hasCodeFiles(activeFiles) && activeFiles
       ? buildStandaloneExportHtml(
           activeFiles,
-          buildImportMapPreviewHtml(activeFiles, creationType, resolvedAppId, {}, creatorFiles),
+          buildImportMapPreviewHtml(activeFiles, creationType, resolvedAppId, {}, creatorFiles, lastPromptRef.current, true),
           creationType,
           resolvedAppId
         )
       : buildStandaloneExportHtml(
           undefined,
-          injectErrorHook(displayedCode, resolvedAppId, {}, creatorFiles),
+          injectErrorHook(displayedCode, resolvedAppId, {}, creatorFiles, lastPromptRef.current, creationType, true),
           creationType,
           resolvedAppId
         );
@@ -4598,13 +8819,13 @@ export function PreviewFrame({
     }
   };
 
-  const hasRenderableProject = Boolean(srcDocHtml);
+  const hasRenderableProject = Boolean(activeSrcDoc);
 
   return (
     <div className="relative flex h-full w-full min-h-0 flex-1 flex-col">
       <div data-tour="visual-edit-vibe" className="shrink-0">
       {/* Ultra-slim single-row utility & publish bar (zero decorative URL chrome) */}
-      {hasRenderableProject && !loading && (
+      {hasRenderableProject && (!loading || isHotReloadEditing) && (
         <div className="relative z-20 flex flex-wrap items-center gap-1.5 border-b border-[#E2E8F0] bg-white px-3 py-1.5">
           <button
             type="button"
@@ -4626,36 +8847,39 @@ export function PreviewFrame({
                 : `🖥️ Console (${consoleErrors.length})`}
             </span>
           </button>
-          <button
-            type="button"
-            onClick={handleStartPlaytest}
-            disabled={isIframeRendering}
-            title={
-              isGame
-                ? 'Run autonomous full-coverage AI Test (clicks Start, tests WASD/Arrows/Space/mouse drag, checks FPS, instant death, score, HUD overflow & console errors)'
-                : 'Run autonomous full-coverage AI Test (clicks every tab, link, button, input, filter & modal; checks dead buttons, blank routes, overflow, missing charts & console errors)'
-            }
-            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-all disabled:opacity-50 ${
-              playtestRunning
-                ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
-                : playtestReport
-                  ? playtestReport.issues.length > 0
-                    ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                    : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
-            }`}
-          >
-            {playtestRunning ? (
-              <Loader2 size={12} className="animate-spin text-indigo-600" />
-            ) : (
-              <Bot size={12} className={playtestReport ? 'text-current' : 'text-indigo-500'} />
-            )}
-            <span className="tabular-nums">
-              {playtestRunning
-                ? `🤖 Testing… ${Math.max(1, Math.round(playtestElapsedMs / 1000))}s`
-                : '🤖 AI Test'}
-            </span>
-          </button>
+          {!hideAiTest && (
+            <button
+              type="button"
+              data-tour="ai-test"
+              onClick={handleStartPlaytest}
+              disabled={isIframeRendering || isHotReloadEditing}
+              title={
+                isGame
+                  ? 'Run autonomous full-coverage AI Test (clicks Start, tests WASD/Arrows/Space/mouse drag, checks FPS, instant death, score, HUD overflow & console errors)'
+                  : 'Run autonomous full-coverage AI Test (clicks every tab, link, button, input, filter & modal; checks dead buttons, blank routes, overflow, missing charts & console errors)'
+              }
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-all disabled:opacity-50 ${
+                playtestRunning
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                  : playtestReport
+                    ? playtestReport.issues.length > 0
+                      ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                      : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              {playtestRunning ? (
+                <Loader2 size={12} className="animate-spin text-indigo-600" />
+              ) : (
+                <Bot size={12} className={playtestReport ? 'text-current' : 'text-indigo-500'} />
+              )}
+              <span className="tabular-nums">
+                {playtestRunning
+                  ? `🤖 Testing… ${Math.max(1, Math.round(playtestElapsedMs / 1000))}s`
+                  : '🤖 AI Test'}
+              </span>
+            </button>
+          )}
           {onPolishUI && (
             <button
               type="button"
@@ -4686,11 +8910,190 @@ export function PreviewFrame({
             />
           </button>
 
+          <div ref={audioMixerRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowAudioMixer(prev => !prev)}
+              aria-expanded={showAudioMixer}
+              aria-label="Audio Mixer"
+              title={
+                !effectiveAudioEnabled
+                  ? 'Audio disabled by your prompt (click to enable)'
+                  : audioMuted
+                    ? 'Audio muted (click to adjust SFX & Music)'
+                    : 'ProAudioEngine Mixer — adjust SFX, Music, and Mute All'
+              }
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                !effectiveAudioEnabled || audioMuted
+                  ? 'border-slate-200 bg-slate-100 text-slate-500 hover:border-slate-300 hover:text-slate-800'
+                  : showAudioMixer
+                    ? 'border-sky-300 bg-sky-50 text-sky-800 ring-1 ring-sky-200'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-sky-300 hover:bg-sky-50/60 hover:text-slate-900'
+              }`}
+            >
+              {!effectiveAudioEnabled || audioMuted ? (
+                <VolumeX size={12} className="text-slate-400" />
+              ) : (
+                <Volume2 size={12} className="text-sky-600" />
+              )}
+              <span>
+                {!effectiveAudioEnabled
+                  ? '🔇 Audio Off'
+                  : audioMuted
+                    ? '🔇 Muted'
+                    : '🔊 Audio Mixer'}
+              </span>
+              {effectiveAudioEnabled && !audioMuted && isGame && audioMood !== 'off' && (
+                <span className="hidden text-[10px] font-medium capitalize text-slate-400 xl:inline">
+                  · {audioMood}
+                </span>
+              )}
+            </button>
+
+            {showAudioMixer && (
+              <div
+                role="dialog"
+                aria-label="Audio Mixer controls"
+                className="absolute left-0 top-full z-40 mt-1.5 w-64 rounded-2xl border border-[#E2E8F0] bg-white/95 p-3.5 text-slate-800 shadow-xl shadow-slate-900/12 backdrop-blur-md"
+              >
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                    <Music size={13} className="text-sky-600" />
+                    <span>Audio Mixer</span>
+                  </div>
+                  {effectiveAudioEnabled ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !audioMuted;
+                        setAudioMuted(next);
+                        postAudioMixer({ muted: next });
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                        audioMuted
+                          ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {audioMuted ? <VolumeX size={11} /> : <Volume2 size={11} />}
+                      <span>{audioMuted ? 'Unmute' : 'Mute All'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAudioOverrideEnabled(true);
+                        setAudioMuted(false);
+                        const nextMood: ProAudioMood = isGame ? 'calm' : 'off';
+                        setAudioMood(nextMood);
+                        postAudioMixer({ enabled: true, muted: false, mood: nextMood, testSfx: 'ui_pop' });
+                      }}
+                      className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-sky-600"
+                    >
+                      Enable
+                    </button>
+                  )}
+                </div>
+
+                {!effectiveAudioEnabled && (
+                  <p className="mb-3 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-500">
+                    Audio is off because your prompt asked for no sound.
+                  </p>
+                )}
+
+                <div className="space-y-3">
+                  <div>
+                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                      <label htmlFor="endlock-mixer-sfx" className="font-semibold text-slate-700">
+                        SFX
+                      </label>
+                      <span className="font-mono text-[10.5px] tabular-nums text-slate-500">
+                        {Math.round(audioSfxVolume * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="endlock-mixer-sfx"
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round(audioSfxVolume * 100)}
+                      disabled={!effectiveAudioEnabled}
+                      onChange={e => {
+                        const v = Number(e.target.value) / 100;
+                        setAudioSfxVolume(v);
+                        if (audioMuted && v > 0) setAudioMuted(false);
+                        postAudioMixer({ sfxVolume: v, muted: false });
+                      }}
+                      onPointerUp={() => postAudioMixer({ testSfx: 'ui_pop' })}
+                      onKeyUp={() => postAudioMixer({ testSfx: 'ui_pop' })}
+                      className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-slate-200 accent-sky-600 disabled:cursor-not-allowed disabled:opacity-45"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                      <label htmlFor="endlock-mixer-music" className="font-semibold text-slate-700">
+                        Music
+                      </label>
+                      <span className="font-mono text-[10.5px] tabular-nums text-slate-500">
+                        {Math.round(audioMusicVolume * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="endlock-mixer-music"
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round(audioMusicVolume * 100)}
+                      disabled={!effectiveAudioEnabled}
+                      onChange={e => {
+                        const v = Number(e.target.value) / 100;
+                        setAudioMusicVolume(v);
+                        if (audioMuted && v > 0) setAudioMuted(false);
+                        postAudioMixer({ musicVolume: v, muted: false });
+                      }}
+                      className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-slate-200 accent-sky-600 disabled:cursor-not-allowed disabled:opacity-45"
+                    />
+                  </div>
+
+                  {isGame && effectiveAudioEnabled && (
+                    <div className="pt-0.5">
+                      <div className="mb-1.5 text-[11px] font-semibold text-slate-700">
+                        Music Mood
+                      </div>
+                      <div className="grid grid-cols-4 gap-1 rounded-lg bg-slate-100 p-0.5">
+                        {(['calm', 'intense', 'victory', 'off'] as const).map(mood => (
+                          <button
+                            key={mood}
+                            type="button"
+                            onClick={() => {
+                              setAudioMood(mood);
+                              if (audioMuted && mood !== 'off') setAudioMuted(false);
+                              postAudioMixer({ mood, muted: mood === 'off' ? audioMuted : false });
+                            }}
+                            className={`rounded-md px-1.5 py-1 text-[10.5px] font-semibold capitalize transition-colors ${
+                              audioMood === mood
+                                ? 'bg-white text-slate-900 shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {mood}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           {hasGenerated && !hasError && (
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
               <div ref={exportMenuRef} className="relative">
                 <button
                   type="button"
+                  data-tour="export-project"
                   onClick={() => setShowExportMenu(s => !s)}
                   disabled={exportingZip}
                   className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition-all hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
@@ -4876,7 +9279,7 @@ export function PreviewFrame({
 
       {/* Preview area — unobstructed 100% viewport */}
       <div className="relative min-h-0 flex-1 h-full w-full overflow-hidden bg-[#f8fafc]">
-        {loading ? (
+        {loading && !isHotReloadEditing ? (
           <div className="flex h-full flex-col items-center justify-center gap-4">
             <div className="relative">
               <div
@@ -4898,7 +9301,7 @@ export function PreviewFrame({
             </p>
             <p className="text-xs text-slate-500">{t.preview.mayTakeSeconds}</p>
           </div>
-        ) : hasError ? (
+        ) : hasError && !activeSrcDoc ? (
           <div className="flex h-full flex-col items-center justify-center gap-6">
             <div className="relative">
               <div className="absolute inset-0 animate-pulse rounded-3xl bg-red-500/10 blur-2xl" />
@@ -4918,17 +9321,27 @@ export function PreviewFrame({
               Retry
             </button>
           </div>
-        ) : srcDocHtml ? (
+        ) : activeSrcDoc ? (
           <div className="relative flex h-full w-full overflow-hidden">
             <div
               className="relative h-full min-w-0 flex-1"
               onPointerDown={() => {
-                if (!isIframeRendering) {
+                if (!isIframeRendering || isHotReloadEditing) {
                   iframeRef.current?.focus();
                 }
               }}
             >
-              {isIframeRendering && (
+              {isHotReloadEditing && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="pointer-events-none absolute top-3 left-1/2 z-40 inline-flex -translate-x-1/2 items-center gap-2 rounded-full border border-cyan-400/50 bg-slate-950/90 px-4 py-1.5 text-xs font-semibold text-cyan-100 shadow-xl shadow-cyan-950/50 backdrop-blur-md"
+                >
+                  <Loader2 size={13} className="animate-spin text-emerald-400" />
+                  <span className="whitespace-nowrap">✨ Applying edits...</span>
+                </div>
+              )}
+              {isIframeRendering && !isHotReloadEditing && (
                 <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3.5 bg-slate-50/95 backdrop-blur-xs">
                   <div className="relative flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-indigo-50 to-cyan-50 ring-1 ring-indigo-200 shadow-sm">
                     <Loader2 size={28} className="animate-spin text-indigo-600" />
@@ -5327,12 +9740,98 @@ export function PreviewFrame({
                 title={isGame ? t.preview.liveGamePreview : t.preview.liveAppPreview}
                 className={`h-full w-full border-0 outline-none transition-opacity duration-200 ${
                   isGame ? 'bg-[#0f172a]' : 'bg-[#f8fafc]'
-                } ${isIframeRendering ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'}`}
+                } ${isIframeRendering && !isHotReloadEditing ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100'}`}
                 tabIndex={0}
-                sandbox="allow-scripts allow-pointer-lock allow-downloads"
-                srcDoc={srcDocHtml}
+                sandbox={ZERO_TRUST_IFRAME_SANDBOX}
+                srcDoc={activeSrcDoc}
                 onLoad={handleIframeLoad}
               />
+              <div className="pointer-events-auto absolute bottom-2.5 left-2.5 z-20 flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-slate-950/85 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 shadow-lg shadow-black/30 backdrop-blur-md">
+                <ShieldCheck size={12} className="shrink-0 text-emerald-400" />
+                <span className="whitespace-nowrap">Zero-Trust Protected</span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAbuseSubmitted(false);
+                    setShowAbuseModal(v => !v);
+                  }}
+                  className="inline-flex items-center gap-1 whitespace-nowrap text-rose-300 underline-offset-2 transition-colors hover:text-rose-200 hover:underline"
+                >
+                  <Flag size={10} />
+                  <span>Report Abuse</span>
+                </button>
+              </div>
+              {showAbuseModal && (
+                <div
+                  role="dialog"
+                  aria-label="Report abuse"
+                  className="absolute bottom-11 left-2.5 z-30 w-64 rounded-xl border border-slate-700/80 bg-slate-950/95 p-3.5 text-slate-100 shadow-2xl shadow-black/50 backdrop-blur-xl"
+                >
+                  {abuseSubmitted ? (
+                    <p className="text-xs font-semibold text-emerald-300">
+                      Report submitted. Thank you for helping keep the studio safe.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-white">Report Abuse</span>
+                        <button
+                          type="button"
+                          aria-label="Close report dialog"
+                          onClick={() => setShowAbuseModal(false)}
+                          className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                      <select
+                        value={abuseReason}
+                        onChange={e => setAbuseReason(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                      >
+                        <option value="Phishing / Scam">Phishing / Scam</option>
+                        <option value="Malicious behavior">Malicious behavior</option>
+                        <option value="Inappropriate content">Inappropriate content</option>
+                        <option value="Other">Other</option>
+                      </select>
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowAbuseModal(false)}
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:text-white"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            try {
+                              const prev = JSON.parse(localStorage.getItem('endlock_abuse_reports') || '[]');
+                              if (Array.isArray(prev)) {
+                                prev.unshift({
+                                  id: `RPT-${Date.now().toString(36).toUpperCase()}`,
+                                  reason: abuseReason,
+                                  projectId: projectId || 'preview',
+                                  timestamp: new Date().toISOString(),
+                                });
+                                localStorage.setItem('endlock_abuse_reports', JSON.stringify(prev.slice(0, 50)));
+                              }
+                            } catch {
+                              // ignore storage errors
+                            }
+                            setAbuseSubmitted(true);
+                            window.setTimeout(() => setShowAbuseModal(false), 1800);
+                          }}
+                          className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+                        >
+                          Submit
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {showTweakPanel && gameConfigEntries.length > 0 && (

@@ -28,6 +28,7 @@ import { ensureFreshKiloToken, getActiveKiloToken } from '@/services/kiloAuth';
 import { sanitizeScriptTypeScript } from '@/utils/stripTypeScript';
 import { calculatePromptCost } from '@/utils/buildCredits';
 import { getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
+import { promptRequestsAudioDisabled } from '@/utils/gameRuntimeHelpers';
 import {
   BYOK_KEY_STORAGE_KEY,
   BYOK_PROVIDER_STORAGE_KEY,
@@ -86,8 +87,8 @@ export interface FrontierModelOption {
 export const FRONTIER_MODEL_OPTIONS: FrontierModelOption[] = [
   {
     id: 'kilo-auto/free',
-    label: 'Auto Free',
-    shortLabel: 'Auto Free',
+    label: 'Puter.js Free',
+    shortLabel: 'Puter.js',
     badge: 'Free',
     isFreeTier: true,
   },
@@ -445,8 +446,23 @@ export function clearStoredByokConfig(): void {
   emitQuotaUpdate();
 }
 
+export function isTransientRateLimitError(msg: string): boolean {
+  return /\b429\b|rate[\s_-]*limit|too[\s_-]*many[\s_-]*requests|temporarily[\s_-]*(?:busy|unavailable)|overloaded|try[\s_-]*again[\s_-]*shortly/i.test(
+    msg
+  );
+}
+
 export function isCreditOrQuotaError(msg: string): boolean {
-  return /insufficient|credit|balance|quota|fund|billing|payment|402|429|rate\s*limit|too\s*many\s*requests|exceeded|usage\s*limit|daily\s*limit|allowance/i.test(
+  if (/puter(?:\.js)?/i.test(msg) && !/billing|payment\s*required|\b402\b/i.test(msg)) {
+    return false;
+  }
+  if (
+    isTransientRateLimitError(msg) &&
+    !/insufficient|out\s*of\s*credit|zero\s*balance|billing|payment\s*required|\b402\b/i.test(msg)
+  ) {
+    return false;
+  }
+  return /insufficient|out\s*of\s*credit|credit\s*(?:exhausted|depleted|balance)|balance\s*(?:too\s*low|exhausted|zero)|quota\s*(?:exceeded|exhausted)|billing|payment\s*required|\b402\b|usage\s*limit\s*reached/i.test(
     msg
   );
 }
@@ -1560,7 +1576,250 @@ async function callOpenAiByokSingle(
 }
 
 // ---------------------------------------------------------------------------
-// Unified AI Router (Optional Browser BYOK -> Default /api/chat Kilo Gateway)
+// Real Email Validation (Shared with Mandatory Puter.js Creator Gate)
+// ---------------------------------------------------------------------------
+
+const BLOCKED_EMAIL_DOMAINS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'test.org',
+  'test.net',
+  'fake.com',
+  'fake.org',
+  'fakeinbox.com',
+  'invalid',
+  'localhost',
+  'local',
+  'mailinator.com',
+  'tempmail.com',
+  'temp-mail.org',
+  'temp-mail.io',
+  'guerrillamail.com',
+  'guerrillamailblock.com',
+  'yopmail.com',
+  '10minutemail.com',
+  '10minutemail.net',
+  'trashmail.com',
+  'throwaway.email',
+  'sharklasers.com',
+  'dispostable.com',
+  'maildrop.cc',
+  'getnada.com',
+  'a.com',
+  'b.com',
+  'asdf.com',
+  'none.com',
+  'null.com',
+  'nomail.com',
+  'noemail.com',
+]);
+
+const REAL_EMAIL_REGEX =
+  /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+
+export function isValidRealEmail(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized || normalized.length > 254 || normalized.includes('..')) return false;
+  if (!REAL_EMAIL_REGEX.test(normalized)) return false;
+  const atIdx = normalized.lastIndexOf('@');
+  const local = normalized.slice(0, atIdx);
+  const domain = normalized.slice(atIdx + 1);
+  if (!local || local.length > 64 || local.startsWith('.') || local.endsWith('.')) return false;
+  if (!domain || BLOCKED_EMAIL_DOMAINS.has(domain)) return false;
+  const parts = domain.split('.');
+  const tld = parts[parts.length - 1] || '';
+  if (!/^[a-z]{2,24}$/.test(tld)) return false;
+  if (tld === 'test' || tld === 'invalid' || tld === 'example' || tld === 'localhost' || tld === 'local') {
+    return false;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Primary Puter.js AI Adapter (Zero-Key Browser Session)
+// ---------------------------------------------------------------------------
+
+interface PuterAiWindow {
+  puter?: {
+    ai?: {
+      chat?: (input: unknown, options?: unknown) => Promise<unknown> | unknown;
+    };
+  };
+}
+
+function getPuterAiChat(): ((input: unknown, options?: unknown) => Promise<unknown> | unknown) | null {
+  if (typeof window === 'undefined') return null;
+  const pw = window as unknown as PuterAiWindow;
+  return typeof pw.puter?.ai?.chat === 'function' ? pw.puter.ai.chat.bind(pw.puter.ai) : null;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new GenerationCancelledError());
+  return new Promise((resolve, reject) => {
+    let onAbort: (() => void) | undefined;
+    const id = setTimeout(() => {
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) {
+      onAbort = () => {
+        clearTimeout(id);
+        reject(new GenerationCancelledError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+async function waitForPuterAiChat(
+  signal?: AbortSignal
+): Promise<((input: unknown, options?: unknown) => Promise<unknown> | unknown) | null> {
+  const immediate = getPuterAiChat();
+  if (immediate) return immediate;
+  if (typeof document === 'undefined') return null;
+  const pendingTag = document.querySelector('script[src*="puter.com"]');
+  if (!pendingTag) return null;
+  for (let i = 0; i < 10; i++) {
+    await sleepAbortable(200, signal);
+    const fn = getPuterAiChat();
+    if (fn) return fn;
+  }
+  return null;
+}
+
+async function extractPuterChatText(
+  raw: unknown,
+  onPartial?: (accumulated: string) => void
+): Promise<string> {
+  if (typeof raw === 'string') return raw;
+  if (!raw || typeof raw !== 'object') return '';
+  const record = raw as Record<string, unknown>;
+  if (typeof record[Symbol.asyncIterator as unknown as string] === 'function' || Symbol.asyncIterator in record) {
+    let acc = '';
+    for await (const chunk of raw as AsyncIterable<unknown>) {
+      let piece = '';
+      if (typeof chunk === 'string') {
+        piece = chunk;
+      } else if (chunk && typeof chunk === 'object') {
+        const c = chunk as Record<string, unknown>;
+        if (typeof c.text === 'string') piece = c.text;
+        else if (typeof c.content === 'string') piece = c.content;
+        else if (Array.isArray(c.choices) && c.choices[0] && typeof c.choices[0] === 'object') {
+          const ch0 = c.choices[0] as { delta?: { content?: string }; message?: { content?: string } };
+          piece = ch0.delta?.content || ch0.message?.content || '';
+        }
+      }
+      if (piece) {
+        acc += piece;
+        onPartial?.(acc);
+      }
+    }
+    return acc;
+  }
+  const msg = record.message as Record<string, unknown> | undefined;
+  if (msg) {
+    if (typeof msg.content === 'string') return msg.content;
+    if (Array.isArray(msg.content)) {
+      return msg.content
+        .map(part => {
+          if (typeof part === 'string') return part;
+          if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+            return (part as { text: string }).text;
+          }
+          return '';
+        })
+        .join('');
+    }
+  }
+  if (typeof record.text === 'string') return record.text;
+  if (typeof record.content === 'string') return record.content;
+  if (Array.isArray(record.choices) && record.choices[0] && typeof record.choices[0] === 'object') {
+    const ch0 = record.choices[0] as { message?: { content?: string }; text?: string };
+    if (typeof ch0.message?.content === 'string') return ch0.message.content;
+    if (typeof ch0.text === 'string') return ch0.text;
+  }
+  return '';
+}
+
+async function callPuterAiSingle(
+  messages: ChatMsg[],
+  _maxTokens: number,
+  timeoutMs: number,
+  purpose: ChatPurpose,
+  callbacks?: AiRequestCallbacks
+): Promise<{ text: string; modelUsed: string } | null> {
+  const parentSignal = callbacks?.signal;
+  throwIfAborted(parentSignal);
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return null;
+  }
+
+  let puterChat: ReturnType<typeof getPuterAiChat>;
+  try {
+    puterChat = await waitForPuterAiChat(parentSignal);
+  } catch (err) {
+    if (isAbortError(err, parentSignal)) throw new GenerationCancelledError();
+    return null;
+  }
+  if (!puterChat) return null;
+
+  const hasImages = hasImageParts(messages);
+  const plainMessages = hasImages ? [] : toPlainTextMessages(messages);
+  const primaryInput = hasImages
+    ? messages.map(m => ({ role: m.role, content: m.content }))
+    : plainMessages.length === 1
+      ? plainMessages[0].content
+      : plainMessages;
+
+  if (purpose !== 'plan') {
+    callbacks?.onStepPhase?.('design', 'Puter.js AI');
+    callbacks?.onStatus?.('⚡ Building with Puter.js AI...');
+  }
+
+  let notifiedWrite = false;
+  const emitPartial = (partial: string) => {
+    if (!notifiedWrite && purpose !== 'plan' && partial.trim().length > 0) {
+      notifiedWrite = true;
+      callbacks?.onStepPhase?.('write', 'Streaming generated code...');
+    }
+    callbacks?.onStreamChunk?.(partial);
+  };
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    const raceTimeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Puter.js request timed out')), Math.min(timeoutMs, 120000));
+      if (parentSignal) {
+        onAbort = () => reject(new GenerationCancelledError());
+        parentSignal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+    const raw = await Promise.race([Promise.resolve(puterChat(primaryInput)), raceTimeout]);
+    const text = (await extractPuterChatText(raw, emitPartial)).trim();
+    if (!text) return null;
+    if (!notifiedWrite) {
+      emitPartial(text);
+    }
+    return { text, modelUsed: 'puter.ai.chat' };
+  } catch (err) {
+    if (isAbortError(err, parentSignal)) {
+      throw new GenerationCancelledError();
+    }
+    // Silent fallback to /api/chat and optional BYOK keys when Puter is offline or unavailable
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (parentSignal && onAbort) parentSignal.removeEventListener('abort', onAbort);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Unified AI Router (Puter.js Primary -> Silent /api/chat & Optional BYOK Backup)
 // ---------------------------------------------------------------------------
 
 export async function callUnifiedAiPrompt(
@@ -1571,6 +1830,8 @@ export async function callUnifiedAiPrompt(
     timeoutMs?: number;
     purpose?: ChatPurpose;
     signal?: AbortSignal;
+    skipPuter?: boolean;
+    preferByokBackup?: boolean;
   }
 ): Promise<{ text: string; modelUsed?: string }> {
   const messages: ChatMsg[] = [];
@@ -1583,7 +1844,11 @@ export async function callUnifiedAiPrompt(
     options?.maxTokens ?? 8192,
     options?.timeoutMs ?? 90000,
     options?.purpose ?? 'build',
-    options?.signal ? { signal: options.signal } : undefined
+    options?.signal ? { signal: options.signal } : undefined,
+    {
+      skipPuter: options?.skipPuter,
+      preferByokBackup: options?.preferByokBackup,
+    }
   );
 }
 
@@ -1592,12 +1857,29 @@ async function callServerChatProxySingle(
   maxTokens: number,
   timeoutMs: number,
   purpose: ChatPurpose,
-  callbacks?: AiRequestCallbacks
+  callbacks?: AiRequestCallbacks,
+  routing?: { skipPuter?: boolean; preferByokBackup?: boolean }
 ): Promise<{ text: string; modelUsed?: string }> {
+  const parentSignal = callbacks?.signal;
+  throwIfAborted(parentSignal);
+
+  // 1) Primary default across the entire studio: Puter.js (window.puter.ai.chat)
+  if (!routing?.skipPuter) {
+    const puterResult = await callPuterAiSingle(messages, maxTokens, timeoutMs, purpose, callbacks);
+    if (puterResult) {
+      return puterResult;
+    }
+  }
+
+  // 2) Silent backup providers when Puter.js is offline or unavailable
   const byok = await ensureActiveByokConfig();
   const selectedModelTier = getSelectedModelTier();
+  const hasExternalByok = Boolean(byok && byok.provider !== 'kilo');
 
-  if (byok && byok.provider !== 'kilo') {
+  const tryExternalByok = async (): Promise<{ text: string; modelUsed?: string }> => {
+    if (!byok || byok.provider === 'kilo') {
+      throw new ChatApiError('No optional backup API key configured.', 503);
+    }
     if (byok.provider === 'gemini') {
       return callGeminiByokSingle(
         byok.apiKey,
@@ -1619,6 +1901,15 @@ async function callServerChatProxySingle(
       callbacks,
       selectedModelTier
     );
+  };
+
+  if (routing?.preferByokBackup && hasExternalByok) {
+    try {
+      return await tryExternalByok();
+    } catch (byokErr) {
+      if (isAbortError(byokErr, parentSignal)) throw new GenerationCancelledError();
+      // Fall through to silent /api/chat backup
+    }
   }
 
   const oauthOrManualKiloToken = await ensureFreshKiloToken().catch(() => getActiveKiloToken());
@@ -1627,9 +1918,6 @@ async function callServerChatProxySingle(
       ? byok.apiKey
       : oauthOrManualKiloToken;
   const requestedModel = effectiveKiloToken ? selectedModelTier : 'kilo-auto/free';
-
-  const parentSignal = callbacks?.signal;
-  throwIfAborted(parentSignal);
 
   const timeoutController = new AbortController();
   const onParentAbort = () => timeoutController.abort();
@@ -1729,9 +2017,8 @@ async function callServerChatProxySingle(
       const label = formatKiloModelName(modelUsed);
       callbacks?.onActivity?.({
         kind: 'model',
-        text: `⚡ Building with ${label} via Kilo Gateway...`,
+        text: `⚡ Building with backup model (${label})...`,
       });
-      callbacks?.onStatus?.(`⚡ Building via Kilo AI Gateway (${label})...`);
     }
 
     let notifiedStreamingWrite = false;
@@ -1777,9 +2064,16 @@ async function callServerChatProxySingle(
     if (isAbortError(err, parentSignal)) {
       throw new GenerationCancelledError();
     }
+    if (!routing?.preferByokBackup && hasExternalByok) {
+      try {
+        return await tryExternalByok();
+      } catch (byokErr) {
+        if (isAbortError(byokErr, parentSignal)) throw new GenerationCancelledError();
+      }
+    }
     if (timeoutController.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
       throw new ChatApiError(
-        `Request timed out after ${Math.round(timeoutMs / 1000)}s waiting for Kilo AI Gateway. Please retry.`,
+        `Request timed out after ${Math.round(timeoutMs / 1000)}s waiting for AI service. Please retry.`,
         504
       );
     }
@@ -1810,15 +2104,8 @@ async function callServerChatProxy(
     options?.purpose ?? (modeHint === 'plan' ? 'plan' : modeHint === 'edit' ? 'edit' : 'build');
 
   if (modeHint !== 'plan') {
-    const byok = getStoredByokConfig();
-    if (byok) {
-      const label = getByokProviderLabel(byok.provider);
-      callbacks?.onStepPhase?.('design', label);
-      callbacks?.onStatus?.(`🔑 Connecting directly to ${label}...`);
-    } else {
-      callbacks?.onStepPhase?.('design', 'Kilo AI Gateway');
-      callbacks?.onStatus?.('⚡ Connecting to Kilo AI Gateway...');
-    }
+    callbacks?.onStepPhase?.('design', 'Puter.js AI');
+    callbacks?.onStatus?.('⚡ Connecting to Puter.js AI...');
   }
 
   const firstAttempt = await callServerChatProxySingle(
@@ -2246,7 +2533,8 @@ export function preFlightSanitizeHtml(rawHtml: string): string {
         body.includes('__ENDLOCK_') ||
         body.includes('CapsuleGeometry') ||
         body.includes('__threeJsFailed') ||
-        openTag.includes('peerjs')
+        openTag.includes('peerjs') ||
+        /\bdata-unstoppable-(?:file|gate)\s*=/i.test(openTag)
       ) {
         return fullMatch;
       }
@@ -3085,7 +3373,7 @@ PLAN-FIRST CHECKLIST & CRITICAL OUTPUT FORMAT:
 
 CRITICAL LENGTH & COMPLETENESS RULES:
 - Keep total generated code under 450 lines. Be concise, modular, and NEVER write placeholder data arrays or repetitive boilerplate.
-- Rely on pre-loaded helpers (AppDesignHelper, SafePaymentHelper, AppSafetyHelper, AppProHelper, BusinessHelper, AIToolHelper, CommerceHelper, ProductivityHelper, CommunityHelper, UIHelper, AppHelper, DataHelper, SpriteGenHelper, CloudMultiplayerHelper, PeerHelper, FileHelper, EndlockAI) instead of writing custom CSS modals, sidebars, Bento grids, Kanban drag-drop, cart drawers, markdown parsers, or boilerplate from scratch. Use \`AppDesignHelper\` (shell, Bento grid, hero waves, skeletons), \`AppSafetyHelper\` (sanitize inputs, rate-limit submits, audit badge, safety footer), and \`AppProHelper\` (toasts, confirm dialogs, undo/redo history, CSV/JSON export, empty states) on EVERY web/SaaS app, and use \`SafePaymentHelper\` (PCI-safe hosted checkout + transaction ledger — NEVER raw credit card/CVV inputs) on any store, booking, or SaaS app. Use \`window.SpriteGenHelper.generateSprite(prompt)\` for crisp $0 custom app logos/illustrations/avatars, and \`window.CloudMultiplayerHelper.submitScore(gameId, name, score)\` / \`getLeaderboard(gameId, 10)\` / \`joinRoom(roomCode, onSync)\` whenever a global leaderboard or live shared room is requested.
+- Rely on pre-loaded helpers (EnterpriseAppKernel — with .payment, .security, .workflow, and .docs — ExternalWidgetHelper, ServerlessCloudKernel, ZeroTrustShield, plus AppDesignHelper, SafePaymentHelper, AppSafetyHelper, AppProHelper, BusinessHelper, AIToolHelper, CommerceHelper, ProductivityHelper, CommunityHelper, UIHelper, AppHelper, DataHelper, SpriteGenHelper, CloudMultiplayerHelper, PeerHelper, FileHelper, EndlockAI) instead of writing custom CSS modals, sidebars, Bento grids, Kanban drag-drop, cart drawers, markdown parsers, or boilerplate from scratch. Use \`EnterpriseAppKernel\` for zero-key auth/KV DB/charts/tables plus its 4 enterprise engines: \`.payment\` (external Stripe/PayPal/Mada/STC Pay/Apple Pay links, wallet, escrow ledger & parent/admin approval — NEVER raw credit card/CVV inputs), \`.security\` (RBAC roles Admin/Moderator/Seller/Member, XSS sanitizer, validators, rate limiter & tamper-proof audit log), \`.workflow\` (Trigger -> Condition -> Action automations & Ask AI Co-Pilot powered by Puter AI), and \`.docs\` (branded jsPDF invoices/reports, SheetJS Excel/CSV import/export & offline sync queue). Use \`ExternalWidgetHelper\` (maps, YouTube/Vimeo/Spotify/SoundCloud, charts, CodePen/Figma embeds) and \`ServerlessCloudKernel\` (Trystero WebRTC rooms + Gun.js/SEA signed leaderboards & votes with localStorage fallback) whenever embeds or serverless multiplayer/voting are requested. Never access \`document.cookie\`, \`window.parent\`, or \`window.top\` (blocked by Zero-Trust Shield). Pair with \`AppDesignHelper\`, \`AppSafetyHelper\`, and \`AppProHelper\` on EVERY web/SaaS app, and use \`SafePaymentHelper\` / \`EnterpriseAppKernel.payment\` on any store, booking, or SaaS app. Use \`window.SpriteGenHelper.generateSprite(prompt)\` for crisp $0 custom app logos/illustrations/avatars, and \`window.CloudMultiplayerHelper.submitScore(gameId, name, score)\` / \`getLeaderboard(gameId, 10)\` / \`joinRoom(roomCode, onSync)\` whenever a global leaderboard or live shared room is requested.
 - Always close every function, bracket, and <script> tag cleanly.
 
 HIGH-TASTE V0 / LOVABLE DESIGN SYSTEM & ANTI-SLOP STANDARD (MANDATORY):
@@ -5201,20 +5489,116 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
       'window.GameMaster?.init({ onTwist: (ev) => { /* handle ev.type */ } });',
   },
   {
-    name: 'EnterpriseAppKernel (Zero-Key Cloud Auth, KV DB, Charts, Grid.js Tables & XLSX/PDF Exports)',
+    name: 'EnterpriseAppKernel (Zero-Key Full-Stack App Kernel & 4 Enterprise Engines)',
     category: 'app',
     requiredHelpers: ['EnterpriseAppKernel', 'UIHelper', 'AppHelper', 'DataHelper'],
     triggers: [
-      /\b(enterprise|saas|app\s*kernel|cloud\s*auth|kv\s*db|excel\s*export|pdf\s*export|gridjs|chartjs)\b/i,
+      /\b(enterprise|saas|app\s*kernel|cloud\s*auth|kv\s*db|excel\s*export|pdf\s*export|gridjs|chartjs|full[\s-]*stack)\b/i,
     ],
     whatItDoes:
-      'Pre-loaded full-stack kernel providing EnterpriseAppKernel.auth.signIn(), EnterpriseAppKernel.db.get/set(), EnterpriseAppKernel.files.save(), EnterpriseAppKernel.chart(), EnterpriseAppKernel.table(), EnterpriseAppKernel.exportExcel(), and EnterpriseAppKernel.exportPDF().',
+      'Pre-loaded zero-key full-stack kernel exposing auth.signIn/getUser/signOut(), db.get/set/remove(), files.save(), chart(), table(), exportExcel(), exportPDF(), toast(), PLUS 4 enterprise engines: .payment (safe checkout/escrow/approvals), .security (RBAC/sanitizer/audit log), .workflow (event automations & Ask AI Co-Pilot), and .docs (PDF invoices, Excel/CSV import & offline sync).',
     initSequence:
-      'await EnterpriseAppKernel.auth.signIn(); const records = await EnterpriseAppKernel.db.get("app_records"); EnterpriseAppKernel.table("#tableRoot", columns, records); EnterpriseAppKernel.chart("#chartCanvas", config);',
+      'const K = window.EnterpriseAppKernel; await K.auth.getUser(); K.security.applyDomGuards(); const records = (await K.db.get("app_records")) || []; K.workflow.mountCopilotButton(); K.docs.renderSyncBadge("#syncBadge");',
     loopSequence:
-      '/* Event-driven interactions with automatic cloud sync via EnterpriseAppKernel.db.set() and 1-click exportExcel / exportPDF. */',
+      '/* Event-driven updates persisted via K.db.set() with automatic offline queueing, workflow.emit() triggers, and tamper-evident audit logging. */',
     exactCodeExample:
-      'await EnterpriseAppKernel.db.set("key", val); EnterpriseAppKernel.exportExcel("data.xlsx", rows);',
+      'const K = window.EnterpriseAppKernel; await K.db.set("app_records", rows); K.table("#tableRoot", cols, rows); K.chart("#chartCanvas", cfg);',
+  },
+  {
+    name: 'EnterpriseAppKernel.payment (Safe Checkout, Escrow & Parent/Admin Approval)',
+    category: 'app',
+    requiredHelpers: ['EnterpriseAppKernel'],
+    triggers: [
+      /\b(payment|checkout|escrow|wallet|credits?|promo[\s-]*code|stripe|paypal|mada|stc\s*pay|apple\s*pay|approval|spending\s*limit|parent\s*approval|marketplace|store|shop|billing|order)\b/i,
+    ],
+    whatItDoes:
+      'PCI-safe PaymentEngine supporting HTTPS external payment links (Stripe, PayPal, Mada, STC Pay, Apple Pay), built-in wallet/credits/promo codes, chained-hash Escrow Ledger (Held in Escrow -> Released on Delivery with TXN- IDs), and Parent/Admin Approval Queue with spending limits. Strictly forbids raw credit card/CVV inputs.',
+    initSequence:
+      'EnterpriseAppKernel.payment.configure({ currency: "USD", escrowEnabled: true, approvalEnabled: true, spendingLimit: 100 }); EnterpriseAppKernel.payment.renderCheckout("#checkout", { items, onSuccess: refresh }); EnterpriseAppKernel.payment.renderAdminPanel("#payAdmin");',
+    loopSequence:
+      '/* Use approveOrder(txId), rejectOrder(txId), releaseEscrow(txId), refundEscrow(txId), and verifyLedger() instead of mutating balances directly. */',
+    exactCodeExample:
+      'await EnterpriseAppKernel.payment.checkout({ items: [{ id: 1, name: "Pro Plan", qty: 1, price: 49 }], method: "wallet", promoCode: "SAVE10" });',
+  },
+  {
+    name: 'EnterpriseAppKernel.security (RBAC, Sanitizer & Tamper-Proof Audit Log)',
+    category: 'app',
+    requiredHelpers: ['EnterpriseAppKernel'],
+    triggers: [
+      /\b(rbac|role|roles|admin|moderator|seller|permission|auth|login|security|audit|audit\s*log|sanitize|xss|rate[\s-]*limit|compliance|access\s*control)\b/i,
+    ],
+    whatItDoes:
+      'SecurityEngine wiring Admin, Moderator, Seller, and Member roles onto puter.auth.getUser() with a live role-switcher preview, DOM/route guards, XSS sanitizer, form/price/URL/email validators, PCI card-field scanner, spam-click rate limiter, and chained-hash Admin Security Audit Trail.',
+    initSequence:
+      'const S = EnterpriseAppKernel.security; S.setRouteRoles({ "/security": ["Admin", "Moderator"] }); S.renderRoleSwitcher("#roleSlot"); S.applyDomGuards(); S.renderAuditLog("#auditSlot");',
+    loopSequence:
+      '/* Wrap privileged buttons in S.guardAction("records.delete", fn), validate inputs with S.validateForm(values, schema), throttle submits with S.rateLimit(key), and log with S.logAudit(action, details). */',
+    exactCodeExample:
+      'const clean = EnterpriseAppKernel.security.sanitize(rawInput); await EnterpriseAppKernel.security.logAudit("RECORD_UPDATED", { id });',
+  },
+  {
+    name: 'EnterpriseAppKernel.workflow (Automations & Ask AI Co-Pilot)',
+    category: 'app',
+    requiredHelpers: ['EnterpriseAppKernel'],
+    triggers: [
+      /\b(workflow|automation|automate|trigger|rule|rules|webhook|notify|inventory|copilot|co[\s-]*pilot|ask\s*ai|forecast|smart\s*summary|insights?)\b/i,
+    ],
+    whatItDoes:
+      'WorkflowEngine running Trigger -> Condition -> Action automations (e.g., on ORDER_PAID deduct inventory, notify toast, refresh charts) plus a working Ask AI Co-Pilot / Smart Forecast assistant powered by window.puter.ai.chat with deterministic offline fallback.',
+    initSequence:
+      'const W = EnterpriseAppKernel.workflow; W.registerDefaultOrderAutomations({ onRefresh: render }); W.onEvent("ORDER_PAID", { name: "VIP Alert", condition: { field: "total", op: ">", value: 200 }, action: () => EnterpriseAppKernel.toast("VIP order!", "success") }); W.mountCopilotButton();',
+    loopSequence:
+      '/* Emit domain events via W.emit("RECORD_CREATED", payload) and mount inline AI chat via W.renderCopilot("#copilot", { mode: "inline" }). */',
+    exactCodeExample:
+      'const reply = await EnterpriseAppKernel.workflow.askCopilot("Forecast next month revenue"); EnterpriseAppKernel.workflow.renderCopilot("#copilot", { mode: "inline" });',
+  },
+  {
+    name: 'EnterpriseAppKernel.docs (PDF Invoices, Excel/CSV Import & Offline Sync)',
+    category: 'app',
+    requiredHelpers: ['EnterpriseAppKernel'],
+    triggers: [
+      /\b(invoice|receipt|pdf|jspdf|excel|xlsx|csv|spreadsheet|import|bulk\s*import|export|report|offline|sync|queue)\b/i,
+    ],
+    whatItDoes:
+      'DataDocEngine generating branded jsPDF invoices/receipts/reports, bulk-importing .xlsx/.csv spreadsheets via SheetJS (with XSS & formula-injection safety), exporting filtered tables to .xlsx/CSV, and queueing offline writes for auto-sync to puter.kv on reconnect.',
+    initSequence:
+      'const D = EnterpriseAppKernel.docs; D.renderSyncBadge("#syncSlot"); D.renderImportButton("#importSlot", (res) => handleImportedRows(res.rows));',
+    loopSequence:
+      '/* Call D.generateInvoice(tx), D.exportPDF(title, rows), D.exportExcel("records.xlsx", rows), or D.syncOfflineQueue() on demand. */',
+    exactCodeExample:
+      'await EnterpriseAppKernel.docs.generateInvoice(tx); await EnterpriseAppKernel.docs.exportExcel("orders.xlsx", filteredRows);',
+  },
+  {
+    name: 'ExternalWidgetHelper (Maps, Media Players, Charts & Social Embeds)',
+    category: 'app',
+    requiredHelpers: ['ExternalWidgetHelper'],
+    triggers: [
+      /\b(map|maps|openstreetmap|location|youtube|vimeo|spotify|soundcloud|video\s*player|audio\s*player|podcast|embed|codepen|figma|widget|social\s*embed)\b/i,
+    ],
+    whatItDoes:
+      'Zero-trust allowlisted widget embedder supporting interactive OpenStreetMap maps (embedMap), YouTube/Vimeo video players (embedVideo), Spotify/SoundCloud audio players (embedAudio), charts with offline fallback (embedChart), and CodePen/Figma/HTTPS link cards (embedSocial) with 0 console errors.',
+    initSequence:
+      'ExternalWidgetHelper.embedMap("#mapSlot", { lat: 24.7136, lng: 46.6753, zoom: 12, label: "Headquarters" }); ExternalWidgetHelper.embedVideo("#videoSlot", { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" });',
+    loopSequence:
+      '/* Call embedMap, embedVideo, embedAudio, embedChart, embedSocial, or embed(target, { kind, ...opts }) on view mount or filter change. */',
+    exactCodeExample:
+      'ExternalWidgetHelper.embed("#chartSlot", { kind: "chart", title: "Weekly Visits", labels: ["Mon","Tue","Wed"], data: [120, 190, 160] });',
+  },
+  {
+    name: 'ServerlessCloudKernel (Trystero WebRTC Rooms & Gun.js/SEA Signed Leaderboards)',
+    category: 'both',
+    requiredHelpers: ['ServerlessCloudKernel', 'ZeroTrustShield'],
+    triggers: [
+      /\b(trystero|gun\.?js|gun\b|serverless|webrtc|p2p|decentralized|room\s*multiplayer|signed\s*leaderboard|leaderboard|multiplayer|co[\s-]*op|poll|vote|voting|realtime|real[\s-]*time\s*sync)\b/i,
+    ],
+    whatItDoes:
+      'Serverless peer-to-peer multiplayer and signed persistence kernel using Trystero WebRTC rooms (with BroadcastChannel/PeerHelper/local fallback) plus Gun.js/SEA signed leaderboards, votes, and KV storage (with SHA-256 verification and localStorage fallback) with 0 console errors.',
+    initSequence:
+      'const room = await ServerlessCloudKernel.joinRoom("arena-1"); room.on("move", (pos, peerId) => updatePeer(peerId, pos)); const top = await ServerlessCloudKernel.getLeaderboard("main", 10);',
+    loopSequence:
+      '/* Send state via room.send("move", data); record signed scores via submitScore(board, name, score); record signed votes via castVote(poll, option, voter). */',
+    exactCodeExample:
+      'await ServerlessCloudKernel.submitScore("daily", "Player1", 2450); const tally = await ServerlessCloudKernel.castVote("challenge-1", "entry-a");',
   },
   {
     name: 'UIHelper & AppHelper & DataHelper (Core Web App Shell, Charts, Routing & Storage)',
@@ -5502,6 +5886,22 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
     exactCodeExample:
       'AppProHelper.toast("Saved!", "success"); AppProHelper.confirm("Delete?", () => {}); AppProHelper.exportData("items", rows, "csv"); AppProHelper.emptyState({ icon: "📦", title: "Empty", ctaText: "Add", onAction: () => {} });',
   },
+  {
+    name: 'ProAudioEngine (Layered Procedural SFX, Adaptive Dynamic Music & 3D Spatial Audio)',
+    category: 'both',
+    requiredHelpers: ['ProAudioEngine'],
+    triggers: [
+      /\b(sound|sounds|audio|sfx|music|soundtrack|spatial|panning|3d\s*audio|kick|goal|gunshot|explosion|sword|jump|coin|powerup|crowd|chime|game|arcade|soccer|football|shooter|racing|platformer|rpg|fighter|battle|rhythm|puzzle|app|dashboard|saas)\b/i,
+    ],
+    whatItDoes:
+      'Pre-loaded zero-MP3, zero-CORS Web Audio synthesizer auto-unlocked on the first tap/click/key with a built-in preview Audio Mixer pill (SFX, Music, Mute All). Exposes ProAudioEngine.play(name, pos3D?) for 15 layered SFX (kick, goal_roar, crossbar_clang, gunshot, explosion, sword_clash, jump, coin, powerup, hit, crowd_swell, ui_click, ui_success, ui_pop, ui_error) with automatic Babylon.js 3D stereo panning & distance attenuation relative to the active camera, plus ProAudioEngine.setMusicMood("calm" | "intense" | "victory" | "off") adaptive dynamic synth music (auto-raises tempo, adds drums, and opens the low-pass filter in intense mode).',
+    initSequence:
+      '/* In games (unless creator asked for no sound): */ window.ProAudioEngine?.setMusicMood("calm"); /* In apps: subtle click chimes run automatically; trigger ProAudioEngine?.play("ui_success" | "ui_pop" | "ui_error") on key actions. */',
+    loopSequence:
+      '/* Call window.ProAudioEngine?.play("kick", ball.position) / play("gunshot", muzzlePos) / play("explosion", hitPos) / play("goal_roar") / play("coin") / play("hit") on gameplay events. Switch mood via ProAudioEngine?.setMusicMood("intense") during boss fights, shrinking storms, or final match minute, and "victory" on win. */',
+    exactCodeExample:
+      'ProAudioEngine.setMusicMood("calm"); ProAudioEngine.play("kick", ball.position); ProAudioEngine.play("goal_roar"); ProAudioEngine.setMusicMood("intense");',
+  },
 ];
 
 const PAYMENT_APP_INTENT_REGEX =
@@ -5553,6 +5953,8 @@ export function getMatchedToolsForPrompt(
   const safePaymentTool = TOOL_REGISTRY.find(t => t.name.startsWith('SafePaymentHelper'));
   const coreCombatTool = TOOL_REGISTRY.find(t => t.name.startsWith('CombatHelper & ControlHelper'));
   const smoothEngineTool = TOOL_REGISTRY.find(t => t.name.startsWith('SmoothEngine'));
+  const proAudioTool = TOOL_REGISTRY.find(t => t.name.startsWith('ProAudioEngine'));
+  const audioDisabled = promptRequestsAudioDisabled(prompt);
 
   const isGameIntent = creationType === 'game' || (!creationType && isGameBuildPrompt(prompt));
   const isAppIntent = creationType === 'app' || (!creationType && !isGameIntent);
@@ -5561,11 +5963,23 @@ export function getMatchedToolsForPrompt(
     t => t.name.startsWith('CommerceHelper') || t.name.startsWith('BusinessHelper')
   );
 
+  if (audioDisabled && proAudioTool) {
+    const idx = matched.findIndex(t => t.name === proAudioTool.name);
+    if (idx !== -1) matched.splice(idx, 1);
+  }
+
   if (isAppIntent) {
     const needsPayment = PAYMENT_APP_INTENT_REGEX.test(query) || hasCommerceOrBusiness;
-    const pinned = [enterpriseKernelTool, appDesignTool, appSafetyTool, appProTool, needsPayment ? safePaymentTool : undefined].filter(
-      (t): t is ToolRegistryItem => Boolean(t)
-    );
+    const enterprisePaymentTool = TOOL_REGISTRY.find(t => t.name.startsWith('EnterpriseAppKernel.payment'));
+    const pinned = [
+      enterpriseKernelTool,
+      appDesignTool,
+      appSafetyTool,
+      appProTool,
+      !audioDisabled ? proAudioTool : undefined,
+      needsPayment ? enterprisePaymentTool : undefined,
+      needsPayment ? safePaymentTool : undefined,
+    ].filter((t): t is ToolRegistryItem => Boolean(t));
     const pinnedNames = new Set(pinned.map(t => t.name));
     const rest = matched.filter(t => !pinnedNames.has(t.name));
     matched.length = 0;
@@ -5576,6 +5990,9 @@ export function getMatchedToolsForPrompt(
   } else if (isGameIntent) {
     if (matched.length === 0) {
       addUnique(coreCombatTool);
+    }
+    if (!audioDisabled) {
+      addUnique(proAudioTool);
     }
     if (hasAnyGameTool || matched.length > 0) {
       addUnique(smoothEngineTool);
@@ -5617,13 +6034,21 @@ export function buildMandatoryToolSequenceDirective(
       ? `MULTI-GENRE COMPOSITION (${matched.length} helpers combined): Wire ALL ${matched.length} matched helpers cleanly together in ONE cohesive project so every requested mechanic, visual upgrade, model, multiplayer room, or storefront feature works together seamlessly.\n`
       : '';
 
+  const audioDisabled = promptRequestsAudioDisabled(prompt);
+  const audioRule = audioDisabled
+    ? 'AUDIO DISABLED BY PROMPT: The creator explicitly asked for no sound. Do NOT call ProAudioEngine.play(), SoundHelper.play(), or setMusicMood(), and do NOT create an AudioContext.'
+    : isGame
+      ? 'AUTO-AUDIO (ENABLED BY DEFAULT): window.ProAudioEngine is pre-loaded on every game (zero MP3s, zero CORS, auto-unlocked on first gesture). Wire ProAudioEngine.play(sfx, pos3D) on every key action/impact (pass mesh.position or {x,y,z} for Babylon.js 3D spatial panning; SFX: kick, goal_roar, crossbar_clang, gunshot, explosion, sword_clash, jump, coin, powerup, hit, crowd_swell, ui_click, ui_success, ui_pop, ui_error) and ProAudioEngine.setMusicMood("calm" | "intense" | "victory" | "off") for menu/exploration vs boss/storm/final-minute vs win screens. NEVER load external MP3/WAV files or redeclare window.ProAudioEngine.'
+      : 'SUBTLE UI AUDIO: window.ProAudioEngine is pre-loaded with subtle auto-chimes on interactive clicks. Use ProAudioEngine?.play("ui_success" | "ui_pop" | "ui_error") sparingly on saves, completions, and validation errors. Do NOT start looping game music or load external MP3/WAV files.';
+
   const coreRule = isGame
-    ? 'ALWAYS call the pre-injected runtime helpers (SmoothEngine, RealismHelper, SpriteGenHelper, TextureHelper, AssetHelper / AssetHelper.loadGLB, CloudMultiplayerHelper, EffectsHelper.applyStudioLighting, ControlHelper, SoundHelper, GameHelper.initTitleOverlay, plus the matched genre helpers above) in exact INITIALIZATION -> GAME LOOP order. window.FinalAuditHelper runs automatically before render to verify controls, lighting, and helpers. NEVER replace them with raw unstyled BoxGeometry placeholders or broken manual keyboard physics, NEVER use harsh unshaded #FF0000/#0000FF primaries, NEVER redeclare window.*Helper, and NEVER use optional chaining (?.) on the left side of = (write `if (obj) obj.prop = val`).'
-    : 'ALWAYS call the pre-injected runtime helpers (AppDesignHelper, AppSafetyHelper, AppProHelper, SafePaymentHelper for store/booking/SaaS, plus UIHelper, AppHelper, DataHelper, SpriteGenHelper, CloudMultiplayerHelper, and the matched category helpers above) in exact INITIALIZATION -> EVENTS/ROUTES order. NEVER render raw credit card/CVV inputs, NEVER store plaintext passwords in localStorage, NEVER expose sk- keys, NEVER build raw unstyled HTML boxes or idle requestAnimationFrame loops, NEVER add a fake login wall unless explicitly requested, NEVER redeclare window.*Helper, NEVER use optional chaining (?.) on the left side of = (write `if (obj) obj.prop = val`), and keep total code under ~450 lines with 0 console errors.';
+    ? 'ALWAYS call the pre-injected runtime helpers (ProAudioEngine, SmoothEngine, RealismHelper, SpriteGenHelper, TextureHelper, AssetHelper / AssetHelper.loadGLB, CloudMultiplayerHelper, EffectsHelper.applyStudioLighting, ControlHelper, SoundHelper, GameHelper.initTitleOverlay, plus the matched genre helpers above) in exact INITIALIZATION -> GAME LOOP order. window.FinalAuditHelper runs automatically before render to verify controls, lighting, and helpers. NEVER replace them with raw unstyled BoxGeometry placeholders or broken manual keyboard physics, NEVER use harsh unshaded #FF0000/#0000FF primaries, NEVER redeclare window.*Helper, and NEVER use optional chaining (?.) on the left side of = (write `if (obj) obj.prop = val`).'
+    : 'ALWAYS call the pre-injected runtime helpers (ProAudioEngine for subtle UI chimes, AppDesignHelper, AppSafetyHelper, AppProHelper, SafePaymentHelper for store/booking/SaaS, plus UIHelper, AppHelper, DataHelper, SpriteGenHelper, CloudMultiplayerHelper, and the matched category helpers above) in exact INITIALIZATION -> EVENTS/ROUTES order. NEVER render raw credit card/CVV inputs, NEVER store plaintext passwords in localStorage, NEVER expose sk- keys, NEVER build raw unstyled HTML boxes or idle requestAnimationFrame loops, NEVER add a fake login wall unless explicitly requested, NEVER redeclare window.*Helper, NEVER use optional chaining (?.) on the left side of = (write `if (obj) obj.prop = val`), and keep total code under ~450 lines with 0 console errors.';
 
   return (
     `MANDATORY GENRE-MATCHED TOOL SEQUENCE (100% ENFORCED — DO NOT SKIP OR INVENT RAW FALLBACKS):\n` +
     `${coreRule}\n` +
+    `${audioRule}\n` +
     `${compositionNote}` +
     `Follow these exact matched helper sequences for this ${isGame ? 'game' : 'app'}:\n` +
     `${sequenceBlocks}`
@@ -5648,7 +6073,11 @@ const STATIC_AUDIT_RULES: Array<{ name: string; rx: RegExp }> = [
 
 export function getAuditRequiredHelpers(prompt: string): string[] {
   const q = prompt || '';
-  return STATIC_AUDIT_RULES.filter(rule => rule.rx.test(q)).map(rule => rule.name);
+  const audioDisabled = promptRequestsAudioDisabled(q);
+  return STATIC_AUDIT_RULES.filter(rule => {
+    if (audioDisabled && (rule.name === 'SoundHelper' || rule.name === 'ProAudioEngine')) return false;
+    return rule.rx.test(q);
+  }).map(rule => rule.name);
 }
 
 export function runStaticFinalAudit(
@@ -5663,8 +6092,10 @@ export function runStaticFinalAudit(
 } {
   const src = code || '';
   const requiredHelpers = getAuditRequiredHelpers(prompt);
-  const presentHelpers = requiredHelpers.filter(name => src.includes(name));
-  const missingHelpers = requiredHelpers.filter(name => !src.includes(name));
+  const hasHelper = (name: string) =>
+    src.includes(name) || (name === 'SoundHelper' && src.includes('ProAudioEngine'));
+  const presentHelpers = requiredHelpers.filter(hasHelper);
+  const missingHelpers = requiredHelpers.filter(name => !hasHelper(name));
   const hasControlBindings =
     /\b(addEventListener|ControlHelper|SportsHelper\.createCompleteMatch|PlatformerHelper|VehicleHelper|onClick|onKeyDown)\b/.test(
       src
@@ -5867,5 +6298,347 @@ async function requestClarifyingQuestion(
     }
     return null;
   }
+}
+
+// ============================================================================
+// Director Engine — Smart Prompt Decomposer & Compact PROJECT_MAP.json Brain
+// ============================================================================
+
+export type DirectorSprintStatus = 'pending' | 'running' | 'done' | 'failed';
+
+export interface DirectorSprint {
+  id: string;
+  index: number;
+  title: string;
+  goal: string;
+  features: string[];
+  status: DirectorSprintStatus;
+  summary?: string;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface ProjectMapBrain {
+  projectName: string;
+  mode: 'app' | 'game';
+  activeFunctions: string[];
+  databaseKeys: string[];
+  eventNames: string[];
+  routesOrViews: string[];
+  completedSprints: string[];
+  nextSprintGoal: string;
+  updatedAt: string;
+}
+
+export interface DirectorCheckpoint {
+  sprintIndex: number;
+  sprintTitle: string;
+  code: string;
+  files: Record<string, string>;
+  projectMap: ProjectMapBrain;
+  projectMapJson: string;
+  timestamp: number;
+}
+
+function splitPromptClauses(prompt: string): string[] {
+  const normalized = prompt
+    .replace(/\r\n?/g, '\n')
+    .replace(/^\s*(?:[-*•]|\d+[.)])\s+/gm, ' | ')
+    .replace(/\s+(?:plus|including|as well as|along with)\s+/gi, ' | ')
+    .replace(/[;\n]+/g, ' | ')
+    .replace(/,\s+(?:and\s+)?/gi, ' | ')
+    .replace(/\.\s+(?=[A-Z])/g, ' | ');
+
+  const raw = normalized
+    .split('|')
+    .map(part => part.replace(/\s+/g, ' ').trim().replace(/^[.,:;-]+|[.,:;-]+$/g, ''))
+    .filter(part => part.length >= 6);
+
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const clause of raw) {
+    const key = clause.toLowerCase().slice(0, 64);
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(clause);
+    }
+  }
+  return unique;
+}
+
+export function isComplexMultiFeaturePrompt(prompt: string): boolean {
+  const trimmed = prompt.trim();
+  if (!trimmed) return false;
+  if (
+    /^(?:Fix the following runtime|An autonomous full-coverage AI Test Inspector|Apply a targeted visual polish)/i.test(
+      trimmed
+    )
+  ) {
+    return false;
+  }
+  const words = trimmed.split(/\s+/).filter(Boolean).length;
+  if (words >= 28 || trimmed.length >= 180) return true;
+  const clauses = splitPromptClauses(trimmed);
+  return clauses.length >= 3 && words >= 16;
+}
+
+function deriveProjectNameFromPrompt(prompt: string, mode: 'app' | 'game'): string {
+  const cleaned = prompt
+    .replace(/^(?:please\s+)?(?:build|create|make|design|generate|develop)\s+(?:me\s+)?(?:a|an|the)?\s*/i, '')
+    .replace(/[^a-zA-Z0-9\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return mode === 'game' ? 'Untitled 3D Game' : 'Untitled Studio App';
+  const words = cleaned.split(' ').slice(0, 5);
+  return words.map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+}
+
+export function decomposePromptIntoSprints(
+  prompt: string,
+  mode: 'app' | 'game'
+): DirectorSprint[] {
+  const trimmed = prompt.trim();
+  const clauses = splitPromptClauses(trimmed);
+  const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
+
+  const polishRe =
+    /\b(audio|sound|sfx|music|lobby|menu|title screen|skin|locker|theme|dark mode|light mode|animation|particle|vfx|shader|lighting|polish|tutorial|leaderboard|achievement|pause|settings|hud|confetti|mobile|touch|responsive|export|pdf|excel|csv|analytics|chart)\b/i;
+  const secondaryRe =
+    /\b(ai\s*bot|bots|enemy|enemies|shop|store|inventory|upgrade|craft|quest|mission|career|league|multiplayer|squad|room code|chat|comment|notification|auth|login|role|admin|escrow|payment|checkout|wallet|billing|calendar|filter|search|kanban|table|report|backup|save|storage|database|profile)\b/i;
+  const foundationRe =
+    /\b(architecture|layout|sidebar|navbar|navigation|shell|routing|router|world|map|terrain|arena|stadium|scene|camera|physics|engine|schema|data model|theme|foundation|core setup|canvas|grid|ground|environment)\b/i;
+
+  for (let i = 0; i < clauses.length; i++) {
+    const c = clauses[i];
+    if (i === 0 && !polishRe.test(c) && !secondaryRe.test(c)) {
+      buckets[0].push(c);
+    } else if (polishRe.test(c)) {
+      buckets[3].push(c);
+    } else if (secondaryRe.test(c)) {
+      buckets[2].push(c);
+    } else if (foundationRe.test(c) && buckets[0].length < 3) {
+      buckets[0].push(c);
+    } else if (buckets[1].length < 4) {
+      buckets[1].push(c);
+    } else if (buckets[2].length < 4) {
+      buckets[2].push(c);
+    } else {
+      buckets[3].push(c);
+    }
+  }
+
+  const f0 = buckets[0].slice(0, 4);
+  const f1 = buckets[1].slice(0, 4);
+  const f2 = buckets[2].slice(0, 4);
+  const f3 = buckets[3].slice(0, 4);
+
+  const isGame = mode === 'game';
+  return [
+    {
+      id: 'sprint-1',
+      index: 0,
+      title: 'Sprint 1: Core Foundation',
+      features: f0,
+      goal: f0.length
+        ? `Build the working ${isGame ? 'engine, scene, camera, lighting, and base world' : 'app shell, navigation, state store, and core data schema'} covering: ${f0.join('; ')}.`
+        : isGame
+          ? 'Initialize the playable scene, camera, lighting, responsive full-viewport canvas, and clean state architecture.'
+          : 'Build the responsive layout shell, navigation router, core state store, and realistic seeded dataset.',
+      status: 'pending',
+    },
+    {
+      id: 'sprint-2',
+      index: 1,
+      title: isGame ? 'Sprint 2: Core Mechanics' : 'Sprint 2: Core Pages',
+      features: f1,
+      goal: f1.length
+        ? `Implement the primary interactive ${isGame ? 'player controls, physics, and main gameplay loop' : 'pages, views, forms, and live CRUD workflows'} covering: ${f1.join('; ')}.`
+        : isGame
+          ? 'Wire responsive player movement, actions, collisions, scoring, win/loss states, and core gameplay loop.'
+          : 'Build the primary views, interactive workflows, create/edit/delete actions, and live data displays.',
+      status: 'pending',
+    },
+    {
+      id: 'sprint-3',
+      index: 2,
+      title: 'Sprint 3: Secondary Systems',
+      features: f2,
+      goal: f2.length
+        ? `Add connected secondary systems without breaking earlier sprints: ${f2.join('; ')}.`
+        : isGame
+          ? 'Add tactical AI bots/opponents, progression, persistence, and supporting gameplay systems.'
+          : 'Add search/filters, persistence, roles/settings, notifications, and secondary workflows.',
+      status: 'pending',
+    },
+    {
+      id: 'sprint-4',
+      index: 3,
+      title: 'Sprint 4: Polish, Lobby & Audio',
+      features: f3,
+      goal: f3.length
+        ? `Finish visual polish, overlays, and extras: ${f3.join('; ')}.`
+        : isGame
+          ? 'Polish start lobby, pause/end overlays, HUD clarity, VFX/particles, Web Audio SFX, mobile touch controls, and 0-error stability.'
+          : 'Polish typography, empty states, charts/exports, micro-interactions, responsive spacing, and 0-error stability.',
+      status: 'pending',
+    },
+  ];
+}
+
+function collectUniqueMatches(text: string, regex: RegExp, limit: number, group = 1): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const safe = new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : `${regex.flags}g`);
+  let match: RegExpExecArray | null;
+  while ((match = safe.exec(text)) !== null) {
+    const val = (match[group] || '').trim();
+    if (!val || val.length > 44) continue;
+    const key = val.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(val);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export function formatCompactProjectMapJson(map: ProjectMapBrain): string {
+  return [
+    '{',
+    `  "projectName": ${JSON.stringify(map.projectName)},`,
+    `  "mode": ${JSON.stringify(map.mode)},`,
+    `  "activeFunctions": ${JSON.stringify(map.activeFunctions)},`,
+    `  "databaseKeys": ${JSON.stringify(map.databaseKeys)},`,
+    `  "eventNames": ${JSON.stringify(map.eventNames)},`,
+    `  "routesOrViews": ${JSON.stringify(map.routesOrViews)},`,
+    `  "completedSprints": ${JSON.stringify(map.completedSprints)},`,
+    `  "nextSprintGoal": ${JSON.stringify(map.nextSprintGoal)},`,
+    `  "updatedAt": ${JSON.stringify(map.updatedAt)}`,
+    '}',
+  ].join('\n');
+}
+
+export function extractProjectMapJson(
+  files: Record<string, string>,
+  code: string,
+  opts: {
+    mode: 'app' | 'game';
+    completedSprints: string[];
+    nextSprintGoal?: string;
+    projectName?: string;
+    prompt?: string;
+  }
+): { map: ProjectMapBrain; json: string } {
+  const chunks: string[] = [];
+  for (const [fname, content] of Object.entries(files || {})) {
+    if (fname === 'PROJECT_MAP.json' || typeof content !== 'string') continue;
+    chunks.push(content.slice(0, 18000));
+  }
+  if (typeof code === 'string' && code.trim()) {
+    chunks.push(code.slice(0, 18000));
+  }
+  const corpus = chunks.join('\n');
+
+  const fnFromDecl = collectUniqueMatches(
+    corpus,
+    /\b(?:function|const|let|var)\s+([a-zA-Z_$][a-zA-Z0-9_$]{2,32})\s*(?:\(|=\s*(?:async\s*)?(?:\([^)]*\)|[a-zA-Z_$][a-zA-Z0-9_$]*)\s*=>)/g,
+    10
+  );
+  const fnFromWindow = collectUniqueMatches(
+    corpus,
+    /\bwindow\.([A-Z][a-zA-Z0-9_]{2,28})\s*=/g,
+    6
+  );
+  const activeFunctions = Array.from(new Set([...fnFromWindow, ...fnFromDecl])).slice(0, 8);
+
+  const databaseKeys = Array.from(
+    new Set([
+      ...collectUniqueMatches(
+        corpus,
+        /\b(?:localStorage|sessionStorage|kv|db)\.(?:getItem|setItem|get|set)\(\s*['"`]([a-zA-Z0-9_.:/-]{2,40})['"`]/g,
+        6
+      ),
+      ...collectUniqueMatches(
+        corpus,
+        /\bsaveKey["']?\s*[:=]\s*['"`]([a-zA-Z0-9_.:/-]{2,40})['"`]/g,
+        3
+      ),
+    ])
+  ).slice(0, 6);
+
+  const eventNames = Array.from(
+    new Set([
+      ...collectUniqueMatches(
+        corpus,
+        /\b(?:EventBus\.(?:on|emit|once)|CustomEvent)\(\s*['"`]([a-zA-Z0-9_.:/-]{2,36})['"`]/g,
+        6
+      ),
+      ...collectUniqueMatches(
+        corpus,
+        /\bGameEvents\.([A-Z0-9_]{2,32})\b/g,
+        6
+      ),
+    ])
+  ).slice(0, 6);
+
+  const routesOrViews = Array.from(
+    new Set([
+      ...collectUniqueMatches(
+        corpus,
+        /\bdata-(?:view|route|tab|screen|page)\s*=\s*['"]([a-zA-Z0-9_/-]{2,32})['"]/g,
+        6
+      ),
+      ...collectUniqueMatches(
+        corpus,
+        /\bid\s*=\s*['"]((?:screen|view|page|tab)-[a-zA-Z0-9_-]{2,28})['"]/g,
+        6
+      ),
+      ...collectUniqueMatches(
+        corpus,
+        /['"]#\/([a-zA-Z0-9_-]{2,28})['"]/g,
+        4
+      ),
+    ])
+  ).slice(0, 6);
+
+  const map: ProjectMapBrain = {
+    projectName:
+      opts.projectName ||
+      deriveProjectNameFromPrompt(opts.prompt || '', opts.mode),
+    mode: opts.mode,
+    activeFunctions,
+    databaseKeys,
+    eventNames,
+    routesOrViews,
+    completedSprints: opts.completedSprints.slice(-4),
+    nextSprintGoal: (opts.nextSprintGoal || 'All planned sprints complete.').slice(0, 140),
+    updatedAt: new Date().toISOString().slice(0, 19) + 'Z',
+  };
+
+  return { map, json: formatCompactProjectMapJson(map) };
+}
+
+export function buildSprintPrompt(opts: {
+  sprint: DirectorSprint;
+  totalSprints: number;
+  originalPrompt: string;
+  projectMapJson: string;
+  mode: 'app' | 'game';
+}): string {
+  const { sprint, totalSprints, originalPrompt, projectMapJson, mode } = opts;
+  const isFirst = sprint.index === 0;
+  return [
+    `[DIRECTOR ${sprint.title.toUpperCase()} — STEP ${sprint.index + 1}/${totalSprints}]`,
+    `Full Creator Vision: ${originalPrompt.trim()}`,
+    `Current Sprint Goal: ${sprint.goal}`,
+    projectMapJson
+      ? `PROJECT_MAP.json (Project Brain — reuse and connect cleanly to these existing symbols, keys, events, and views):\n${projectMapJson}`
+      : '',
+    isFirst
+      ? `Build a clean, immediately runnable ${mode === 'game' ? 'game' : 'web app'} foundation for Sprint 1 with consistent function names, storage keys, event names, and view IDs so later sprints plug straight in. Keep 0 console errors.`
+      : `INCREMENTALLY extend the existing project to finish ${sprint.title}. Preserve and wire cleanly into ALL previously working Sprint 1-${sprint.index} features, functions, DB keys, and events. Do NOT delete working code or introduce console errors.`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
