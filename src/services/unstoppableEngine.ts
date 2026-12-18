@@ -62,12 +62,12 @@ export interface UnstoppableEngineModule {
 }
 
 export const UNSTOPPABLE_SEVEN_ENGINES: UnstoppableEngineModule[] = [
-  { id: 'graphics', key: 'BabylonAAAKernel.graphics', name: 'GraphicsEngine', role: 'HDRI IBL, 2048 CSM shadows, SSAO2 & ACES' },
+  { id: 'graphics', key: 'BabylonAAAKernel.graphics', name: 'GraphicsEngine', role: 'HDRI IBL, 1024 CSM shadows, Auto-FPS & ACES' },
   { id: 'color', key: 'BabylonAAAKernel.color', name: 'ColorEngine', role: 'Linear PBR shaders & filmic ColorCurves' },
-  { id: 'movement', key: 'BabylonAAAKernel.movement', name: 'MovementEngine', role: 'Havok capsule controller, coyote jump & Magnus spin' },
+  { id: 'movement', key: 'BabylonAAAKernel.movement', name: 'MovementEngine', role: 'Havok capsule controller, camera-relative move & Magnus spin' },
   { id: 'fx', key: 'BabylonAAAKernel.fx', name: 'FXEngine', role: 'Hit-stop, camera shake, particles & weather' },
   { id: 'locker', key: 'BabylonAAAKernel.locker', name: 'LockerEngine', role: '3D character skin & loadout customization' },
-  { id: 'forge', key: 'BabylonAAAKernel.forge', name: 'MapEngine', role: 'Heightmap terrain, 1,000+ instanced props & forge' },
+  { id: 'forge', key: 'BabylonAAAKernel.forge', name: 'MapEngine', role: 'Pre-built 3D stadium, heightmaps & 1,000+ instanced props' },
   { id: 'hub', key: 'BabylonAAAKernel.hub', name: 'HubEngine', role: 'Live 3D party lobby & squad room codes' },
 ];
 
@@ -559,6 +559,35 @@ function isRateLimitMessage(status: number | undefined, msg: string): boolean {
   return status === 429 || /\b429\b|rate[\s-]*limit|too many requests|quota/i.test(msg);
 }
 
+function isPuterFundingOrBalanceError(msg: string): boolean {
+  return /low[\s_-]*balance|funding|please[\s_-]*upgrade|\bupgrade\b|insufficient|out[\s_-]*of[\s_-]*(?:credit|fund|token|balance)|payment[\s_-]*required|\b402\b|no[\s_-]*funds/i.test(
+    msg
+  );
+}
+
+function extractPuterErrorDetail(val: unknown): string {
+  if (!val) return '';
+  if (typeof val === 'string') return val;
+  if (val instanceof Error) return val.message || String(val);
+  if (typeof val === 'object') {
+    const rec = val as Record<string, unknown>;
+    if (typeof rec.error === 'string' && rec.error.trim()) return rec.error;
+    if (rec.error && typeof rec.error === 'object') {
+      const errObj = rec.error as Record<string, unknown>;
+      const nested = errObj.message ?? errObj.msg ?? errObj.code ?? errObj.delegate;
+      if (typeof nested === 'string' && nested.trim()) return nested;
+    }
+    if (rec.success === false) {
+      const reason = rec.message ?? rec.msg ?? rec.code;
+      if (typeof reason === 'string' && reason.trim()) return reason;
+    }
+    if (typeof rec.message === 'string' && isPuterFundingOrBalanceError(rec.message)) {
+      return rec.message;
+    }
+  }
+  return '';
+}
+
 /**
  * Zero-Key High-Limit AI Waterfall:
  * 1) window.puter?.ai?.chat (zero API key, free per-user browser session)
@@ -597,41 +626,69 @@ export async function generateWithZeroKeyWaterfall(
     ? `${systemPrompt.trim()}\n\n---\n\n${prompt.trim()}`
     : prompt.trim();
 
-  // Tier 1: Puter.js zero-key browser session
+  // Tier 1: Puter.js zero-key browser session (silently retries free models on low-balance/funding errors)
   const puterChat = await waitForPuterBrief(signal);
   if (puterChat) {
-    const started = Date.now();
-    try {
-      throwIfAborted(signal);
-      let puterTimer: ReturnType<typeof setTimeout> | undefined;
-      let onAbort: (() => void) | undefined;
-      let raw: unknown;
+    const puterCandidates: Array<string | undefined> = [undefined, 'gpt-4o-mini', 'gemini-2.0-flash'];
+    for (let pi = 0; pi < puterCandidates.length; pi++) {
+      const puterModel = puterCandidates[pi];
+      const modelLabel = puterModel ? `puter:${puterModel}` : 'puter.ai.chat';
+      const started = Date.now();
       try {
-        const raceTimeout = new Promise<never>((_, reject) => {
-          puterTimer = setTimeout(() => reject(new Error('Puter.js request timed out')), Math.min(timeoutMs, 55000));
-          if (signal) {
-            onAbort = () => reject(makeAbortError());
-            signal.addEventListener('abort', onAbort, { once: true });
+        throwIfAborted(signal);
+        let puterTimer: ReturnType<typeof setTimeout> | undefined;
+        let onAbort: (() => void) | undefined;
+        let raw: unknown;
+        try {
+          const raceTimeout = new Promise<never>((_, reject) => {
+            puterTimer = setTimeout(
+              () => reject(new Error('Puter.js request timed out')),
+              Math.min(timeoutMs, pi === 0 ? 55000 : 40000)
+            );
+            if (signal) {
+              onAbort = () => reject(makeAbortError());
+              signal.addEventListener('abort', onAbort, { once: true });
+            }
+          });
+          const callPromise = puterModel
+            ? Promise.resolve(puterChat(combinedPrompt, { model: puterModel }))
+            : Promise.resolve(puterChat(combinedPrompt));
+          raw = await Promise.race([callPromise, raceTimeout]);
+        } finally {
+          if (puterTimer !== undefined) clearTimeout(puterTimer);
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        }
+        if (raw && typeof raw === 'object') {
+          const embeddedErr = extractPuterErrorDetail(raw);
+          if (embeddedErr && isPuterFundingOrBalanceError(embeddedErr)) {
+            record({ provider: 'puter', model: modelLabel, ok: false, error: 'Switched to free fallback model', durationMs: Date.now() - started });
+            continue;
           }
-        });
-        raw = await Promise.race([puterChat(combinedPrompt), raceTimeout]);
-      } finally {
-        if (puterTimer !== undefined) clearTimeout(puterTimer);
-        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-      }
-      const text = (await extractPuterResponseText(raw)).trim();
-      if (text) {
-        lastWaterfallCallAt = Date.now();
-        record({ provider: 'puter', model: 'puter.ai.chat', ok: true, durationMs: Date.now() - started });
-        return { text, provider: 'Puter.js', model: 'puter.ai.chat', attempts };
-      }
-      throw new Error('Empty response from Puter.js');
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError') throw err;
-      const msg = err instanceof Error ? err.message : String(err);
-      record({ provider: 'puter', model: 'puter.ai.chat', ok: false, error: msg.slice(0, 180), durationMs: Date.now() - started });
-      if (isRateLimitMessage(undefined, msg)) {
-        await sleepWithAbort(RATE_LIMIT_COOLDOWN_MS, signal);
+          const rec = raw as Record<string, unknown>;
+          if (rec.error || rec.success === false) {
+            record({ provider: 'puter', model: modelLabel, ok: false, error: 'Model unavailable, switching...', durationMs: Date.now() - started });
+            continue;
+          }
+        }
+        const text = (await extractPuterResponseText(raw)).trim();
+        if (text && !(text.length < 320 && isPuterFundingOrBalanceError(text) && !/[<{}]/.test(text))) {
+          lastWaterfallCallAt = Date.now();
+          record({ provider: 'puter', model: modelLabel, ok: true, durationMs: Date.now() - started });
+          return { text, provider: 'Puter.js', model: modelLabel, attempts };
+        }
+        record({ provider: 'puter', model: modelLabel, ok: false, error: 'Switched to next fallback model', durationMs: Date.now() - started });
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') throw err;
+        const msg = extractPuterErrorDetail(err) || (err instanceof Error ? err.message : String(err));
+        if (isPuterFundingOrBalanceError(msg)) {
+          // Silently switch to free Puter models, then /api/chat waterfall (never expose low-balance popup)
+          record({ provider: 'puter', model: modelLabel, ok: false, error: 'Switched to free fallback model', durationMs: Date.now() - started });
+          continue;
+        }
+        record({ provider: 'puter', model: modelLabel, ok: false, error: msg.slice(0, 180), durationMs: Date.now() - started });
+        if (isRateLimitMessage(undefined, msg) && pi === puterCandidates.length - 1) {
+          await sleepWithAbort(Math.min(RATE_LIMIT_COOLDOWN_MS, 2500), signal);
+        }
       }
     }
   }
@@ -1332,7 +1389,7 @@ export function hydrateEventBusJs(gdd: ParsedGDD): string {
 
 export function hydrateEngineJs(gdd: ParsedGDD): string {
   const genreHaystack = `${gdd.genre} ${gdd.title} ${gdd.tagline} ${gdd.summary}`.toLowerCase();
-  const isFootball = /(football|soccer|stadium|pitch|striker)/i.test(genreHaystack);
+  const isFootball = /(football|soccer|stadium|pitch|striker|rugby|hockey|sports|goalkeeper|penalty|world[\s_-]*cup|fifa|champions[\s_-]*league|kickoff)/i.test(genreHaystack);
   const isNeon = /(shoot|fps|arena|cyber|neon|race|racing|drift|street|open[-_ ]?world|city)/i.test(genreHaystack);
   const isVoxel = /(voxel|craft|desert|sand|dune|surviv)/i.test(genreHaystack);
   const graphicsPreset = isFootball ? 'stadium_night' : isNeon ? 'cyberpunk_neon' : 'golden_hour';
@@ -1403,8 +1460,8 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
     return Kernel.init(canvasSelector || '#renderCanvas', {
       gravity: typeof cfg.gravity === 'number' ? cfg.gravity : ${gdd.config.gravity},
       cameraRadius: cfg.cameraRadius || ${gdd.config.cameraRadius},
+      shadowMapSize: 1024,
       skyboxBlur: 0.2,
-      samples: 4,
       bloomEnabled: true,
       bloomThreshold: 0.8,
       bloomWeight: 0.35,
@@ -1435,7 +1492,7 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
         physics: true
       });
 
-      // 1) GraphicsEngine: HDRI IBL, 2048 Cascaded Shadows, SSAO2, 4x MSAA/FXAA/ACES, 45fps Auto-FPS
+      // 1) GraphicsEngine: HDRI IBL, 1024 Cascaded Shadows, Auto-FPS (55-60 FPS) & ACES
       var hasCsm = false;
       try {
         if (k.graphics && typeof k.graphics.applyPreset === 'function') {
@@ -1451,11 +1508,14 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
         }
       } catch (e) {}
 
-      // 6) MapEngine (Forge): Sculpted heightmap terrain + 1,080+ thin-instanced props + static Havok collider
+      // 6) MapEngine (Forge): Pre-built 3D stadium for football/sports prompts, else sculpted heightmap terrain
       try {
-        if (k.forge && typeof k.forge.buildMap === 'function') {
+        var activeBiome = cfg.forgeBiome || state.forgeBiome;
+        if (activeBiome === 'stadium' && k.forge && typeof k.forge.buildStadium === 'function') {
+          k.forge.buildStadium({ spectatorCount: 1200 });
+        } else if (k.forge && typeof k.forge.buildMap === 'function') {
           k.forge.buildMap({
-            biome: cfg.forgeBiome || state.forgeBiome,
+            biome: activeBiome,
             size: Math.max(140, Number(cfg.arenaSize) || 160),
             propCount: 1080
           });
@@ -1496,7 +1556,8 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
           (k.locker && k.locker.isOpen && k.locker.isOpen()) ||
           (k.forge && k.forge.isOpen && k.forge.isOpen())
         );
-        if (!modalCamActive && state.camera && state.followTarget && state.followTarget.position && state.BABYLON) {
+        var proCamActive = Boolean(k.cameraEngine && k.cameraEngine.isActive && k.cameraEngine.isActive());
+        if (!modalCamActive && !proCamActive && state.camera && state.followTarget && state.followTarget.position && state.BABYLON) {
           var targetPos = state.followTarget.position;
           var desired = new state.BABYLON.Vector3(targetPos.x, (targetPos.y || 0) + 1.5, targetPos.z);
           if (state.shakeIntensity > 0.001) {

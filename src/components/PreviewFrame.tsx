@@ -30,6 +30,7 @@ import {
   Volume2,
   VolumeX,
   Music,
+  Video,
 } from 'lucide-react';
 import type { CreationType, PromptAttachment, VirtualFiles } from '@/types';
 import { BRAND_VIBES, getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
@@ -1556,7 +1557,7 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
   var HELPER_NAMES = [
     'BabylonAAAKernel','AAAKernel','EnterpriseAppKernel',
     'TextureHelper','SpriteGenHelper','RealismHelper','SmoothEngine','CloudMultiplayerHelper','FinalAuditHelper',
-    'AssetHelper','SoundHelper','ProAudioEngine','EffectsHelper','JuiceHelper','ControlHelper',
+    'AssetHelper','SoundHelper','ProAudioEngine','CameraEngine','EffectsHelper','JuiceHelper','ControlHelper',
     'GameHelper','GameMaster','PeerHelper','CombatHelper','PlatformerHelper',
     'VehicleHelper','StrategyHelper','StoryHelper','VoxelHelper','WorldHelper',
     'PuzzleHelper','TycoonHelper','SportsHelper','RhythmHelper','PartyHelper',
@@ -2288,19 +2289,46 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       }
     }
 
-    function ensureSSAO2(cam) {
-      if (ctx.ssao2) return ctx.ssao2;
+    function ensureSSAO2(cam, forceEnable) {
+      if (ctx.ssao2 && !ctx.ssao2._isDisposed) return ctx.ssao2;
+      // Disable heavy SSAO2 by default unless a WebGPU high-tier GPU is present
+      if (!ctx.isHighTierGpu && forceEnable !== true) {
+        graphicsState.hasSSAO2 = false;
+        return null;
+      }
+      if (ctx.lowFpsGuardTriggered && forceEnable !== true) {
+        graphicsState.hasSSAO2 = false;
+        return null;
+      }
       try {
         var supported = B.SSAO2RenderingPipeline && (B.SSAO2RenderingPipeline.IsSupported !== false);
-        if (!supported || ctx.rendererType === 'webgpu') return null;
-        var cams = cam ? [cam] : (scene.cameras && scene.cameras.length ? scene.cameras.slice() : []);
+        if (!supported) return null;
+        var mgr = scene.postProcessRenderPipelineManager;
+        if (mgr) {
+          try {
+            if (typeof mgr.detachCamerasFromRenderPipeline === 'function' && scene.cameras && scene.cameras.length) {
+              mgr.detachCamerasFromRenderPipeline('aaaSSAO2', scene.cameras.slice());
+            }
+          } catch (e) {}
+          try {
+            if (mgr._renderPipelines && mgr._renderPipelines['aaaSSAO2']) {
+              var oldSsao = mgr._renderPipelines['aaaSSAO2'];
+              if (oldSsao && typeof oldSsao.dispose === 'function') oldSsao.dispose();
+            }
+          } catch (e) {}
+        }
+        var rawCams = cam ? [cam] : (scene.cameras && scene.cameras.length ? scene.cameras.slice() : []);
+        var cams = [];
+        for (var ci = 0; ci < rawCams.length; ci++) {
+          if (rawCams[ci] && cams.indexOf(rawCams[ci]) === -1) cams.push(rawCams[ci]);
+        }
         if (!cams.length) return null;
         var ssao = new B.SSAO2RenderingPipeline('aaaSSAO2', scene, { ssaoRatio: 0.5, blurRatio: 1.0 }, cams, false);
         ssao.radius = 1.6;
-        ssao.totalStrength = 1.15;
-        ssao.expensiveBlur = true;
-        ssao.samples = 16;
-        ssao.maxZ = 180;
+        ssao.totalStrength = 1.1;
+        ssao.expensiveBlur = false;
+        ssao.samples = 12;
+        ssao.maxZ = 160;
         ctx.ssao2 = ssao;
         graphicsState.hasSSAO2 = true;
         return ssao;
@@ -2313,10 +2341,10 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     function enableAutoFPS(targetFps) {
       if (graphicsState.autoFpsActive || !B.SceneOptimizer || !B.SceneOptimizerOptions) return ctx.optimizer;
       try {
-        var fps = Number(targetFps) || 45;
+        var fps = Number(targetFps) || 55;
         var opt = B.SceneOptimizerOptions.ModerateDegradationAllowed
           ? B.SceneOptimizerOptions.ModerateDegradationAllowed(fps)
-          : new B.SceneOptimizerOptions(fps, 2500);
+          : new B.SceneOptimizerOptions(fps, 2000);
         opt.targetFrameRate = fps;
         var optimizer = new B.SceneOptimizer(scene, opt);
         optimizer.start();
@@ -2355,23 +2383,25 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           ctx.sunLight.diffuse = hexToColor3(B, p.sunColor, true);
           ctx.sunLight.intensity = p.sunIntensity;
           ctx.sunLight.shadowMinZ = 1;
-          ctx.sunLight.shadowMaxZ = 180;
+          ctx.sunLight.shadowMaxZ = 160;
         }
-        // CascadedShadowGenerator(2048, sun) PCF soft shadows (with safe ShadowGenerator fallback)
+        // CascadedShadowGenerator(1024, sun) PCF soft shadows tuned for 55-60 FPS
         if (ctx.sunLight && !graphicsState.hasCascadedShadows) {
           try {
             if (typeof B.CascadedShadowGenerator === 'function') {
               if (ctx.shadowGenerator && typeof ctx.shadowGenerator.dispose === 'function') {
                 try { ctx.shadowGenerator.dispose(); } catch (e) {}
               }
-              var csm = new B.CascadedShadowGenerator(2048, ctx.sunLight);
-              csm.numCascades = 4;
+              var csm = new B.CascadedShadowGenerator(1024, ctx.sunLight);
+              csm.numCascades = ctx.isHighTierGpu ? 3 : 2;
               csm.lambda = 0.72;
               csm.usePercentageCloserFiltering = true;
-              if (B.ShadowGenerator) csm.filteringQuality = B.ShadowGenerator.QUALITY_MEDIUM;
-              csm.bias = 0.0006;
-              csm.normalBias = 0.02;
-              csm.shadowMaxZ = 180;
+              if (B.ShadowGenerator) {
+                csm.filteringQuality = ctx.isHighTierGpu ? B.ShadowGenerator.QUALITY_MEDIUM : B.ShadowGenerator.QUALITY_LOW;
+              }
+              csm.bias = 0.0008;
+              csm.normalBias = 0.025;
+              csm.shadowMaxZ = 160;
               csm.autoCalcDepthBounds = false;
               ctx.shadowGenerator = csm;
               graphicsState.hasCascadedShadows = true;
@@ -2379,7 +2409,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           } catch (e) {
             if (!ctx.shadowGenerator && typeof B.ShadowGenerator === 'function') {
               try {
-                var sg = new B.ShadowGenerator(2048, ctx.sunLight);
+                var sg = new B.ShadowGenerator(1024, ctx.sunLight);
                 sg.usePercentageCloserFiltering = true;
                 ctx.shadowGenerator = sg;
               } catch (e2) {}
@@ -2392,18 +2422,19 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             }
           }
         }
-        // DefaultRenderingPipeline: 4x MSAA, FXAA, bloom, sharpen, ACES, vignette
+        // DefaultRenderingPipeline tuned for GPU tier and 55-60 FPS budget
         var pipe = ctx.attachPipeline(ctx.camera);
         if (pipe) {
-          pipe.samples = 4;
+          var lowFps = Boolean(ctx.lowFpsGuardTriggered);
+          pipe.samples = lowFps ? 1 : (ctx.isHighTierGpu ? 4 : 2);
           pipe.fxaaEnabled = true;
-          pipe.bloomEnabled = true;
+          pipe.bloomEnabled = !lowFps;
           pipe.bloomThreshold = p.bloomThreshold;
           pipe.bloomWeight = p.bloomWeight;
-          pipe.bloomKernel = 64;
-          pipe.sharpenEnabled = true;
+          pipe.bloomKernel = ctx.isHighTierGpu ? 64 : 48;
+          pipe.sharpenEnabled = !lowFps && Boolean(ctx.isHighTierGpu);
           if (pipe.sharpen) {
-            pipe.sharpen.edgeAmount = 0.28;
+            pipe.sharpen.edgeAmount = 0.25;
             pipe.sharpen.colorAmount = 1.0;
           }
           if (pipe.imageProcessing) {
@@ -2421,8 +2452,12 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           }
           graphicsState.hasPipeline = true;
         }
+        if (ctx.lowFpsGuardTriggered) {
+          scene.shadowsEnabled = false;
+          if (ctx.sunLight) ctx.sunLight.shadowEnabled = false;
+        }
         ensureSSAO2(ctx.camera);
-        enableAutoFPS(45);
+        enableAutoFPS(55);
       } catch (e) {}
       return graphicsState;
     }
@@ -2537,6 +2572,14 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         input = input || {};
         var ix = Number(input.x) || 0;
         var iz = Number(input.z) || 0;
+        if (input.useTouch !== false && ix === 0 && iz === 0 && ctx.cameraEngine && typeof ctx.cameraEngine.getTouchMove === 'function') {
+          var tm = ctx.cameraEngine.getTouchMove();
+          if (tm) { ix = tm.x || 0; iz = tm.y || 0; }
+        }
+        if ((!opts || opts.cameraRelative !== false) && input.worldSpace !== true && ctx.cameraEngine && typeof ctx.cameraEngine.getMoveVector === 'function') {
+          var camVec = ctx.cameraEngine.getMoveVector(ix, iz);
+          if (camVec) { ix = camVec.x; iz = camVec.z; }
+        }
         var mag = Math.hypot(ix, iz);
         if (mag > 1) { ix /= mag; iz /= mag; mag = 1; }
         var sprinting = Boolean(input.sprint) && mag > 0.1;
@@ -3224,11 +3267,370 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       return Boolean(agg);
     }
 
+    function buildStadium(opts) {
+      opts = opts || {};
+      var pitchLen = Math.max(60, Math.min(140, Number(opts.pitchLength) || 104));
+      var pitchWid = Math.max(40, Math.min(96, Number(opts.pitchWidth) || 68));
+      var halfL = pitchLen * 0.5;
+      var halfW = pitchWid * 0.5;
+      var specTarget = Math.max(1000, Math.min(2400, Number(opts.spectatorCount) || 1280));
+      var seed = Number(opts.seed) || 2026;
+      var randState = seed >>> 0;
+      function nextRand() {
+        randState = (1664525 * randState + 1013904223) >>> 0;
+        return randState / 4294967296;
+      }
+
+      disposeForgedMap();
+      try {
+        var oldGround = scene.getMeshByName && scene.getMeshByName('arenaGround');
+        if (oldGround) oldGround.setEnabled(false);
+      } catch (e) {}
+
+      var track = function(m) {
+        if (m) forgeState.propMeshes.push(m);
+        return m;
+      };
+      var makeMat = function(name, hex, rough, metal, emissiveHex) {
+        var mat;
+        if (typeof B.PBRMaterial === 'function') {
+          mat = new B.PBRMaterial(name, scene);
+          mat.albedoColor = hexToColor3(B, hex, true);
+          mat.roughness = typeof rough === 'number' ? rough : 0.72;
+          mat.metallic = typeof metal === 'number' ? metal : 0.08;
+          if (emissiveHex) {
+            mat.emissiveColor = hexToColor3(B, emissiveHex, true);
+            mat.unlit = Boolean(opts.unlitEmissive);
+          }
+        } else {
+          mat = new B.StandardMaterial(name, scene);
+          mat.diffuseColor = hexToColor3(B, hex, false);
+          if (emissiveHex) mat.emissiveColor = hexToColor3(B, emissiveHex, false);
+        }
+        return mat;
+      };
+
+      // 1) Outer dark-emerald turf apron + flat Havok static collider
+      var apronLen = pitchLen + 38;
+      var apronWid = pitchWid + 36;
+      var apron = track(B.MeshBuilder.CreateGround('stadiumApron', { width: apronLen, height: apronWid, subdivisions: 2 }, scene));
+      apron.position.y = -0.05;
+      apron.material = makeMat('stadiumApronMat', '#14532d', 0.92, 0.02);
+      apron.receiveShadows = true;
+      apron.isPickable = false;
+
+      // 2) Striped green grass pitch with crisp white regulation markings
+      var pitchTex = null;
+      try {
+        if (typeof B.DynamicTexture === 'function') {
+          pitchTex = new B.DynamicTexture('stadiumPitchTex', { width: 1024, height: 512 }, scene, true);
+          var c2d = pitchTex.getContext();
+          if (c2d) {
+            var stripes = 14;
+            var sw = 1024 / stripes;
+            for (var si = 0; si < stripes; si++) {
+              c2d.fillStyle = si % 2 === 0 ? '#1f7a36' : '#289442';
+              c2d.fillRect(si * sw, 0, sw + 1, 512);
+            }
+            var pad = 28;
+            var fw = 1024 - pad * 2;
+            var fh = 512 - pad * 2;
+            c2d.strokeStyle = 'rgba(248,250,252,0.96)';
+            c2d.fillStyle = 'rgba(248,250,252,0.96)';
+            c2d.lineWidth = 4;
+            c2d.strokeRect(pad, pad, fw, fh);
+            // Halfway line & center circle
+            c2d.beginPath();
+            c2d.moveTo(512, pad);
+            c2d.lineTo(512, pad + fh);
+            c2d.stroke();
+            c2d.beginPath();
+            c2d.arc(512, 256, 68, 0, Math.PI * 2);
+            c2d.stroke();
+            c2d.beginPath();
+            c2d.arc(512, 256, 5, 0, Math.PI * 2);
+            c2d.fill();
+            // Penalty areas & 6-yard boxes
+            var penW = fw * 0.16;
+            var penH = fh * 0.58;
+            var goalW = fw * 0.055;
+            var goalH = fh * 0.27;
+            c2d.strokeRect(pad, 256 - penH * 0.5, penW, penH);
+            c2d.strokeRect(pad + fw - penW, 256 - penH * 0.5, penW, penH);
+            c2d.strokeRect(pad, 256 - goalH * 0.5, goalW, goalH);
+            c2d.strokeRect(pad + fw - goalW, 256 - goalH * 0.5, goalW, goalH);
+            // Penalty spots & arcs
+            c2d.beginPath(); c2d.arc(pad + penW * 0.68, 256, 4, 0, Math.PI * 2); c2d.fill();
+            c2d.beginPath(); c2d.arc(pad + fw - penW * 0.68, 256, 4, 0, Math.PI * 2); c2d.fill();
+            c2d.beginPath(); c2d.arc(pad + penW * 0.68, 256, 54, -0.78, 0.78); c2d.stroke();
+            c2d.beginPath(); c2d.arc(pad + fw - penW * 0.68, 256, 54, Math.PI - 0.78, Math.PI + 0.78); c2d.stroke();
+            // 4 corner arcs
+            var cr = 18;
+            c2d.beginPath(); c2d.arc(pad, pad, cr, 0, Math.PI * 0.5); c2d.stroke();
+            c2d.beginPath(); c2d.arc(pad + fw, pad, cr, Math.PI * 0.5, Math.PI); c2d.stroke();
+            c2d.beginPath(); c2d.arc(pad + fw, pad + fh, cr, Math.PI, Math.PI * 1.5); c2d.stroke();
+            c2d.beginPath(); c2d.arc(pad, pad + fh, cr, Math.PI * 1.5, Math.PI * 2); c2d.stroke();
+            pitchTex.update();
+            pitchTex.anisotropicFilteringLevel = 8;
+          }
+        }
+      } catch (e) {}
+
+      var pitchMat = makeMat('stadiumPitchMat', pitchTex ? '#ffffff' : '#228b3d', 0.88, 0.02);
+      if (pitchTex) {
+        if ('albedoTexture' in pitchMat) pitchMat.albedoTexture = pitchTex;
+        else pitchMat.diffuseTexture = pitchTex;
+      }
+      var pitch = B.MeshBuilder.CreateGround('stadiumPitch', { width: pitchLen, height: pitchWid, subdivisions: 4 }, scene);
+      pitch.position.y = 0;
+      pitch.material = pitchMat;
+      pitch.receiveShadows = true;
+      forgeState.terrain = pitch;
+      var hasCollider = false;
+      try {
+        var boxAgg = ctx.physicsReady ? createPhysicsBody(scene, apron, 'BOX', { mass: 0, friction: 0.85, restitution: 0.14 }) : null;
+        forgeState.collider = boxAgg;
+        hasCollider = Boolean(boxAgg);
+      } catch (e) {}
+
+      // 3) 2 3D goals with cylindrical frames and procedural diamond-mesh nets
+      var postMat = makeMat('stadiumGoalPostMat', '#f8fafc', 0.25, 0.72);
+      var netTex = null;
+      try {
+        if (typeof B.DynamicTexture === 'function') {
+          netTex = new B.DynamicTexture('stadiumNetTex', { width: 128, height: 128 }, scene, true);
+          var nctx = netTex.getContext();
+          if (nctx) {
+            nctx.clearRect(0, 0, 128, 128);
+            nctx.strokeStyle = 'rgba(241,245,249,0.78)';
+            nctx.lineWidth = 2;
+            for (var g = -128; g <= 256; g += 16) {
+              nctx.beginPath(); nctx.moveTo(g, 0); nctx.lineTo(g + 128, 128); nctx.stroke();
+              nctx.beginPath(); nctx.moveTo(g + 128, 0); nctx.lineTo(g, 128); nctx.stroke();
+            }
+            netTex.hasAlpha = true;
+            netTex.uScale = 5;
+            netTex.vScale = 2.5;
+            netTex.wrapU = B.Texture ? B.Texture.WRAP_ADDRESSMODE : 1;
+            netTex.wrapV = B.Texture ? B.Texture.WRAP_ADDRESSMODE : 1;
+            netTex.update();
+          }
+        }
+      } catch (e) {}
+      var netMat = makeMat('stadiumGoalNetMat', '#f1f5f9', 0.8, 0.02);
+      netMat.backFaceCulling = false;
+      if (netTex) {
+        if ('albedoTexture' in netMat) {
+          netMat.albedoTexture = netTex;
+          netMat.useAlphaFromAlbedoTexture = true;
+          if (B.PBRMaterial) netMat.transparencyMode = B.PBRMaterial.PBRMATERIAL_ALPHABLEND;
+        } else {
+          netMat.diffuseTexture = netTex;
+        }
+        netMat.alpha = 0.72;
+      } else {
+        netMat.alpha = 0.3;
+      }
+
+      var goals = [];
+      var gOpen = 10.6;
+      var gH = 3.6;
+      var gD = 3.2;
+      var gRad = 0.16;
+      [-1, 1].forEach(function(side, idx) {
+        var gx = side * (halfL - 0.15);
+        var backX = gx + side * gD;
+        var root = track(new B.TransformNode('stadiumGoal_' + idx, scene));
+        var mkCyl = function(nm, h, x, y, z, rx, rz) {
+          var c = track(B.MeshBuilder.CreateCylinder(nm, { diameter: gRad * 2, height: h, tessellation: 10 }, scene));
+          c.position.set(x, y, z);
+          if (rx) c.rotation.x = rx;
+          if (rz) c.rotation.z = rz;
+          c.material = postMat;
+          c.parent = root;
+          if (ctx.shadowGenerator && ctx.shadowGenerator.addShadowCaster) {
+            try { ctx.shadowGenerator.addShadowCaster(c, false); } catch (e) {}
+          }
+          return c;
+        };
+        mkCyl('goalPostL_' + idx, gH, gx, gH * 0.5, -gOpen * 0.5, 0, 0);
+        mkCyl('goalPostR_' + idx, gH, gx, gH * 0.5, gOpen * 0.5, 0, 0);
+        mkCyl('goalCross_' + idx, gOpen + gRad * 2, gx, gH, 0, Math.PI * 0.5, 0);
+        mkCyl('goalBackL_' + idx, gH, backX, gH * 0.5, -gOpen * 0.5, 0, 0);
+        mkCyl('goalBackR_' + idx, gH, backX, gH * 0.5, gOpen * 0.5, 0, 0);
+        mkCyl('goalBackTop_' + idx, gOpen, backX, gH, 0, Math.PI * 0.5, 0);
+        mkCyl('goalSideTopL_' + idx, gD, gx + side * gD * 0.5, gH, -gOpen * 0.5, 0, Math.PI * 0.5);
+        mkCyl('goalSideTopR_' + idx, gD, gx + side * gD * 0.5, gH, gOpen * 0.5, 0, Math.PI * 0.5);
+        var mkNet = function(nm, w, h, x, y, z, rx, ry) {
+          var p = track(B.MeshBuilder.CreatePlane(nm, { width: w, height: h, sideOrientation: B.Mesh ? B.Mesh.DOUBLESIDE : 2 }, scene));
+          p.position.set(x, y, z);
+          if (rx) p.rotation.x = rx;
+          if (ry) p.rotation.y = ry;
+          p.material = netMat;
+          p.isPickable = false;
+          p.parent = root;
+          return p;
+        };
+        mkNet('goalNetBack_' + idx, gOpen, gH, backX, gH * 0.5, 0, 0, Math.PI * 0.5);
+        mkNet('goalNetTop_' + idx, gD, gOpen, gx + side * gD * 0.5, gH, 0, Math.PI * 0.5, 0);
+        mkNet('goalNetSideL_' + idx, gD, gH, gx + side * gD * 0.5, gH * 0.5, -gOpen * 0.5, 0, 0);
+        mkNet('goalNetSideR_' + idx, gD, gH, gx + side * gD * 0.5, gH * 0.5, gOpen * 0.5, 0, 0);
+        goals.push({ side: side, x: gx, width: gOpen, height: gH, root: root });
+      });
+
+      // 4) Perimeter LED boards + 4 tiered spectator stands
+      var boardMat = makeMat('stadiumLedBoardMat', '#0f172a', 0.35, 0.25, '#0284c7');
+      var concreteMat = makeMat('stadiumStandMat', '#334155', 0.86, 0.08);
+      var wallMat = makeMat('stadiumWallMat', '#0f172a', 0.78, 0.2);
+      var mkBox = function(nm, w, h, d, x, y, z, mat, pickable) {
+        var b = track(B.MeshBuilder.CreateBox(nm, { width: w, height: h, depth: d }, scene));
+        b.position.set(x, y, z);
+        b.material = mat;
+        b.receiveShadows = true;
+        b.isPickable = Boolean(pickable);
+        return b;
+      };
+      mkBox('ledN', pitchLen + 6, 1.1, 0.4, 0, 0.55, -(halfW + 4.5), boardMat, false);
+      mkBox('ledS', pitchLen + 6, 1.1, 0.4, 0, 0.55, halfW + 4.5, boardMat, false);
+      mkBox('ledW', 0.4, 1.1, pitchWid + 6, -(halfL + 6), 0.55, 0, boardMat, false);
+      mkBox('ledE', 0.4, 1.1, pitchWid + 6, halfL + 6, 0.55, 0, boardMat, false);
+
+      var tiers = 5;
+      var tierH = 1.45;
+      var tierD = 2.6;
+      var stands = [
+        { id: 'N', axis: 'x', span: pitchLen + 4, sign: -1, baseOffset: halfW + 7.5 },
+        { id: 'S', axis: 'x', span: pitchLen + 4, sign: 1, baseOffset: halfW + 7.5 },
+        { id: 'W', axis: 'z', span: pitchWid + 4, sign: -1, baseOffset: halfL + 9 },
+        { id: 'E', axis: 'z', span: pitchWid + 4, sign: 1, baseOffset: halfL + 9 }
+      ];
+      stands.forEach(function(st) {
+        for (var t = 0; t < tiers; t++) {
+          var off = st.sign * (st.baseOffset + t * tierD + tierD * 0.5);
+          var h = (t + 1) * tierH;
+          if (st.axis === 'x') {
+            mkBox('stand_' + st.id + '_' + t, st.span, h, tierD + 0.1, 0, h * 0.5, off, concreteMat, t === tiers - 1);
+          } else {
+            mkBox('stand_' + st.id + '_' + t, tierD + 0.1, h, st.span, off, h * 0.5, 0, concreteMat, t === tiers - 1);
+          }
+        }
+        var backOff = st.sign * (st.baseOffset + tiers * tierD + 0.7);
+        var backH = tiers * tierH + 3.2;
+        if (st.axis === 'x') {
+          mkBox('standWall_' + st.id, st.span + 2, backH, 1.2, 0, backH * 0.5, backOff, wallMat, true);
+          mkBox('standRoof_' + st.id, st.span + 2, 0.7, tiers * tierD * 0.78, 0, backH + 0.35, st.sign * (st.baseOffset + tiers * tierD * 0.65), wallMat, false);
+        } else {
+          mkBox('standWall_' + st.id, 1.2, backH, st.span + 2, backOff, backH * 0.5, 0, wallMat, true);
+          mkBox('standRoof_' + st.id, tiers * tierD * 0.78, 0.7, st.span + 2, st.sign * (st.baseOffset + tiers * tierD * 0.65), backH + 0.35, 0, wallMat, false);
+        }
+      });
+
+      // 5) 1,200+ thinInstance spectators across all 4 tiered stands (single draw call)
+      var totalSpan = 0;
+      for (var si2 = 0; si2 < stands.length; si2++) totalSpan += stands[si2].span;
+      var placedSpec = 0;
+      try {
+        var palette = [
+          [0.94, 0.27, 0.27], [0.96, 0.62, 0.04], [0.06, 0.73, 0.51],
+          [0.02, 0.71, 0.83], [0.96, 0.97, 0.99], [0.23, 0.51, 0.96],
+          [0.55, 0.36, 0.96], [0.98, 0.44, 0.52]
+        ];
+        var matrices = [];
+        var colors = [];
+        var tmpMat = new B.Matrix();
+        var tmpQuat = B.Quaternion.Identity();
+        var tmpPos = new B.Vector3();
+        var tmpScale = new B.Vector3();
+        stands.forEach(function(st) {
+          var standQuota = Math.max(200, Math.round(specTarget * (st.span / totalSpan)));
+          var perTier = Math.ceil(standQuota / tiers);
+          var usableSpan = st.span - 2.4;
+          for (var t = 0; t < tiers; t++) {
+            var yBase = (t + 1) * tierH;
+            var offBase = st.sign * (st.baseOffset + t * tierD + tierD * 0.52);
+            for (var k = 0; k < perTier; k++) {
+              var frac = (k + 0.2 + nextRand() * 0.6) / perTier;
+              var along = (frac - 0.5) * usableSpan;
+              var jitterOff = (nextRand() - 0.5) * 1.1;
+              var sx = 0.52 + nextRand() * 0.2;
+              var sy = 1.05 + nextRand() * 0.42;
+              var sz = 0.42 + nextRand() * 0.16;
+              var yaw = st.axis === 'x' ? (st.sign < 0 ? 0 : Math.PI) : (st.sign < 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+              yaw += (nextRand() - 0.5) * 0.35;
+              if (st.axis === 'x') tmpPos.set(along, yBase + sy * 0.5, offBase + jitterOff);
+              else tmpPos.set(offBase + jitterOff, yBase + sy * 0.5, along);
+              tmpScale.set(sx, sy, sz);
+              B.Quaternion.RotationYawPitchRollToRef(yaw, 0, 0, tmpQuat);
+              B.Matrix.ComposeToRef(tmpScale, tmpQuat, tmpPos, tmpMat);
+              var arr = tmpMat.m;
+              for (var mi = 0; mi < 16; mi++) matrices.push(arr[mi]);
+              var col = palette[Math.floor(nextRand() * palette.length)];
+              var shade = 0.78 + nextRand() * 0.28;
+              colors.push(Math.min(1, col[0] * shade), Math.min(1, col[1] * shade), Math.min(1, col[2] * shade), 1);
+              placedSpec++;
+            }
+          }
+        });
+        var baseSpec = track(B.MeshBuilder.CreateBox('stadiumSpectators', { size: 1 }, scene));
+        var specMat = makeMat('stadiumSpectatorsMat', '#ffffff', 0.72, 0.04);
+        baseSpec.material = specMat;
+        baseSpec.isPickable = false;
+        baseSpec.alwaysSelectAsActiveMesh = true;
+        if (typeof baseSpec.thinInstanceSetBuffer === 'function') {
+          baseSpec.thinInstanceSetBuffer('matrix', new Float32Array(matrices), 16, true);
+          baseSpec.thinInstanceSetBuffer('color', new Float32Array(colors), 4, true);
+          if (typeof baseSpec.thinInstanceRefreshBoundingInfo === 'function') {
+            try { baseSpec.thinInstanceRefreshBoundingInfo(false); } catch (e) {}
+          }
+        }
+      } catch (e) {}
+
+      // 6) 4 corner floodlight towers with emissive light-bank panels
+      var towerMat = makeMat('stadiumTowerMat', '#475569', 0.42, 0.78);
+      var lampMat = makeMat('stadiumFloodLampMat', '#fef9c3', 0.2, 0.05, '#fef08a');
+      if ('emissiveIntensity' in lampMat) lampMat.emissiveIntensity = 2.6;
+      [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(function(corner, idx) {
+        var tx = corner[0] * (halfL + 15.5);
+        var tz = corner[1] * (halfW + 14.5);
+        var pylon = track(B.MeshBuilder.CreateCylinder('floodPylon_' + idx, { diameterTop: 0.75, diameterBottom: 1.85, height: 28, tessellation: 8 }, scene));
+        pylon.position.set(tx, 14, tz);
+        pylon.material = towerMat;
+        pylon.isPickable = false;
+        var head = track(B.MeshBuilder.CreateBox('floodHead_' + idx, { width: 7.4, height: 3.4, depth: 0.9 }, scene));
+        head.position.set(tx, 28.4, tz);
+        head.lookAt(new B.Vector3(0, 0, 0));
+        head.material = towerMat;
+        head.isPickable = false;
+        var bank = track(B.MeshBuilder.CreateBox('floodBank_' + idx, { width: 6.6, height: 2.6, depth: 0.22 }, scene));
+        bank.parent = head;
+        bank.position.set(0, 0, 0.52);
+        bank.material = lampMat;
+        bank.isPickable = false;
+      });
+
+      forgeState.stats = {
+        biome: 'stadium',
+        instanceCount: placedSpec,
+        spectatorCount: placedSpec,
+        hasCollider: hasCollider,
+        pitchLength: pitchLen,
+        pitchWidth: pitchWid,
+        size: Math.max(pitchLen, pitchWid),
+        maxHeight: 0,
+        seed: seed
+      };
+      try { localStorage.setItem(MAP_STORAGE_KEY, JSON.stringify({ biome: 'stadium', pitchLength: pitchLen, pitchWidth: pitchWid, spectatorCount: placedSpec, seed: seed })); } catch (e) {}
+      return Object.assign({ terrain: pitch, pitch: pitch, goals: goals, ready: Promise.resolve(forgeState.stats) }, forgeState.stats);
+    }
+
     function buildMap(opts) {
       opts = opts || {};
       var biome = String(opts.biome || 'stadium').toLowerCase().trim();
+      if (biome === 'stadium' && opts.useHeightmap !== true) {
+        return buildStadium(opts);
+      }
       var size = Math.max(80, Math.min(320, Number(opts.size) || 160));
-      var maxHeight = Math.max(2, Math.min(48, Number(opts.maxHeight) || (biome === 'stadium' ? 14 : 20)));
+      var maxHeight = Math.max(2, Math.min(48, Number(opts.maxHeight) || 20));
       var propCount = Math.max(1000, Math.min(3000, Number(opts.propCount) || 1080));
       var seed = Number(opts.seed) || 2026;
 
@@ -3419,6 +3821,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     }
 
     var forge = {
+      buildStadium: buildStadium,
       buildMap: buildMap,
       open: openForge,
       close: closeForge,
@@ -3817,8 +4220,492 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       }
     };
 
+    // 8) CameraEngine (Camera-relative movement, dual mouse orbit, spring-arm raycast & mobile touch controls)
+    var camCfg = {
+      distance: 14,
+      fov: 60,
+      sensitivity: 1.0,
+      invertY: false,
+      viewMode: 'third_person',
+      pointerLock: true,
+      damping: 10,
+      minPitch: -0.22,
+      maxPitch: 1.28,
+      pivotHeight: 1.65,
+      minGroundClearance: 0.55
+    };
+    var camState = {
+      target: null,
+      active: false,
+      yaw: 0,
+      pitch: 0.38,
+      currentDist: 14,
+      smoothPivot: null,
+      smoothPos: null,
+      isDragging: false,
+      dragMoved: 0,
+      lastX: 0,
+      lastY: 0,
+      pointerLocked: false,
+      hudOverrideDirty: false,
+      touchMove: { x: 0, y: 0 },
+      moveTouchId: null,
+      lookTouchId: null,
+      moveOriginX: 0,
+      moveOriginY: 0,
+      lastLookX: 0,
+      lastLookY: 0,
+      stickBase: null,
+      stickKnob: null,
+      disposed: false
+    };
+
+    function isUiOverlayOpen() {
+      return Boolean(
+        (hubState && hubState.open) ||
+        (lockerState && lockerState.open) ||
+        (forgeState && forgeState.open)
+      );
+    }
+
+    function isInteractiveEl(el) {
+      if (!el || !el.tagName) return false;
+      var cur = el;
+      for (var d = 0; d < 4 && cur; d++) {
+        var tag = String(cur.tagName || '').toUpperCase();
+        if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'A') return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+
+    function clampPitch(val) {
+      if (camCfg.viewMode === 'first_person') return Math.max(-1.25, Math.min(1.25, val));
+      if (camCfg.viewMode === 'top_down') return 1.08;
+      return Math.max(camCfg.minPitch, Math.min(camCfg.maxPitch, val));
+    }
+
+    function ensureThumbstick() {
+      if (camState.stickBase || typeof document === 'undefined') return;
+      try {
+        var base = makeEl('div', {
+          position: 'fixed', left: '0px', top: '0px', width: '96px', height: '96px',
+          marginLeft: '-48px', marginTop: '-48px', borderRadius: '9999px',
+          border: '2px solid rgba(248,250,252,0.45)', background: 'rgba(15,23,42,0.32)',
+          backdropFilter: 'blur(4px)', pointerEvents: 'none', zIndex: '45',
+          display: 'none', alignItems: 'center', justifyContent: 'center'
+        });
+        var knob = makeEl('div', {
+          width: '40px', height: '40px', borderRadius: '9999px',
+          background: 'rgba(248,250,252,0.82)', boxShadow: '0 4px 12px rgba(0,0,0,0.35)',
+          transform: 'translate(0px, 0px)', pointerEvents: 'none'
+        });
+        base.appendChild(knob);
+        (document.body || document.documentElement).appendChild(base);
+        camState.stickBase = base;
+        camState.stickKnob = knob;
+      } catch (e) {}
+    }
+
+    function onCamPointerLockChange() {
+      camState.pointerLocked = Boolean(typeof document !== 'undefined' && ctx.canvas && document.pointerLockElement === ctx.canvas);
+    }
+
+    function onCamMouseDown(e) {
+      if (camState.disposed || e.button !== 0 || isUiOverlayOpen() || isInteractiveEl(e.target)) return;
+      if (!camState.active) return;
+      camState.isDragging = true;
+      camState.dragMoved = 0;
+      camState.lastX = e.clientX;
+      camState.lastY = e.clientY;
+    }
+
+    function onCamClick(e) {
+      if (camState.disposed || !camState.active || isUiOverlayOpen() || isInteractiveEl(e.target)) return;
+      if (!camCfg.pointerLock || camCfg.viewMode === 'top_down' || camState.pointerLocked) return;
+      if (camState.dragMoved > 6) return;
+      if (ctx.canvas && typeof ctx.canvas.requestPointerLock === 'function') {
+        try {
+          var res = ctx.canvas.requestPointerLock();
+          if (res && typeof res.catch === 'function') res.catch(function() {});
+        } catch (err) {}
+      }
+    }
+
+    function onCamMouseMove(e) {
+      if (camState.disposed || isUiOverlayOpen()) return;
+      var dx = 0;
+      var dy = 0;
+      if (camState.pointerLocked) {
+        dx = Number(e.movementX) || 0;
+        dy = Number(e.movementY) || 0;
+      } else if (camState.isDragging && camState.active) {
+        dx = e.clientX - camState.lastX;
+        dy = e.clientY - camState.lastY;
+        camState.lastX = e.clientX;
+        camState.lastY = e.clientY;
+        camState.dragMoved += Math.abs(dx) + Math.abs(dy);
+      } else {
+        return;
+      }
+      var sens = Math.max(0.1, Number(camCfg.sensitivity) || 1.0);
+      camState.yaw += dx * 0.0042 * sens;
+      camState.pitch = clampPitch(camState.pitch + (camCfg.invertY ? -1 : 1) * dy * 0.0036 * sens);
+    }
+
+    function onCamMouseUp() {
+      camState.isDragging = false;
+    }
+
+    function onCamWheel(e) {
+      if (camState.disposed || !camState.active || isUiOverlayOpen()) return;
+      camCfg.distance = Math.max(3, Math.min(42, camCfg.distance + (e.deltaY > 0 ? 1.1 : -1.1)));
+    }
+
+    function onCamTouchStart(e) {
+      if (camState.disposed || isUiOverlayOpen() || !e.changedTouches) return;
+      var halfScreen = (typeof window !== 'undefined' ? window.innerWidth : 800) * 0.5;
+      for (var i = 0; i < e.changedTouches.length; i++) {
+        var t = e.changedTouches[i];
+        if (isInteractiveEl(t.target)) continue;
+        if (t.clientX < halfScreen && camState.moveTouchId === null) {
+          camState.moveTouchId = t.identifier;
+          camState.moveOriginX = t.clientX;
+          camState.moveOriginY = t.clientY;
+          camState.touchMove.x = 0;
+          camState.touchMove.y = 0;
+          ensureThumbstick();
+          if (camState.stickBase) {
+            camState.stickBase.style.left = t.clientX + 'px';
+            camState.stickBase.style.top = t.clientY + 'px';
+            camState.stickBase.style.display = 'flex';
+            if (camState.stickKnob) camState.stickKnob.style.transform = 'translate(0px, 0px)';
+          }
+        } else if (t.clientX >= halfScreen && camState.lookTouchId === null) {
+          camState.lookTouchId = t.identifier;
+          camState.lastLookX = t.clientX;
+          camState.lastLookY = t.clientY;
+        }
+      }
+    }
+
+    function onCamTouchMove(e) {
+      if (camState.disposed || !e.changedTouches) return;
+      var handled = false;
+      var maxR = 40;
+      for (var i = 0; i < e.changedTouches.length; i++) {
+        var t = e.changedTouches[i];
+        if (t.identifier === camState.moveTouchId) {
+          var dx = t.clientX - camState.moveOriginX;
+          var dy = t.clientY - camState.moveOriginY;
+          var dist = Math.hypot(dx, dy);
+          if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
+          camState.touchMove.x = dx / maxR;
+          camState.touchMove.y = -dy / maxR;
+          if (camState.stickKnob) {
+            camState.stickKnob.style.transform = 'translate(' + dx.toFixed(1) + 'px, ' + dy.toFixed(1) + 'px)';
+          }
+          handled = true;
+        } else if (t.identifier === camState.lookTouchId) {
+          var ldx = t.clientX - camState.lastLookX;
+          var ldy = t.clientY - camState.lastLookY;
+          camState.lastLookX = t.clientX;
+          camState.lastLookY = t.clientY;
+          var sens = Math.max(0.1, Number(camCfg.sensitivity) || 1.0);
+          var ySign = camCfg.invertY ? -1 : 1;
+          if (camState.active) {
+            camState.yaw += ldx * 0.0065 * sens;
+            camState.pitch = clampPitch(camState.pitch + ySign * ldy * 0.0052 * sens);
+          } else if (ctx.camera && typeof ctx.camera.alpha === 'number') {
+            ctx.camera.alpha -= ldx * 0.0065 * sens;
+            ctx.camera.beta = Math.max(0.25, Math.min(Math.PI / 2.04, ctx.camera.beta - ySign * ldy * 0.0052 * sens));
+          }
+          handled = true;
+        }
+      }
+      if (handled && e.cancelable) {
+        try { e.preventDefault(); } catch (err) {}
+      }
+    }
+
+    function onCamTouchEnd(e) {
+      if (!e.changedTouches) return;
+      for (var i = 0; i < e.changedTouches.length; i++) {
+        var t = e.changedTouches[i];
+        if (t.identifier === camState.moveTouchId) {
+          camState.moveTouchId = null;
+          camState.touchMove.x = 0;
+          camState.touchMove.y = 0;
+          if (camState.stickBase) camState.stickBase.style.display = 'none';
+          if (camState.stickKnob) camState.stickKnob.style.transform = 'translate(0px, 0px)';
+        } else if (t.identifier === camState.lookTouchId) {
+          camState.lookTouchId = null;
+        }
+      }
+    }
+
+    function configureCamera(patch) {
+      if (!patch || typeof patch !== 'object') return getCameraState();
+      if (typeof patch.distance === 'number' && isFinite(patch.distance)) {
+        camCfg.distance = Math.max(3, Math.min(42, patch.distance));
+      }
+      if (typeof patch.fov === 'number' && isFinite(patch.fov)) {
+        camCfg.fov = Math.max(40, Math.min(110, patch.fov));
+      }
+      if (typeof patch.sensitivity === 'number' && isFinite(patch.sensitivity)) {
+        camCfg.sensitivity = Math.max(0.2, Math.min(3.0, patch.sensitivity));
+      }
+      if (typeof patch.invertY === 'boolean') camCfg.invertY = patch.invertY;
+      if (patch.viewMode === 'third_person' || patch.viewMode === 'first_person' || patch.viewMode === 'top_down') {
+        camCfg.viewMode = patch.viewMode;
+        camState.pitch = clampPitch(camState.pitch);
+        if (camCfg.viewMode === 'top_down' && camState.pointerLocked && document.exitPointerLock) {
+          try { document.exitPointerLock(); } catch (e) {}
+        }
+      }
+      if (typeof patch.pointerLock === 'boolean') camCfg.pointerLock = patch.pointerLock;
+      if (typeof patch.damping === 'number' && patch.damping > 0) camCfg.damping = patch.damping;
+      if (typeof patch.pivotHeight === 'number') camCfg.pivotHeight = patch.pivotHeight;
+      if (typeof patch.minPitch === 'number') camCfg.minPitch = patch.minPitch;
+      if (typeof patch.maxPitch === 'number') camCfg.maxPitch = patch.maxPitch;
+      camState.hudOverrideDirty = true;
+      return getCameraState();
+    }
+
+    function onCamMessage(ev) {
+      if (ev && ev.data && typeof ev.data === 'object' && ev.data.__babylonCameraConfig) {
+        configureCamera(ev.data.__babylonCameraConfig);
+      }
+    }
+
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      document.addEventListener('pointerlockchange', onCamPointerLockChange);
+      window.addEventListener('mousemove', onCamMouseMove);
+      window.addEventListener('mouseup', onCamMouseUp);
+      window.addEventListener('blur', onCamMouseUp);
+      window.addEventListener('touchmove', onCamTouchMove, { passive: false });
+      window.addEventListener('touchend', onCamTouchEnd);
+      window.addEventListener('touchcancel', onCamTouchEnd);
+      window.addEventListener('message', onCamMessage);
+      if (ctx.canvas) {
+        ctx.canvas.addEventListener('mousedown', onCamMouseDown);
+        ctx.canvas.addEventListener('click', onCamClick);
+        ctx.canvas.addEventListener('wheel', onCamWheel, { passive: true });
+        ctx.canvas.addEventListener('touchstart', onCamTouchStart, { passive: true });
+      }
+    }
+
+    function getYaw() {
+      if (camState.active) return camState.yaw;
+      var activeCam = (scene && scene.activeCamera) || ctx.camera;
+      if (activeCam && typeof activeCam.alpha === 'number') {
+        return Math.atan2(-Math.cos(activeCam.alpha), -Math.sin(activeCam.alpha));
+      }
+      if (activeCam && activeCam.rotation && typeof activeCam.rotation.y === 'number') {
+        return activeCam.rotation.y;
+      }
+      return 0;
+    }
+
+    function getMoveVector(inputX, inputZ) {
+      var y = getYaw();
+      var sy = Math.sin(y);
+      var cy = Math.cos(y);
+      var ix = Number(inputX) || 0;
+      var iz = Number(inputZ) || 0;
+      return { x: ix * cy + iz * sy, z: -ix * sy + iz * cy, yaw: y };
+    }
+
+    function rotateToward(mesh, dirX, dirZ, dt, turnSpeed) {
+      if (!mesh || Math.hypot(dirX || 0, dirZ || 0) < 0.05) return;
+      var targetYaw = Math.atan2(dirX, dirZ);
+      var curYaw = (mesh.rotation && typeof mesh.rotation.y === 'number') ? mesh.rotation.y : 0;
+      var diff = targetYaw - curYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      var nextYaw = curYaw + diff * Math.min(1, (Number(dt) || 0.016) * (Number(turnSpeed) || 14));
+      try {
+        mesh.rotationQuaternion = null;
+        if (mesh.rotation) mesh.rotation.y = nextYaw;
+      } catch (e) {}
+    }
+
+    function attachCamera(targetMesh, attachOpts) {
+      camState.target = targetMesh || null;
+      camState.active = Boolean(targetMesh);
+      if (attachOpts) configureCamera(attachOpts);
+      if (camState.active && ctx.camera && typeof ctx.camera.detachControl === 'function') {
+        try { ctx.camera.detachControl(); } catch (e) {}
+      }
+      if (targetMesh && targetMesh.position) {
+        camState.smoothPivot = new B.Vector3(targetMesh.position.x, (targetMesh.position.y || 0) + camCfg.pivotHeight, targetMesh.position.z);
+        camState.currentDist = camCfg.distance;
+      }
+      return getCameraState();
+    }
+
+    function detachCamera() {
+      camState.active = false;
+      camState.isDragging = false;
+      if (camState.pointerLocked && typeof document !== 'undefined' && document.exitPointerLock) {
+        try { document.exitPointerLock(); } catch (e) {}
+      }
+      if (ctx.camera && ctx.canvas && typeof ctx.camera.attachControl === 'function') {
+        try { ctx.camera.attachControl(ctx.canvas, true); } catch (e) {}
+      }
+    }
+
+    function updateCamera(dt) {
+      if (camState.disposed || isUiOverlayOpen()) return;
+      var cam = (scene && scene.activeCamera) || ctx.camera;
+      if (!cam) return;
+      var step = Math.min(0.05, Math.max(0.001, Number(dt) || 0.016));
+      if (!camState.active || !camState.target || !camState.target.position) {
+        if (camState.hudOverrideDirty) {
+          camState.hudOverrideDirty = false;
+          try {
+            cam.fov = (camCfg.fov * Math.PI) / 180;
+            if (typeof cam.radius === 'number') {
+              if (camCfg.viewMode === 'first_person') {
+                cam.lowerRadiusLimit = 0.8;
+                cam.radius = 2.0;
+              } else if (camCfg.viewMode === 'top_down') {
+                cam.radius = Math.max(18, camCfg.distance * 1.45);
+                if (typeof cam.beta === 'number') cam.beta = 0.42;
+              } else {
+                cam.radius = camCfg.distance;
+                if (typeof cam.beta === 'number') cam.beta = Math.max(0.65, Math.min(1.25, cam.beta));
+              }
+            }
+            if (typeof cam.angularSensibilityX === 'number') {
+              var s = Math.max(0.2, camCfg.sensitivity);
+              cam.angularSensibilityX = 1000 / s;
+              cam.angularSensibilityY = (camCfg.invertY ? -1000 : 1000) / s;
+            }
+            if (window.GameConfig) window.GameConfig.cameraRadius = camCfg.distance;
+          } catch (e) {}
+        }
+        return;
+      }
+
+      try {
+        cam.fov = (camCfg.fov * Math.PI) / 180;
+        if (typeof cam.lowerRadiusLimit === 'number') cam.lowerRadiusLimit = 0.08;
+        var tp = camState.target.position;
+        var goalPivot = new B.Vector3(tp.x || 0, (tp.y || 0) + camCfg.pivotHeight, tp.z || 0);
+        var blend = 1 - Math.exp(-camCfg.damping * step);
+        if (!camState.smoothPivot) camState.smoothPivot = goalPivot.clone();
+        else camState.smoothPivot = B.Vector3.Lerp(camState.smoothPivot, goalPivot, blend);
+
+        var sy = Math.sin(camState.yaw);
+        var cy = Math.cos(camState.yaw);
+
+        if (camCfg.viewMode === 'first_person') {
+          var fpPitch = clampPitch(camState.pitch);
+          var eye = new B.Vector3(camState.smoothPivot.x, camState.smoothPivot.y + 0.14, camState.smoothPivot.z);
+          var look = new B.Vector3(
+            eye.x + sy * Math.cos(fpPitch) * 10,
+            eye.y - Math.sin(fpPitch) * 10,
+            eye.z + cy * Math.cos(fpPitch) * 10
+          );
+          camState.smoothPos = eye;
+          if (typeof cam.setTarget === 'function') cam.setTarget(look);
+          if (typeof cam.setPosition === 'function') cam.setPosition(eye);
+          return;
+        }
+
+        var effPitch = camCfg.viewMode === 'top_down' ? 1.08 : clampPitch(camState.pitch);
+        var targetDist = camCfg.viewMode === 'top_down' ? Math.max(16, camCfg.distance * 1.45) : camCfg.distance;
+        var cp = Math.cos(effPitch);
+        var sp = Math.sin(effPitch);
+        var armDir = new B.Vector3(-sy * cp, sp, -cy * cp);
+
+        if (camCfg.viewMode === 'third_person' && B.Ray && typeof scene.pickWithRay === 'function') {
+          var ray = new B.Ray(camState.smoothPivot, armDir, targetDist);
+          var tgt = camState.target;
+          var hit = scene.pickWithRay(ray, function(m) {
+            if (!m || !m.isVisible || (typeof m.isEnabled === 'function' && !m.isEnabled()) || m.isPickable === false) return false;
+            if (m === tgt || m.parent === tgt) return false;
+            if (typeof m.isDescendantOf === 'function' && m.isDescendantOf(tgt)) return false;
+            var nm = String(m.name || '').toLowerCase();
+            if (nm.indexOf('skybox') !== -1 || nm.indexOf('spectator') !== -1 || nm.indexOf('ball') !== -1 || nm.indexOf('net') !== -1) return false;
+            return true;
+          });
+          if (hit && hit.hit && typeof hit.distance === 'number' && hit.distance > 0.4) {
+            targetDist = Math.max(1.4, Math.min(targetDist, hit.distance - 0.45));
+          }
+        }
+
+        var distRate = targetDist < camState.currentDist ? 18 : 8;
+        camState.currentDist += (targetDist - camState.currentDist) * (1 - Math.exp(-distRate * step));
+        var desiredPos = new B.Vector3(
+          camState.smoothPivot.x + armDir.x * camState.currentDist,
+          Math.max((tp.y || 0) + camCfg.minGroundClearance, camState.smoothPivot.y + armDir.y * camState.currentDist),
+          camState.smoothPivot.z + armDir.z * camState.currentDist
+        );
+        if (!camState.smoothPos) camState.smoothPos = desiredPos;
+        else camState.smoothPos = B.Vector3.Lerp(camState.smoothPos, desiredPos, blend);
+
+        if (typeof cam.setTarget === 'function') cam.setTarget(camState.smoothPivot);
+        if (typeof cam.setPosition === 'function') cam.setPosition(camState.smoothPos);
+      } catch (e) {}
+    }
+
+    function getCameraState() {
+      return Object.assign({}, camCfg, {
+        active: camState.active,
+        yaw: camState.yaw,
+        pitch: camState.pitch,
+        pointerLocked: camState.pointerLocked
+      });
+    }
+
+    function disposeCamera() {
+      if (camState.disposed) return;
+      camState.disposed = true;
+      detachCamera();
+      if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+        document.removeEventListener('pointerlockchange', onCamPointerLockChange);
+        window.removeEventListener('mousemove', onCamMouseMove);
+        window.removeEventListener('mouseup', onCamMouseUp);
+        window.removeEventListener('blur', onCamMouseUp);
+        window.removeEventListener('touchmove', onCamTouchMove);
+        window.removeEventListener('touchend', onCamTouchEnd);
+        window.removeEventListener('touchcancel', onCamTouchEnd);
+        window.removeEventListener('message', onCamMessage);
+        if (ctx.canvas) {
+          ctx.canvas.removeEventListener('mousedown', onCamMouseDown);
+          ctx.canvas.removeEventListener('click', onCamClick);
+          ctx.canvas.removeEventListener('wheel', onCamWheel);
+          ctx.canvas.removeEventListener('touchstart', onCamTouchStart);
+        }
+      }
+      if (camState.stickBase && camState.stickBase.parentNode) {
+        try { camState.stickBase.parentNode.removeChild(camState.stickBase); } catch (e) {}
+      }
+      camState.stickBase = null;
+      camState.stickKnob = null;
+    }
+
+    var cameraEngine = {
+      attach: attachCamera,
+      detach: detachCamera,
+      setTarget: function(t) { camState.target = t || null; if (t && !camState.active) attachCamera(t); },
+      update: updateCamera,
+      configure: configureCamera,
+      setViewMode: function(mode) { return configureCamera({ viewMode: mode }); },
+      getYaw: getYaw,
+      getMoveVector: getMoveVector,
+      getTouchMove: function() { return { x: camState.touchMove.x, y: camState.touchMove.y }; },
+      rotateToward: rotateToward,
+      isActive: function() { return camState.active; },
+      getState: getCameraState,
+      dispose: disposeCamera
+    };
+
     ctx.lockerState = lockerState;
     ctx.hubState = hubState;
+    ctx.cameraEngine = cameraEngine;
 
     return {
       graphics: graphics,
@@ -3827,13 +4714,26 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       fx: fx,
       locker: locker,
       forge: forge,
-      hub: hub
+      hub: hub,
+      camera: cameraEngine
     };
   }
 
   function init(canvasOrSelector, opts) {
     opts = opts || {};
     var canvas = resolveCanvas(canvasOrSelector);
+    if (activeCtx) {
+      try { if (activeCtx.cameraEngine && activeCtx.cameraEngine.dispose) activeCtx.cameraEngine.dispose(); } catch (e) {}
+      try { if (activeCtx.optimizer && activeCtx.optimizer.stop) activeCtx.optimizer.stop(); } catch (e) {}
+      try { if (activeCtx.ssao2 && activeCtx.ssao2.dispose) activeCtx.ssao2.dispose(); } catch (e) {}
+      try { if (activeCtx.pipeline && activeCtx.pipeline.dispose) activeCtx.pipeline.dispose(false); } catch (e) {}
+      if (activeCtx.canvas === canvas) {
+        try { if (activeCtx.engine && activeCtx.engine.stopRenderLoop) activeCtx.engine.stopRenderLoop(); } catch (e) {}
+        try { if (activeCtx.scene && activeCtx.scene.dispose) activeCtx.scene.dispose(); } catch (e) {}
+        try { if (activeCtx.engine && activeCtx.engine.dispose) activeCtx.engine.dispose(); } catch (e) {}
+      }
+      activeCtx = null;
+    }
     if (canvas && (!canvas.style.width || !canvas.style.height)) {
       canvas.style.width = '100%';
       canvas.style.height = '100%';
@@ -3872,6 +4772,11 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             powerPreference: 'high-performance'
           });
         }
+        var hwCores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) ? navigator.hardwareConcurrency : 4;
+        var isHighTierGpu = rendererType === 'webgpu' && hwCores >= 8;
+        if (!isHighTierGpu && typeof engine.setHardwareScalingLevel === 'function') {
+          try { engine.setHardwareScalingLevel(1.25); } catch (e) {}
+        }
         var scene = new B.Scene(engine);
         scene.clearColor = new B.Color4(0.03, 0.05, 0.1, 1.0);
         scene.collisionsEnabled = true;
@@ -3901,18 +4806,21 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         sun.shadowMaxZ = 180;
 
         var shadowGenerator = null;
+        var shadowSize = Number(opts.shadowMapSize) || 1024;
         try {
           if (typeof B.CascadedShadowGenerator === 'function') {
-            shadowGenerator = new B.CascadedShadowGenerator(opts.shadowMapSize || 2048, sun);
-            shadowGenerator.numCascades = 4;
+            shadowGenerator = new B.CascadedShadowGenerator(shadowSize, sun);
+            shadowGenerator.numCascades = isHighTierGpu ? 3 : 2;
             shadowGenerator.lambda = 0.72;
             shadowGenerator.autoCalcDepthBounds = false;
           } else {
-            shadowGenerator = new B.ShadowGenerator(opts.shadowMapSize || 2048, sun);
+            shadowGenerator = new B.ShadowGenerator(shadowSize, sun);
           }
           shadowGenerator.usePercentageCloserFiltering = true;
-          if (B.ShadowGenerator) shadowGenerator.filteringQuality = B.ShadowGenerator.QUALITY_MEDIUM;
-          shadowGenerator.bias = 0.0006;
+          if (B.ShadowGenerator) {
+            shadowGenerator.filteringQuality = isHighTierGpu ? B.ShadowGenerator.QUALITY_MEDIUM : B.ShadowGenerator.QUALITY_LOW;
+          }
+          shadowGenerator.bias = 0.0008;
         } catch (e) {}
 
         var envTexture = null;
@@ -3927,21 +4835,57 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         } catch (e) {}
 
         var pipeline = null;
-        function attachPipeline(cam) {
+        var pipelineCameras = [];
+        var liveCtx = null;
+        function disposeExistingPipeline() {
+          if (pipeline) {
+            try { pipeline.dispose(false); } catch (e) {}
+            pipeline = null;
+          }
+          pipelineCameras = [];
           try {
-            if (pipeline) {
-              if (cam && typeof pipeline.addCamera === 'function') pipeline.addCamera(cam);
-              return pipeline;
+            var mgr = scene && scene.postProcessRenderPipelineManager;
+            if (mgr) {
+              if (typeof mgr.detachCamerasFromRenderPipeline === 'function' && scene.cameras && scene.cameras.length) {
+                try { mgr.detachCamerasFromRenderPipeline('aaaPipeline', scene.cameras.slice()); } catch (e) {}
+              }
+              if (mgr._renderPipelines && mgr._renderPipelines['aaaPipeline']) {
+                var stale = mgr._renderPipelines['aaaPipeline'];
+                if (stale && typeof stale.dispose === 'function') stale.dispose(false);
+                delete mgr._renderPipelines['aaaPipeline'];
+              }
             }
-            var cams = cam ? [cam] : (scene.cameras && scene.cameras.length ? scene.cameras : []);
+          } catch (e) {}
+          if (liveCtx) liveCtx.pipeline = null;
+        }
+        function attachPipeline(cam, forceRecreate) {
+          try {
+            var rawCams = cam ? [cam] : (scene.cameras && scene.cameras.length ? scene.cameras.slice() : []);
+            var cams = [];
+            for (var ci = 0; ci < rawCams.length; ci++) {
+              if (rawCams[ci] && cams.indexOf(rawCams[ci]) === -1) cams.push(rawCams[ci]);
+            }
+            if (!cams.length) return null;
+            var isSameCamSet = Boolean(
+              pipeline &&
+              !pipeline._isDisposed &&
+              !forceRecreate &&
+              pipelineCameras.length === cams.length &&
+              cams.every(function(c) { return pipelineCameras.indexOf(c) !== -1; })
+            );
+            if (isSameCamSet) return pipeline;
+            // Always dispose & recreate pipeline on camera change so Babylon never reuses a non-reusable post process
+            disposeExistingPipeline();
+            var lowFps = Boolean(liveCtx && liveCtx.lowFpsGuardTriggered);
+            var maxSamples = isHighTierGpu ? 4 : 2;
             pipeline = new B.DefaultRenderingPipeline('aaaPipeline', true, scene, cams);
-            pipeline.samples = typeof opts.samples === 'number' ? opts.samples : 4;
+            pipeline.samples = lowFps ? 1 : (typeof opts.samples === 'number' ? Math.min(opts.samples, maxSamples) : maxSamples);
             pipeline.fxaaEnabled = true;
-            pipeline.bloomEnabled = opts.bloomEnabled !== false;
+            pipeline.bloomEnabled = !lowFps && opts.bloomEnabled !== false;
             pipeline.bloomThreshold = typeof opts.bloomThreshold === 'number' ? opts.bloomThreshold : 0.76;
-            pipeline.bloomWeight = typeof opts.bloomWeight === 'number' ? opts.bloomWeight : 0.38;
-            pipeline.bloomKernel = typeof opts.bloomKernel === 'number' ? opts.bloomKernel : 64;
-            pipeline.sharpenEnabled = true;
+            pipeline.bloomWeight = typeof opts.bloomWeight === 'number' ? opts.bloomWeight : 0.36;
+            pipeline.bloomKernel = typeof opts.bloomKernel === 'number' ? opts.bloomKernel : (isHighTierGpu ? 64 : 48);
+            pipeline.sharpenEnabled = !lowFps && isHighTierGpu;
             if (pipeline.sharpen) {
               pipeline.sharpen.edgeAmount = 0.25;
               pipeline.sharpen.colorAmount = 1.0;
@@ -3955,10 +4899,12 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
               pipeline.imageProcessing.vignetteEnabled = true;
               pipeline.imageProcessing.vignetteWeight = 1.65;
             }
+            pipelineCameras = cams.slice();
+            if (liveCtx) liveCtx.pipeline = pipeline;
           } catch (e) {}
           return pipeline;
         }
-        if (camera && opts.postProcess !== false) attachPipeline(camera);
+        if (camera && opts.postProcess !== false) attachPipeline(camera, true);
 
         var gravity = typeof opts.gravity === 'number' ? opts.gravity : -9.81;
         var havokStep = opts.physics === false ? Promise.resolve(null) : ensureHavok();
@@ -3996,12 +4942,17 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             shake: { intensity: 0, dx: 0, dy: 0, dz: 0 },
             physicsReady: physicsReady,
             rendererType: rendererType,
+            isHighTierGpu: isHighTierGpu,
+            lowFpsGuardTriggered: false,
+            cameraEngine: null,
             attachPipeline: attachPipeline
           };
+          liveCtx = ctx;
 
           var engines = createSubEngines(ctx);
+          ctx.cameraEngine = engines.camera;
           activeCtx = Object.assign(ctx, engines);
-          // Bind live 7 engines directly onto global BabylonAAAKernel
+          // Bind live engines directly onto global BabylonAAAKernel
           kernel.graphics = engines.graphics;
           kernel.color = engines.color;
           kernel.movement = engines.movement;
@@ -4009,6 +4960,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           kernel.locker = engines.locker;
           kernel.forge = engines.forge;
           kernel.hub = engines.hub;
+          kernel.camera = engines.camera;
 
           window.__ENDLOCK_BABYLON_ACTIVE__ = true;
           window.__ENDLOCK_BABYLON_SCENE__ = scene;
@@ -4019,11 +4971,45 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           window.addEventListener('resize', onResize);
 
           var readySent = false;
+          var loopStartedAt = 0;
+          var lastFpsCheckAt = 0;
+          var lowFpsSamples = 0;
           function run(onTick) {
+            loopStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
             engine.runRenderLoop(function() {
               var rawDt = Math.min(0.033, Math.max(0.001, (engine.getDeltaTime() || 16.6) / 1000));
               var now = typeof performance !== 'undefined' ? performance.now() : Date.now();
               var dt = now < ctx.hitStopUntil ? rawDt * 0.04 : rawDt;
+
+              // Auto-disable bloom & shadows immediately if FPS dips below 42 FPS after warmup
+              if (!ctx.lowFpsGuardTriggered && now - loopStartedAt > 2500 && now - lastFpsCheckAt >= 500) {
+                lastFpsCheckAt = now;
+                var curFps = typeof engine.getFps === 'function' ? engine.getFps() : 60;
+                if (curFps > 1 && curFps < 42) {
+                  lowFpsSamples++;
+                  if (lowFpsSamples >= 2) {
+                    ctx.lowFpsGuardTriggered = true;
+                    try {
+                      if (ctx.pipeline) {
+                        ctx.pipeline.bloomEnabled = false;
+                        ctx.pipeline.sharpenEnabled = false;
+                        ctx.pipeline.samples = 1;
+                      }
+                      scene.shadowsEnabled = false;
+                      if (ctx.sunLight) ctx.sunLight.shadowEnabled = false;
+                      if (ctx.ssao2 && typeof ctx.ssao2.dispose === 'function') {
+                        ctx.ssao2.dispose();
+                        ctx.ssao2 = null;
+                      }
+                      if (typeof engine.setHardwareScalingLevel === 'function') {
+                        engine.setHardwareScalingLevel(1.5);
+                      }
+                    } catch (e) {}
+                  }
+                } else {
+                  lowFpsSamples = 0;
+                }
+              }
 
               // Gentle Locker studio turntable rotation
               if (ctx.lockerState && ctx.lockerState.open && ctx.lockerState.heroCtrl && ctx.lockerState.heroCtrl.root) {
@@ -4034,6 +5020,8 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
               } else if (ctx.hubState && ctx.hubState.open && camera && typeof camera.alpha === 'number') {
                 // Subtle cinematic orbit in The Hub 3D party lobby
                 camera.alpha += rawDt * 0.14;
+              } else if (ctx.cameraEngine && typeof ctx.cameraEngine.update === 'function') {
+                try { ctx.cameraEngine.update(rawDt); } catch (e) {}
               }
 
               // Directional hit-stop camera shake decay
@@ -4091,6 +5079,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             locker: engines.locker,
             forge: engines.forge,
             hub: engines.hub,
+            cameraEngine: engines.camera,
             attachPipeline: attachPipeline,
             addShadowCaster: engines.graphics.registerShadowCaster,
             createPhysicsBody: function(mesh, shape, bodyOpts) { return createPhysicsBody(scene, mesh, shape, bodyOpts); },
@@ -4104,15 +5093,18 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             run: run,
             dispose: function() {
               window.removeEventListener('resize', onResize);
+              try { engines.camera.dispose(); } catch (e) {}
               try { engines.fx.stopWeather(); } catch (e) {}
               try { engines.locker.close(); } catch (e) {}
               try { engines.forge.close(); } catch (e) {}
               try { engines.hub.dismiss({ silent: true }); } catch (e) {}
               try { if (ctx.optimizer) ctx.optimizer.stop(); } catch (e) {}
               try { if (ctx.ssao2) ctx.ssao2.dispose(); } catch (e) {}
+              disposeExistingPipeline();
               try { engine.stopRenderLoop(); } catch (e) {}
               try { scene.dispose(); } catch (e) {}
               try { engine.dispose(); } catch (e) {}
+              if (activeCtx === ctx) activeCtx = null;
             }
           };
         });
@@ -4120,7 +5112,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     });
   }
 
-  // Safe pre-init facade so calling any of the 7 sub-engines before init() never throws
+  // Safe pre-init facade so calling any sub-engine before init() never throws
   var noop = function() { return null; };
   var kernel = {
     CDN: CDN,
@@ -4139,8 +5131,9 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     movement: { createProCharacterController: noop, applyMagnusCurve: function() { return { x: 0, y: 0, z: 0 }; } },
     fx: { spawnWeather: noop, stopWeather: noop, triggerImpactJuice: function() { return { hitStopMs: 45, shake: 0 }; }, getWeather: function() { return 'none'; } },
     locker: { open: noop, close: noop, isOpen: function() { return false; }, loadSkin: loadSavedSkin, saveSkin: saveSkinData, exportSkinJson: function() { return JSON.stringify(loadSavedSkin(), null, 2); }, createSkinTexture: noop, applySkin: noop },
-    forge: { buildMap: function() { return { instanceCount: 0, hasCollider: false }; }, open: noop, close: noop, isOpen: function() { return false; }, getStats: function() { return { biome: 'stadium', instanceCount: 0, hasCollider: false }; } },
-    hub: { open: noop, dismiss: noop, close: noop, isOpen: function() { return false; }, toggleSquad: noop, addSquadMember: noop, removeSquadMember: noop, refreshHeroSkin: noop, getState: function() { return { open: false, roomCode: '', squadCount: 1 }; } }
+    forge: { buildStadium: function() { return { instanceCount: 0, spectatorCount: 0, hasCollider: false }; }, buildMap: function() { return { instanceCount: 0, hasCollider: false }; }, open: noop, close: noop, isOpen: function() { return false; }, getStats: function() { return { biome: 'stadium', instanceCount: 0, hasCollider: false }; } },
+    hub: { open: noop, dismiss: noop, close: noop, isOpen: function() { return false; }, toggleSquad: noop, addSquadMember: noop, removeSquadMember: noop, refreshHeroSkin: noop, getState: function() { return { open: false, roomCode: '', squadCount: 1 }; } },
+    camera: { attach: noop, detach: noop, setTarget: noop, update: noop, configure: noop, setViewMode: noop, getYaw: function() { return 0; }, getMoveVector: function(x, z) { return { x: Number(x) || 0, z: Number(z) || 0, yaw: 0 }; }, getTouchMove: function() { return { x: 0, y: 0 }; }, rotateToward: noop, isActive: function() { return false; }, getState: function() { return { distance: 14, fov: 60, sensitivity: 1, invertY: false, viewMode: 'third_person', active: false }; }, dispose: noop }
   };
 
   window.BabylonAAAKernel = kernel;
@@ -6493,14 +7486,18 @@ const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
   var activeStop = null;
   var origRAF = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : function(cb){ return setTimeout(cb, 16); };
 
+  var MIN_PROBE_DELAY_MS = 150;
+  var activeProbeDelayMs = MIN_PROBE_DELAY_MS;
   function sleep(ms) {
-    return new Promise(function(resolve) { setTimeout(resolve, ms); });
+    var wait = Math.max(activeProbeDelayMs, Number(ms) || 0);
+    return new Promise(function(resolve) { setTimeout(resolve, wait); });
   }
 
-  function startInspector(runId, requestedMode, maxDurationMs) {
+  function startInspector(runId, requestedMode, maxDurationMs, probeDelayMs) {
     if (typeof activeStop === 'function') {
       try { activeStop(false); } catch (e) {}
     }
+    activeProbeDelayMs = Math.max(MIN_PROBE_DELAY_MS, Number(probeDelayMs) || MIN_PROBE_DELAY_MS);
     var mode = requestedMode === 'app' ? 'app' : 'game';
     var maxMs = typeof maxDurationMs === 'number' && maxDurationMs >= 8000 ? Math.min(45000, maxDurationMs) : 45000;
     var startedAt = performance.now();
@@ -7048,12 +8045,12 @@ const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
             var origIdx = inp.selectedIndex;
             setNativeInputValue(inp, inp.options[(origIdx + 1) % inp.options.length].value);
             inp.dispatchEvent(new Event('change', { bubbles: true }));
-            await sleep(110);
+            await sleep(150);
             setNativeInputValue(inp, inp.options[origIdx] ? inp.options[origIdx].value : '');
             inp.dispatchEvent(new Event('change', { bubbles: true }));
           } else if (type === 'checkbox' || type === 'radio') {
             clickEl(inp);
-            await sleep(100);
+            await sleep(150);
             if (type === 'checkbox') clickEl(inp);
           } else {
             var origVal = inp.value;
@@ -7062,7 +8059,7 @@ const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
             setNativeInputValue(inp, sample);
             inp.dispatchEvent(new Event('input', { bubbles: true }));
             inp.dispatchEvent(new Event('change', { bubbles: true }));
-            await sleep(110);
+            await sleep(150);
             setNativeInputValue(inp, origVal);
             inp.dispatchEvent(new Event('input', { bubbles: true }));
             inp.dispatchEvent(new Event('change', { bubbles: true }));
@@ -7092,7 +8089,7 @@ const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
           if (mInp && isVisible(mInp)) {
             setNativeInputValue(mInp, 'Test item');
             mInp.dispatchEvent(new Event('input', { bubbles: true }));
-            await sleep(90);
+            await sleep(150);
           }
           var ovM = scanOverflows(false);
           for (var om = 0; om < ovM.length; om++) addUnique(state.overflowKeys, ovM[om], 25);
@@ -7114,7 +8111,7 @@ const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
 
       if (!stopped && initialHash !== location.hash) {
         try { location.hash = initialHash; } catch (e) {}
-        await sleep(120);
+        await sleep(150);
       }
       emitProgress('Finalizing QA report…', totalSteps, totalSteps, 99);
       finish(true);
@@ -7139,7 +8136,7 @@ const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
       }
       if (!clickedLbl) {
         sendKey('keydown', 'Enter', 'Enter');
-        await sleep(80);
+        await sleep(150);
         sendKey('keyup', 'Enter', 'Enter');
       }
       var playStartAt = performance.now();
@@ -7204,7 +8201,7 @@ const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
               target.dispatchEvent(new PointerEvent('pointerdown', { clientX: sx, clientY: sy, bubbles: true, button: 0 }));
               target.dispatchEvent(new MouseEvent('mousedown', { clientX: sx, clientY: sy, bubbles: true, button: 0 }));
               for (var d = 1; d <= 4; d++) {
-                await sleep(110);
+                await sleep(150);
                 if (stopped) return;
                 var nx = r.left + r.width * (0.35 + d * 0.08);
                 var ny = r.top + r.height * (0.5 + Math.sin(d) * 0.08);
@@ -7303,7 +8300,7 @@ const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
             var br = b.getBoundingClientRect ? b.getBoundingClientRect() : null;
             if (!br || br.width < 20 || br.height < 16) continue;
             var txt = String(b.textContent || '').trim();
-            if (/^(?:play(?:\s+now|\s+match|\s+game)?|enter\s*game|play\s*\/\s*enter\s*game|start(?:\s+game|\s+match)?|launch)$/i.test(txt)) {
+            if (new RegExp('^(?:play(?:\\\\s+now|\\\\s+match|\\\\s+game)?|enter\\\\s*game|start)', 'i').test(txt)) {
               playEl = b;
               break;
             }
@@ -7324,7 +8321,7 @@ const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
       } catch (e) {}
     }
     if (ev.data.__runAiTestInspector) {
-      startInspector(ev.data.runId || String(Date.now()), ev.data.mode || 'game', ev.data.maxDurationMs || 45000);
+      startInspector(ev.data.runId || String(Date.now()), ev.data.mode || 'game', ev.data.maxDurationMs || 45000, ev.data.probeDelayMs || 150);
     }
     if (ev.data.__stopAiTestInspector && typeof activeStop === 'function') {
       activeStop(false);
@@ -8125,6 +9122,88 @@ export function PreviewFrame({
   );
   const postAudioMixerRef = useRef(postAudioMixer);
   postAudioMixerRef.current = postAudioMixer;
+  type CameraViewMode = 'third_person' | 'first_person' | 'top_down';
+  const cameraMenuRef = useRef<HTMLDivElement>(null);
+  const [showCameraMenu, setShowCameraMenu] = useState(false);
+  const [camDistance, setCamDistance] = useState<number>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('endlock_camera_config_v1') || '{}');
+      return typeof saved.distance === 'number' ? Math.max(3, Math.min(36, saved.distance)) : 14;
+    } catch {
+      return 14;
+    }
+  });
+  const [camFov, setCamFov] = useState<number>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('endlock_camera_config_v1') || '{}');
+      return typeof saved.fov === 'number' ? Math.max(40, Math.min(110, saved.fov)) : 60;
+    } catch {
+      return 60;
+    }
+  });
+  const [camSensitivity, setCamSensitivity] = useState<number>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('endlock_camera_config_v1') || '{}');
+      return typeof saved.sensitivity === 'number' ? Math.max(0.2, Math.min(3.0, saved.sensitivity)) : 1.0;
+    } catch {
+      return 1.0;
+    }
+  });
+  const [camInvertY, setCamInvertY] = useState<boolean>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('endlock_camera_config_v1') || '{}');
+      return Boolean(saved.invertY);
+    } catch {
+      return false;
+    }
+  });
+  const [camViewMode, setCamViewMode] = useState<CameraViewMode>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('endlock_camera_config_v1') || '{}');
+      return saved.viewMode === 'first_person' || saved.viewMode === 'top_down' ? saved.viewMode : 'third_person';
+    } catch {
+      return 'third_person';
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'endlock_camera_config_v1',
+        JSON.stringify({
+          distance: camDistance,
+          fov: camFov,
+          sensitivity: camSensitivity,
+          invertY: camInvertY,
+          viewMode: camViewMode,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [camDistance, camFov, camSensitivity, camInvertY, camViewMode]);
+  const postCameraConfig = useCallback(
+    (patch?: { distance?: number; fov?: number; sensitivity?: number; invertY?: boolean; viewMode?: CameraViewMode }) => {
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          {
+            __babylonCameraConfig: {
+              distance: patch?.distance ?? camDistance,
+              fov: patch?.fov ?? camFov,
+              sensitivity: patch?.sensitivity ?? camSensitivity,
+              invertY: patch?.invertY ?? camInvertY,
+              viewMode: patch?.viewMode ?? camViewMode,
+            },
+          },
+          '*'
+        );
+      } catch {
+        // ignore cross-origin postMessage
+      }
+    },
+    [camDistance, camFov, camSensitivity, camInvertY, camViewMode]
+  );
+  const postCameraConfigRef = useRef(postCameraConfig);
+  postCameraConfigRef.current = postCameraConfig;
   const [abuseSubmitted, setAbuseSubmitted] = useState(false);
   const playtestRunIdRef = useRef<string | null>(null);
   const playtestTimeoutRef = useRef<number | null>(null);
@@ -8295,7 +9374,7 @@ export function PreviewFrame({
     setPlaytestRunning(true);
     try {
       iframeRef.current?.focus();
-      win.postMessage({ __runAiTestInspector: true, runId, mode, maxDurationMs: 45000 }, '*');
+      win.postMessage({ __runAiTestInspector: true, runId, mode, maxDurationMs: 45000, probeDelayMs: 150 }, '*');
     } catch {
       playtestRunIdRef.current = null;
       setPlaytestRunning(false);
@@ -8410,6 +9489,7 @@ export function PreviewFrame({
           iframeRef.current.contentWindow?.postMessage({ __setBrandVibe: preset }, '*');
         }
         postAudioMixer();
+        if (isGame) postCameraConfigRef.current();
         window.setTimeout(() => {
           try {
             iframeRef.current?.contentWindow?.postMessage({ __focusPlayGame: true }, '*');
@@ -8421,7 +9501,7 @@ export function PreviewFrame({
         // ignore cross-origin postMessage
       }
     }
-  }, [activeSrcDoc, scheduleReveal, inspect3D, activeVibe, postAudioMixer]);
+  }, [activeSrcDoc, scheduleReveal, inspect3D, activeVibe, postAudioMixer, isGame]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
@@ -8489,6 +9569,7 @@ export function PreviewFrame({
             iframeRef.current?.contentWindow?.postMessage({ __setBrandVibe: preset }, '*');
           }
           postAudioMixerRef.current();
+          if (isGame) postCameraConfigRef.current();
         } catch {
           // ignore cross-origin postMessage
         }
@@ -8745,6 +9826,24 @@ export function PreviewFrame({
       document.removeEventListener('keydown', handleEsc);
     };
   }, [showAudioMixer]);
+
+  useEffect(() => {
+    if (!showCameraMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (cameraMenuRef.current && !cameraMenuRef.current.contains(e.target as Node)) {
+        setShowCameraMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowCameraMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showCameraMenu]);
 
   const triggerBlobDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
@@ -9087,6 +10186,182 @@ export function PreviewFrame({
               </div>
             )}
           </div>
+
+          {isGame && (
+            <div ref={cameraMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowCameraMenu(prev => !prev)}
+                aria-expanded={showCameraMenu}
+                aria-label="Camera and Controls"
+                title="Adjust camera distance, FOV, sensitivity, invert Y-axis, and view mode"
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                  showCameraMenu
+                    ? 'border-indigo-300 bg-indigo-50 text-indigo-800 ring-1 ring-indigo-200'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-slate-900'
+                }`}
+              >
+                <Video size={12} className={showCameraMenu ? 'text-indigo-600' : 'text-slate-500'} />
+                <span>🎥 Camera &amp; Controls</span>
+              </button>
+
+              {showCameraMenu && (
+                <div
+                  role="dialog"
+                  aria-label="Camera and Controls settings"
+                  className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-2xl border border-[#E2E8F0] bg-white/95 p-3.5 text-slate-800 shadow-xl shadow-slate-900/12 backdrop-blur-md"
+                >
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                      <Video size={13} className="text-indigo-600" />
+                      <span>Camera &amp; Controls</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowCameraMenu(false)}
+                      aria-label="Close camera settings"
+                      className="rounded-md p-0.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div>
+                      <div className="mb-1 flex items-center justify-between text-[11px]">
+                        <label htmlFor="endlock-cam-distance" className="font-semibold text-slate-700">
+                          Camera Distance
+                        </label>
+                        <span className="font-mono text-[10.5px] tabular-nums text-slate-500">
+                          {camDistance.toFixed(0)}m
+                        </span>
+                      </div>
+                      <input
+                        id="endlock-cam-distance"
+                        type="range"
+                        min={3}
+                        max={36}
+                        step={1}
+                        value={camDistance}
+                        onChange={e => {
+                          const v = Number(e.target.value);
+                          setCamDistance(v);
+                          postCameraConfig({ distance: v });
+                        }}
+                        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-slate-200 accent-indigo-600"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="mb-1 flex items-center justify-between text-[11px]">
+                        <label htmlFor="endlock-cam-fov" className="font-semibold text-slate-700">
+                          FOV
+                        </label>
+                        <span className="font-mono text-[10.5px] tabular-nums text-slate-500">
+                          {camFov.toFixed(0)}°
+                        </span>
+                      </div>
+                      <input
+                        id="endlock-cam-fov"
+                        type="range"
+                        min={40}
+                        max={110}
+                        step={1}
+                        value={camFov}
+                        onChange={e => {
+                          const v = Number(e.target.value);
+                          setCamFov(v);
+                          postCameraConfig({ fov: v });
+                        }}
+                        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-slate-200 accent-indigo-600"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="mb-1 flex items-center justify-between text-[11px]">
+                        <label htmlFor="endlock-cam-sens" className="font-semibold text-slate-700">
+                          Sensitivity
+                        </label>
+                        <span className="font-mono text-[10.5px] tabular-nums text-slate-500">
+                          {camSensitivity.toFixed(1)}×
+                        </span>
+                      </div>
+                      <input
+                        id="endlock-cam-sens"
+                        type="range"
+                        min={0.2}
+                        max={3.0}
+                        step={0.1}
+                        value={camSensitivity}
+                        onChange={e => {
+                          const v = Number(e.target.value);
+                          setCamSensitivity(v);
+                          postCameraConfig({ sensitivity: v });
+                        }}
+                        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-slate-200 accent-indigo-600"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/70 px-2.5 py-2">
+                      <span className="text-[11px] font-semibold text-slate-700">Invert Y-Axis</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={camInvertY}
+                        onClick={() => {
+                          const next = !camInvertY;
+                          setCamInvertY(next);
+                          postCameraConfig({ invertY: next });
+                        }}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          camInvertY ? 'bg-indigo-600' : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-2xs transition-transform ${
+                            camInvertY ? 'translate-x-4.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="pt-0.5">
+                      <div className="mb-1.5 text-[11px] font-semibold text-slate-700">View Mode</div>
+                      <div className="grid grid-cols-1 gap-1 rounded-xl bg-slate-100 p-1">
+                        {(
+                          [
+                            { id: 'third_person', label: 'Third-Person' },
+                            { id: 'first_person', label: 'First-Person' },
+                            { id: 'top_down', label: 'Top-Down Broadcast' },
+                          ] as const
+                        ).map(opt => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setCamViewMode(opt.id);
+                              postCameraConfig({ viewMode: opt.id });
+                            }}
+                            className={`rounded-lg px-2.5 py-1.5 text-left text-[11px] font-semibold transition-colors ${
+                              camViewMode === opt.id
+                                ? 'bg-white text-indigo-700 shadow-2xs ring-1 ring-indigo-200/80'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <p className="text-[10px] leading-relaxed text-slate-400">
+                      WASD moves along camera · Click canvas for 360° look (ESC unlocks) or drag · Touch left to move, right to look.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {hasGenerated && !hasError && (
             <div className="ml-auto flex shrink-0 items-center gap-1.5">

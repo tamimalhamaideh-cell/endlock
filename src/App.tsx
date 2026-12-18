@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight, ArrowLeft, Flame, Square, Copy, FileCode2, SlidersHorizontal, CheckCircle2, Loader2, ExternalLink, Clock, LogIn, LogOut, Mail, ShieldCheck, Trophy, Target, Vote, Medal, Award, Lock, Flag, Bot, Crown, Compass, Layers, Gift, Dna, Globe, RefreshCw, ListChecks, Cpu } from 'lucide-react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight, ArrowLeft, Flame, Square, Copy, FileCode2, SlidersHorizontal, CheckCircle2, Loader2, Clock, LogIn, LogOut, Mail, ShieldCheck, Trophy, Target, Vote, Medal, Award, Lock, Flag, Bot, Crown, Compass, Layers, Gift, Dna, Globe, RefreshCw, ListChecks, Cpu } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
 import { InfoSafetyModal } from '@/components/InfoSafetyModal';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
@@ -983,6 +983,8 @@ export default function App() {
   const [unstoppableSelectedFile, setUnstoppableSelectedFile] = useState<UnstoppableFileName>('GDD.json');
   const [unstoppableView, setUnstoppableView] = useState<'preview' | 'files'>('files');
   const [unstoppableBundledHtml, setUnstoppableBundledHtml] = useState('');
+  const [unstoppableProjectId, setUnstoppableProjectId] = useState<string | null>(null);
+  const unstoppableProjectIdRef = useRef<string | null>(null);
   const [unstoppableIsFinal, setUnstoppableIsFinal] = useState(false);
   const [unstoppableShowTools, setUnstoppableShowTools] = useState(false);
   const [unstoppableQaLoops, setUnstoppableQaLoops] = useState<QALoopReport[]>([]);
@@ -1850,16 +1852,25 @@ export default function App() {
       pendingLandingBuildRef.current = { prompt: landingPrompt, attachments };
       setRequiredRewardCost(landingCost);
       setRateLimitReached(false);
-      if (availableLandingCredits <= 0) {
-        setShowAdRewardModal(true);
-      } else {
-        setError(`This build needs ${landingCost} credits (you have ${formatCredits(availableLandingCredits)}). Shorten your prompt or add an optional API key.`);
-      }
+      setError(`This build needs ${landingCost} credits (you have ${formatCredits(availableLandingCredits)}). Watch a fast ad for +3.0 credits to continue.`);
+      setShowAdRewardModal(true);
+      return;
+    }
+    if (isGameBuildPrompt(landingPrompt)) {
+      setUnstoppablePrompt(landingPrompt);
+      setCreationType('game');
+      localStorage.setItem(CREATION_KEY, 'game');
+      setStudioSection('unstoppable');
+      setUnstoppableView('preview');
+      window.setTimeout(() => {
+        void handleRunUnstoppableRef.current?.({ overridePrompt: landingPrompt });
+      }, 60);
       return;
     }
     setPrompt(landingPrompt);
+    setStudioSection('fast');
     pendingAutoStartRef.current = { prompt: landingPrompt, attachments };
-    handleSelectCreation(isGameBuildPrompt(landingPrompt) ? 'game' : 'app');
+    handleSelectCreation('app');
   };
 
   // Homepage 'Try Live 3D & App Demo': launch instant interactive 3D + Telemetry HUD showreel (0 AI calls)
@@ -2105,11 +2116,8 @@ export default function App() {
         setHasPendingBuild(true);
         setRateLimitReached(false);
         setRequiredRewardCost(promptCost.cost);
-        if (currentBalance <= 0) {
-          setShowAdRewardModal(true);
-        } else {
-          setError(`This build needs ${promptCost.cost} credits (you have ${formatCredits(currentBalance)}). Try a smaller edit or add an optional API key.`);
-        }
+        setError(`This build needs ${promptCost.cost} credits (you have ${formatCredits(currentBalance)}). Watch a fast ad for +3.0 credits to continue.`);
+        setShowAdRewardModal(true);
         return { ok: false, error: 'Insufficient credits.' };
       }
 
@@ -2585,11 +2593,8 @@ export default function App() {
         setHasPendingBuild(true);
         setRateLimitReached(false);
         setRequiredRewardCost(missionCost);
-        if (currentBalance <= 0) {
-          setShowAdRewardModal(true);
-        } else {
-          setError(`This build needs ${missionCost} credits (you have ${formatCredits(currentBalance)}). Try a shorter prompt or add an optional API key.`);
-        }
+        setError(`This build needs ${missionCost} credits (you have ${formatCredits(currentBalance)}). Watch a fast ad for +3.0 credits to continue.`);
+        setShowAdRewardModal(true);
         return;
       }
 
@@ -2873,19 +2878,26 @@ export default function App() {
   }, []);
 
   const handleToolbarExportZip = useCallback(async () => {
-    if (!gameCode || exportingToolbarZip) return;
+    const useUnstoppable = studioSection === 'unstoppable' || (!gameCode && Boolean(unstoppableBundledHtml));
+    const exportCode = useUnstoppable ? unstoppableBundledHtml : gameCode;
+    const exportFiles = useUnstoppable
+      ? (Object.keys(unstoppableFiles).length > 0 ? { ...(unstoppableFiles as VirtualFiles), 'index.html': unstoppableBundledHtml } : { 'index.html': unstoppableBundledHtml })
+      : virtualFiles;
+    const exportPrompt = useUnstoppable ? unstoppablePrompt : (lastPrompt || prompt);
+    const exportType: CreationType = useUnstoppable ? 'game' : 'app';
+    if (!exportCode || exportingToolbarZip) return;
     setExportingToolbarZip(true);
     try {
       const slug =
-        (lastPrompt || prompt || 'endlock-project')
+        (exportPrompt || 'endlock-project')
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-+|-+$/g, '')
           .slice(0, 48) || 'endlock-project';
       const zipBlob = await buildProjectZipBlob(
-        virtualFiles,
-        gameCode,
-        creationType || 'app',
+        exportFiles,
+        exportCode,
+        exportType,
         slug
       );
       const url = URL.createObjectURL(zipBlob);
@@ -2899,7 +2911,7 @@ export default function App() {
     } finally {
       setExportingToolbarZip(false);
     }
-  }, [gameCode, exportingToolbarZip, lastPrompt, prompt, virtualFiles, creationType]);
+  }, [studioSection, unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, gameCode, exportingToolbarZip, lastPrompt, prompt, virtualFiles]);
 
   const buildHealthReport = useMemo<BuildHealthReport | null>(() => {
     if (!gameCode && Object.keys(virtualFiles).length === 0) return null;
@@ -2957,21 +2969,26 @@ export default function App() {
     desc: string;
     coverImage?: string;
   }) => {
-    if (!creationType || !gameCode) return;
+    const useUnstoppable = studioSection === 'unstoppable' || (!gameCode && Boolean(unstoppableBundledHtml));
+    const publishCode = useUnstoppable ? unstoppableBundledHtml : gameCode;
+    const publishType: CreationType = useUnstoppable ? 'game' : 'app';
+    const publishPrompt = useUnstoppable ? unstoppablePrompt : (lastPrompt || prompt);
+    if (!publishCode) return;
 
     publishProject({
       title: input.title,
       creator: input.creator,
       desc:
         input.desc ||
-        (lastPrompt || prompt).slice(0, 180) ||
+        publishPrompt.slice(0, 180) ||
         'A custom AI-built app or game',
-      code: gameCode,
-      creationType,
+      code: publishCode,
+      creationType: publishType,
       ...(input.coverImage ? { coverImage: input.coverImage } : {}),
     });
     setShowPublish(false);
-    setActiveTab('channel');
+    setStudioSection('challenge');
+    setChallengeTab('vote');
   };
 
   const handleSendPlan = useCallback(
@@ -3142,8 +3159,6 @@ export default function App() {
     clearActivities();
     clearBuildSteps();
 
-    setCreationType(project.creation_type);
-    localStorage.setItem(CREATION_KEY, project.creation_type);
     const rawFiles: VirtualFiles =
       project.files && Object.keys(project.files).length > 0
         ? project.files
@@ -3154,6 +3169,34 @@ export default function App() {
     const cleanBundledCode =
       bundleVirtualFiles(loadedFiles, project.creation_type) ||
       (project.code ? sanitizeHtmlPreview(project.code) : '');
+
+    if (project.creation_type === 'game') {
+      const nextUnstoppableFiles: Partial<Record<UnstoppableFileName, string>> = {};
+      for (const fname of UNSTOPPABLE_FILES) {
+        if (typeof loadedFiles[fname] === 'string' && loadedFiles[fname]) {
+          nextUnstoppableFiles[fname] = loadedFiles[fname];
+        }
+      }
+      if (!nextUnstoppableFiles['index.html'] && cleanBundledCode) {
+        nextUnstoppableFiles['index.html'] = cleanBundledCode;
+      }
+      setCreationType('game');
+      localStorage.setItem(CREATION_KEY, 'game');
+      setUnstoppableFiles(nextUnstoppableFiles);
+      setUnstoppableBundledHtml(cleanBundledCode);
+      setUnstoppablePrompt(project.prompt || project.title || '');
+      setUnstoppableError('');
+      setUnstoppableProjectId(project.id);
+      unstoppableProjectIdRef.current = project.id;
+      setUnstoppableView('preview');
+      setStudioSection('unstoppable');
+      setSaveStatus('idle');
+      return;
+    }
+
+    setCreationType('app');
+    localStorage.setItem(CREATION_KEY, 'app');
+    setStudioSection('fast');
     setGameCode(cleanBundledCode);
     setVirtualFiles(loadedFiles);
     setSelectedFilePath(
@@ -3414,16 +3457,24 @@ export default function App() {
   };
 
   const handleCopyLiveAppLink = useCallback(async () => {
-    if (!creationType || (!gameCode && Object.keys(virtualFiles).length === 0)) return;
+    const useUnstoppable = studioSection === 'unstoppable' || (!gameCode && Boolean(unstoppableBundledHtml));
+    const shareCode = useUnstoppable ? unstoppableBundledHtml : gameCode;
+    const shareFiles = useUnstoppable
+      ? (Object.keys(unstoppableFiles).length > 0 ? { ...(unstoppableFiles as VirtualFiles), 'index.html': unstoppableBundledHtml } : { 'index.html': unstoppableBundledHtml })
+      : virtualFiles;
+    const sharePrompt = useUnstoppable ? unstoppablePrompt : (lastPrompt || prompt);
+    const shareType: CreationType = useUnstoppable ? 'game' : 'app';
+    const shareProjId = useUnstoppable ? unstoppableProjectId : currentProjectId;
+    if (!shareCode && Object.keys(shareFiles).length === 0) return;
     try {
-      const appId = sanitizeEndlockAppId(currentProjectId, lastPrompt || prompt);
+      const appId = sanitizeEndlockAppId(shareProjId, sharePrompt);
       const shareUrl = await buildLiveAppShareUrl({
         appId,
-        title: lastPrompt || prompt || 'Endlock Live App',
-        creationType,
-        prompt: lastPrompt || prompt,
-        code: gameCode,
-        files: Object.keys(virtualFiles).length > 0 ? virtualFiles : undefined,
+        title: sharePrompt || 'Endlock Live App',
+        creationType: shareType,
+        prompt: sharePrompt,
+        code: shareCode,
+        files: Object.keys(shareFiles).length > 0 ? shareFiles : undefined,
       });
       const ok = await copyTextToClipboard(shareUrl);
       if (ok) {
@@ -3433,7 +3484,7 @@ export default function App() {
     } catch {
       // clipboard unavailable
     }
-  }, [creationType, currentProjectId, gameCode, virtualFiles, lastPrompt, prompt]);
+  }, [studioSection, unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, unstoppableProjectId, currentProjectId, gameCode, virtualFiles, lastPrompt, prompt]);
 
   const fullScreenPlayerApp = useMemo(() => {
     if (sharedLiveApp) {
@@ -3845,12 +3896,13 @@ export default function App() {
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }, []);
 
+  // Save Unstoppable Engine builds strictly inside their own game project slot without overwriting App Builder preview state
   const syncUnstoppableToStudio = useCallback(
     async (
       bundled: string,
       filesMap: Partial<Record<UnstoppableFileName, string>>,
       visionPrompt: string,
-      openInFast: boolean
+      _openInFast: boolean
     ) => {
       if (!bundled) return;
       const virtual: VirtualFiles = {};
@@ -3860,16 +3912,6 @@ export default function App() {
         }
       }
       virtual['index.html'] = bundled;
-      setCreationType('game');
-      localStorage.setItem(CREATION_KEY, 'game');
-      setGameCode(bundled);
-      setVirtualFiles(virtual);
-      setLastPrompt(visionPrompt);
-      setPrompt(visionPrompt);
-      setHasGenerated(true);
-      setError('');
-      setSelectedFilePath('index.html');
-      setReloadKey(k => k + 1);
       try {
         setSaveStatus('saving');
         const saved = await saveProject({
@@ -3877,14 +3919,14 @@ export default function App() {
           code: bundled,
           files: virtual,
           creationType: 'game',
-          existingId: currentProjectIdRef.current ?? undefined,
-          messages: chatMessages,
-          buildMessages: chatMessages,
-          planMessages: planMessagesRef.current,
+          existingId: unstoppableProjectIdRef.current ?? undefined,
+          messages: [],
+          buildMessages: [],
+          planMessages: [],
         });
         if (saved) {
-          setCurrentProjectId(saved.id);
-          currentProjectIdRef.current = saved.id;
+          setUnstoppableProjectId(saved.id);
+          unstoppableProjectIdRef.current = saved.id;
           setSaveStatus('saved');
         } else {
           setSaveStatus('idle');
@@ -3892,13 +3934,8 @@ export default function App() {
       } catch {
         setSaveStatus('error');
       }
-      if (openInFast) {
-        setStudioSection('fast');
-        setActiveTab('build');
-        setWorkspaceView('preview');
-      }
     },
-    [chatMessages, saveProject]
+    [saveProject]
   );
 
   const handleRunUnstoppable = useCallback(
@@ -3941,11 +3978,8 @@ export default function App() {
         setHasPendingBuild(true);
         setRateLimitReached(false);
         setRequiredRewardCost(buildCost);
-        if (currentBalance <= 0) {
-          setShowAdRewardModal(true);
-        } else {
-          setUnstoppableError(`This 3D build needs ${buildCost} credits (you have ${formatCredits(currentBalance)}). Try a shorter prompt or add an optional API key.`);
-        }
+        setUnstoppableError(`This 3D build needs ${buildCost} credits (you have ${formatCredits(currentBalance)}). Watch a fast ad for +3.0 credits to continue.`);
+        setShowAdRewardModal(true);
         return;
       }
 
@@ -4188,7 +4222,7 @@ export default function App() {
       if (!root) return;
       const aiBtn = root.querySelector('button[data-tour="ai-test"]') as HTMLButtonElement | null;
       if (aiBtn) aiBtn.click();
-    }, 80);
+    }, 150);
   }, []);
 
   handleBuildFromLandingRef.current = handleBuildFromLanding;
@@ -4210,7 +4244,7 @@ export default function App() {
         Array.from(wrap.querySelectorAll('button')).find(b => /AI Test|Stop Test|Testing…/i.test(b.textContent || '')) ||
         null;
       if (aiBtn) aiBtn.click();
-    }, 80);
+    }, 150);
   }, []);
 
   const handleToggleUnstoppableTweakPhysics = useCallback(() => {
@@ -4221,24 +4255,54 @@ export default function App() {
       if (!wrap) return;
       const tweakBtn = wrap.querySelector('button[data-tour="tweak-physics"]') as HTMLButtonElement | null;
       if (tweakBtn) tweakBtn.click();
-    }, 100);
+    }, 150);
   }, []);
 
   const handleOpenRewardModal = useCallback(() => {
     const storedByok = getStoredByokConfig();
     const hasExt = Boolean(storedByok && storedByok.provider !== 'kilo');
     if (hasExt) return;
-    if (getStoredBuildCredits() <= 0) {
-      setRequiredRewardCost(null);
-      setRateLimitReached(false);
-      setShowAdRewardModal(true);
-    } else {
-      setShowCreditsMenu(true);
-    }
+    setRateLimitReached(false);
+    setShowCreditsMenu(false);
+    setShowAdRewardModal(true);
   }, []);
+
+  const dismissRewardModalSafe = useCallback(() => {
+    const activeCloseBtn = document.querySelector(
+      '[aria-labelledby="endlock-reward-modal-title"] button[aria-label="Close"]'
+    ) as HTMLButtonElement | null;
+    if (activeCloseBtn?.disabled) return;
+    setShowAdRewardModal(false);
+    setRateLimitReached(false);
+    setRequiredRewardCost(null);
+    setHasPendingBuild(false);
+    pendingLandingBuildRef.current = null;
+    pendingBuildRef.current = null;
+    pendingUnstoppableBuildRef.current = false;
+  }, []);
+
+  useEffect(() => {
+    const onGlobalEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (changePuterEmailOpen && !changeEmailBusy) {
+        setChangePuterEmailOpen(false);
+        return;
+      }
+      if (showAdRewardModal) {
+        dismissRewardModalSafe();
+        return;
+      }
+      if (showCreditsMenu) setShowCreditsMenu(false);
+      if (showDeviceMenu) setShowDeviceMenu(false);
+    };
+    window.addEventListener('keydown', onGlobalEscape);
+    return () => window.removeEventListener('keydown', onGlobalEscape);
+  }, [changePuterEmailOpen, changeEmailBusy, showAdRewardModal, dismissRewardModalSafe, showCreditsMenu, showDeviceMenu]);
 
   const handleSwitchStudioSection = useCallback((next: 'fast' | 'unstoppable' | 'challenge') => {
     setStudioSection(next);
+    setShowCreditsMenu(false);
+    setShowDeviceMenu(false);
     if (next === 'unstoppable') {
       if (!creationType) {
         setCreationType('game');
@@ -4246,12 +4310,14 @@ export default function App() {
       }
     } else if (next === 'challenge') {
       if (!creationType) {
-        setCreationType('game');
-        localStorage.setItem(CREATION_KEY, 'game');
+        setCreationType('app');
+        localStorage.setItem(CREATION_KEY, 'app');
       }
       setActiveTab('feed');
-    } else if (activeTab === 'feed') {
-      setActiveTab('build');
+    } else {
+      setCreationType('app');
+      localStorage.setItem(CREATION_KEY, 'app');
+      if (activeTab === 'feed') setActiveTab('build');
     }
   }, [creationType, activeTab]);
 
@@ -4415,25 +4481,21 @@ export default function App() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="puter-mandatory-signin-title"
-        className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+        className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm"
       >
-        <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-3xl border border-cyan-500/30 bg-slate-900/95 p-6 text-slate-100 shadow-2xl shadow-cyan-950/60 backdrop-blur-xl sm:p-8">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-emerald-400/0 via-cyan-400/80 to-violet-500/0"
-          />
+        <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl shadow-slate-900/15 sm:p-8">
           <div className="mb-5 flex items-start gap-3.5">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 via-cyan-500 to-violet-600 shadow-lg shadow-cyan-500/25">
-              <ShieldCheck size={22} className="text-slate-950" />
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 via-violet-600 to-cyan-500 shadow-md shadow-indigo-500/20">
+              <ShieldCheck size={22} className="text-white" />
             </div>
             <div className="min-w-0">
               <h2
                 id="puter-mandatory-signin-title"
-                className="text-lg font-extrabold tracking-tight text-white"
+                className="text-lg font-extrabold tracking-tight text-slate-900"
               >
                 {isFirstDayOnboarding ? 'Welcome to Endlock AI' : 'Sign in with Puter.js to Build'}
               </h2>
-              <p className="mt-1 text-xs leading-relaxed text-slate-400">
+              <p className="mt-1 text-xs leading-relaxed text-slate-500">
                 {isFirstDayOnboarding
                   ? 'One-time setup: choose your language and connect your Puter.js account with a real email. We will remember this on every future visit.'
                   : 'Enter your real email address and connect your Puter.js account to unlock App Builder and Unstoppable Engine.'}
@@ -4444,11 +4506,11 @@ export default function App() {
           <form onSubmit={e => void handlePuterSignIn(e)} className="space-y-4">
             {isFirstDayOnboarding && (
               <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
-                  <Globe size={13} className="text-emerald-400" />
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                  <Globe size={13} className="text-indigo-600" />
                   <span>Preferred Language</span>
                 </div>
-                <div className="grid max-h-32 grid-cols-2 gap-1.5 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/75 p-2">
+                <div className="grid max-h-32 grid-cols-2 gap-1.5 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-2">
                   {LANGUAGES.map(lang => {
                     const selected = language === lang.code;
                     return (
@@ -4458,8 +4520,8 @@ export default function App() {
                         onClick={() => setLanguage(lang.code)}
                         className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors ${
                           selected
-                            ? 'border-cyan-400/70 bg-cyan-500/15 text-white'
-                            : 'border-transparent bg-slate-900/70 text-slate-300 hover:border-slate-700 hover:text-white'
+                            ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
+                            : 'border-transparent bg-white text-slate-700 hover:border-slate-200 hover:text-slate-900'
                         }`}
                       >
                         <span aria-hidden="true">{lang.flagEmoji}</span>
@@ -4473,9 +4535,9 @@ export default function App() {
             <div className="space-y-1.5">
               <label
                 htmlFor="puter-gate-email"
-                className="flex items-center gap-1.5 text-xs font-bold text-slate-200"
+                className="flex items-center gap-1.5 text-xs font-bold text-slate-700"
               >
-                <Mail size={13} className="text-cyan-400" />
+                <Mail size={13} className="text-indigo-600" />
                 <span>Real Email Address</span>
               </label>
               <input
@@ -4491,9 +4553,9 @@ export default function App() {
                 autoComplete="email"
                 spellCheck={false}
                 disabled={puterAuthBusy}
-                className="w-full rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 transition-colors focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/20 disabled:opacity-60"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 transition-colors focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15 disabled:opacity-60"
               />
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-slate-500">
                 Personal or work email required. Disposable and temporary addresses are blocked.
               </p>
             </div>
@@ -4501,7 +4563,7 @@ export default function App() {
             <button
               type="submit"
               disabled={puterAuthBusy || !puterEmailInput.trim()}
-              className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-5 py-3.5 text-sm font-extrabold text-slate-950 shadow-lg shadow-cyan-500/25 transition-all hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-3.5 text-sm font-bold text-white shadow-md shadow-indigo-500/20 transition-all hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {puterAuthBusy ? (
                 <Loader2 size={16} className="animate-spin" />
@@ -4521,14 +4583,14 @@ export default function App() {
           {puterAuthError && (
             <p
               role="alert"
-              className="mt-3.5 rounded-xl border border-rose-500/35 bg-rose-950/70 px-3 py-2 text-xs font-medium text-rose-200"
+              className="mt-3.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700"
             >
               {puterAuthError}
             </p>
           )}
 
-          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-[11px] font-medium text-emerald-200">
-            <Zap size={14} className="shrink-0 text-emerald-400" fill="currentColor" />
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] font-medium text-emerald-800">
+            <Zap size={14} className="shrink-0 text-emerald-600" fill="currentColor" />
             <span>
               Powered by Puter.js AI. Account verification is required before generating projects.
             </span>
@@ -4546,19 +4608,22 @@ export default function App() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="change-puter-email-title"
-        className="fixed inset-0 z-[96] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-md"
+        onClick={e => {
+          if (e.target === e.currentTarget && !changeEmailBusy) setChangePuterEmailOpen(false);
+        }}
+        className="fixed inset-0 z-[96] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm"
       >
-        <div className="relative w-full max-w-md overflow-hidden rounded-3xl border border-cyan-500/30 bg-slate-900/95 p-6 text-slate-100 shadow-2xl shadow-black/70 backdrop-blur-xl">
+        <div className="relative w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl shadow-slate-900/15">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/35 bg-cyan-500/15 text-cyan-300">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-600">
                 <Mail size={18} />
               </span>
               <div>
-                <h2 id="change-puter-email-title" className="text-base font-extrabold text-white">
+                <h2 id="change-puter-email-title" className="text-base font-extrabold text-slate-900">
                   Change Puter Email
                 </h2>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-slate-500">
                   Update your email or switch Puter.js accounts without losing your current work.
                 </p>
               </div>
@@ -4567,7 +4632,7 @@ export default function App() {
               type="button"
               onClick={() => !changeEmailBusy && setChangePuterEmailOpen(false)}
               aria-label="Close Change Puter Email dialog"
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
               <X size={15} />
             </button>
@@ -4581,7 +4646,7 @@ export default function App() {
             className="mt-4 space-y-4"
           >
             <div className="space-y-1.5">
-              <label htmlFor="change-puter-email-input" className="block text-xs font-bold text-slate-200">
+              <label htmlFor="change-puter-email-input" className="block text-xs font-bold text-slate-700">
                 New Real Email Address
               </label>
               <input
@@ -4595,15 +4660,15 @@ export default function App() {
                 }}
                 placeholder="you@domain.com"
                 disabled={changeEmailBusy}
-                className="w-full rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/20 disabled:opacity-60"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15 disabled:opacity-60"
               />
               {puterEmail && (
-                <p className="text-[11px] text-slate-400">Current: {puterEmail}</p>
+                <p className="text-[11px] text-slate-500">Current: {puterEmail}</p>
               )}
             </div>
 
             {changeEmailError && (
-              <p role="alert" className="rounded-xl border border-rose-500/35 bg-rose-950/70 px-3 py-2 text-xs text-rose-200">
+              <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
                 {changeEmailError}
               </p>
             )}
@@ -4612,7 +4677,7 @@ export default function App() {
               <button
                 type="submit"
                 disabled={changeEmailBusy || !isValid}
-                className="flex-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 transition-all hover:brightness-110 disabled:opacity-50"
+                className="flex-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2.5 text-xs font-bold text-white transition-all hover:brightness-110 disabled:opacity-50"
               >
                 {changeEmailBusy ? 'Saving…' : 'Save New Email'}
               </button>
@@ -4620,7 +4685,7 @@ export default function App() {
                 type="button"
                 disabled={changeEmailBusy || !isValid}
                 onClick={() => void handleSaveChangedPuterEmail(true)}
-                className="flex-1 whitespace-nowrap rounded-xl border border-cyan-400/40 bg-cyan-500/10 px-4 py-2.5 text-xs font-bold text-cyan-200 transition-colors hover:bg-cyan-500/20 disabled:opacity-50"
+                className="flex-1 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50"
               >
                 Switch Puter.js Account
               </button>
@@ -4631,165 +4696,210 @@ export default function App() {
     );
   };
 
-  const renderMainNavHeader = () => (
-    <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-950/90 px-4 text-slate-100 backdrop-blur-xl">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-emerald-500/0 via-cyan-400/40 to-violet-500/0"
-      />
-      <button
-        type="button"
-        onClick={() => handleSwitchStudioSection('fast')}
-        className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm font-extrabold tracking-tight"
+  const renderMainNavHeader = () => {
+    const isDarkNav = studioSection === 'unstoppable';
+    return (
+      <header
+        className={`relative z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4 backdrop-blur-md transition-colors ${
+          isDarkNav
+            ? 'border-slate-800/90 bg-slate-950/95 text-slate-100'
+            : 'border-slate-200 bg-white/95 text-slate-900'
+        }`}
       >
-        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-emerald-400 via-cyan-400 to-violet-500 text-slate-950 shadow-sm shadow-cyan-500/25">
-          <Sparkles size={14} />
-        </span>
-        <span className="bg-gradient-to-r from-white via-cyan-100 to-violet-200 bg-clip-text text-transparent">
-          Endlock AI
-        </span>
-      </button>
-
-      <nav
-        aria-label="Primary studio workspace"
-        className="flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-800/90 bg-slate-900/85 p-1 backdrop-blur-md"
-      >
-        {(
-          [
-            { id: 'fast', label: '💻 App Builder', subtitle: '', tour: 'nav-app-builder', activeCls: 'bg-gradient-to-r from-emerald-500/20 via-cyan-500/20 to-violet-500/20 text-cyan-200 ring-1 ring-cyan-400/35' },
-            { id: 'unstoppable', label: '🔥 Unstoppable Engine', subtitle: '(Game Builder)', tour: 'nav-unstoppable', activeCls: 'bg-gradient-to-r from-orange-500/20 via-amber-500/15 to-violet-500/20 text-amber-200 ring-1 ring-orange-400/35' },
-            { id: 'challenge', label: '🏆 Challenge & Vote', subtitle: '', tour: 'nav-challenge', activeCls: 'bg-gradient-to-r from-amber-500/20 via-emerald-500/15 to-violet-500/20 text-amber-200 ring-1 ring-amber-400/35' },
-          ] as const
-        ).map(tab => {
-          const isActive = studioSection === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              data-tour={tab.tour}
-              onClick={() => handleSwitchStudioSection(tab.id)}
-              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1 text-center text-xs font-semibold transition-all ${
-                tab.subtitle ? 'flex flex-col items-center justify-center py-0.5 leading-tight' : ''
-              } ${isActive ? tab.activeCls : 'text-slate-400 hover:bg-slate-800/70 hover:text-white'}`}
-            >
-              <span className="leading-tight">{tab.label}</span>
-              {tab.subtitle && (
-                <span
-                  className={`text-[10px] font-medium leading-tight ${
-                    isActive ? 'text-amber-200/85' : 'text-slate-500'
-                  }`}
-                >
-                  {tab.subtitle}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </nav>
-
-      <div className="flex shrink-0 items-center gap-2">
-        {/* Unified live credit wallet shared across App Builder & Unstoppable Engine */}
         <button
           type="button"
-          data-tour="credit-wallet"
-          onClick={handleOpenRewardModal}
-          title={
-            !hasExternalByokKey && buildCredits <= 0
-              ? 'Watch a Fast Ad for +3 Extra Credits'
-              : 'Shared credit wallet across App Builder & Unstoppable Engine'
-          }
-          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-bold tabular-nums transition-colors ${
-            buildCredits <= 0 && !hasExternalByokKey
-              ? 'border-amber-400/60 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-              : 'border-emerald-400/40 bg-emerald-500/12 text-emerald-200 hover:border-emerald-300/60 hover:bg-emerald-500/20'
+          onClick={() => handleSwitchStudioSection('fast')}
+          className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm font-extrabold tracking-tight"
+        >
+          <span
+            className={`flex h-7 w-7 items-center justify-center rounded-lg shadow-2xs ${
+              isDarkNav
+                ? 'bg-gradient-to-br from-rose-500 via-amber-500 to-emerald-500 text-slate-950'
+                : 'bg-gradient-to-br from-indigo-600 via-violet-600 to-cyan-500 text-white'
+            }`}
+          >
+            <Sparkles size={14} />
+          </span>
+          <span className={isDarkNav ? 'text-white' : 'text-slate-900'}>
+            Endlock AI
+          </span>
+        </button>
+
+        <nav
+          aria-label="Primary studio workspace"
+          className={`flex items-center gap-1 overflow-x-auto rounded-xl border p-1 ${
+            isDarkNav
+              ? 'border-slate-800 bg-slate-900/90'
+              : 'border-slate-200 bg-slate-100/90'
           }`}
         >
-          <Zap size={12} className="text-emerald-400" fill="currentColor" />
-          <span>{hasExternalByokKey ? 'BYOK · ∞' : `⚡ ${formatCredits(buildCredits)}`}</span>
-          {!hasExternalByokKey && buildCredits <= 0 && (
-            <span className="text-[10.5px] font-bold text-amber-200">
-              <span className="hidden lg:inline">· 🎬 Watch a Fast Ad for +3</span>
-              <span className="lg:hidden">· 🎬 +3</span>
-            </span>
+          {(
+            [
+              { id: 'fast', label: '💻 App Builder', subtitle: '', tour: 'nav-app-builder' },
+              { id: 'unstoppable', label: '🔥 Unstoppable Engine', subtitle: '(Game Builder)', tour: 'nav-unstoppable' },
+              { id: 'challenge', label: '🏆 Challenge & Vote', subtitle: '', tour: 'nav-challenge' },
+            ] as const
+          ).map(tab => {
+            const isActive = studioSection === tab.id;
+            const activeCls =
+              tab.id === 'unstoppable'
+                ? 'bg-gradient-to-r from-rose-600/25 via-amber-500/20 to-emerald-500/20 text-amber-200 ring-1 ring-amber-400/40'
+                : isDarkNav
+                  ? 'bg-slate-800 text-white'
+                  : 'bg-white text-indigo-700 shadow-2xs ring-1 ring-slate-200/80';
+            const idleCls = isDarkNav
+              ? 'text-slate-400 hover:bg-slate-800/70 hover:text-white'
+              : 'text-slate-600 hover:bg-white/70 hover:text-slate-900';
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                data-tour={tab.tour}
+                onClick={() => handleSwitchStudioSection(tab.id)}
+                className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1 text-center text-xs font-semibold transition-all ${
+                  tab.subtitle ? 'flex flex-col items-center justify-center py-0.5 leading-tight' : ''
+                } ${isActive ? activeCls : idleCls}`}
+              >
+                <span className="leading-tight">{tab.label}</span>
+                {tab.subtitle && (
+                  <span
+                    className={`text-[10px] font-medium leading-tight ${
+                      isActive
+                        ? 'text-amber-200/90'
+                        : isDarkNav
+                          ? 'text-slate-500'
+                          : 'text-slate-400'
+                    }`}
+                  >
+                    {tab.subtitle}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {/* Unified live credit wallet shared across App Builder & Unstoppable Engine */}
+          <button
+            type="button"
+            data-tour="credit-wallet"
+            onClick={handleOpenRewardModal}
+            title={
+              !hasExternalByokKey
+                ? 'Shared credit wallet — click to watch a fast ad for +3.0 credits or redeem a promo code'
+                : 'Shared credit wallet across App Builder & Unstoppable Engine'
+            }
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-bold tabular-nums transition-colors ${
+              buildCredits < 3 && !hasExternalByokKey
+                ? isDarkNav
+                  ? 'border-amber-400/60 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                  : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                : isDarkNav
+                  ? 'border-emerald-400/40 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+            }`}
+          >
+            <Zap size={12} className={isDarkNav ? 'text-emerald-400' : 'text-emerald-600'} fill="currentColor" />
+            <span>{hasExternalByokKey ? 'BYOK · ∞' : `⚡ ${formatCredits(buildCredits)}`}</span>
+            {!hasExternalByokKey && buildCredits < 3 && (
+              <span className="text-[10.5px] font-bold">
+                <span className="hidden lg:inline">· 🎬 Watch Ad +3.0</span>
+                <span className="lg:hidden">· 🎬 +3</span>
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleReplayTour}
+            title="Start interactive guided tour across all studio sections"
+            aria-label="Start interactive guided tour"
+            className={`hidden sm:inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+              isDarkNav
+                ? 'border-slate-800 bg-slate-900/90 text-amber-300 hover:border-amber-400/45 hover:text-white'
+                : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-700'
+            }`}
+          >
+            <Compass size={13} />
+            <span className="hidden xl:inline">Tour</span>
+          </button>
+
+          {isPuterAccountVerified ? (
+            <div className="hidden shrink-0 items-center gap-1 sm:flex">
+              <span
+                title={puterEmail}
+                className={`hidden max-w-[120px] truncate rounded-lg border px-2 py-1 text-[11px] font-medium xl:inline ${
+                  isDarkNav
+                    ? 'border-slate-800 bg-slate-900/90 text-slate-300'
+                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                }`}
+              >
+                {puterUser?.username}
+              </span>
+              <button
+                type="button"
+                onClick={openChangePuterEmailModal}
+                title={`Change Puter Email (${puterEmail})`}
+                aria-label="Change Puter Email"
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                  isDarkNav
+                    ? 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-amber-400/45 hover:text-white'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <Mail size={12} className={isDarkNav ? 'text-amber-300' : 'text-indigo-600'} />
+                <span className="hidden 2xl:inline">Change Puter Email</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handlePuterSignOut()}
+                title={`Sign out (${puterEmail})`}
+                aria-label="Sign out of Puter.js"
+                className={`inline-flex shrink-0 items-center justify-center rounded-lg border p-1.5 transition-colors ${
+                  isDarkNav
+                    ? 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-600 hover:text-white'
+                    : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <LogOut size={13} />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setPuterAuthPrompted(true)}
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-bold transition-all hover:brightness-110 ${
+                isDarkNav
+                  ? 'bg-gradient-to-r from-rose-500 via-amber-500 to-emerald-500 text-slate-950'
+                  : 'bg-indigo-600 text-white hover:bg-indigo-700'
+              }`}
+            >
+              <LogIn size={12} />
+              <span>Sign In</span>
+            </button>
           )}
-        </button>
 
-        <button
-          type="button"
-          onClick={handleReplayTour}
-          title="Start interactive guided tour across all studio sections"
-          aria-label="Start interactive guided tour"
-          className="hidden sm:inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1.5 text-xs font-semibold text-cyan-300 transition-colors hover:border-cyan-400/45 hover:bg-cyan-500/10 hover:text-white"
-        >
-          <Compass size={13} />
-          <span className="hidden xl:inline">Tour</span>
-        </button>
-
-        {isPuterAccountVerified ? (
-          <div className="hidden shrink-0 items-center gap-1 sm:flex">
-            <span
-              title={puterEmail}
-              className="hidden max-w-[120px] truncate rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-slate-300 xl:inline"
-            >
-              {puterUser?.username}
-            </span>
-            <button
-              type="button"
-              onClick={openChangePuterEmailModal}
-              title={`Change Puter Email (${puterEmail})`}
-              aria-label="Change Puter Email"
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1.5 text-[11px] font-semibold text-slate-300 transition-colors hover:border-cyan-400/45 hover:text-white"
-            >
-              <Mail size={12} className="text-cyan-400" />
-              <span className="hidden 2xl:inline">Change Puter Email</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handlePuterSignOut()}
-              title={`Sign out (${puterEmail})`}
-              aria-label="Sign out of Puter.js"
-              className="inline-flex shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-900/90 p-1.5 text-slate-300 transition-colors hover:border-slate-600 hover:text-white"
-            >
-              <LogOut size={13} />
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setPuterAuthPrompted(true)}
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-2.5 py-1.5 text-xs font-bold text-slate-950 transition-all hover:brightness-110"
-          >
-            <LogIn size={12} />
-            <span>Sign In</span>
-          </button>
-        )}
-
-        {studioSection === 'unstoppable' && unstoppableBundledHtml ? (
-          <button
-            type="button"
-            onClick={() => void syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, true)}
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-950 transition-colors hover:bg-white"
-          >
-            <ExternalLink size={12} />
-            <span>Open in App Builder</span>
-          </button>
-        ) : (
           <button
             type="button"
             onClick={() => setShowByokModal(true)}
-            className="shrink-0 whitespace-nowrap rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-violet-400/45 hover:text-white"
+            className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              isDarkNav
+                ? 'border-slate-800 bg-slate-900/90 text-slate-200 hover:border-emerald-400/45 hover:text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+            }`}
           >
             API Keys
           </button>
-        )}
-      </div>
-    </header>
-  );
+        </div>
+      </header>
+    );
+  };
 
   // Landing page
   if (!creationType && studioSection === 'fast') {
     return (
-      <div className={`min-h-screen flex flex-col bg-slate-950 transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
+      <div className={`min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900 transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
         {renderMainNavHeader()}
         <div className="flex-1 min-h-0">
         <LandingPage
@@ -4871,52 +4981,55 @@ export default function App() {
           onClose={() => setShowFeedbackModal(false)}
           currentPage="landing"
         />
-        <AdRewardModal
-          open={showAdRewardModal}
-          currentCredits={buildCredits}
-          requiredCost={requiredRewardCost}
-          rateLimitReached={rateLimitReached}
-          hasPendingBuild={Boolean(pendingLandingBuildRef.current || pendingBuildRef.current)}
-          onOpenApiKeys={() => {
-            setRateLimitReached(false);
-            setShowByokModal(true);
-          }}
-          onClose={() => {
-            setShowAdRewardModal(false);
-            setRateLimitReached(false);
-            setRequiredRewardCost(null);
-            setHasPendingBuild(false);
-            pendingLandingBuildRef.current = null;
-            pendingBuildRef.current = null;
-          }}
-          onRewardGranted={(added, nextBalance) => {
-            const pendingLanding = pendingLandingBuildRef.current;
-            setRateLimitReached(false);
-            showSuccessRewardToast(added);
-            if (pendingLanding) {
-              const storedByokReward = getStoredByokConfig();
-              const cost = calculatePromptCost(pendingLanding.prompt, {
-                mode: 'build',
-                hasByokKey: Boolean(storedByokReward && storedByokReward.provider !== 'kilo'),
-                isFollowUp: false,
-                hasAttachments: Boolean(pendingLanding.attachments?.length),
-              }).cost;
-              if (nextBalance >= cost) {
-                pendingLandingBuildRef.current = null;
-                setRequiredRewardCost(null);
-                setHasPendingBuild(false);
-                setTimeout(() => {
-                  handleBuildFromLanding(pendingLanding.prompt, pendingLanding.attachments);
-                }, 0);
-              } else {
-                setRequiredRewardCost(cost);
-              }
-            } else {
-              setRequiredRewardCost(null);
-              setHasPendingBuild(false);
+        <div
+          onClick={e => {
+            const el = e.target as HTMLElement | null;
+            if (el?.getAttribute('role') === 'dialog' && el?.getAttribute('aria-labelledby') === 'endlock-reward-modal-title') {
+              dismissRewardModalSafe();
             }
           }}
-        />
+        >
+          <AdRewardModal
+            open={showAdRewardModal}
+            currentCredits={buildCredits}
+            requiredCost={requiredRewardCost}
+            rateLimitReached={rateLimitReached}
+            hasPendingBuild={Boolean(pendingLandingBuildRef.current || pendingBuildRef.current)}
+            onOpenApiKeys={() => {
+              setRateLimitReached(false);
+              setShowByokModal(true);
+            }}
+            onClose={dismissRewardModalSafe}
+            onRewardGranted={(added, nextBalance) => {
+              const pendingLanding = pendingLandingBuildRef.current;
+              setRateLimitReached(false);
+              setError('');
+              showSuccessRewardToast(added);
+              if (pendingLanding) {
+                const storedByokReward = getStoredByokConfig();
+                const cost = calculatePromptCost(pendingLanding.prompt, {
+                  mode: 'build',
+                  hasByokKey: Boolean(storedByokReward && storedByokReward.provider !== 'kilo'),
+                  isFollowUp: false,
+                  hasAttachments: Boolean(pendingLanding.attachments?.length),
+                }).cost;
+                if (nextBalance >= cost) {
+                  pendingLandingBuildRef.current = null;
+                  setRequiredRewardCost(null);
+                  setHasPendingBuild(false);
+                  setTimeout(() => {
+                    handleBuildFromLanding(pendingLanding.prompt, pendingLanding.attachments);
+                  }, 0);
+                } else {
+                  setRequiredRewardCost(cost);
+                }
+              } else {
+                setRequiredRewardCost(null);
+                setHasPendingBuild(false);
+              }
+            }}
+          />
+        </div>
         {renderPuterAuthGate()}
         {renderChangePuterEmailModal()}
         <WelcomeModal
@@ -4932,14 +5045,16 @@ export default function App() {
         />
         <OfflineIndicator />
         {rewardToast && (
-          <div
-            role="status"
-            className="fixed bottom-5 end-5 z-[70] flex items-center gap-2.5 rounded-2xl border border-emerald-400/40 bg-slate-900/95 px-4 py-3 text-xs font-bold text-emerald-200 shadow-2xl shadow-emerald-950/60 backdrop-blur-xl"
-          >
-            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-emerald-400 to-cyan-400 text-slate-950">
-              <Check size={13} />
-            </span>
-            <span>{rewardToast}</span>
+          <div className="pointer-events-none fixed bottom-5 end-5 z-[70]">
+            <div
+              role="status"
+              className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-white px-4 py-3 text-xs font-bold text-slate-900 shadow-xl shadow-slate-900/10"
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+                <Check size={13} />
+              </span>
+              <span>{rewardToast}</span>
+            </div>
           </div>
         )}
       </div>
@@ -4947,7 +5062,9 @@ export default function App() {
   }
 
   // Dashboard
-  const effectiveCreationType: CreationType = creationType ?? 'game';
+  const effectiveCreationType: CreationType = studioSection === 'unstoppable' ? 'game' : 'app';
+  const activeModalUsesUnstoppable =
+    studioSection === 'unstoppable' || (!gameCode && Boolean(unstoppableBundledHtml));
   const completedUnstoppableCount = UNSTOPPABLE_FILES.filter(
     f => unstoppableFileMeta[f]?.status === 'verified' || unstoppableFileMeta[f]?.status === 'repaired'
   ).length;
@@ -4976,7 +5093,11 @@ export default function App() {
   });
 
   return (
-    <div className={`flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100 transition-opacity duration-300 ${transitioning ? 'opacity-0' : 'opacity-100'}`}>
+    <div
+      className={`flex h-screen w-screen flex-col overflow-hidden transition-opacity duration-300 ${
+        studioSection === 'unstoppable' ? 'bg-slate-950 text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
+      } ${transitioning ? 'opacity-0' : 'opacity-100'}`}
+    >
       {renderMainNavHeader()}
 
       {studioSection === 'unstoppable' ? (
@@ -4988,7 +5109,7 @@ export default function App() {
           <div className="w-full shrink-0 space-y-5 overflow-y-auto border-b border-slate-800/80 bg-slate-900/80 p-5 backdrop-blur-xl lg:w-[410px] lg:border-b-0 lg:border-r xl:w-[440px]">
             <div>
               <h1 className="flex items-center gap-2 text-xl font-bold tracking-tight text-white">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-orange-400/35 bg-gradient-to-br from-orange-500/20 via-amber-500/15 to-violet-500/20 text-orange-300">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-rose-500/40 bg-gradient-to-br from-rose-500/25 via-amber-500/20 to-emerald-500/20 text-amber-300">
                   <Flame size={17} />
                 </span>
                 <span>The Unstoppable Engine</span>
@@ -5240,9 +5361,28 @@ export default function App() {
             )}
 
             {unstoppableError && (
-              <div className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200">
-                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-400" />
-                <span>{unstoppableError}</span>
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200">
+                <div className="flex items-start gap-2">
+                  <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-400" />
+                  <span className="min-w-0 flex-1 leading-relaxed">{unstoppableError}</span>
+                  <button
+                    type="button"
+                    aria-label="Dismiss error"
+                    onClick={() => setUnstoppableError('')}
+                    className="shrink-0 rounded-md p-0.5 text-rose-300 transition-colors hover:bg-rose-500/20 hover:text-white"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                {!hasExternalByokKey && (/credit|balance|insufficient|needs\s+\d/i.test(unstoppableError) || requiredRewardCost !== null) && (
+                  <button
+                    type="button"
+                    onClick={handleOpenRewardModal}
+                    className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-400 to-emerald-400 px-3 py-2 text-xs font-extrabold text-slate-950 transition-all hover:brightness-110"
+                  >
+                    <span>🎬 Watch a Fast Ad for +3.0 Credits</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -5493,26 +5633,27 @@ export default function App() {
                     onRetry={() => void handleRunUnstoppable()}
                     hasError={false}
                     prompt={unstoppablePrompt}
-                    projectId={currentProjectId}
+                    projectId={unstoppableProjectId ?? currentProjectId}
                     showStudioTools={unstoppableShowTools}
                     onToggleStudioTools={() => setUnstoppableShowTools(v => !v)}
                     onFixConsoleIssues={async errs => {
-                      if (!errs.length) return;
-                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, true);
-                      void runGeneration(
-                        `Fix these runtime console errors in the 9-file BabylonAAAKernel game:\n${errs.slice(0, 6).join('\n')}`,
-                        undefined,
-                        { skipClarification: true }
-                      );
+                      if (!errs.length || unstoppableRunning) return;
+                      const fixPrompt = `${unstoppablePrompt || '3D game'}\n\n[AUTO-FIX CONSOLE ERRORS]: Fix these runtime errors cleanly without breaking gameplay:\n${errs.slice(0, 6).join('\n')}`;
+                      void handleRunUnstoppable({
+                        overridePrompt: fixPrompt,
+                        baseFiles: unstoppableFiles,
+                        isEvolve: true,
+                      });
                     }}
                     onAutoFixPlaytest={async report => {
-                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, true);
+                      if (unstoppableRunning) return;
                       const summary = report.issues.map((i, idx) => `${idx + 1}. [${i.severity}] ${i.message}`).join('\n');
-                      void runGeneration(
-                        `Fix these AI Test issues in the 3D game cleanly while keeping BabylonAAAKernel and all controls working:\n${summary || 'Polish stability and controls.'}`,
-                        undefined,
-                        { skipClarification: true }
-                      );
+                      const fixPrompt = `${unstoppablePrompt || '3D game'}\n\n[AI TEST AUTO-FIX]: Fix these issues in the 3D game cleanly while keeping BabylonAAAKernel and all controls working:\n${summary || 'Polish stability and controls.'}`;
+                      void handleRunUnstoppable({
+                        overridePrompt: fixPrompt,
+                        baseFiles: unstoppableFiles,
+                        isEvolve: true,
+                      });
                     }}
                   />
                 ) : (
@@ -5642,34 +5783,30 @@ export default function App() {
       ) : studioSection === 'challenge' ? (
         <section
           aria-label="Daily Challenge and Vote Arena"
-          className="relative flex min-h-0 flex-1 flex-col overflow-y-auto bg-slate-950 text-slate-100"
+          className="relative flex min-h-0 flex-1 flex-col overflow-y-auto bg-[#F8FAFC] text-slate-900"
         >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top_left,rgba(16,185,129,0.14),transparent_55%),radial-gradient(ellipse_at_top_right,rgba(139,92,246,0.16),transparent_55%),radial-gradient(ellipse_at_top,rgba(6,182,212,0.12),transparent_50%)]"
-          />
           <div className="relative mx-auto w-full max-w-6xl space-y-6 px-4 py-6 sm:px-8 sm:py-8">
             {/* Arena Header */}
-            <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800/80 pb-5">
+            <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-5">
               <div className="flex items-start gap-3.5">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-amber-400/35 bg-gradient-to-br from-amber-500/20 via-emerald-500/15 to-violet-500/20 text-amber-300 shadow-lg shadow-amber-500/10">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-amber-200 bg-amber-50 text-amber-600 shadow-2xs">
                   <Trophy size={22} />
                 </div>
                 <div>
-                  <h1 className="text-balance text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+                  <h1 className="text-balance text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
                     Daily Challenge &amp; Vote Arena
                   </h1>
-                  <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 tabular-nums">
-                    <span className="font-medium text-cyan-300">{dailyChallenge.dateKey}</span>
+                  <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
+                    <span className="font-semibold text-indigo-600">{dailyChallenge.dateKey}</span>
                     <span aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1">
-                      <Clock size={12} className="text-emerald-400" />
+                      <Clock size={12} className="text-emerald-600" />
                       Resets at 12:00 AM · {challengeCountdownLabel}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>{rankedChallengeEntries.length} community entries</span>
                     <span aria-hidden="true">·</span>
-                    <span className="text-amber-300/90">1st +6 · 2nd +4 · 3rd +2 · 4th+ +1 ⚡</span>
+                    <span className="font-semibold text-amber-700">1st +6 · 2nd +4 · 3rd +2 · 4th+ +1 ⚡</span>
                   </p>
                 </div>
               </div>
@@ -5684,7 +5821,7 @@ export default function App() {
                       }
                       setShowPublish(true);
                     }}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-200 transition-colors hover:border-emerald-300 hover:bg-emerald-500/25 hover:text-white"
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-2xs transition-colors hover:bg-emerald-700"
                   >
                     <Rocket size={13} />
                     <span>Submit Current Build</span>
@@ -5693,7 +5830,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => handleSwitchStudioSection('fast')}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-700/80 bg-slate-900/80 px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-cyan-400/40 hover:text-white"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
                 >
                   <ArrowLeft size={13} />
                   <span>Back to Studio</span>
@@ -5705,7 +5842,7 @@ export default function App() {
             <div
               role="tablist"
               aria-label="Daily Challenge and Vote sections"
-              className="grid grid-cols-1 gap-2 rounded-2xl border border-slate-800/90 bg-slate-900/75 p-1.5 backdrop-blur-xl sm:grid-cols-3"
+              className="grid grid-cols-1 gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xs sm:grid-cols-3"
             >
               {(
                 [
@@ -5725,18 +5862,18 @@ export default function App() {
                     onClick={() => setChallengeTab(tab.id)}
                     className={`flex items-center justify-between gap-2 rounded-xl px-4 py-3 text-left transition-all ${
                       active
-                        ? 'border border-cyan-400/40 bg-gradient-to-r from-emerald-500/15 via-cyan-500/15 to-violet-500/15 text-white shadow-md shadow-cyan-950/40'
-                        : 'border border-transparent text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
+                        ? 'border border-indigo-200 bg-indigo-50 text-indigo-900 shadow-2xs'
+                        : 'border border-transparent text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-2.5">
-                      <Icon size={16} className={active ? 'shrink-0 text-cyan-300' : 'shrink-0 text-slate-500'} />
+                      <Icon size={16} className={active ? 'shrink-0 text-indigo-600' : 'shrink-0 text-slate-400'} />
                       <span className="truncate text-xs font-bold sm:text-sm">
                         <span aria-hidden="true" className="mr-1">{tab.emoji}</span>
                         {tab.label}
                       </span>
                     </span>
-                    <span className={`shrink-0 text-[11px] font-medium tabular-nums ${active ? 'text-emerald-300' : 'text-slate-500'}`}>
+                    <span className={`shrink-0 text-[11px] font-medium tabular-nums ${active ? 'text-indigo-700' : 'text-slate-400'}`}>
                       {tab.meta}
                     </span>
                   </button>
@@ -5747,51 +5884,47 @@ export default function App() {
             {/* Tab 1: Today's Challenge & Build */}
             {challengeTab === 'today' && (
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-                <div className="relative overflow-hidden rounded-2xl border border-cyan-500/30 bg-slate-900/80 p-6 shadow-2xl shadow-cyan-950/40 backdrop-blur-xl sm:p-8 lg:col-span-8">
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-emerald-400/0 via-cyan-400/80 to-violet-500/0"
-                  />
+                <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8 lg:col-span-8">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
-                    <span className="uppercase tracking-[0.14em] text-emerald-300">
+                    <span className="uppercase tracking-[0.14em] text-indigo-600">
                       Today&apos;s Brief · {dailyChallenge.theme}
                     </span>
-                    <span className={`tabular-nums ${todayChallengePromptsUsed >= 1 ? 'text-amber-300' : 'text-cyan-300'}`}>
+                    <span className={`tabular-nums ${todayChallengePromptsUsed >= 1 ? 'text-amber-700' : 'text-emerald-700'}`}>
                       {todayChallengePromptsUsed >= 1 ? '1 / 1 prompt used today' : '0 / 1 prompt used · Ready'}
                     </span>
                   </div>
 
-                  <h2 className="mt-3 text-balance text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+                  <h2 className="mt-3 text-balance text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
                     {dailyChallenge.title}
                   </h2>
-                  <p className="mt-1.5 text-sm font-medium text-cyan-200/90">
+                  <p className="mt-1.5 text-sm font-medium text-slate-600">
                     Rule: {dailyChallenge.ruleLabel || 'Build a game in 1 prompt (max 120 words)'}. The AI Rule Enforcer automatically locks your prompt input the moment you launch.
                   </p>
 
-                  <div className="mt-5 rounded-xl border border-slate-700/80 bg-slate-950/85 p-4 text-sm leading-relaxed text-slate-200">
+                  <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm leading-relaxed text-slate-800">
                     {dailyChallenge.prompt}
                   </div>
 
-                  <div className="mt-6 grid grid-cols-2 divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+                  <div className="mt-6 grid grid-cols-2 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-slate-50/60 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
                     <div className="p-3.5">
-                      <div className="text-[11px] font-medium text-slate-400">Prompt Limit</div>
-                      <div className="mt-0.5 text-sm font-bold text-white tabular-nums">
+                      <div className="text-[11px] font-medium text-slate-500">Prompt Limit</div>
+                      <div className="mt-0.5 text-sm font-bold text-slate-900 tabular-nums">
                         {dailyChallenge.maxPrompts ?? 1} Prompt{(dailyChallenge.maxPrompts ?? 1) === 1 ? '' : 's'}
                       </div>
                     </div>
                     <div className="p-3.5">
-                      <div className="text-[11px] font-medium text-slate-400">Word Cap</div>
-                      <div className="mt-0.5 text-sm font-bold text-white tabular-nums">
+                      <div className="text-[11px] font-medium text-slate-500">Word Cap</div>
+                      <div className="mt-0.5 text-sm font-bold text-slate-900 tabular-nums">
                         {dailyChallenge.maxWords ?? 120} Words
                       </div>
                     </div>
                     <div className="p-3.5">
-                      <div className="text-[11px] font-medium text-slate-400">Builder Engine</div>
-                      <div className="mt-0.5 text-sm font-bold text-orange-300">Unstoppable 3D</div>
+                      <div className="text-[11px] font-medium text-slate-500">Builder Engine</div>
+                      <div className="mt-0.5 text-sm font-bold text-amber-700">Unstoppable 3D</div>
                     </div>
                     <div className="p-3.5">
-                      <div className="text-[11px] font-medium text-slate-400">Rule Enforcer</div>
-                      <div className="mt-0.5 text-sm font-bold text-emerald-300">Auto-Locks</div>
+                      <div className="text-[11px] font-medium text-slate-500">Rule Enforcer</div>
+                      <div className="mt-0.5 text-sm font-bold text-emerald-700">Auto-Locks</div>
                     </div>
                   </div>
 
@@ -5799,7 +5932,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleStartDailyChallenge}
-                      className="inline-flex items-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-lg shadow-cyan-500/25 transition-all hover:brightness-110 active:scale-[0.98]"
+                      className="inline-flex items-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-3 text-sm font-bold text-white shadow-md shadow-indigo-500/20 transition-all hover:brightness-110 active:scale-[0.98]"
                     >
                       {todayChallengePromptsUsed >= 1 ? <Lock size={15} /> : <Flame size={16} />}
                       <span>
@@ -5814,64 +5947,64 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setChallengeTab('vote')}
-                      className="inline-flex items-center gap-2 whitespace-nowrap rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-3 text-xs font-semibold text-slate-200 transition-colors hover:border-violet-400/50 hover:text-white"
+                      className="inline-flex items-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
                     >
-                      <Vote size={14} className="text-violet-300" />
+                      <Vote size={14} className="text-indigo-600" />
                       <span>Browse Entries &amp; Vote</span>
                     </button>
                   </div>
                 </div>
 
                 <div className="space-y-5 lg:col-span-4">
-                  <div className="rounded-2xl border border-emerald-500/25 bg-slate-900/80 p-5 backdrop-blur-xl">
-                    <div className="flex items-center gap-2 text-sm font-bold text-white">
-                      <Gift size={16} className="text-emerald-300" />
+                  <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                    <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                      <Gift size={16} className="text-emerald-600" />
                       <span>Automatic Daily Rewards</span>
                     </div>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                    <p className="mt-1 text-xs leading-relaxed text-slate-500">
                       Publish your entry to the showcase. Credits are added straight into your shared wallet as your rank updates.
                     </p>
-                    <ul className="mt-4 divide-y divide-slate-800/80 text-xs">
+                    <ul className="mt-4 divide-y divide-slate-100 text-xs">
                       <li className="flex items-center justify-between py-2.5">
-                        <span className="inline-flex items-center gap-2 font-semibold text-amber-300">
+                        <span className="inline-flex items-center gap-2 font-semibold text-amber-700">
                           <Crown size={14} /> 1st Place
                         </span>
-                        <span className="font-extrabold text-amber-200 tabular-nums">+6.0 ⚡</span>
+                        <span className="font-extrabold text-amber-700 tabular-nums">+6.0 ⚡</span>
                       </li>
                       <li className="flex items-center justify-between py-2.5">
-                        <span className="inline-flex items-center gap-2 font-semibold text-cyan-200">
+                        <span className="inline-flex items-center gap-2 font-semibold text-indigo-700">
                           <Medal size={14} /> 2nd Place
                         </span>
-                        <span className="font-extrabold text-cyan-200 tabular-nums">+4.0 ⚡</span>
+                        <span className="font-extrabold text-indigo-700 tabular-nums">+4.0 ⚡</span>
                       </li>
                       <li className="flex items-center justify-between py-2.5">
-                        <span className="inline-flex items-center gap-2 font-semibold text-violet-300">
+                        <span className="inline-flex items-center gap-2 font-semibold text-violet-700">
                           <Award size={14} /> 3rd Place
                         </span>
-                        <span className="font-extrabold text-violet-200 tabular-nums">+2.0 ⚡</span>
+                        <span className="font-extrabold text-violet-700 tabular-nums">+2.0 ⚡</span>
                       </li>
                       <li className="flex items-center justify-between py-2.5">
-                        <span className="inline-flex items-center gap-2 font-medium text-slate-300">
-                          <Gift size={14} className="text-emerald-400" /> 4th &amp; under
+                        <span className="inline-flex items-center gap-2 font-medium text-slate-600">
+                          <Gift size={14} className="text-emerald-600" /> 4th &amp; under
                         </span>
-                        <span className="font-bold text-emerald-300 tabular-nums">+1.0 ⚡</span>
+                        <span className="font-bold text-emerald-700 tabular-nums">+1.0 ⚡</span>
                       </li>
                     </ul>
                   </div>
 
-                  <div className="rounded-2xl border border-violet-500/25 bg-slate-900/80 p-5 backdrop-blur-xl">
+                  <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-white">Current Top 3</span>
+                      <span className="text-sm font-bold text-slate-900">Current Top 3</span>
                       <button
                         type="button"
                         onClick={() => setChallengeTab('leaderboard')}
-                        className="text-xs font-semibold text-cyan-300 hover:text-cyan-200"
+                        className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
                       >
                         Full board →
                       </button>
                     </div>
                     {rankedChallengeEntries.length === 0 ? (
-                      <p className="mt-3 text-xs text-slate-400">
+                      <p className="mt-3 text-xs text-slate-500">
                         No entries yet today. Start the challenge to claim 1st place.
                       </p>
                     ) : (
@@ -5879,15 +6012,15 @@ export default function App() {
                         {rankedChallengeEntries.slice(0, 3).map((entry, idx) => {
                           const net = (entry.likes || 0) - (entry.dislikes || 0);
                           return (
-                            <li key={entry.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2">
+                            <li key={entry.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
                               <div className="min-w-0">
-                                <div className="truncate text-xs font-bold text-white">
-                                  <span className="mr-1.5 text-amber-300 tabular-nums">#{idx + 1}</span>
+                                <div className="truncate text-xs font-bold text-slate-900">
+                                  <span className="mr-1.5 text-amber-600 tabular-nums">#{idx + 1}</span>
                                   {entry.title}
                                 </div>
-                                <div className="truncate text-[11px] text-slate-400">by {entry.creator}</div>
+                                <div className="truncate text-[11px] text-slate-500">by {entry.creator}</div>
                               </div>
-                              <span className="shrink-0 text-xs font-bold text-emerald-300 tabular-nums">
+                              <span className="shrink-0 text-xs font-bold text-emerald-700 tabular-nums">
                                 {net} votes
                               </span>
                             </li>
@@ -5900,11 +6033,11 @@ export default function App() {
               </div>
             )}
 
-            {/* Tab 2: Community Vote (Distinct Trophy Showcase Cards) */}
+            {/* Tab 2: Community Vote */}
             {challengeTab === 'vote' && (
               <div className="space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-800 bg-slate-900/80 p-1">
+                  <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-2xs">
                     {(
                       [
                         { id: 'all' as const, label: 'All Entries' },
@@ -5920,24 +6053,24 @@ export default function App() {
                         onClick={() => setChallengeVoteFilter(opt.id)}
                         className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                           challengeVoteFilter === opt.id
-                            ? 'bg-gradient-to-r from-emerald-500/20 to-cyan-500/20 text-cyan-200 ring-1 ring-cyan-400/40'
-                            : 'text-slate-400 hover:text-white'
+                            ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200'
+                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                         }`}
                       >
                         {opt.label}
                       </button>
                     ))}
                   </div>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-xs text-slate-500">
                     Play any entry in a Zero-Trust sandbox, then cast your vote to shift live rewards.
                   </p>
                 </div>
 
                 {filteredVoteEntries.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-800 bg-slate-900/70 px-6 py-14 text-center">
-                    <Trophy size={28} className="text-slate-500" />
-                    <h3 className="mt-3 text-base font-bold text-white">No entries match this filter</h3>
-                    <p className="mt-1 max-w-sm text-xs text-slate-400">
+                  <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white px-6 py-14 text-center shadow-xs">
+                    <Trophy size={28} className="text-slate-400" />
+                    <h3 className="mt-3 text-base font-bold text-slate-900">No entries match this filter</h3>
+                    <p className="mt-1 max-w-sm text-xs text-slate-500">
                       {challengeVoteFilter === 'mine'
                         ? 'Build and publish a project to compete for automatic daily credit payouts.'
                         : 'Switch back to All Entries or start today’s challenge to publish the first contender.'}
@@ -5945,7 +6078,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => (challengeVoteFilter === 'mine' ? handleStartDailyChallenge() : setChallengeVoteFilter('all'))}
-                      className="mt-4 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 px-4 py-2 text-xs font-bold text-slate-950"
+                      className="mt-4 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
                     >
                       {challengeVoteFilter === 'mine' ? 'Start Challenge' : 'Show All Entries'}
                     </button>
@@ -5960,43 +6093,41 @@ export default function App() {
                       const own = isOwnPublishedProject(project);
                       const frameClass =
                         rank === 1
-                          ? 'border-amber-400/55 shadow-xl shadow-amber-500/15'
+                          ? 'border-amber-300 shadow-md shadow-amber-500/10'
                           : rank === 2
-                            ? 'border-cyan-400/45 shadow-xl shadow-cyan-500/10'
+                            ? 'border-indigo-300 shadow-sm'
                             : rank === 3
-                              ? 'border-violet-400/45 shadow-xl shadow-violet-500/10'
-                              : 'border-slate-700/80 hover:border-emerald-400/45';
+                              ? 'border-violet-300 shadow-sm'
+                              : 'border-slate-200 hover:border-indigo-300';
                       const crestAccent =
                         rank === 1
-                          ? 'from-amber-500/20 via-amber-400/10 to-transparent text-amber-200'
+                          ? 'bg-amber-50 text-amber-800 border-amber-200/80'
                           : rank === 2
-                            ? 'from-cyan-500/20 via-cyan-400/10 to-transparent text-cyan-200'
+                            ? 'bg-indigo-50 text-indigo-800 border-indigo-200/80'
                             : rank === 3
-                              ? 'from-violet-500/20 via-violet-400/10 to-transparent text-violet-200'
-                              : 'from-emerald-500/10 via-slate-800/40 to-transparent text-slate-200';
+                              ? 'bg-violet-50 text-violet-800 border-violet-200/80'
+                              : 'bg-slate-50 text-slate-700 border-slate-200/80';
                       const RankIcon = rank === 1 ? Crown : rank === 2 ? Medal : rank === 3 ? Award : Trophy;
                       return (
                         <article
                           key={project.id}
-                          className={`group flex flex-col overflow-hidden rounded-2xl border bg-slate-900/85 backdrop-blur-xl transition-all duration-200 hover:-translate-y-0.5 ${frameClass}`}
+                          className={`group flex flex-col overflow-hidden rounded-2xl border bg-white transition-all duration-200 hover:-translate-y-0.5 ${frameClass}`}
                         >
-                          {/* Trophy Crest Bar */}
-                          <div className={`flex items-center justify-between gap-2 border-b border-white/10 bg-gradient-to-r px-4 py-2.5 text-xs ${crestAccent}`}>
+                          <div className={`flex items-center justify-between gap-2 border-b px-4 py-2.5 text-xs ${crestAccent}`}>
                             <span className="inline-flex items-center gap-1.5 font-extrabold tabular-nums">
                               <RankIcon size={14} />
                               <span>#{rank}</span>
                               <span aria-hidden="true" className="opacity-50">·</span>
-                              <span className="font-semibold opacity-90">
+                              <span className="font-semibold">
                                 {project.creationType === 'game' ? 'Game Entry' : 'App Entry'}
                               </span>
                             </span>
-                            <span className="font-extrabold tabular-nums text-emerald-300">
+                            <span className="font-extrabold tabular-nums text-emerald-700">
                               +{prize}.0 ⚡
                             </span>
                           </div>
 
-                          {/* Framed Stage Art */}
-                          <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-950">
+                          <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-100">
                             {project.coverImage ? (
                               <img
                                 src={project.coverImage}
@@ -6004,42 +6135,41 @@ export default function App() {
                                 className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                               />
                             ) : (
-                              <div className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${project.gradient || 'from-emerald-600 via-cyan-600 to-violet-700'}`}>
-                                <RankIcon size={40} className="text-white/30" />
+                              <div className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${project.gradient || 'from-indigo-500 via-violet-500 to-cyan-500'}`}>
+                                <RankIcon size={40} className="text-white/35" />
                               </div>
                             )}
-                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/20 to-transparent" />
+                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-900/60 via-transparent to-transparent" />
                             <button
                               type="button"
                               onClick={() => {
                                 recordPlay(project.id);
                                 setActiveShowcaseProject(project);
                               }}
-                              className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-slate-950/80 px-3 py-1.5 text-xs font-bold text-white backdrop-blur-md transition-all hover:border-cyan-300 hover:bg-cyan-500 hover:text-slate-950"
+                              className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-xl bg-white/95 px-3 py-1.5 text-xs font-bold text-slate-900 shadow-md backdrop-blur-sm transition-all hover:bg-indigo-600 hover:text-white"
                             >
                               <Play size={12} fill="currentColor" />
                               <span>Play Entry</span>
                             </button>
                           </div>
 
-                          {/* Entry Details */}
                           <div className="flex flex-1 flex-col p-4">
-                            <h3 className="line-clamp-1 text-base font-bold tracking-tight text-white">
+                            <h3 className="line-clamp-1 text-base font-bold tracking-tight text-slate-900">
                               {project.title}
                             </h3>
-                            <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
-                              by <span className="font-medium text-slate-300">{project.creator}</span>
-                              {own && <span className="ml-1 font-semibold text-emerald-300">(You)</span>}
+                            <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                              by <span className="font-medium text-slate-700">{project.creator}</span>
+                              {own && <span className="ml-1 font-semibold text-emerald-700">(You)</span>}
                               <span aria-hidden="true"> · </span>
                               {project.views || 0} plays
                             </p>
-                            <p className="mt-2 line-clamp-2 flex-1 text-xs leading-relaxed text-slate-300">
+                            <p className="mt-2 line-clamp-2 flex-1 text-xs leading-relaxed text-slate-600">
                               {project.desc || 'Built in Endlock Studio.'}
                             </p>
 
-                            <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-800/80 pt-3">
-                              <div className="text-xs font-extrabold text-white tabular-nums">
-                                {netVotes} <span className="font-medium text-slate-400">{netVotes === 1 ? 'vote' : 'votes'}</span>
+                            <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                              <div className="text-xs font-extrabold text-slate-900 tabular-nums">
+                                {netVotes} <span className="font-medium text-slate-500">{netVotes === 1 ? 'vote' : 'votes'}</span>
                               </div>
                               <button
                                 type="button"
@@ -6047,8 +6177,8 @@ export default function App() {
                                 onClick={() => rateProject(project.id, 'like')}
                                 className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-bold transition-all active:scale-[0.97] ${
                                   hasVoted
-                                    ? 'border border-emerald-400/60 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
-                                    : 'bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 text-slate-950 hover:brightness-110'
+                                    ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                    : 'bg-indigo-600 text-white hover:bg-indigo-700'
                                 }`}
                               >
                                 {hasVoted ? <Check size={13} /> : <Vote size={13} />}
@@ -6067,23 +6197,22 @@ export default function App() {
             {/* Tab 3: Leaderboard & Rewards */}
             {challengeTab === 'leaderboard' && (
               <div className="space-y-6">
-                {/* Auto-Payout Status Banner */}
-                <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-400/35 bg-gradient-to-r from-emerald-500/12 via-cyan-500/10 to-violet-500/12 p-4 backdrop-blur-xl sm:px-5">
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 sm:px-5">
                   <div className="flex items-center gap-3">
                     {userBestChallengeRank ? (
-                      <CheckCircle2 size={20} className="shrink-0 text-emerald-300" />
+                      <CheckCircle2 size={20} className="shrink-0 text-emerald-600" />
                     ) : (
-                      <Zap size={20} className="shrink-0 text-cyan-300" fill="currentColor" />
+                      <Zap size={20} className="shrink-0 text-indigo-600" fill="currentColor" />
                     )}
                     <div className="text-xs sm:text-sm">
                       {userBestChallengeRank ? (
-                        <p className="font-semibold text-white">
-                          Your highest entry is ranked <span className="font-extrabold text-amber-300 tabular-nums">#{userBestChallengeRank}</span> —{' '}
-                          <span className="font-extrabold text-emerald-300 tabular-nums">+{claimedTodayReward.toFixed(1)} ⚡</span> credited once for today&apos;s challenge.
+                        <p className="font-semibold text-slate-900">
+                          Your highest entry is ranked <span className="font-extrabold text-amber-700 tabular-nums">#{userBestChallengeRank}</span> —{' '}
+                          <span className="font-extrabold text-emerald-700 tabular-nums">+{claimedTodayReward.toFixed(1)} ⚡</span> credited once for today&apos;s challenge.
                           {todayRewardReceipt && (
                             <span
                               title={`SHA-256 verified receipt: ${todayRewardReceipt.digest}`}
-                              className="ms-2 inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-300"
+                              className="ms-2 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700"
                             >
                               <ShieldCheck size={12} />
                               <span>Verified · Claimed once</span>
@@ -6091,7 +6220,7 @@ export default function App() {
                           )}
                         </p>
                       ) : (
-                        <p className="font-medium text-slate-200">
+                        <p className="font-medium text-slate-700">
                           Publish a build to enter today&apos;s standings. Rewards (+6 / +4 / +2 / +1 ⚡) are paid automatically to your wallet.
                         </p>
                       )}
@@ -6101,7 +6230,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleStartDailyChallenge}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 px-3.5 py-2 text-xs font-bold text-slate-950"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
                     >
                       <Flame size={13} />
                       <span>Enter Challenge</span>
@@ -6109,13 +6238,12 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Top-3 Podium */}
                 {rankedChallengeEntries.length > 0 && (
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-3 md:items-end">
                     {[
-                      { rank: 2, entry: rankedChallengeEntries[1], order: 'md:order-1', border: 'border-cyan-400/45', glow: 'from-cyan-500/15 to-slate-900/90', text: 'text-cyan-200', label: '2nd Place', reward: 4, Icon: Medal },
-                      { rank: 1, entry: rankedChallengeEntries[0], order: 'md:order-2 md:py-7', border: 'border-amber-400/60', glow: 'from-amber-500/20 to-slate-900/90', text: 'text-amber-300', label: '1st Place', reward: 6, Icon: Crown },
-                      { rank: 3, entry: rankedChallengeEntries[2], order: 'md:order-3', border: 'border-violet-400/45', glow: 'from-violet-500/15 to-slate-900/90', text: 'text-violet-300', label: '3rd Place', reward: 2, Icon: Award },
+                      { rank: 2, entry: rankedChallengeEntries[1], order: 'md:order-1', border: 'border-indigo-200', bg: 'bg-white', text: 'text-indigo-700', label: '2nd Place', reward: 4, Icon: Medal },
+                      { rank: 1, entry: rankedChallengeEntries[0], order: 'md:order-2 md:py-7', border: 'border-amber-300 shadow-md shadow-amber-500/10', bg: 'bg-amber-50/40', text: 'text-amber-700', label: '1st Place', reward: 6, Icon: Crown },
+                      { rank: 3, entry: rankedChallengeEntries[2], order: 'md:order-3', border: 'border-violet-200', bg: 'bg-white', text: 'text-violet-700', label: '3rd Place', reward: 2, Icon: Award },
                     ].map(slot => {
                       const SlotIcon = slot.Icon;
                       const e = slot.entry;
@@ -6123,22 +6251,22 @@ export default function App() {
                       return (
                         <div
                           key={slot.rank}
-                          className={`flex flex-col rounded-2xl border bg-gradient-to-b p-5 backdrop-blur-xl ${slot.border} ${slot.glow} ${slot.order}`}
+                          className={`flex flex-col rounded-2xl border p-5 shadow-2xs ${slot.border} ${slot.bg} ${slot.order}`}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className={`inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider ${slot.text}`}>
                               <SlotIcon size={16} />
                               {slot.label}
                             </span>
-                            <span className="text-sm font-extrabold text-emerald-300 tabular-nums">
+                            <span className="text-sm font-extrabold text-emerald-700 tabular-nums">
                               +{slot.reward}.0 ⚡
                             </span>
                           </div>
                           {e ? (
                             <>
-                              <h3 className="mt-3 line-clamp-1 text-base font-bold text-white">{e.title}</h3>
-                              <p className="mt-0.5 text-xs text-slate-400">
-                                by {e.creator} · <span className="font-bold text-white tabular-nums">{net} votes</span>
+                              <h3 className="mt-3 line-clamp-1 text-base font-bold text-slate-900">{e.title}</h3>
+                              <p className="mt-0.5 text-xs text-slate-500">
+                                by {e.creator} · <span className="font-bold text-slate-900 tabular-nums">{net} votes</span>
                               </p>
                               <div className="mt-4 flex items-center gap-2">
                                 <button
@@ -6147,7 +6275,7 @@ export default function App() {
                                     recordPlay(e.id);
                                     setActiveShowcaseProject(e);
                                   }}
-                                  className="flex-1 rounded-lg border border-white/15 bg-slate-950/75 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:border-cyan-400/60"
+                                  className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
                                 >
                                   Play
                                 </button>
@@ -6156,8 +6284,8 @@ export default function App() {
                                   onClick={() => rateProject(e.id, 'like')}
                                   className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
                                     projectVotes[e.id] === 'like'
-                                      ? 'border border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                                      : 'bg-white/10 text-white hover:bg-white/20'
+                                      ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
+                                      : 'bg-indigo-600 text-white hover:bg-indigo-700'
                                   }`}
                                 >
                                   {projectVotes[e.id] === 'like' ? 'Voted ✓' : 'Vote'}
@@ -6165,7 +6293,7 @@ export default function App() {
                               </div>
                             </>
                           ) : (
-                            <p className="mt-4 text-xs text-slate-500">Open podium spot — publish to claim.</p>
+                            <p className="mt-4 text-xs text-slate-400">Open podium spot — publish to claim.</p>
                           )}
                         </div>
                       );
@@ -6173,12 +6301,11 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Full Standings Table */}
-                <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80 backdrop-blur-xl">
+                <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[600px] border-collapse text-left text-xs">
                       <thead>
-                        <tr className="border-b border-slate-800 bg-slate-950/70 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                           <th className="px-4 py-3">Rank</th>
                           <th className="px-4 py-3">Entry</th>
                           <th className="px-4 py-3">Creator</th>
@@ -6187,10 +6314,10 @@ export default function App() {
                           <th className="px-4 py-3 text-right">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/70">
+                      <tbody className="divide-y divide-slate-100">
                         {rankedChallengeEntries.length === 0 ? (
                           <tr>
-                            <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                            <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
                               No ranked entries yet. Be the first creator to publish today.
                             </td>
                           </tr>
@@ -6202,24 +6329,24 @@ export default function App() {
                             const own = isOwnPublishedProject(entry);
                             const voted = projectVotes[entry.id] === 'like';
                             return (
-                              <tr key={entry.id} className={own ? 'bg-emerald-500/10' : 'hover:bg-slate-800/40'}>
-                                <td className="px-4 py-3 font-extrabold tabular-nums text-white">
-                                  <span className={rank === 1 ? 'text-amber-300' : rank === 2 ? 'text-cyan-300' : rank === 3 ? 'text-violet-300' : 'text-slate-400'}>
+                              <tr key={entry.id} className={own ? 'bg-emerald-50/60' : 'hover:bg-slate-50'}>
+                                <td className="px-4 py-3 font-extrabold tabular-nums">
+                                  <span className={rank === 1 ? 'text-amber-600' : rank === 2 ? 'text-indigo-600' : rank === 3 ? 'text-violet-600' : 'text-slate-500'}>
                                     #{rank}
                                   </span>
                                 </td>
                                 <td className="px-4 py-3">
-                                  <div className="font-bold text-white">{entry.title}</div>
-                                  <div className="text-[11px] text-slate-400">
+                                  <div className="font-bold text-slate-900">{entry.title}</div>
+                                  <div className="text-[11px] text-slate-500">
                                     {entry.creationType === 'game' ? 'Game' : 'App'} · {entry.views || 0} plays
                                   </div>
                                 </td>
-                                <td className="px-4 py-3 text-slate-300">
+                                <td className="px-4 py-3 text-slate-700">
                                   {entry.creator}
-                                  {own && <span className="ml-1.5 font-semibold text-emerald-300">(You)</span>}
+                                  {own && <span className="ml-1.5 font-semibold text-emerald-700">(You)</span>}
                                 </td>
-                                <td className="px-4 py-3 text-right font-bold tabular-nums text-white">{net}</td>
-                                <td className="px-4 py-3 text-right font-extrabold tabular-nums text-emerald-300">+{reward}.0 ⚡</td>
+                                <td className="px-4 py-3 text-right font-bold tabular-nums text-slate-900">{net}</td>
+                                <td className="px-4 py-3 text-right font-extrabold tabular-nums text-emerald-700">+{reward}.0 ⚡</td>
                                 <td className="px-4 py-3 text-right">
                                   <div className="inline-flex items-center gap-1.5">
                                     <button
@@ -6228,7 +6355,7 @@ export default function App() {
                                         recordPlay(entry.id);
                                         setActiveShowcaseProject(entry);
                                       }}
-                                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-cyan-400/50 hover:text-white"
+                                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900"
                                     >
                                       Play
                                     </button>
@@ -6237,8 +6364,8 @@ export default function App() {
                                       onClick={() => rateProject(entry.id, 'like')}
                                       className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
                                         voted
-                                          ? 'border border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                                          : 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                                          ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
+                                          : 'border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
                                       }`}
                                     >
                                       {voted ? 'Voted' : 'Vote'}
@@ -6258,11 +6385,11 @@ export default function App() {
           </div>
         </section>
       ) : (
-      <div className="flex min-h-0 w-screen flex-1 overflow-hidden bg-slate-950 text-slate-100">
+      <div className="flex min-h-0 w-screen flex-1 overflow-hidden bg-[#F8FAFC] text-slate-900">
         {/* Chat panel — left 35% */}
-        <aside className="relative h-full w-[35%] shrink-0 border-r border-slate-800/80 bg-slate-950">
+        <aside className="relative h-full w-[35%] shrink-0 border-r border-slate-200 bg-white">
           <DashboardSidebar
-            creationType={effectiveCreationType}
+            creationType="app"
             activeTab={activeTab}
             onTabChange={nextTab => {
               setActiveTab(nextTab);
@@ -6389,14 +6516,14 @@ export default function App() {
         </aside>
 
         {/* Workspace — right 65% */}
-        <main ref={workspaceRef} className="flex h-full w-[65%] flex-col overflow-hidden bg-slate-950 text-slate-100">
+        <main ref={workspaceRef} className="flex h-full w-[65%] flex-col overflow-hidden bg-[#F8FAFC] text-slate-900">
           {/* Workspace toolbar */}
-          <div className="relative z-20 flex flex-wrap shrink-0 items-center gap-2 border-b border-slate-800/80 bg-slate-950/90 px-3 py-2 backdrop-blur-xl">
-            <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900/80 p-0.5">
+          <div className="relative z-20 flex flex-wrap shrink-0 items-center gap-2 border-b border-slate-200 bg-white/95 px-3 py-2 backdrop-blur-md">
+            <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 p-0.5">
               <button
                 onClick={() => { setWorkspaceView('preview'); setActiveTab('build'); }}
                 className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-200 ${
-                  workspaceView === 'preview' ? 'bg-gradient-to-r from-emerald-500/20 via-cyan-500/20 to-violet-500/20 text-cyan-200 ring-1 ring-cyan-400/35' : 'text-slate-400 hover:text-white'
+                  workspaceView === 'preview' ? 'bg-white text-indigo-700 shadow-2xs ring-1 ring-slate-200/80' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Monitor size={13} />
@@ -6406,13 +6533,13 @@ export default function App() {
                 data-tour={workspaceView === 'code' ? undefined : 'code-xray'}
                 onClick={() => { setWorkspaceView('code'); setActiveTab('build'); }}
                 className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-200 ${
-                  workspaceView === 'code' ? 'bg-gradient-to-r from-emerald-500/20 via-cyan-500/20 to-violet-500/20 text-cyan-200 ring-1 ring-cyan-400/35' : 'text-slate-400 hover:text-white'
+                  workspaceView === 'code' ? 'bg-white text-indigo-700 shadow-2xs ring-1 ring-slate-200/80' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Code2 size={13} />
                 {t.toolbar.code}
                 {orderedFilePaths.length > 1 && (
-                  <span className="text-[10px] font-bold tabular-nums text-violet-300">
+                  <span className="text-[10px] font-bold tabular-nums text-indigo-600">
                     ({orderedFilePaths.length})
                   </span>
                 )}
@@ -6428,11 +6555,11 @@ export default function App() {
                   title="Switch preview viewport size (Laptop / Desktop, iPad / Tablet, Phone)"
                   className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all duration-150 ${
                     previewDevice !== 'desktop' || showDeviceMenu
-                      ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
-                      : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:border-slate-700 hover:text-white'
+                      ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
                   }`}
                 >
-                  <Monitor size={12} className="text-cyan-400" />
+                  <Monitor size={12} className="text-indigo-600" />
                   <span className="hidden sm:inline">
                     {previewDevice === 'desktop' ? 'Laptop' : previewDevice === 'tablet' ? 'iPad' : 'Phone'}
                   </span>
@@ -6442,7 +6569,7 @@ export default function App() {
                   />
                 </button>
                 {showDeviceMenu && (
-                  <div className="absolute left-0 top-full z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900/95 p-1 shadow-2xl shadow-black/50 backdrop-blur-xl">
+                  <div className="absolute left-0 top-full z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-xl shadow-slate-900/10">
                     {[
                       { id: 'desktop' as const, label: '💻 Laptop / Desktop', size: '100%' },
                       { id: 'tablet' as const, label: '📱 iPad / Tablet', size: '768px' },
@@ -6459,14 +6586,14 @@ export default function App() {
                           }}
                           className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
                             active
-                              ? 'bg-cyan-500/15 text-cyan-200'
-                              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                              ? 'bg-indigo-50 text-indigo-700'
+                              : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
                           }`}
                         >
                           <span>{opt.label}</span>
                           <span className="flex items-center gap-1.5 text-[10px] font-medium tabular-nums text-slate-400">
                             {opt.size}
-                            {active && <Check size={12} className="text-cyan-300" />}
+                            {active && <Check size={12} className="text-indigo-600" />}
                           </span>
                         </button>
                       );
@@ -6484,12 +6611,12 @@ export default function App() {
                 aria-expanded={showCreditsMenu}
                 title="View build credits, cost tiers, refill & account status"
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition-all ${
-                  buildCredits <= 1 && !(byokConfig && byokConfig.provider !== 'kilo')
-                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                    : 'border-emerald-400/40 bg-emerald-500/12 text-emerald-200 hover:border-emerald-300/60 hover:bg-emerald-500/20'
+                  buildCredits < 3 && !(byokConfig && byokConfig.provider !== 'kilo')
+                    ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                 }`}
               >
-                <Zap size={12} className="text-emerald-400" fill="currentColor" />
+                <Zap size={12} className="text-emerald-600" fill="currentColor" />
                 <span className="tabular-nums">
                   {byokConfig && byokConfig.provider !== 'kilo'
                     ? `${byokConfig.name || 'BYOK'} · ∞`
@@ -6499,34 +6626,36 @@ export default function App() {
               </button>
 
               {showCreditsMenu && (
-                <div className="absolute left-0 top-full z-40 mt-1.5 w-72 overflow-hidden rounded-2xl border border-slate-700/80 bg-slate-900/95 p-3.5 text-slate-100 shadow-2xl shadow-black/50 backdrop-blur-xl">
-                  <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
-                    <div>
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Build Credits
-                      </div>
-                      <div className="text-sm font-extrabold tabular-nums text-white">
-                        {byokConfig && byokConfig.provider !== 'kilo'
-                          ? `${byokConfig.name || 'External BYOK'} (∞)`
-                          : `⚡ ${formatCredits(buildCredits)} Available`}
+                <div className="absolute left-0 top-full z-40 mt-1.5 w-72 overflow-hidden rounded-2xl border border-slate-200 bg-white p-3.5 text-slate-900 shadow-xl shadow-slate-900/12">
+                  <div className="flex flex-col gap-2 border-b border-slate-100 pb-2.5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Build Credits
+                        </div>
+                        <div className="text-sm font-extrabold tabular-nums text-slate-900">
+                          {byokConfig && byokConfig.provider !== 'kilo'
+                            ? `${byokConfig.name || 'External BYOK'} (∞)`
+                            : `⚡ ${formatCredits(buildCredits)} Available`}
+                        </div>
                       </div>
                     </div>
-                    {!hasExternalByokKey && buildCredits <= 0 && (
+                    {!hasExternalByokKey && (
                       <button
                         type="button"
                         onClick={() => {
                           setShowCreditsMenu(false);
                           handleOpenRewardModal();
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-amber-400 to-emerald-400 px-2.5 py-1.5 text-[10.5px] font-extrabold text-slate-950 transition-all hover:brightness-110"
+                        className="inline-flex w-full items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-2.5 py-2 text-[11px] font-bold text-white transition-all hover:brightness-110"
                       >
-                        <span>🎬 Watch a Fast Ad for +3</span>
+                        <span>🎬 Watch a Fast Ad for +3.0 Credits</span>
                       </button>
                     )}
                   </div>
 
-                  <div className="mt-2.5 space-y-1 text-[10.5px] text-slate-400">
-                    <div className="font-bold text-slate-200">Work-Based Credit Cost:</div>
+                  <div className="mt-2.5 space-y-1 text-[10.5px] text-slate-500">
+                    <div className="font-bold text-slate-700">Work-Based Credit Cost:</div>
                     <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 tabular-nums">
                       <span>⚡ 1.0 · Color/text tweak</span>
                       <span>⚡ 2.0 · UI/layout edit</span>
@@ -6537,15 +6666,15 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="mt-3 space-y-2 rounded-xl border border-slate-800 bg-slate-950/80 px-2.5 py-2 text-[11px]">
+                  <div className="mt-3 space-y-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px]">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-bold text-white truncate">
+                        <div className="truncate font-bold text-slate-900">
                           {isPuterAccountVerified
                             ? `Puter.js · ${puterUser?.username}`
                             : 'Sign In Required'}
                         </div>
-                        <div className="text-[10px] text-slate-400 truncate">
+                        <div className="truncate text-[10px] text-slate-500">
                           {isPuterAccountVerified
                             ? hasExternalByokKey
                               ? `${puterEmail} · ${getByokProviderLabel(byokConfig!.provider)} backup`
@@ -6557,7 +6686,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => void handlePuterSignOut()}
-                          className="shrink-0 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] font-semibold text-slate-200 hover:bg-slate-800"
+                          className="shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100"
                         >
                           Sign Out
                         </button>
@@ -6568,7 +6697,7 @@ export default function App() {
                             setShowCreditsMenu(false);
                             setPuterAuthPrompted(true);
                           }}
-                          className="shrink-0 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 text-[10.5px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
+                          className="shrink-0 rounded-lg bg-indigo-600 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-indigo-700"
                         >
                           Sign In
                         </button>
@@ -6578,7 +6707,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={openChangePuterEmailModal}
-                        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/20"
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50"
                       >
                         <Mail size={11} />
                         <span>✉️ Change Puter Email</span>
@@ -6593,7 +6722,7 @@ export default function App() {
               {studioAutoSavedAt && (
                 <span
                   title="Protected auto-save snapshot verified with SHA-256"
-                  className="hidden items-center gap-1 text-[11px] font-medium text-emerald-300/90 2xl:inline-flex"
+                  className="hidden items-center gap-1 text-[11px] font-medium text-emerald-700 2xl:inline-flex"
                 >
                   <ShieldCheck size={12} />
                   <span>Auto-saved</span>
@@ -6603,8 +6732,8 @@ export default function App() {
                 type="button"
                 onClick={handleTriggerAppAiTest}
                 disabled={!gameCode || loading}
-                title="Run autonomous AI Test across every screen, route, button, and canvas interaction"
-                className="flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition-all duration-150 hover:border-cyan-400 hover:bg-cyan-500/20 hover:text-white active:scale-[0.97] disabled:opacity-40"
+                title="Run autonomous AI Test across every screen, route, button, and interaction"
+                className="flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition-all duration-150 hover:bg-indigo-100 active:scale-[0.97] disabled:opacity-40"
               >
                 <Bot size={12} />
                 <span>🤖 AI Test</span>
@@ -6615,7 +6744,7 @@ export default function App() {
                 onClick={handleToolbarExportZip}
                 disabled={!gameCode || exportingToolbarZip}
                 title="Export project source files as a ZIP package"
-                className="flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-900/85 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-all duration-150 hover:border-cyan-400/50 hover:bg-slate-800 hover:text-white active:scale-[0.97] disabled:opacity-40"
+                className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 active:scale-[0.97] disabled:opacity-40"
               >
                 <Download size={12} />
                 <span>{exportingToolbarZip ? 'Exporting…' : 'Export ZIP'}</span>
@@ -6625,7 +6754,7 @@ export default function App() {
                 onClick={() => setShowPublish(true)}
                 disabled={!gameCode}
                 title="Publish project to the Endlock Showcase"
-                className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-500 via-cyan-500 to-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 shadow-sm shadow-cyan-500/20 transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-40"
+                className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-40"
               >
                 <Rocket size={12} />
                 <span>Publish</span>
@@ -6643,7 +6772,7 @@ export default function App() {
                 onClick={handleRunPreview}
                 disabled={!gameCode}
                 title={t.toolbar.run}
-                className="flex items-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-all duration-150 hover:border-emerald-300 hover:bg-emerald-500/25 hover:text-white active:scale-[0.98] disabled:opacity-40"
+                className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-all duration-150 hover:bg-emerald-100 active:scale-[0.98] disabled:opacity-40"
               >
                 <Play size={12} />
                 <span className="hidden lg:inline">{t.toolbar.run}</span>
@@ -6652,7 +6781,7 @@ export default function App() {
                 onClick={handleRunPreview}
                 disabled={!gameCode}
                 title={t.toolbar.restart}
-                className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition-all duration-150 hover:border-cyan-500/40 hover:text-white active:scale-[0.97] disabled:opacity-40"
+                className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 active:scale-[0.97] disabled:opacity-40"
               >
                 <RotateCcw size={12} />
                 <span className="hidden xl:inline">{t.toolbar.restart}</span>
@@ -6661,7 +6790,7 @@ export default function App() {
                 onClick={handleUndoEdit}
                 disabled={codeHistory.length === 0 || loading}
                 title={t.toolbar.undoEdit}
-                className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition-all duration-150 hover:border-cyan-500/40 hover:text-white active:scale-[0.97] disabled:opacity-40"
+                className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 active:scale-[0.97] disabled:opacity-40"
               >
                 <Undo2 size={12} />
                 <span className="hidden xl:inline">{t.toolbar.undoEdit}</span>
@@ -6669,7 +6798,7 @@ export default function App() {
               <button
                 onClick={handleToggleFullscreen}
                 title={isFullscreen ? t.toolbar.exitFullscreen : t.toolbar.fullscreen}
-                className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition-all duration-150 hover:border-cyan-500/40 hover:text-white active:scale-[0.97]"
+                className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 active:scale-[0.97]"
               >
                 {isFullscreen ? <Minimize size={12} /> : <Maximize size={12} />}
                 <span className="hidden xl:inline">{isFullscreen ? t.toolbar.exitFullscreen : t.toolbar.fullscreen}</span>
@@ -6679,7 +6808,7 @@ export default function App() {
                 onClick={handleReplayTour}
                 title={TOUR_TRANSLATIONS[language]?.replayButtonTitle || 'Replay Interactive Studio Tour'}
                 aria-label={TOUR_TRANSLATIONS[language]?.replayButtonTitle || 'Replay Interactive Studio Tour'}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-800 bg-slate-900/80 text-cyan-300 transition-all duration-150 hover:border-cyan-400/50 hover:bg-cyan-500/10 hover:text-white active:scale-[0.97]"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-indigo-600 transition-all duration-150 hover:border-indigo-300 hover:bg-indigo-50 active:scale-[0.97]"
               >
                 <Compass size={14} />
               </button>
@@ -6688,7 +6817,7 @@ export default function App() {
                 type="button"
                 onClick={() => setShowInfoSafetyModal(true)}
                 title="Info & Safety, AI Rules & Credits"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-800 bg-slate-900/80 text-slate-300 transition-all duration-150 hover:border-violet-400/50 hover:text-white active:scale-[0.97]"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 active:scale-[0.97]"
               >
                 <Info size={13} />
               </button>
@@ -6703,8 +6832,8 @@ export default function App() {
                 }
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition-all ${
                   byokConfig
-                    ? 'border-violet-400/50 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25'
-                    : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:border-violet-400/40 hover:text-white'
+                    ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
                 <KeyRound size={12} />
@@ -6713,16 +6842,25 @@ export default function App() {
             </div>
           </div>
 
-          {/* Error banner with retry */}
+          {/* Error banner with retry & credit top-up */}
           {error && (
-            <div className="flex flex-wrap items-center gap-3 border-b border-rose-500/30 bg-rose-950/75 px-5 py-2.5 backdrop-blur-md">
-              <AlertCircle size={17} className="shrink-0 text-rose-400" />
-              <p className="min-w-[200px] flex-1 text-xs font-medium text-rose-100">{error}</p>
+            <div className="flex flex-wrap items-center gap-2.5 border-b border-rose-200 bg-rose-50 px-5 py-2.5 text-rose-900">
+              <AlertCircle size={17} className="shrink-0 text-rose-600" />
+              <p className="min-w-[200px] flex-1 text-xs font-medium text-rose-900">{error}</p>
+              {!hasExternalByokKey && (/credit|balance|insufficient|needs\s+\d/i.test(error) || requiredRewardCost !== null) && (
+                <button
+                  type="button"
+                  onClick={handleOpenRewardModal}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition-all hover:brightness-110"
+                >
+                  <span>🎬 Watch a Fast Ad for +3.0 Credits</span>
+                </button>
+              )}
               {isTokenErrorBanner && (
                 <button
                   type="button"
                   onClick={() => setShowByokModal(true)}
-                  className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-violet-500 to-cyan-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition-all hover:brightness-110"
+                  className="flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-bold text-indigo-700 transition-all hover:bg-indigo-50"
                 >
                   <KeyRound size={12} />
                   <span>{t.credits.openKeysBtn}</span>
@@ -6731,17 +6869,19 @@ export default function App() {
               <button
                 onClick={handleRetry}
                 disabled={loading}
-                className="flex items-center gap-1.5 rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-rose-400 disabled:opacity-40"
+                className="flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-rose-700 disabled:opacity-40"
               >
                 <RotateCcw size={12} />
                 Retry
               </button>
               <button
+                type="button"
+                aria-label="Dismiss error banner"
                 onClick={() => {
                   setError('');
                   setIsTokenErrorBanner(false);
                 }}
-                className="text-rose-300 transition-colors hover:text-white"
+                className="rounded-md p-1 text-rose-500 transition-colors hover:bg-rose-100 hover:text-rose-800"
               >
                 <X size={16} />
               </button>
@@ -6755,7 +6895,7 @@ export default function App() {
                 <div
                   className={
                     workspaceView === 'preview'
-                      ? 'absolute inset-0 flex h-full w-full min-h-0 flex-1 flex-col overflow-hidden bg-slate-950'
+                      ? 'absolute inset-0 flex h-full w-full min-h-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC]'
                       : 'hidden'
                   }
                 >
@@ -6784,7 +6924,7 @@ export default function App() {
                     className={`relative flex min-h-0 flex-1 flex-col h-full w-full ${
                       previewDevice === 'desktop'
                         ? 'overflow-hidden p-0'
-                        : 'items-center overflow-auto bg-slate-950/95 p-3 sm:p-5'
+                        : 'items-center overflow-auto bg-slate-100 p-3 sm:p-5'
                     }`}
                   >
                     <div
@@ -6792,21 +6932,22 @@ export default function App() {
                         previewDevice === 'desktop'
                           ? 'w-full'
                           : previewDevice === 'tablet'
-                          ? 'w-[768px] max-w-full overflow-hidden rounded-2xl border border-slate-700/80 bg-white shadow-2xl shadow-black/50'
-                          : 'w-[390px] max-w-full overflow-hidden rounded-[26px] border-4 border-slate-700/90 bg-white shadow-2xl shadow-black/60'
+                          ? 'w-[768px] max-w-full overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-xl shadow-slate-900/10'
+                          : 'w-[390px] max-w-full overflow-hidden rounded-[26px] border-4 border-slate-300 bg-white shadow-xl shadow-slate-900/15'
                       }`}
                     >
                       {!hasGenerated && !loading && !error && !gameCode && Object.keys(virtualFiles).length === 0 ? (() => {
-                        const lobbyMode: 'game' | 'app' = creationType === 'game' ? 'game' : 'app';
-                        const vibes = LOBBY_VIBES[lobbyMode];
-                        const features = LOBBY_FEATURES[lobbyMode];
-                        const starters = LOBBY_STARTERS[lobbyMode];
+                        const vibes = LOBBY_VIBES.app;
+                        const features = LOBBY_FEATURES.app;
+                        const starters = LOBBY_STARTERS.app;
                         const toggleChip = (list: string[], setter: (next: string[]) => void, value: string) => {
                           setter(list.includes(value) ? list.filter(v => v !== value) : [...list, value]);
                         };
                         const launchLobbyBuild = () => {
                           const base = prompt.trim();
                           if (!base || loading) return;
+                          setCreationType('app');
+                          localStorage.setItem(CREATION_KEY, 'app');
                           const extras: string[] = [];
                           if (lobbyVibes.length > 0) extras.push(`Visual vibe: ${lobbyVibes.join(', ')}`);
                           if (lobbyFeatures.length > 0) extras.push(`Include features: ${lobbyFeatures.join(', ')}`);
@@ -6819,86 +6960,33 @@ export default function App() {
                             activeChallengeRule.promptsUsed >= activeChallengeRule.maxPrompts
                         );
                         return (
-                          <div className="relative flex h-full w-full flex-1 flex-col items-center justify-center overflow-y-auto bg-slate-950 px-5 py-10 text-slate-100 sm:px-8">
-                            <div
-                              aria-hidden="true"
-                              className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(16,185,129,0.14),transparent_50%),radial-gradient(ellipse_at_top_right,rgba(139,92,246,0.16),transparent_50%),radial-gradient(ellipse_at_bottom,rgba(6,182,212,0.10),transparent_55%)]"
-                            />
+                          <div className="relative flex h-full w-full flex-1 flex-col items-center justify-center overflow-y-auto bg-[#F8FAFC] px-5 py-10 text-slate-900 sm:px-8">
                             <div className="relative w-full max-w-2xl">
                               <div className="mb-6 flex flex-col items-center text-center">
-                                <p className="mb-2 text-xs font-bold uppercase tracking-[0.18em] text-cyan-300">
-                                  Studio Creation Lobby
+                                <p className="mb-2 text-xs font-bold uppercase tracking-[0.18em] text-indigo-600">
+                                  💻 App Builder
                                 </p>
-                                <h1 className="text-balance bg-gradient-to-r from-white via-cyan-100 to-violet-200 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent sm:text-4xl">
-                                  What are we building today?
+                                <h1 className="text-balance text-2xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">
+                                  What app are we building today?
                                 </h1>
-                                <p className="mt-2 max-w-lg text-sm text-slate-400">
-                                  Choose a track, pick your visual vibe and built-in features, and launch straight into a Zero-Trust live build.
+                                <p className="mt-2 max-w-lg text-sm text-slate-500">
+                                  Describe your web app, pick a visual vibe and built-in features, and launch straight into a live build.
                                 </p>
-
-                                <div
-                                  role="group"
-                                  aria-label="Creation mode"
-                                  className="mt-5 inline-flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900/85 p-1 backdrop-blur-xl"
-                                >
-                                  <button
-                                    type="button"
-                                    aria-pressed={lobbyMode === 'game'}
-                                    onClick={() => {
-                                      setCreationType('game');
-                                      localStorage.setItem(CREATION_KEY, 'game');
-                                      setLobbyVibes([]);
-                                      setLobbyFeatures([]);
-                                    }}
-                                    className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition-all ${
-                                      lobbyMode === 'game'
-                                        ? 'bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 text-slate-950 font-bold shadow-md shadow-cyan-500/20'
-                                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                                    }`}
-                                  >
-                                    <span aria-hidden="true">🎮</span>
-                                    <span>Build a Game</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-pressed={lobbyMode === 'app'}
-                                    onClick={() => {
-                                      setCreationType('app');
-                                      localStorage.setItem(CREATION_KEY, 'app');
-                                      setLobbyVibes([]);
-                                      setLobbyFeatures([]);
-                                    }}
-                                    className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition-all ${
-                                      lobbyMode === 'app'
-                                        ? 'bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 text-slate-950 font-bold shadow-md shadow-cyan-500/20'
-                                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                                    }`}
-                                  >
-                                    <span aria-hidden="true">💻</span>
-                                    <span>Build an App</span>
-                                  </button>
-                                </div>
                               </div>
 
-                              <div className="relative overflow-hidden rounded-2xl border border-cyan-500/30 bg-slate-900/80 p-6 shadow-2xl shadow-cyan-950/40 backdrop-blur-xl sm:p-7">
-                                <div
-                                  aria-hidden="true"
-                                  className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-emerald-400/0 via-cyan-400/80 to-violet-500/0"
-                                />
+                              <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-7">
                                 <div className="flex items-center justify-between gap-2">
-                                  <label htmlFor="creation-lobby-prompt" className="block text-xs font-bold uppercase tracking-[0.12em] text-slate-300">
-                                    {lobbyMode === 'game' ? 'Describe your game' : 'Describe your app'}
+                                  <label htmlFor="creation-lobby-prompt" className="block text-xs font-bold uppercase tracking-[0.12em] text-slate-600">
+                                    Describe your app
                                   </label>
-                                  {lobbyMode === 'game' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSwitchStudioSection('unstoppable')}
-                                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-orange-300 transition-colors hover:text-orange-200"
-                                    >
-                                      <Flame size={12} />
-                                      <span>AAA 3D Engine →</span>
-                                    </button>
-                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSwitchStudioSection('unstoppable')}
+                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 transition-colors hover:text-rose-700"
+                                  >
+                                    <Flame size={12} />
+                                    <span>Building a game? Open Unstoppable Engine →</span>
+                                  </button>
                                 </div>
                                 <textarea
                                   id="creation-lobby-prompt"
@@ -6912,16 +7000,12 @@ export default function App() {
                                       launchLobbyBuild();
                                     }
                                   }}
-                                  placeholder={
-                                    lobbyMode === 'game'
-                                      ? 'e.g. A 3D night stadium soccer game with diving keepers, realistic grass, and a global leaderboard...'
-                                      : 'e.g. A clean SaaS revenue dashboard with live charts, Kanban deal board, and CSV export...'
-                                  }
-                                  className="mt-2 w-full resize-none rounded-xl border border-slate-700/80 bg-slate-950/90 px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 focus:outline-none focus:ring-2 focus:ring-cyan-400/20 disabled:cursor-not-allowed disabled:opacity-60"
+                                  placeholder="e.g. A clean SaaS revenue dashboard with live charts, Kanban deal board, and CSV export..."
+                                  className="mt-2 w-full resize-none rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15 disabled:cursor-not-allowed disabled:opacity-60"
                                 />
 
                                 <div className="mt-5">
-                                  <span className="block text-xs font-bold uppercase tracking-[0.12em] text-emerald-300/90">
+                                  <span className="block text-xs font-bold uppercase tracking-[0.12em] text-slate-500">
                                     Vibe
                                   </span>
                                   <div className="mt-2 flex flex-wrap gap-2">
@@ -6935,8 +7019,8 @@ export default function App() {
                                           onClick={() => toggleChip(lobbyVibes, setLobbyVibes, vibe)}
                                           className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-all ${
                                             active
-                                              ? 'border-emerald-400/65 bg-emerald-500/20 text-emerald-100 shadow-xs shadow-emerald-500/20'
-                                              : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-emerald-500/40 hover:text-white'
+                                              ? 'border-indigo-300 bg-indigo-50 text-indigo-800 shadow-2xs'
+                                              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
                                           }`}
                                         >
                                           {vibe}
@@ -6947,7 +7031,7 @@ export default function App() {
                                 </div>
 
                                 <div className="mt-4">
-                                  <span className="block text-xs font-bold uppercase tracking-[0.12em] text-violet-300/90">
+                                  <span className="block text-xs font-bold uppercase tracking-[0.12em] text-slate-500">
                                     Features
                                   </span>
                                   <div className="mt-2 flex flex-wrap gap-2">
@@ -6961,8 +7045,8 @@ export default function App() {
                                           onClick={() => toggleChip(lobbyFeatures, setLobbyFeatures, feature)}
                                           className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-all ${
                                             active
-                                              ? 'border-violet-400/65 bg-violet-500/20 text-violet-100 shadow-xs shadow-violet-500/20'
-                                              : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-violet-500/40 hover:text-white'
+                                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 shadow-2xs'
+                                              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
                                           }`}
                                         >
                                           {feature}
@@ -6972,8 +7056,8 @@ export default function App() {
                                   </div>
                                 </div>
 
-                                <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-5">
-                                  <p className="text-xs text-slate-400 tabular-nums">
+                                <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
+                                  <p className="text-xs text-slate-500 tabular-nums">
                                     {lobbyVibes.length + lobbyFeatures.length > 0
                                       ? `${lobbyVibes.length + lobbyFeatures.length} selected · Ctrl+Enter to build`
                                       : 'Pick any vibe or feature · Ctrl+Enter to build'}
@@ -6982,7 +7066,7 @@ export default function App() {
                                     type="button"
                                     disabled={!prompt.trim() || loading || lobbyChallengeLocked}
                                     onClick={launchLobbyBuild}
-                                    className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-5 py-2.5 text-sm font-extrabold text-slate-950 shadow-lg shadow-cyan-500/25 transition-all hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+                                    className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-indigo-500/20 transition-all hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
                                   >
                                     {lobbyChallengeLocked ? <Lock className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
                                     <span>{lobbyChallengeLocked ? 'Challenge Locked' : 'Start Building'}</span>
@@ -6992,25 +7076,25 @@ export default function App() {
                               </div>
 
                               <div className="mt-5">
-                                <span className="block text-center text-xs font-medium text-slate-400">
-                                  Or start from a curated blueprint
+                                <span className="block text-center text-xs font-medium text-slate-500">
+                                  Or start from a curated app blueprint
                                 </span>
                                 <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                                   {starters.map((item, idx) => {
                                     const StarterIcon = idx === 0 ? Sparkles : idx === 1 ? Layers : Rocket;
-                                    const iconTone = idx === 0 ? 'text-emerald-300' : idx === 1 ? 'text-cyan-300' : 'text-violet-300';
+                                    const iconTone = idx === 0 ? 'text-indigo-600' : idx === 1 ? 'text-violet-600' : 'text-emerald-600';
                                     return (
                                       <button
                                         key={item.label}
                                         type="button"
                                         onClick={() => setPrompt(item.prompt)}
-                                        className="group flex flex-col gap-1.5 rounded-xl border border-slate-800 bg-slate-900/75 px-3.5 py-3 text-left backdrop-blur-md transition-all hover:border-cyan-400/50 hover:bg-slate-900 hover:shadow-lg hover:shadow-cyan-500/10"
+                                        className="group flex flex-col gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-left shadow-2xs transition-all hover:border-indigo-300 hover:shadow-sm"
                                       >
                                         <div className="flex items-center justify-between gap-2">
                                           <StarterIcon className={`h-3.5 w-3.5 shrink-0 ${iconTone}`} />
-                                          <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform group-hover:translate-x-0.5 group-hover:text-cyan-300" />
+                                          <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-indigo-600" />
                                         </div>
-                                        <span className="truncate text-xs font-bold text-slate-100">{item.label}</span>
+                                        <span className="truncate text-xs font-bold text-slate-800">{item.label}</span>
                                       </button>
                                     );
                                   })}
@@ -7021,13 +7105,13 @@ export default function App() {
                         );
                       })() : (
                       <PreviewFrame
-                        key={reloadKey}
+                        key={`app-preview-${reloadKey}`}
                         code={gameCode}
                         files={virtualFiles}
                         creatorFiles={creatorFiles}
                         loading={loading}
                         hasGenerated={hasGenerated}
-                        creationType={effectiveCreationType}
+                        creationType="app"
                         onPublish={() => setShowPublish(true)}
                         onRetry={handleRetry}
                         hasError={!!error}
@@ -7281,70 +7365,74 @@ export default function App() {
 
       {/* Modals */}
       <ByokApiKeyModal open={showByokModal} onClose={() => setShowByokModal(false)} />
-      <AdRewardModal
-        open={showAdRewardModal}
-        currentCredits={buildCredits}
-        requiredCost={requiredRewardCost}
-        rateLimitReached={rateLimitReached}
-        hasPendingBuild={Boolean(pendingBuildRef.current || pendingUnstoppableBuildRef.current || hasPendingBuild)}
-        onOpenApiKeys={() => {
-          setRateLimitReached(false);
-          setShowByokModal(true);
-        }}
-        onClose={() => {
-          setShowAdRewardModal(false);
-          setRateLimitReached(false);
-          setRequiredRewardCost(null);
-          setHasPendingBuild(false);
-          pendingBuildRef.current = null;
-          pendingUnstoppableBuildRef.current = false;
-        }}
-        onRewardGranted={(added, nextBalance) => {
-          const pending = pendingBuildRef.current;
-          const pendingUnstoppable = pendingUnstoppableBuildRef.current;
-          setRateLimitReached(false);
-          showSuccessRewardToast(added);
-          if (pendingUnstoppable) {
-            const storedByokUn = getStoredByokConfig();
-            const cost = calculatePromptCost(unstoppablePrompt.trim() || '3D game', {
-              mode: 'build',
-              hasByokKey: Boolean(storedByokUn && storedByokUn.provider !== 'kilo'),
-              isFollowUp: false,
-            }).cost;
-            if (nextBalance >= cost) {
-              pendingUnstoppableBuildRef.current = false;
-              setRequiredRewardCost(null);
-              setHasPendingBuild(false);
-              setTimeout(() => {
-                void handleRunUnstoppableRef.current?.();
-              }, 0);
-            } else {
-              setRequiredRewardCost(cost);
-            }
-          } else if (pending) {
-            const storedByokWs = getStoredByokConfig();
-            const cost = calculatePromptCost(pending.prompt, {
-              mode: 'build',
-              hasByokKey: Boolean(storedByokWs && storedByokWs.provider !== 'kilo'),
-              isFollowUp: Boolean(gameCode || Object.keys(virtualFiles).length > 0),
-              hasAttachments: Boolean(pending.attachments?.length),
-            }).cost;
-            if (nextBalance >= cost) {
-              pendingBuildRef.current = null;
-              setRequiredRewardCost(null);
-              setHasPendingBuild(false);
-              setTimeout(() => {
-                void runGeneration(pending.prompt, pending.attachments);
-              }, 0);
-            } else {
-              setRequiredRewardCost(cost);
-            }
-          } else {
-            setRequiredRewardCost(null);
-            setHasPendingBuild(false);
+      <div
+        onClick={e => {
+          const el = e.target as HTMLElement | null;
+          if (el?.getAttribute('role') === 'dialog' && el?.getAttribute('aria-labelledby') === 'endlock-reward-modal-title') {
+            dismissRewardModalSafe();
           }
         }}
-      />
+      >
+        <AdRewardModal
+          open={showAdRewardModal}
+          currentCredits={buildCredits}
+          requiredCost={requiredRewardCost}
+          rateLimitReached={rateLimitReached}
+          hasPendingBuild={Boolean(pendingBuildRef.current || pendingUnstoppableBuildRef.current || hasPendingBuild)}
+          onOpenApiKeys={() => {
+            setRateLimitReached(false);
+            setShowByokModal(true);
+          }}
+          onClose={dismissRewardModalSafe}
+          onRewardGranted={(added, nextBalance) => {
+            const pending = pendingBuildRef.current;
+            const pendingUnstoppable = pendingUnstoppableBuildRef.current;
+            setRateLimitReached(false);
+            setError('');
+            setUnstoppableError('');
+            showSuccessRewardToast(added);
+            if (pendingUnstoppable) {
+              const storedByokUn = getStoredByokConfig();
+              const cost = calculatePromptCost(unstoppablePrompt.trim() || '3D game', {
+                mode: 'build',
+                hasByokKey: Boolean(storedByokUn && storedByokUn.provider !== 'kilo'),
+                isFollowUp: false,
+              }).cost;
+              if (nextBalance >= cost) {
+                pendingUnstoppableBuildRef.current = false;
+                setRequiredRewardCost(null);
+                setHasPendingBuild(false);
+                setTimeout(() => {
+                  void handleRunUnstoppableRef.current?.();
+                }, 0);
+              } else {
+                setRequiredRewardCost(cost);
+              }
+            } else if (pending) {
+              const storedByokWs = getStoredByokConfig();
+              const cost = calculatePromptCost(pending.prompt, {
+                mode: 'build',
+                hasByokKey: Boolean(storedByokWs && storedByokWs.provider !== 'kilo'),
+                isFollowUp: Boolean(gameCode || Object.keys(virtualFiles).length > 0),
+                hasAttachments: Boolean(pending.attachments?.length),
+              }).cost;
+              if (nextBalance >= cost) {
+                pendingBuildRef.current = null;
+                setRequiredRewardCost(null);
+                setHasPendingBuild(false);
+                setTimeout(() => {
+                  void runGeneration(pending.prompt, pending.attachments);
+                }, 0);
+              } else {
+                setRequiredRewardCost(cost);
+              }
+            } else {
+              setRequiredRewardCost(null);
+              setHasPendingBuild(false);
+            }
+          }}
+        />
+      </div>
       <SettingsModal
         open={showSettings}
         onClose={() => {
@@ -7356,20 +7444,20 @@ export default function App() {
         open={showPublish}
         onClose={() => setShowPublish(false)}
         onPublish={handlePublish}
-        creationType={effectiveCreationType}
+        creationType={activeModalUsesUnstoppable ? 'game' : 'app'}
         defaultCreator={channelProfile.name}
-        defaultDesc={lastPrompt || prompt}
-        previewCode={gameCode}
-        virtualFiles={virtualFiles}
-        projectId={currentProjectId}
+        defaultDesc={activeModalUsesUnstoppable ? unstoppablePrompt : (lastPrompt || prompt)}
+        previewCode={activeModalUsesUnstoppable ? unstoppableBundledHtml : gameCode}
+        virtualFiles={activeModalUsesUnstoppable ? (unstoppableVirtualFiles ?? {}) : virtualFiles}
+        projectId={activeModalUsesUnstoppable ? unstoppableProjectId : currentProjectId}
       />
       <GitHubSyncModal
         open={showGitHubModal}
         onClose={() => setShowGitHubModal(false)}
-        virtualFiles={virtualFiles}
-        bundledHtml={gameCode}
-        projectTitle={lastPrompt || 'endlock-project'}
-        creationType={effectiveCreationType}
+        virtualFiles={activeModalUsesUnstoppable ? (unstoppableVirtualFiles ?? {}) : virtualFiles}
+        bundledHtml={activeModalUsesUnstoppable ? unstoppableBundledHtml : gameCode}
+        projectTitle={activeModalUsesUnstoppable ? (unstoppablePrompt || 'endlock-game') : (lastPrompt || 'endlock-project')}
+        creationType={activeModalUsesUnstoppable ? 'game' : 'app'}
       />
       <SecretsModal
         open={showSecretsModal}
@@ -7408,14 +7496,16 @@ export default function App() {
       />
       <OfflineIndicator />
       {rewardToast && (
-        <div
-          role="status"
-          className="fixed bottom-12 end-5 z-[70] flex items-center gap-2.5 rounded-2xl border border-emerald-400/40 bg-slate-900/95 px-4 py-3 text-xs font-bold text-emerald-200 shadow-2xl shadow-emerald-950/60 backdrop-blur-xl"
-        >
-          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-emerald-400 to-cyan-400 text-slate-950">
-            <Check size={13} />
-          </span>
-          <span>{rewardToast}</span>
+        <div className="pointer-events-none fixed bottom-12 end-5 z-[70]">
+          <div
+            role="status"
+            className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-white px-4 py-3 text-xs font-bold text-slate-900 shadow-xl shadow-slate-900/10"
+          >
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+              <Check size={13} />
+            </span>
+            <span>{rewardToast}</span>
+          </div>
         </div>
       )}
     </div>

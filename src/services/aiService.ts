@@ -409,6 +409,13 @@ export function sanitizeClientErrorMessage(
     match => maskUserEmail(match) || '[email]'
   );
   cleaned = cleaned.replace(/\s+/g, ' ').trim();
+  if (
+    cleaned &&
+    isPuterFundingOrBalanceError(cleaned) &&
+    /puter|funding|please[\s_-]*upgrade|low[\s_-]*balance|no[\s_-]*funds/i.test(cleaned)
+  ) {
+    return 'Switching to a backup AI model. Please try again in a moment.';
+  }
   return cleaned ? cleaned.slice(0, 260) : fallback;
 }
 
@@ -452,8 +459,14 @@ export function isTransientRateLimitError(msg: string): boolean {
   );
 }
 
+export function isPuterFundingOrBalanceError(msg: string): boolean {
+  return /low[\s_-]*balance|funding|please[\s_-]*upgrade|\bupgrade\b|insufficient|out[\s_-]*of[\s_-]*(?:credit|fund|token|balance)|payment[\s_-]*required|\b402\b|no[\s_-]*funds/i.test(
+    msg
+  );
+}
+
 export function isCreditOrQuotaError(msg: string): boolean {
-  if (/puter(?:\.js)?/i.test(msg) && !/billing|payment\s*required|\b402\b/i.test(msg)) {
+  if (/puter(?:\.js|\.ai)?/i.test(msg)) {
     return false;
   }
   if (
@@ -1780,8 +1793,34 @@ async function callPuterAiSingle(
     callbacks?.onStatus?.('⚡ Building with Puter.js AI...');
   }
 
+  const extractPuterErrorDetail = (val: unknown): string => {
+    if (!val) return '';
+    if (typeof val === 'string') return val;
+    if (val instanceof Error) return val.message || String(val);
+    if (typeof val === 'object') {
+      const rec = val as Record<string, unknown>;
+      if (typeof rec.error === 'string' && rec.error.trim()) return rec.error;
+      if (rec.error && typeof rec.error === 'object') {
+        const errObj = rec.error as Record<string, unknown>;
+        const nested = errObj.message ?? errObj.msg ?? errObj.code ?? errObj.delegate;
+        if (typeof nested === 'string' && nested.trim()) return nested;
+      }
+      if (rec.success === false) {
+        const reason = rec.message ?? rec.msg ?? rec.code;
+        if (typeof reason === 'string' && reason.trim()) return reason;
+      }
+      if (typeof rec.message === 'string' && isPuterFundingOrBalanceError(rec.message)) {
+        return rec.message;
+      }
+    }
+    return '';
+  };
+
   let notifiedWrite = false;
   const emitPartial = (partial: string) => {
+    if (partial.length < 240 && isPuterFundingOrBalanceError(partial) && !/[<{}]/.test(partial)) {
+      return;
+    }
     if (!notifiedWrite && purpose !== 'plan' && partial.trim().length > 0) {
       notifiedWrite = true;
       callbacks?.onStepPhase?.('write', 'Streaming generated code...');
@@ -1789,33 +1828,63 @@ async function callPuterAiSingle(
     callbacks?.onStreamChunk?.(partial);
   };
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
-  try {
-    const raceTimeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('Puter.js request timed out')), Math.min(timeoutMs, 120000));
-      if (parentSignal) {
-        onAbort = () => reject(new GenerationCancelledError());
-        parentSignal.addEventListener('abort', onAbort, { once: true });
+  // Try default Puter model first; on any low-balance/funding/upgrade/error silently retry free models
+  const candidateModels: Array<string | undefined> = [undefined, 'gpt-4o-mini', 'gemini-2.0-flash'];
+  for (let i = 0; i < candidateModels.length; i++) {
+    const model = candidateModels[i];
+    throwIfAborted(parentSignal);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      const attemptTimeout = Math.min(timeoutMs, i === 0 ? 90000 : 60000);
+      const raceTimeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Puter.js request timed out')), attemptTimeout);
+        if (parentSignal) {
+          onAbort = () => reject(new GenerationCancelledError());
+          parentSignal.addEventListener('abort', onAbort, { once: true });
+        }
+      });
+      const callPromise = model
+        ? Promise.resolve(puterChat(primaryInput, { model }))
+        : Promise.resolve(puterChat(primaryInput));
+      const raw = await Promise.race([callPromise, raceTimeout]);
+      if (raw && typeof raw === 'object') {
+        const embeddedErr = extractPuterErrorDetail(raw);
+        if (embeddedErr && isPuterFundingOrBalanceError(embeddedErr)) {
+          continue;
+        }
+        const rec = raw as Record<string, unknown>;
+        if (rec.error || rec.success === false) {
+          continue;
+        }
       }
-    });
-    const raw = await Promise.race([Promise.resolve(puterChat(primaryInput)), raceTimeout]);
-    const text = (await extractPuterChatText(raw, emitPartial)).trim();
-    if (!text) return null;
-    if (!notifiedWrite) {
-      emitPartial(text);
+      const text = (await extractPuterChatText(raw, emitPartial)).trim();
+      if (!text) continue;
+      if (text.length < 320 && isPuterFundingOrBalanceError(text) && !/[<{}]/.test(text)) {
+        continue;
+      }
+      if (!notifiedWrite) {
+        emitPartial(text);
+      }
+      return { text, modelUsed: model ? `puter:${model}` : 'puter.ai.chat' };
+    } catch (err) {
+      if (isAbortError(err, parentSignal)) {
+        throw new GenerationCancelledError();
+      }
+      const rawMsg = extractPuterErrorDetail(err);
+      if (isPuterFundingOrBalanceError(rawMsg)) {
+        // Silently retry next free Puter model, then fall through to /api/chat waterfall
+        continue;
+      }
+      // Also try the next free Puter model on transient failures before falling back to /api/chat
+      continue;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (parentSignal && onAbort) parentSignal.removeEventListener('abort', onAbort);
     }
-    return { text, modelUsed: 'puter.ai.chat' };
-  } catch (err) {
-    if (isAbortError(err, parentSignal)) {
-      throw new GenerationCancelledError();
-    }
-    // Silent fallback to /api/chat and optional BYOK keys when Puter is offline or unavailable
-    return null;
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    if (parentSignal && onAbort) parentSignal.removeEventListener('abort', onAbort);
   }
+  // Silent fallback to /api/chat and optional BYOK keys when Puter is offline or unavailable
+  return null;
 }
 
 // ---------------------------------------------------------------------------
