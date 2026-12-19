@@ -25,7 +25,6 @@ import {
   type LanguageCode,
 } from '@/i18n/translations';
 import {
-  discoverKiloOAuthMetadata,
   ensureFreshKiloToken,
   getActiveKiloToken,
   KILO_GATEWAY_SCOPE,
@@ -33,7 +32,6 @@ import {
   type KiloOAuthSession,
 } from '@/services/kiloAuth';
 import { sanitizeScriptTypeScript } from '@/utils/stripTypeScript';
-import { calculatePromptCost } from '@/utils/buildCredits';
 import { getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
 import { promptRequestsAudioDisabled } from '@/utils/gameRuntimeHelpers';
 import {
@@ -636,39 +634,29 @@ export function notifyKiloAuthRequired(): void {
 
 export const KILO_SESSION_UPDATED_EVENT = 'endlock:kilo-session-updated';
 export const KILO_SYNC_STORAGE_KEY = 'endlock_kilo_sync_v1';
-const KILO_PKCE_PENDING_STORAGE_KEY = 'endlock_kilo_pkce_pending_v1';
-const KILO_PKCE_TTL_MS = 10 * 60 * 1000;
+export const KILO_DEVICE_AUTH_CODES_URL = '/api/kilo/device-auth';
+export const KILO_DEVICE_AUTH_VERIFY_URL = 'https://app.kilo.ai/device-auth';
+export const KILO_API_KEYS_URL = 'https://app.kilo.ai/profile';
+export const KILO_DEVICE_POLL_INTERVAL_MS = 3000;
 
-interface PendingKiloPkceRecord {
-  state: string;
-  verifier: string;
-  clientId: string;
-  redirectUri: string;
-  tokenEndpoint: string;
-  revocationEndpoint?: string;
-  createdAt: number;
-  fromIframe?: boolean;
+export interface KiloDeviceAuthSession {
+  code: string;
+  userCode: string;
+  verificationUrl: string;
+  expiresIn: number;
+  expiresAt: number;
 }
 
-function kiloBase64UrlEncode(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
+export type KiloDeviceAuthStartResult =
+  | { ok: true; session: KiloDeviceAuthSession }
+  | { ok: false; blocked: boolean; error: string };
 
-function kiloRandomUrlSafe(byteLength = 32): string {
-  const bytes = new Uint8Array(byteLength);
-  crypto.getRandomValues(bytes);
-  return kiloBase64UrlEncode(bytes);
-}
-
-async function createKiloPkcePair(): Promise<{ verifier: string; challenge: string }> {
-  const verifier = kiloRandomUrlSafe(48);
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-  return { verifier, challenge: kiloBase64UrlEncode(new Uint8Array(digest)) };
-}
+export type KiloDeviceAuthPollResult =
+  | { status: 'pending' }
+  | { status: 'approved'; token: string; userEmail?: string }
+  | { status: 'denied' }
+  | { status: 'expired' }
+  | { status: 'blocked'; error: string };
 
 function decodeKiloJwtLabel(token: string): string | undefined {
   try {
@@ -701,61 +689,6 @@ function decodeKiloJwtLabel(token: string): string | undefined {
   }
 }
 
-function savePendingKiloPkce(record: PendingKiloPkceRecord): void {
-  const raw = JSON.stringify(record);
-  try {
-    sessionStorage.setItem(KILO_PKCE_PENDING_STORAGE_KEY, raw);
-  } catch {
-    // ignore storage failure
-  }
-  try {
-    localStorage.setItem(KILO_PKCE_PENDING_STORAGE_KEY, raw);
-  } catch {
-    // ignore storage failure
-  }
-}
-
-function readPendingKiloPkce(): PendingKiloPkceRecord | null {
-  for (const store of [
-    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
-    typeof localStorage !== 'undefined' ? localStorage : null,
-  ]) {
-    if (!store) continue;
-    try {
-      const raw = store.getItem(KILO_PKCE_PENDING_STORAGE_KEY);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw) as Partial<PendingKiloPkceRecord>;
-      if (
-        parsed &&
-        typeof parsed.state === 'string' &&
-        typeof parsed.verifier === 'string' &&
-        typeof parsed.clientId === 'string' &&
-        typeof parsed.redirectUri === 'string' &&
-        typeof parsed.tokenEndpoint === 'string' &&
-        typeof parsed.createdAt === 'number'
-      ) {
-        return parsed as PendingKiloPkceRecord;
-      }
-    } catch {
-      // ignore parse failure
-    }
-  }
-  return null;
-}
-
-function clearPendingKiloPkce(): void {
-  try {
-    sessionStorage.removeItem(KILO_PKCE_PENDING_STORAGE_KEY);
-  } catch {
-    // ignore
-  }
-  try {
-    localStorage.removeItem(KILO_PKCE_PENDING_STORAGE_KEY);
-  } catch {
-    // ignore
-  }
-}
-
 export function broadcastKiloSessionSync(): void {
   if (typeof window === 'undefined') return;
   try {
@@ -779,250 +712,197 @@ function persistKiloOAuthSession(session: KiloOAuthSession): void {
   broadcastKiloSessionSync();
 }
 
-/**
- * Starts Kilo AI OAuth 2.1 PKCE via reliable same-tab redirect (zero window.opener reliance).
- * Returns directly to `${window.location.origin}/` where completeKiloOAuthCallbackFromUrl()
- * captures the code/token automatically on load.
- */
-export async function startKiloSameTabOAuth(): Promise<{ mode: 'redirect' | 'new-tab' }> {
-  if (typeof window === 'undefined') {
-    throw new Error('Kilo AI sign-in must run in the browser.');
-  }
-  const origin = window.location.origin;
-  if (!origin.startsWith('https://')) {
-    throw new Error(
-      'Kilo OAuth 2.1 requires an HTTPS URL. On http://localhost, paste a free personal Kilo API key from https://kilo.ai below.'
-    );
-  }
-
-  const isInIframe = (() => {
+function sanitizeKiloVerificationUrl(raw: unknown, userCode: string): string {
+  if (typeof raw === 'string' && raw.trim().startsWith('https://')) {
     try {
-      return window.self !== window.top;
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol === 'https:' && parsed.hostname.endsWith('kilo.ai')) {
+        return parsed.toString();
+      }
     } catch {
-      return true;
-    }
-  })();
-
-  const [metadata, pkce] = await Promise.all([
-    discoverKiloOAuthMetadata(),
-    createKiloPkcePair(),
-  ]);
-
-  if (!metadata.authorization_endpoint.startsWith('https://')) {
-    throw new Error('Kilo OAuth authorization endpoint is unavailable right now.');
-  }
-
-  const state = kiloRandomUrlSafe(24);
-  const clientId = `${origin}/api/kilo/client-metadata.json`;
-  const redirectUri = `${origin}/`;
-
-  savePendingKiloPkce({
-    state,
-    verifier: pkce.verifier,
-    clientId,
-    redirectUri,
-    tokenEndpoint: metadata.token_endpoint,
-    revocationEndpoint: metadata.revocation_endpoint,
-    createdAt: Date.now(),
-    fromIframe: isInIframe,
-  });
-
-  const authUrl = new URL(metadata.authorization_endpoint);
-  authUrl.searchParams.set('response_type', 'code');
-  authUrl.searchParams.set('client_id', clientId);
-  authUrl.searchParams.set('redirect_uri', redirectUri);
-  authUrl.searchParams.set('scope', KILO_GATEWAY_SCOPE);
-  authUrl.searchParams.set('code_challenge', pkce.challenge);
-  authUrl.searchParams.set('code_challenge_method', 'S256');
-  authUrl.searchParams.set('state', state);
-
-  const targetUrl = authUrl.toString();
-  if (isInIframe) {
-    // OAuth providers block cross-origin iframes (X-Frame-Options). Open directly without
-    // relying on window.opener; completion syncs back via the cross-tab storage event.
-    const tab = window.open(targetUrl, 'endlock_kilo_oauth_tab');
-    if (tab) {
-      return { mode: 'new-tab' };
+      // fall through to safe default
     }
   }
+  return `${KILO_DEVICE_AUTH_VERIFY_URL}?code=${encodeURIComponent(userCode)}`;
+}
 
-  window.location.href = targetUrl;
-  return { mode: 'redirect' };
+async function fetchWithShortTimeout(input: string, init: RequestInit, timeoutMs = 8000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 /**
- * Captures Kilo AI OAuth callback parameters (code/state or access_token/token) directly
- * from the page URL on load, cleans sensitive params from history, and exchanges PKCE code.
+ * Initiates Kilo AI's Device Authorization Flow (no custom client_id metadata URL).
+ * Gracefully reports CORS/network blocks so the UI can route the user to paste a free API token.
  */
-export async function completeKiloOAuthCallbackFromUrl(): Promise<
-  | { status: 'none' }
-  | { status: 'connected'; openedFromIframe: boolean }
-  | { status: 'error'; error: string }
-> {
-  if (typeof window === 'undefined') return { status: 'none' };
-
-  const currentUrl = new URL(window.location.href);
-  const searchParams = currentUrl.searchParams;
-  const rawHash = currentUrl.hash.startsWith('#') ? currentUrl.hash.slice(1) : '';
-  const hashParams = new URLSearchParams(rawHash);
-
-  const code = (searchParams.get('code') || hashParams.get('code') || '').trim();
-  const state = (searchParams.get('state') || hashParams.get('state') || '').trim();
-  const directToken = (
-    searchParams.get('access_token') ||
-    searchParams.get('token') ||
-    hashParams.get('access_token') ||
-    hashParams.get('token') ||
-    ''
-  ).trim();
-  const error = (searchParams.get('error') || hashParams.get('error') || '').trim();
-  const errorDescription = (
-    searchParams.get('error_description') ||
-    hashParams.get('error_description') ||
-    ''
-  ).trim();
-  const expiresInRaw = Number(searchParams.get('expires_in') || hashParams.get('expires_in') || 0);
-
-  if (!code && !directToken && !error) {
-    return { status: 'none' };
+export async function requestKiloDeviceAuthCode(): Promise<KiloDeviceAuthStartResult> {
+  if (typeof window === 'undefined') {
+    return { ok: false, blocked: false, error: 'Kilo AI sign-in must run in the browser.' };
   }
-
-  // Strip OAuth callback params from URL immediately so refresh never replays them
-  for (const key of ['code', 'state', 'error', 'error_description', 'access_token', 'token', 'expires_in', 'scope', 'token_type']) {
-    searchParams.delete(key);
-    hashParams.delete(key);
-  }
-  const remainingHash = hashParams.toString();
-  const remainingSearch = searchParams.toString();
-  const cleanUrl = `${currentUrl.pathname}${remainingSearch ? `?${remainingSearch}` : ''}${remainingHash ? `#${remainingHash}` : ''}`;
   try {
-    window.history.replaceState({}, document.title, cleanUrl);
-  } catch {
-    // ignore history restriction
-  }
-
-  const pending = readPendingKiloPkce();
-  clearPendingKiloPkce();
-
-  if (error) {
-    return { status: 'error', error: errorDescription || error || 'Kilo AI authorization was declined.' };
-  }
-
-  if (!pending || Date.now() - pending.createdAt > KILO_PKCE_TTL_MS) {
-    return {
-      status: 'error',
-      error: 'Kilo AI authorization expired. Please click Connect Kilo AI to try again.',
-    };
-  }
-
-  if (!state || state !== pending.state) {
-    return {
-      status: 'error',
-      error: 'Invalid Kilo AI authorization state. Please try connecting again.',
-    };
-  }
-
-  if (directToken) {
-    persistKiloOAuthSession({
-      accessToken: directToken,
-      expiresAt: expiresInRaw > 0 ? Date.now() + expiresInRaw * 1000 : undefined,
-      scope: KILO_GATEWAY_SCOPE,
-      accountLabel: decodeKiloJwtLabel(directToken) || 'Kilo Account',
-      connectedAt: Date.now(),
-      tokenEndpoint: pending.tokenEndpoint,
-      revocationEndpoint: pending.revocationEndpoint,
-      clientId: pending.clientId,
-    });
-    return { status: 'connected', openedFromIframe: Boolean(pending.fromIframe) };
-  }
-
-  const payload = {
-    grant_type: 'authorization_code',
-    code,
-    code_verifier: pending.verifier,
-    redirect_uri: pending.redirectUri,
-    client_id: pending.clientId,
-  };
-
-  interface TokenResp {
-    access_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-    scope?: string;
-    error?: string;
-    error_description?: string;
-  }
-
-  let tokenJson: TokenResp | null = null;
-  try {
-    const proxyRes = await fetch('/api/kilo/token', {
+    const res = await fetchWithShortTimeout(KILO_DEVICE_AUTH_CODES_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token_endpoint: pending.tokenEndpoint, ...payload }),
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
     });
-    const parsed = (await proxyRes.json().catch(() => ({}))) as TokenResp;
-    if (proxyRes.ok && parsed.access_token) {
-      tokenJson = parsed;
-    } else if (proxyRes.status !== 404 && proxyRes.status !== 405 && parsed.error) {
-      return { status: 'error', error: parsed.error_description || parsed.error };
-    }
-  } catch {
-    // fall through to direct token_endpoint exchange
-  }
-
-  if (!tokenJson?.access_token) {
-    try {
-      const directRes = await fetch(pending.tokenEndpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
-        },
-        body: new URLSearchParams(payload).toString(),
-      });
-      const parsed = (await directRes.json().catch(() => ({}))) as TokenResp;
-      if (!directRes.ok || !parsed.access_token) {
-        return {
-          status: 'error',
-          error:
-            parsed.error_description ||
-            parsed.error ||
-            `Kilo AI token exchange failed (HTTP ${directRes.status}). Please retry or paste a personal Kilo API key.`,
-        };
-      }
-      tokenJson = parsed;
-    } catch {
+    const data = (await res.json().catch(() => ({}))) as {
+      code?: unknown;
+      user_code?: unknown;
+      userCode?: unknown;
+      device_code?: unknown;
+      verificationUrl?: unknown;
+      verification_uri_complete?: unknown;
+      verification_uri?: unknown;
+      expiresIn?: unknown;
+      expires_in?: unknown;
+      error?: unknown;
+      message?: unknown;
+    };
+    if (!res.ok) {
+      const msg =
+        (typeof data.message === 'string' && data.message) ||
+        (typeof data.error === 'string' && data.error) ||
+        `Kilo device login returned HTTP ${res.status}.`;
       return {
-        status: 'error',
-        error: 'Could not reach Kilo AI to finish sign-in. Please retry or paste a personal Kilo API key.',
+        ok: false,
+        blocked: res.status === 403 || res.status === 429,
+        error: `${msg} Paste your free Kilo API key / token below to connect in 5 seconds.`,
       };
     }
-  }
-
-  const accessToken = tokenJson?.access_token;
-  if (!accessToken) {
+    const code =
+      (typeof data.code === 'string' && data.code.trim()) ||
+      (typeof data.device_code === 'string' && data.device_code.trim()) ||
+      '';
+    if (!code) {
+      return {
+        ok: false,
+        blocked: false,
+        error: 'Kilo did not return a device code. Paste your free Kilo API key / token below instead.',
+      };
+    }
+    const userCode =
+      (typeof data.user_code === 'string' && data.user_code.trim()) ||
+      (typeof data.userCode === 'string' && data.userCode.trim()) ||
+      code;
+    const rawExpires = Number(data.expiresIn ?? data.expires_in ?? 600);
+    const expiresIn = Number.isFinite(rawExpires) && rawExpires > 30 ? Math.round(rawExpires) : 600;
+    const verificationUrl = sanitizeKiloVerificationUrl(
+      data.verificationUrl ?? data.verification_uri_complete ?? data.verification_uri,
+      userCode
+    );
     return {
-      status: 'error',
-      error: 'Kilo AI did not return an access token. Please retry or paste a personal Kilo API key.',
+      ok: true,
+      session: {
+        code,
+        userCode,
+        verificationUrl,
+        expiresIn,
+        expiresAt: Date.now() + expiresIn * 1000,
+      },
+    };
+  } catch (err) {
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    return {
+      ok: false,
+      blocked: true,
+      error: isAbort
+        ? 'Kilo device code request timed out. Paste your free Kilo API key / token below to connect in 5 seconds.'
+        : 'Could not reach the Kilo device-login relay right now. Paste your free Kilo API key / token from app.kilo.ai/profile below to connect in 5 seconds.',
     };
   }
+}
 
-  persistKiloOAuthSession({
-    accessToken,
-    refreshToken: tokenJson.refresh_token,
-    expiresAt:
-      typeof tokenJson.expires_in === 'number'
-        ? Date.now() + tokenJson.expires_in * 1000
-        : undefined,
-    scope: tokenJson.scope || KILO_GATEWAY_SCOPE,
-    accountLabel: decodeKiloJwtLabel(accessToken) || 'Kilo Account',
-    connectedAt: Date.now(),
-    tokenEndpoint: pending.tokenEndpoint,
-    revocationEndpoint: pending.revocationEndpoint,
-    clientId: pending.clientId,
-  });
-
-  return { status: 'connected', openedFromIframe: Boolean(pending.fromIframe) };
+/**
+ * Polls Kilo AI's Device Authorization endpoint for a pending code.
+ * Persists the approved token locally in localStorage and broadcasts cross-tab sync.
+ */
+export async function pollKiloDeviceAuthCode(code: string): Promise<KiloDeviceAuthPollResult> {
+  if (typeof window === 'undefined' || !code.trim()) {
+    return { status: 'expired' };
+  }
+  try {
+    const url = `${KILO_DEVICE_AUTH_CODES_URL}?code=${encodeURIComponent(code.trim())}`;
+    const res = await fetchWithShortTimeout(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (res.status === 202) {
+      return { status: 'pending' };
+    }
+    if (res.status === 404 || res.status === 410) {
+      return { status: 'expired' };
+    }
+    if (res.status === 403) {
+      return { status: 'denied' };
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      status?: unknown;
+      token?: unknown;
+      accessToken?: unknown;
+      access_token?: unknown;
+      refreshToken?: unknown;
+      refresh_token?: unknown;
+      userEmail?: unknown;
+      email?: unknown;
+      expiresIn?: unknown;
+      expires_in?: unknown;
+      scope?: unknown;
+    };
+    const status = typeof data.status === 'string' ? data.status.toLowerCase().trim() : '';
+    const token =
+      (typeof data.token === 'string' && data.token.trim()) ||
+      (typeof data.accessToken === 'string' && data.accessToken.trim()) ||
+      (typeof data.access_token === 'string' && data.access_token.trim()) ||
+      '';
+    if (token || status === 'approved' || status === 'authorized' || status === 'complete') {
+      if (!token) {
+        return {
+          status: 'blocked',
+          error: 'Kilo approved the request without returning a token. Paste your free Kilo API key / token below.',
+        };
+      }
+      const userEmail =
+        (typeof data.userEmail === 'string' && data.userEmail.trim()) ||
+        (typeof data.email === 'string' && data.email.trim()) ||
+        undefined;
+      const rawExpires = Number(data.expiresIn ?? data.expires_in ?? 0);
+      persistKiloOAuthSession({
+        accessToken: token,
+        refreshToken:
+          (typeof data.refreshToken === 'string' && data.refreshToken.trim()) ||
+          (typeof data.refresh_token === 'string' && data.refresh_token.trim()) ||
+          undefined,
+        expiresAt: Number.isFinite(rawExpires) && rawExpires > 0 ? Date.now() + rawExpires * 1000 : undefined,
+        scope: (typeof data.scope === 'string' && data.scope.trim()) || KILO_GATEWAY_SCOPE,
+        accountLabel: userEmail || decodeKiloJwtLabel(token) || 'Kilo Account',
+        connectedAt: Date.now(),
+      });
+      return { status: 'approved', token, userEmail };
+    }
+    if (status === 'pending' || status === 'authorization_pending' || status === 'slow_down') {
+      return { status: 'pending' };
+    }
+    if (status === 'denied' || status === 'access_denied' || status === 'rejected') {
+      return { status: 'denied' };
+    }
+    if (status === 'expired' || status === 'expired_token') {
+      return { status: 'expired' };
+    }
+    return { status: 'pending' };
+  } catch {
+    return {
+      status: 'blocked',
+      error: 'Automatic device polling was blocked by the browser. Paste your free Kilo API key / token below to connect immediately.',
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -43,7 +43,6 @@ import {
   extractProjectMapJson,
   generateCode,
   broadcastKiloSessionSync,
-  completeKiloOAuthCallbackFromUrl,
   generatePlan,
   getByokProviderLabel,
   getSelectedModelTier,
@@ -54,16 +53,19 @@ import {
   isGameBuildPrompt,
   isTransientRateLimitError,
   isValidRealEmail,
+  KILO_API_KEYS_URL,
   KILO_AUTH_REQUIRED_EVENT,
+  KILO_DEVICE_POLL_INTERVAL_MS,
   KILO_DIRECT_GATEWAY_URL,
   KILO_SESSION_UPDATED_EVENT,
   KILO_SYNC_STORAGE_KEY,
   mergePlanBullets,
+  pollKiloDeviceAuthCode,
   publishProjectToPuterHosting,
   readLocalIdbValue,
+  requestKiloDeviceAuthCode,
   setPuterUserActionActive,
   setSelectedModelTier,
-  startKiloSameTabOAuth,
   subscribeQuotaUpdates,
   writeLocalIdbValue,
   type BuildActivityInput,
@@ -72,6 +74,7 @@ import {
   type DirectorCheckpoint,
   type DirectorSprint,
   type FrontierModelId,
+  type KiloDeviceAuthSession,
   type ProjectMapBrain,
 } from '@/services/aiService';
 import {
@@ -1859,14 +1862,7 @@ export default function App() {
       (window as unknown as Record<string, unknown>)[cacheKey] = true;
       for (const url of urls) {
         try {
-          if (typeof document !== 'undefined' && !document.querySelector(`link[rel="prefetch"][href="${url}"]`)) {
-            const link = document.createElement('link');
-            link.rel = 'prefetch';
-            link.href = url;
-            link.crossOrigin = 'anonymous';
-            document.head.appendChild(link);
-          }
-          // Non-blocking low-priority cache warm
+          // Non-blocking low-priority cache warm via connect-src (avoids default-src 'self' prefetch CSP errors)
           void fetch(url, { mode: 'no-cors', cache: 'force-cache' }).catch(() => {});
         } catch {
           // ignore offline / CORS prefetch errors silently
@@ -1882,13 +1878,6 @@ export default function App() {
       ];
       for (const url of appUrls) {
         try {
-          if (typeof document !== 'undefined' && !document.querySelector(`link[rel="prefetch"][href="${url}"]`)) {
-            const link = document.createElement('link');
-            link.rel = 'prefetch';
-            link.href = url;
-            link.crossOrigin = 'anonymous';
-            document.head.appendChild(link);
-          }
           void fetch(url, { mode: 'no-cors', cache: 'force-cache' }).catch(() => {});
         } catch {
           // ignore offline / CORS prefetch errors silently
@@ -2015,6 +2004,12 @@ export default function App() {
   const [kiloBusy, setKiloBusy] = useState<boolean>(false);
   const [kiloError, setKiloError] = useState<string>('');
   const [kiloInfo, setKiloInfo] = useState<string>('');
+  const [kiloDeviceSession, setKiloDeviceSession] = useState<KiloDeviceAuthSession | null>(null);
+  const [kiloDeviceBusy, setKiloDeviceBusy] = useState<boolean>(false);
+  const [kiloDeviceCopied, setKiloDeviceCopied] = useState<boolean>(false);
+  const [kiloDeviceSecondsLeft, setKiloDeviceSecondsLeft] = useState<number>(0);
+  const kiloKeyInputRef = useRef<HTMLInputElement | null>(null);
+  const kiloDevicePollInFlightRef = useRef<boolean>(false);
   const [kiloBannerDismissed, setKiloBannerDismissed] = useState<boolean>(false);
   const [puterHostingBusy, setPuterHostingBusy] = useState<boolean>(false);
   const [puterHostedUrl, setPuterHostedUrl] = useState<string>('');
@@ -2035,7 +2030,6 @@ export default function App() {
       return false;
     }
   });
-  const [day1KeyOpen, setDay1KeyOpen] = useState<boolean>(false);
   const [changePuterEmailOpen, setChangePuterEmailOpen] = useState<boolean>(false);
   const [changeEmailDraft, setChangeEmailDraft] = useState<string>('');
   const [changeEmailBusy, setChangeEmailBusy] = useState<boolean>(false);
@@ -4679,19 +4673,6 @@ export default function App() {
 
   const PUTER_EMAILS_STORAGE_KEY = 'endlock_puter_profile_emails';
 
-  const readSavedPuterEmail = useCallback((userKey: string): string => {
-    if (!userKey) return '';
-    try {
-      const raw = localStorage.getItem(PUTER_EMAILS_STORAGE_KEY);
-      if (!raw) return '';
-      const map = JSON.parse(raw) as Record<string, unknown>;
-      const val = map && typeof map === 'object' ? map[userKey] : '';
-      return typeof val === 'string' && isValidRealEmail(val) ? val.trim().toLowerCase() : '';
-    } catch {
-      return '';
-    }
-  }, []);
-
   const writeSavedPuterEmail = useCallback((userKey: string, email: string) => {
     if (!userKey || !isValidRealEmail(email)) return;
     try {
@@ -4951,6 +4932,8 @@ export default function App() {
         setKiloError('');
         setKiloInfo('');
         setKiloBusy(false);
+        setKiloDeviceBusy(false);
+        setKiloDeviceSession(null);
         setShowKiloModal(false);
       }
       // Persist non-secret session metadata locally in localStorage + IndexedDB (zero Puter.js calls)
@@ -4994,40 +4977,82 @@ export default function App() {
     };
   }, []);
 
-  // Capture Kilo AI same-tab OAuth callback (code/state or token) automatically on load
+  // Poll Kilo AI Device Authorization endpoint every 3 seconds while a device code is active
   useEffect(() => {
+    if (!kiloDeviceSession) {
+      setKiloDeviceSecondsLeft(0);
+      return;
+    }
     let cancelled = false;
-    (async () => {
-      const result = await completeKiloOAuthCallbackFromUrl();
-      if (cancelled || result.status === 'none') return;
-      if (result.status === 'connected') {
-        const next = getKiloAuthState();
-        setKiloAuth(next);
-        setKiloError('');
-        setKiloBusy(false);
-        setShowKiloModal(false);
-        if (result.openedFromIframe) {
-          setKiloInfo('Kilo AI connected! You can continue here or return to your previous tab.');
-        } else {
-          setKiloInfo('');
-        }
-      } else {
-        setKiloBusy(false);
+    const updateCountdown = () => {
+      const remaining = Math.max(0, Math.ceil((kiloDeviceSession.expiresAt - Date.now()) / 1000));
+      setKiloDeviceSecondsLeft(remaining);
+      if (remaining <= 0 && !cancelled) {
+        cancelled = true;
+        setKiloDeviceSession(null);
         setKiloInfo('');
-        setKiloError(result.error);
-        try {
-          if (localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1') {
-            setShowKiloModal(true);
-          }
-        } catch {
-          // ignore storage access failure
-        }
+        setKiloError('That Kilo device code expired. Request a new code or paste your free Kilo API key / token below.');
       }
-    })();
+    };
+    updateCountdown();
+
+    const runPoll = async () => {
+      if (cancelled || kiloDevicePollInFlightRef.current) return;
+      if (Date.now() >= kiloDeviceSession.expiresAt) {
+        updateCountdown();
+        return;
+      }
+      kiloDevicePollInFlightRef.current = true;
+      try {
+        const result = await pollKiloDeviceAuthCode(kiloDeviceSession.code);
+        if (cancelled) return;
+        if (result.status === 'approved') {
+          cancelled = true;
+          clearStoredManualKiloKey();
+          broadcastKiloSessionSync();
+          setKiloDeviceSession(null);
+          setKiloAuth(getKiloAuthState());
+          setKiloError('');
+          setKiloInfo('');
+          setKiloKeyInput('');
+          setShowKiloModal(false);
+        } else if (result.status === 'expired') {
+          cancelled = true;
+          setKiloDeviceSession(null);
+          setKiloInfo('');
+          setKiloError('That Kilo device code expired. Request a new code or paste your free Kilo API key / token below.');
+        } else if (result.status === 'denied') {
+          cancelled = true;
+          setKiloDeviceSession(null);
+          setKiloInfo('');
+          setKiloError('Kilo AI authorization was declined. You can try again or paste your free Kilo API key / token below.');
+        } else if (result.status === 'blocked') {
+          cancelled = true;
+          setKiloDeviceSession(null);
+          setKiloError('');
+          setKiloInfo(result.error);
+          kiloKeyInputRef.current?.focus();
+        }
+      } finally {
+        kiloDevicePollInFlightRef.current = false;
+      }
+    };
+
+    const pollTimer = window.setInterval(() => void runPoll(), KILO_DEVICE_POLL_INTERVAL_MS);
+    const countdownTimer = window.setInterval(updateCountdown, 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runPoll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       cancelled = true;
+      window.clearInterval(pollTimer);
+      window.clearInterval(countdownTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [kiloDeviceSession]);
 
   // Live elapsed timer for Unstoppable Engine builds
   useEffect(() => {
@@ -5668,36 +5693,58 @@ export default function App() {
 
   const isKiloConnected = kiloAuth.mode !== 'anonymous' && Boolean(kiloAuth.token);
 
-  const handleKiloOAuthConnect = async () => {
-    if (kiloBusy) return;
+  const handleKiloDeviceConnect = async () => {
+    if (kiloDeviceBusy || kiloBusy) return;
     setKiloError('');
     setKiloInfo('');
-    setKiloBusy(true);
+    setKiloDeviceCopied(false);
+    setKiloDeviceBusy(true);
     try {
-      const res = await startKiloSameTabOAuth();
-      if (res.mode === 'new-tab') {
-        setKiloBusy(false);
-        setKiloInfo('Finish signing in to Kilo AI in the tab that just opened — this page will connect automatically.');
+      const res = await requestKiloDeviceAuthCode();
+      if (res.ok) {
+        setKiloDeviceSession(res.session);
+      } else if (res.blocked) {
+        setKiloDeviceSession(null);
+        setKiloInfo(res.error);
+        window.setTimeout(() => kiloKeyInputRef.current?.focus(), 0);
+      } else {
+        setKiloDeviceSession(null);
+        setKiloError(res.error);
       }
-      // In 'redirect' mode, the browser navigates directly to Kilo AI and returns to window.location.origin.
-    } catch (err) {
-      setKiloError(err instanceof Error ? err.message : 'Could not start Kilo AI sign-in.');
-      setKiloBusy(false);
+    } catch {
+      setKiloDeviceSession(null);
+      setKiloInfo(
+        'Your browser blocked automatic device polling. Copy your free Kilo API key / token from app.kilo.ai/profile and paste it below to connect in 5 seconds.'
+      );
+      window.setTimeout(() => kiloKeyInputRef.current?.focus(), 0);
+    } finally {
+      setKiloDeviceBusy(false);
+    }
+  };
+
+  const handleCopyKiloDeviceCode = async () => {
+    if (!kiloDeviceSession?.userCode) return;
+    try {
+      await navigator.clipboard.writeText(kiloDeviceSession.userCode);
+      setKiloDeviceCopied(true);
+      window.setTimeout(() => setKiloDeviceCopied(false), 1800);
+    } catch {
+      setKiloDeviceCopied(false);
     }
   };
 
   const handleKiloManualKeySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (kiloBusy) return;
-    const trimmed = kiloKeyInput.trim();
+    const trimmed = kiloKeyInput.trim().replace(/^Bearer\s+/i, '').trim();
     if (!trimmed || trimmed.toLowerCase() === 'anonymous') {
-      setKiloError('Please paste a valid personal Kilo AI API key from https://kilo.ai.');
+      setKiloError('Please paste a valid free Kilo AI API key or token from app.kilo.ai/profile.');
       return;
     }
     setKiloError('');
     setKiloBusy(true);
     try {
-      // Verify directly against Kilo AI Gateway from the browser (zero server AI load)
+      // Verify directly against Kilo AI Gateway from the browser (CORS-enabled, zero server AI load)
       const res = await fetch(KILO_DIRECT_GATEWAY_URL, {
         method: 'POST',
         headers: {
@@ -5713,13 +5760,15 @@ export default function App() {
           stream: false,
         }),
       });
-      if (!res.ok) {
+      if (!res.ok && res.status !== 429) {
         throw new Error(
           res.status === 401 || res.status === 403
-            ? 'Invalid or revoked Kilo AI key. Please check your key at https://kilo.ai.'
-            : `Kilo AI returned HTTP ${res.status}. Please check your account at https://kilo.ai.`
+            ? 'Invalid or revoked Kilo AI key/token. Please copy a fresh one from app.kilo.ai/profile.'
+            : `Kilo AI returned HTTP ${res.status}. Please check your key at app.kilo.ai/profile.`
         );
       }
+      setKiloDeviceSession(null);
+      await signOutKiloOAuth().catch(() => {});
       setStoredManualKiloKey(trimmed);
       broadcastKiloSessionSync();
       setKiloKeyInput('');
@@ -5736,10 +5785,65 @@ export default function App() {
   const handleKiloDisconnect = async () => {
     setKiloError('');
     setKiloInfo('');
+    setKiloDeviceSession(null);
     clearStoredManualKiloKey();
     await signOutKiloOAuth().catch(() => {});
     broadcastKiloSessionSync();
     setKiloAuth(getKiloAuthState());
+  };
+
+  const formatDeviceCountdown = (secs: number) => {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
+
+  const renderKiloDeviceCodePanel = () => {
+    if (!kiloDeviceSession) return null;
+    return (
+      <div className="rounded-2xl border border-indigo-200 bg-indigo-50/80 p-3.5 text-slate-900">
+        <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-indigo-800">
+          <span>Approval Code</span>
+          <button
+            type="button"
+            onClick={() => {
+              setKiloDeviceSession(null);
+              setKiloDeviceCopied(false);
+            }}
+            className="text-[11px] font-semibold normal-case text-slate-500 hover:text-slate-800"
+          >
+            Cancel
+          </button>
+        </div>
+        <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-white px-3.5 py-2.5">
+          <code className="select-all font-mono text-lg font-extrabold tracking-[0.2em] text-slate-900">
+            {kiloDeviceSession.userCode}
+          </code>
+          <button
+            type="button"
+            onClick={() => void handleCopyKiloDeviceCode()}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+          >
+            {kiloDeviceCopied ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+            <span>{kiloDeviceCopied ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
+        <a
+          href={kiloDeviceSession.verificationUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-indigo-700"
+        >
+          <span>Open Kilo AI to Approve ↗</span>
+        </a>
+        <div className="mt-2 flex items-center justify-center gap-1.5 text-[11px] font-medium text-indigo-900">
+          <Loader2 size={12} className="animate-spin text-indigo-600" />
+          <span>
+            Waiting for approval (checking every 3s · expires in {formatDeviceCountdown(kiloDeviceSecondsLeft)})
+          </span>
+        </div>
+      </div>
+    );
   };
 
   const handleHostLiveOnPuter = async () => {
@@ -5779,13 +5883,16 @@ export default function App() {
                   {isKiloConnected ? '⚡ Kilo AI Connected' : '⚡ Connect Your Free Kilo AI Account'}
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                  Every creator runs on their own Kilo AI token bucket (GLM-5, DeepSeek V4.1, Qwen-Coder, Kimi K2) directly from the browser. Zero server AI bill.
+                  Every creator runs on their own Kilo AI token bucket directly from the browser. Zero server AI bill.
                 </p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => setShowKiloModal(false)}
+              onClick={() => {
+                setKiloDeviceSession(null);
+                setShowKiloModal(false);
+              }}
               aria-label="Close Kilo AI dialog"
               className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
@@ -5797,7 +5904,7 @@ export default function App() {
             <div className="mb-4 flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs">
               <div className="min-w-0">
                 <div className="font-bold text-emerald-900">
-                  {kiloAuth.mode === 'oauth' ? 'OAuth Connected' : 'Personal Key Connected'}
+                  {kiloAuth.mode === 'oauth' ? 'Kilo Account Connected' : 'Personal Token Connected'}
                 </div>
                 <div className="truncate text-[11px] text-emerald-700">
                   {kiloAuth.accountLabel || 'Kilo Account'} {kiloAuth.maskedKey ? `(${kiloAuth.maskedKey})` : ''}
@@ -5813,39 +5920,61 @@ export default function App() {
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={kiloBusy}
-            onClick={() => void handleKiloOAuthConnect()}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-sm font-bold text-white shadow-md transition-all hover:bg-slate-800 disabled:opacity-60"
-          >
-            {kiloBusy ? <Loader2 size={15} className="animate-spin" /> : <Zap size={15} className="text-amber-400" fill="currentColor" />}
-            <span>{isKiloConnected ? 'Switch Kilo AI Account (OAuth)' : 'Continue with Free Kilo AI'}</span>
-          </button>
+          {kiloDeviceSession ? (
+            renderKiloDeviceCodePanel()
+          ) : (
+            <button
+              type="button"
+              disabled={kiloDeviceBusy || kiloBusy}
+              onClick={() => void handleKiloDeviceConnect()}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-sm font-bold text-white shadow-md transition-all hover:bg-slate-800 disabled:opacity-60"
+            >
+              {kiloDeviceBusy ? (
+                <Loader2 size={15} className="animate-spin" />
+              ) : (
+                <Zap size={15} className="text-amber-400" fill="currentColor" />
+              )}
+              <span>
+                {kiloDeviceBusy
+                  ? 'Requesting Kilo device code...'
+                  : isKiloConnected
+                    ? '⚡ Switch Kilo AI Account'
+                    : '⚡ Connect Kilo AI'}
+              </span>
+            </button>
+          )}
+
+          {kiloInfo && (
+            <p role="status" className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
+              {kiloInfo}
+            </p>
+          )}
 
           <div className="my-4 flex items-center gap-3">
             <div className="h-px flex-1 bg-slate-200" />
             <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
-              or paste personal kilo key
+              or paste free kilo api key / token
             </span>
             <div className="h-px flex-1 bg-slate-200" />
           </div>
 
           <form onSubmit={e => void handleKiloManualKeySubmit(e)} className="space-y-2.5">
             <div className="flex items-center justify-between text-xs">
-              <label htmlFor="kilo-direct-api-key" className="font-bold text-slate-800">
-                Personal Kilo AI Key
+              <label htmlFor="kilo-direct-api-key" className="inline-flex items-center gap-1.5 font-bold text-slate-800">
+                <KeyRound size={12} className="text-amber-600" />
+                <span>Paste Free Kilo API Key / Token</span>
               </label>
               <a
-                href="https://kilo.ai"
+                href={KILO_API_KEYS_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="font-semibold text-indigo-600 hover:underline"
               >
-                Get free key at kilo.ai ↗
+                Get free token ↗
               </a>
             </div>
             <input
+              ref={kiloKeyInputRef}
               id="kilo-direct-api-key"
               type="password"
               value={kiloKeyInput}
@@ -5853,7 +5982,7 @@ export default function App() {
                 setKiloKeyInput(e.target.value);
                 if (kiloError) setKiloError('');
               }}
-              placeholder="Paste Kilo AI API key..."
+              placeholder="Paste Kilo AI API key or token..."
               autoComplete="off"
               spellCheck={false}
               disabled={kiloBusy}
@@ -5865,15 +5994,9 @@ export default function App() {
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-all hover:brightness-110 disabled:opacity-60"
             >
               {kiloBusy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
-              <span>{kiloBusy ? 'Verifying directly with Kilo AI...' : 'Verify & Connect Directly'}</span>
+              <span>{kiloBusy ? 'Verifying with Kilo AI...' : 'Verify & Save Token'}</span>
             </button>
           </form>
-
-          {kiloInfo && (
-            <p role="status" className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
-              {kiloInfo}
-            </p>
-          )}
 
           {kiloError && (
             <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
@@ -5882,7 +6005,7 @@ export default function App() {
           )}
 
           <p className="mt-3.5 text-center text-[11px] leading-relaxed text-slate-500">
-            Stored locally in your browser (localStorage &amp; IndexedDB). Never sent to our server.
+            Saved locally in your browser (localStorage &amp; IndexedDB). Never sent to our server.
           </p>
         </div>
       </div>
@@ -6035,7 +6158,7 @@ export default function App() {
                         {kiloAuth.accountLabel || 'Kilo Account'}
                       </div>
                       <div className="truncate text-[11px] text-slate-500">
-                        {kiloAuth.mode === 'oauth' ? 'Connected via Kilo AI OAuth' : 'Connected via personal Kilo API key'}
+                        {kiloAuth.mode === 'oauth' ? 'Connected via Kilo AI device login' : 'Connected via personal Kilo token'}
                         {kiloAuth.maskedKey ? ` · ${kiloAuth.maskedKey}` : ''}
                       </div>
                     </div>
@@ -6049,61 +6172,64 @@ export default function App() {
                   </button>
                 </div>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   <p className="text-xs leading-relaxed text-slate-600">
                     Connect your free Kilo AI account to generate games and apps directly from your browser on your own token bucket.
                   </p>
-                  <button
-                    type="button"
-                    disabled={kiloBusy}
-                    onClick={() => void handleKiloOAuthConnect()}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white shadow-sm transition-all hover:bg-slate-800 disabled:opacity-60"
-                  >
-                    {kiloBusy ? (
-                      <Loader2 size={15} className="animate-spin" />
-                    ) : (
-                      <Zap size={15} className="text-amber-400" fill="currentColor" />
-                    )}
-                    <span>{kiloBusy ? 'Redirecting to Kilo AI...' : '⚡ Connect Kilo AI'}</span>
-                  </button>
-
-                  <div className="flex items-center justify-between pt-0.5">
+                  {kiloDeviceSession ? (
+                    renderKiloDeviceCodePanel()
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => setDay1KeyOpen(v => !v)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                      disabled={kiloDeviceBusy || kiloBusy}
+                      onClick={() => void handleKiloDeviceConnect()}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white shadow-sm transition-all hover:bg-slate-800 disabled:opacity-60"
                     >
-                      <KeyRound size={12} />
-                      <span>Or paste a personal Kilo API key</span>
-                      <ChevronDown
-                        size={12}
-                        className={`transition-transform ${day1KeyOpen ? 'rotate-180' : ''}`}
-                      />
+                      {kiloDeviceBusy ? (
+                        <Loader2 size={15} className="animate-spin" />
+                      ) : (
+                        <Zap size={15} className="text-amber-400" fill="currentColor" />
+                      )}
+                      <span>{kiloDeviceBusy ? 'Requesting Kilo device code...' : '⚡ Connect Kilo AI'}</span>
                     </button>
-                    <a
-                      href="https://kilo.ai"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-xs font-semibold text-indigo-600 hover:underline"
-                    >
-                      Get free key ↗
-                    </a>
-                  </div>
+                  )}
 
-                  {day1KeyOpen && (
-                    <form onSubmit={e => void handleKiloManualKeySubmit(e)} className="flex flex-col gap-2 pt-1 sm:flex-row">
+                  {kiloInfo && (
+                    <p role="status" className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
+                      {kiloInfo}
+                    </p>
+                  )}
+
+                  <div className="rounded-xl border border-amber-200/90 bg-white p-3">
+                    <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+                      <label htmlFor="day1-kilo-api-key" className="inline-flex items-center gap-1.5 font-bold text-slate-800">
+                        <KeyRound size={12} className="text-amber-600" />
+                        <span>Paste Free Kilo API Key / Token</span>
+                      </label>
+                      <a
+                        href={KILO_API_KEYS_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 font-semibold text-indigo-600 hover:underline"
+                      >
+                        Get free token ↗
+                      </a>
+                    </div>
+                    <form onSubmit={e => void handleKiloManualKeySubmit(e)} className="flex flex-col gap-2 sm:flex-row">
                       <input
+                        ref={showKiloModal ? undefined : kiloKeyInputRef}
+                        id="day1-kilo-api-key"
                         type="password"
                         value={kiloKeyInput}
                         onChange={e => {
                           setKiloKeyInput(e.target.value);
                           if (kiloError) setKiloError('');
                         }}
-                        placeholder="Paste Kilo AI API key..."
+                        placeholder="Paste Kilo AI API key or token..."
                         autoComplete="off"
                         spellCheck={false}
                         disabled={kiloBusy}
-                        className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
+                        className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-amber-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-400/20"
                       />
                       <button
                         type="submit"
@@ -6111,14 +6237,14 @@ export default function App() {
                         className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-amber-600 disabled:opacity-60"
                       >
                         {kiloBusy ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
-                        <span>Verify &amp; Connect</span>
+                        <span>{kiloBusy ? 'Verifying...' : 'Verify & Connect'}</span>
                       </button>
                     </form>
-                  )}
+                  </div>
                 </div>
               )}
 
-              {kiloInfo && (
+              {isKiloConnected && kiloInfo && (
                 <p role="status" className="mt-2.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
                   {kiloInfo}
                 </p>

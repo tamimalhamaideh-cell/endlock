@@ -18,8 +18,8 @@ const RESPECTFUL_TONE_GUARDRAIL =
   'STRICT RESPECTFUL TONE RULE: Keep all text, labels, and copy completely clean, respectful, and polite in every language—never include profanity, swearing, or rude words.';
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
-const KILO_PROTECTED_RESOURCE_URL = 'https://api.kilo.ai/.well-known/oauth-protected-resource';
-const KILO_DEFAULT_AUTH_SERVER = 'https://uts.kiloapps.io';
+const KILO_DEVICE_AUTH_CODES_URL = 'https://api.kilo.ai/api/device-auth/codes';
+const KILO_DEVICE_CODE_RE = /^[A-Za-z0-9_-]{4,160}$/;
 
 interface IncomingChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -843,177 +843,222 @@ async function handleDbRequest(request: Request, env: Env, url: URL): Promise<Re
   );
 }
 
-function resolvePublicOrigin(request: Request, url: URL): string {
-  const host = (request.headers.get('x-forwarded-host') || request.headers.get('host') || url.host).trim();
-  const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
-  const proto = isLocal
-    ? url.protocol.replace(':', '') || 'http'
-    : 'https';
-  return `${proto}://${host}`;
+function getSameOriginCorsHeader(request: Request, url: URL): string | null {
+  const rawOrigin = request.headers.get('origin')?.trim();
+  if (!rawOrigin || rawOrigin === 'null') return null;
+
+  let originUrl: URL;
+  try {
+    originUrl = new URL(rawOrigin);
+  } catch {
+    return null;
+  }
+
+  const originHost = originUrl.host.toLowerCase();
+  const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHost);
+  if (originUrl.protocol !== 'https:' && !(isLocalHost && originUrl.protocol === 'http:')) {
+    return null;
+  }
+
+  const forwardedHost = (request.headers.get('x-forwarded-host') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const hostHeader = (request.headers.get('host') || '').trim().toLowerCase();
+  const urlHost = url.host.trim().toLowerCase();
+
+  const allowedHosts = new Set([forwardedHost, hostHeader, urlHost].filter(Boolean));
+  return allowedHosts.has(originHost) ? originUrl.origin : null;
 }
 
-function handleKiloClientMetadata(request: Request, url: URL): Response {
-  const origin = resolvePublicOrigin(request, url);
-  const clientId = `${origin}/api/kilo/client-metadata.json`;
-  return jsonResponse(
-    200,
-    {
-      client_id: clientId,
-      client_name: 'Endlock AI Studio',
-      client_uri: origin,
-      redirect_uris: [`${origin}/`, origin, `${origin}/auth-callback.html`],
-      grant_types: ['authorization_code', 'refresh_token'],
-      response_types: ['code'],
-      token_endpoint_auth_method: 'none',
-      scope: 'kilo-gateway:inference',
-    },
-    { 'Cache-Control': 'public, max-age=300' }
+function buildDeviceAuthHeaders(
+  request: Request,
+  url: URL,
+  extraHeaders?: Record<string, string>
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    ...SECURITY_HEADERS,
+    'Cache-Control': 'no-store',
+    Pragma: 'no-cache',
+    Vary: 'Origin',
+    ...extraHeaders,
+  };
+  const allowedOrigin = getSameOriginCorsHeader(request, url);
+  if (allowedOrigin) {
+    headers['Access-Control-Allow-Origin'] = allowedOrigin;
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Accept';
+    headers['Access-Control-Max-Age'] = '600';
+  }
+  return headers;
+}
+
+function deviceAuthJsonResponse(
+  request: Request,
+  url: URL,
+  status: number,
+  payload: unknown,
+  extraHeaders?: Record<string, string>
+): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: buildDeviceAuthHeaders(request, url, {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...extraHeaders,
+    }),
+  });
+}
+
+function sanitizeRelayVerificationUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'https:') return undefined;
+    if (host !== 'kilo.ai' && !host.endsWith('.kilo.ai')) return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function extractDeviceAuthCode(url: URL): { code: string | null; malformed: boolean } {
+  const queryCode = url.searchParams.get('code');
+  if (queryCode !== null) {
+    return { code: queryCode.trim(), malformed: false };
+  }
+
+  const prefix = '/api/kilo/device-auth/';
+  if (!url.pathname.startsWith(prefix)) {
+    return { code: null, malformed: false };
+  }
+
+  const rawSegment = url.pathname.slice(prefix.length).replace(/\/+$/, '');
+  if (!rawSegment) {
+    return { code: null, malformed: false };
+  }
+  if (rawSegment.includes('/')) {
+    return { code: null, malformed: true };
+  }
+
+  try {
+    return { code: decodeURIComponent(rawSegment).trim(), malformed: false };
+  } catch {
+    return { code: null, malformed: true };
+  }
+}
+
+function isKiloDeviceAuthPath(pathname: string): boolean {
+  return (
+    pathname === '/api/kilo/device-auth' ||
+    pathname === '/api/kilo/device-auth/' ||
+    pathname.startsWith('/api/kilo/device-auth/')
   );
 }
 
-async function fetchDiscoveredKiloOAuthMetadata(signal?: AbortSignal): Promise<{
-  resource: string;
-  issuer: string;
-  authorization_endpoint: string;
-  token_endpoint: string;
-  revocation_endpoint: string;
-  scopes_supported: string[];
-}> {
-  let authServer = KILO_DEFAULT_AUTH_SERVER;
-  let resource = 'https://app.kilo.ai';
-  let scopesSupported = ['kilo-gateway:inference'];
-
-  try {
-    const res = await fetch(KILO_PROTECTED_RESOURCE_URL, { method: 'GET', signal });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        resource?: string;
-        authorization_servers?: string[];
-        scopes_supported?: string[];
-      };
-      if (typeof data.resource === 'string' && data.resource.startsWith('https://')) {
-        resource = data.resource;
-      }
-      if (Array.isArray(data.authorization_servers) && data.authorization_servers[0]?.startsWith('https://')) {
-        authServer = data.authorization_servers[0].replace(/\/+$/, '');
-      }
-      if (Array.isArray(data.scopes_supported) && data.scopes_supported.length > 0) {
-        scopesSupported = data.scopes_supported.filter(s => typeof s === 'string');
-      }
-    }
-  } catch {
-    // fallback to default Kilo authorization server
-  }
-
-  try {
-    const authRes = await fetch(`${authServer}/.well-known/oauth-authorization-server`, {
-      method: 'GET',
-      signal,
+export async function handleKiloDeviceAuthRelay(request: Request, url: URL): Promise<Response> {
+  const method = request.method.toUpperCase();
+  if (method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildDeviceAuthHeaders(request, url),
     });
-    if (authRes.ok) {
-      const meta = (await authRes.json()) as {
-        issuer?: string;
-        authorization_endpoint?: string;
-        token_endpoint?: string;
-        revocation_endpoint?: string;
-      };
-      return {
-        resource,
-        issuer: meta.issuer || authServer,
-        authorization_endpoint: meta.authorization_endpoint || `${authServer}/authorize`,
-        token_endpoint: meta.token_endpoint || `${authServer}/token`,
-        revocation_endpoint: meta.revocation_endpoint || `${authServer}/revoke`,
-        scopes_supported: scopesSupported,
-      };
-    }
-  } catch {
-    // fallback to defaults below
   }
 
-  return {
-    resource,
-    issuer: authServer,
-    authorization_endpoint: `${authServer}/authorize`,
-    token_endpoint: `${authServer}/token`,
-    revocation_endpoint: `${authServer}/revoke`,
-    scopes_supported: scopesSupported,
-  };
-}
-
-async function handleKiloOAuthMetadata(request: Request): Promise<Response> {
-  const meta = await fetchDiscoveredKiloOAuthMetadata(request.signal);
-  return jsonResponse(200, meta, { 'Cache-Control': 'no-store' });
-}
-
-async function handleKiloTokenProxy(request: Request): Promise<Response> {
-  if (request.method.toUpperCase() !== 'POST') {
-    return jsonResponse(405, { error: 'Method not allowed' }, { Allow: 'POST, OPTIONS' });
+  if (method !== 'POST' && method !== 'GET') {
+    return deviceAuthJsonResponse(
+      request,
+      url,
+      405,
+      { error: 'Method not allowed.' },
+      { Allow: 'GET, POST, OPTIONS' }
+    );
   }
 
-  let body: Record<string, unknown>;
-  try {
-    const raw = (await request.text()).trim();
-    body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  } catch {
-    return jsonResponse(400, { error: 'Invalid JSON request body.' });
-  }
+  let upstreamUrl = KILO_DEVICE_AUTH_CODES_URL;
+  let fetchInit: RequestInit;
 
-  const grantType =
-    typeof body.grant_type === 'string' ? body.grant_type.trim() : 'authorization_code';
-  const clientId = typeof body.client_id === 'string' ? body.client_id.trim() : '';
-  if (!clientId) {
-    return jsonResponse(400, { error: 'Missing client_id.' });
-  }
-
-  const meta = await fetchDiscoveredKiloOAuthMetadata(request.signal);
-  const allowedOrigin = new URL(meta.issuer).origin;
-  const targetEndpoint =
-    typeof body.token_endpoint === 'string' && body.token_endpoint.startsWith(`${allowedOrigin}/`)
-      ? body.token_endpoint
-      : meta.token_endpoint;
-
-  const form = new URLSearchParams();
-  form.set('grant_type', grantType);
-  form.set('client_id', clientId);
-
-  if (grantType === 'refresh_token') {
-    const refreshToken = typeof body.refresh_token === 'string' ? body.refresh_token.trim() : '';
-    if (!refreshToken) {
-      return jsonResponse(400, { error: 'Missing refresh_token.' });
-    }
-    form.set('refresh_token', refreshToken);
-  } else {
-    const code = typeof body.code === 'string' ? body.code.trim() : '';
-    const codeVerifier = typeof body.code_verifier === 'string' ? body.code_verifier.trim() : '';
-    const redirectUri = typeof body.redirect_uri === 'string' ? body.redirect_uri.trim() : '';
-    if (!code || !codeVerifier || !redirectUri) {
-      return jsonResponse(400, { error: 'Missing code, code_verifier, or redirect_uri.' });
-    }
-    form.set('code', code);
-    form.set('code_verifier', codeVerifier);
-    form.set('redirect_uri', redirectUri);
-  }
-
-  try {
-    const upstreamRes = await fetch(targetEndpoint, {
+  if (method === 'POST') {
+    fetchInit = {
       method: 'POST',
-      signal: request.signal,
       headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: form.toString(),
+      body: '{}',
+      redirect: 'error',
+    };
+  } else {
+    const { code, malformed } = extractDeviceAuthCode(url);
+    if (malformed || !code || !KILO_DEVICE_CODE_RE.test(code)) {
+      return deviceAuthJsonResponse(request, url, 400, {
+        error: 'Invalid or missing device code.',
+      });
+    }
+    upstreamUrl = `${KILO_DEVICE_AUTH_CODES_URL}/${encodeURIComponent(code)}`;
+    fetchInit = {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+      },
+      redirect: 'error',
+    };
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 8000);
+  const onClientAbort = () => controller.abort();
+  request.signal?.addEventListener?.('abort', onClientAbort, { once: true });
+
+  try {
+    const upstreamRes = await fetch(upstreamUrl, {
+      ...fetchInit,
+      signal: controller.signal,
     });
     const rawText = await upstreamRes.text();
     let parsed: unknown = {};
-    try {
-      parsed = rawText ? JSON.parse(rawText) : {};
-    } catch {
-      parsed = { error: 'invalid_response', error_description: rawText.slice(0, 200) };
+    if (rawText.trim()) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = { error: 'Unexpected response from Kilo device authorization service.' };
+      }
     }
-    return jsonResponse(upstreamRes.status, parsed, { 'Cache-Control': 'no-store' });
+
+    if (method === 'POST' && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = { ...(parsed as Record<string, unknown>) };
+      for (const field of ['verificationUrl', 'verification_uri', 'verification_uri_complete']) {
+        if (field in record) {
+          const safeUrl = sanitizeRelayVerificationUrl(record[field]);
+          if (safeUrl) {
+            record[field] = safeUrl;
+          } else {
+            delete record[field];
+          }
+        }
+      }
+      parsed = record;
+    }
+
+    return deviceAuthJsonResponse(request, url, upstreamRes.status, parsed);
   } catch {
-    return jsonResponse(502, { error: 'Failed to reach Kilo OAuth token endpoint.' });
+    if (timedOut) {
+      return deviceAuthJsonResponse(request, url, 504, {
+        error: 'Kilo device authorization request timed out.',
+      });
+    }
+    return deviceAuthJsonResponse(request, url, 502, {
+      error: 'Failed to reach Kilo device authorization service.',
+    });
+  } finally {
+    clearTimeout(timeoutId);
+    request.signal?.removeEventListener?.('abort', onClientAbort);
   }
 }
 
@@ -2295,7 +2340,11 @@ const SWR_CACHE_HEADER = 'public, s-maxage=60, stale-while-revalidate=300';
 
 export default {
   async fetch(request: Request, env: Env, ctx?: { waitUntil?: (p: Promise<unknown>) => void }): Promise<Response> {
+    const url = new URL(request.url);
     if (request.method.toUpperCase() === 'OPTIONS') {
+      if (isKiloDeviceAuthPath(url.pathname)) {
+        return handleKiloDeviceAuthRelay(request, url);
+      }
       return new Response(null, {
         status: 204,
         headers: {
@@ -2304,8 +2353,6 @@ export default {
         },
       });
     }
-
-    const url = new URL(request.url);
     if (url.pathname === '/api/multiplayer' || url.pathname === '/api/multiplayer/') {
       return handleMultiplayerRequest(request, env, url);
     }
@@ -2324,52 +2371,15 @@ export default {
     if (url.pathname === '/api/feedback' || url.pathname === '/api/feedback/') {
       return handleFeedbackRequest(request, env, url);
     }
-    if (url.pathname === '/api/kilo/client-metadata.json') {
-      return handleKiloClientMetadata(request, url);
-    }
-    if (url.pathname === '/api/kilo/oauth-metadata') {
-      return handleKiloOAuthMetadata(request);
-    }
-    if (url.pathname === '/api/kilo/token') {
-      return handleKiloTokenProxy(request);
+    if (
+      url.pathname === '/api/kilo/device-auth' ||
+      url.pathname === '/api/kilo/device-auth/' ||
+      url.pathname.startsWith('/api/kilo/device-auth/')
+    ) {
+      return handleKiloDeviceAuthRelay(request, url);
     }
     if (url.pathname.startsWith('/api/')) {
       return handleApiRequest(request);
-    }
-
-    if (url.pathname === '/auth-callback.html' || url.pathname === '/auth-callback') {
-      const hasOAuthParams =
-        url.searchParams.has('code') ||
-        url.searchParams.has('state') ||
-        url.searchParams.has('error') ||
-        url.searchParams.has('access_token') ||
-        url.searchParams.has('token');
-      const forwardHtml = `<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8" /><title>Completing Kilo AI Sign-In</title></head>
-<body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f8fafc;color:#0f172a;">
-<p>Completing Kilo AI authorization…</p>
-<script>
-(function(){
-  try {
-    var target = '/' + (window.location.search || '') + (window.location.hash || '');
-    window.location.replace(target);
-  } catch (e) {
-    window.location.href = '/';
-  }
-})();
-</script>
-</body>
-</html>`;
-      return new Response(forwardHtml, {
-        status: 200,
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-          ...SECURITY_HEADERS,
-          ...(hasOAuthParams ? { 'X-Kilo-Callback-Forward': 'same-tab' } : {}),
-        },
-      });
     }
 
     const isOAuthCallbackUrl =
