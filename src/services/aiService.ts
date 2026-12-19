@@ -24,7 +24,14 @@ import {
   isSupportedLanguage,
   type LanguageCode,
 } from '@/i18n/translations';
-import { ensureFreshKiloToken, getActiveKiloToken } from '@/services/kiloAuth';
+import {
+  discoverKiloOAuthMetadata,
+  ensureFreshKiloToken,
+  getActiveKiloToken,
+  KILO_GATEWAY_SCOPE,
+  KILO_OAUTH_STORAGE_KEY,
+  type KiloOAuthSession,
+} from '@/services/kiloAuth';
 import { sanitizeScriptTypeScript } from '@/utils/stripTypeScript';
 import { calculatePromptCost } from '@/utils/buildCredits';
 import { getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
@@ -627,9 +634,554 @@ export function notifyKiloAuthRequired(): void {
   }
 }
 
+export const KILO_SESSION_UPDATED_EVENT = 'endlock:kilo-session-updated';
+export const KILO_SYNC_STORAGE_KEY = 'endlock_kilo_sync_v1';
+const KILO_PKCE_PENDING_STORAGE_KEY = 'endlock_kilo_pkce_pending_v1';
+const KILO_PKCE_TTL_MS = 10 * 60 * 1000;
+
+interface PendingKiloPkceRecord {
+  state: string;
+  verifier: string;
+  clientId: string;
+  redirectUri: string;
+  tokenEndpoint: string;
+  revocationEndpoint?: string;
+  createdAt: number;
+  fromIframe?: boolean;
+}
+
+function kiloBase64UrlEncode(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function kiloRandomUrlSafe(byteLength = 32): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return kiloBase64UrlEncode(bytes);
+}
+
+async function createKiloPkcePair(): Promise<{ verifier: string; challenge: string }> {
+  const verifier = kiloRandomUrlSafe(48);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  return { verifier, challenge: kiloBase64UrlEncode(new Uint8Array(digest)) };
+}
+
+function decodeKiloJwtLabel(token: string): string | undefined {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return undefined;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const json = JSON.parse(atob(padded)) as {
+      email?: unknown;
+      preferred_username?: unknown;
+      name?: unknown;
+      sub?: unknown;
+    };
+    const candidate =
+      (typeof json.email === 'string' && json.email.trim()) ||
+      (typeof json.preferred_username === 'string' && json.preferred_username.trim()) ||
+      (typeof json.name === 'string' && json.name.trim()) ||
+      (typeof json.sub === 'string' && json.sub.trim()) ||
+      '';
+    if (!candidate) return undefined;
+    if (candidate.includes('@')) {
+      const [local, domain] = candidate.split('@');
+      if (local && domain) {
+        return `${'.'.repeat(Math.min(Math.max(local.length, 3), 9))}@${domain}`;
+      }
+    }
+    return candidate.length > 24 ? `${candidate.slice(0, 12)}…` : candidate;
+  } catch {
+    return undefined;
+  }
+}
+
+function savePendingKiloPkce(record: PendingKiloPkceRecord): void {
+  const raw = JSON.stringify(record);
+  try {
+    sessionStorage.setItem(KILO_PKCE_PENDING_STORAGE_KEY, raw);
+  } catch {
+    // ignore storage failure
+  }
+  try {
+    localStorage.setItem(KILO_PKCE_PENDING_STORAGE_KEY, raw);
+  } catch {
+    // ignore storage failure
+  }
+}
+
+function readPendingKiloPkce(): PendingKiloPkceRecord | null {
+  for (const store of [
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+    typeof localStorage !== 'undefined' ? localStorage : null,
+  ]) {
+    if (!store) continue;
+    try {
+      const raw = store.getItem(KILO_PKCE_PENDING_STORAGE_KEY);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Partial<PendingKiloPkceRecord>;
+      if (
+        parsed &&
+        typeof parsed.state === 'string' &&
+        typeof parsed.verifier === 'string' &&
+        typeof parsed.clientId === 'string' &&
+        typeof parsed.redirectUri === 'string' &&
+        typeof parsed.tokenEndpoint === 'string' &&
+        typeof parsed.createdAt === 'number'
+      ) {
+        return parsed as PendingKiloPkceRecord;
+      }
+    } catch {
+      // ignore parse failure
+    }
+  }
+  return null;
+}
+
+function clearPendingKiloPkce(): void {
+  try {
+    sessionStorage.removeItem(KILO_PKCE_PENDING_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    localStorage.removeItem(KILO_PKCE_PENDING_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function broadcastKiloSessionSync(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(KILO_SYNC_STORAGE_KEY, String(Date.now()));
+  } catch {
+    // ignore
+  }
+  try {
+    window.dispatchEvent(new CustomEvent(KILO_SESSION_UPDATED_EVENT));
+  } catch {
+    // ignore
+  }
+}
+
+function persistKiloOAuthSession(session: KiloOAuthSession): void {
+  try {
+    localStorage.setItem(KILO_OAUTH_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // ignore
+  }
+  broadcastKiloSessionSync();
+}
+
+/**
+ * Starts Kilo AI OAuth 2.1 PKCE via reliable same-tab redirect (zero window.opener reliance).
+ * Returns directly to `${window.location.origin}/` where completeKiloOAuthCallbackFromUrl()
+ * captures the code/token automatically on load.
+ */
+export async function startKiloSameTabOAuth(): Promise<{ mode: 'redirect' | 'new-tab' }> {
+  if (typeof window === 'undefined') {
+    throw new Error('Kilo AI sign-in must run in the browser.');
+  }
+  const origin = window.location.origin;
+  if (!origin.startsWith('https://')) {
+    throw new Error(
+      'Kilo OAuth 2.1 requires an HTTPS URL. On http://localhost, paste a free personal Kilo API key from https://kilo.ai below.'
+    );
+  }
+
+  const isInIframe = (() => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+
+  const [metadata, pkce] = await Promise.all([
+    discoverKiloOAuthMetadata(),
+    createKiloPkcePair(),
+  ]);
+
+  if (!metadata.authorization_endpoint.startsWith('https://')) {
+    throw new Error('Kilo OAuth authorization endpoint is unavailable right now.');
+  }
+
+  const state = kiloRandomUrlSafe(24);
+  const clientId = `${origin}/api/kilo/client-metadata.json`;
+  const redirectUri = `${origin}/`;
+
+  savePendingKiloPkce({
+    state,
+    verifier: pkce.verifier,
+    clientId,
+    redirectUri,
+    tokenEndpoint: metadata.token_endpoint,
+    revocationEndpoint: metadata.revocation_endpoint,
+    createdAt: Date.now(),
+    fromIframe: isInIframe,
+  });
+
+  const authUrl = new URL(metadata.authorization_endpoint);
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('client_id', clientId);
+  authUrl.searchParams.set('redirect_uri', redirectUri);
+  authUrl.searchParams.set('scope', KILO_GATEWAY_SCOPE);
+  authUrl.searchParams.set('code_challenge', pkce.challenge);
+  authUrl.searchParams.set('code_challenge_method', 'S256');
+  authUrl.searchParams.set('state', state);
+
+  const targetUrl = authUrl.toString();
+  if (isInIframe) {
+    // OAuth providers block cross-origin iframes (X-Frame-Options). Open directly without
+    // relying on window.opener; completion syncs back via the cross-tab storage event.
+    const tab = window.open(targetUrl, 'endlock_kilo_oauth_tab');
+    if (tab) {
+      return { mode: 'new-tab' };
+    }
+  }
+
+  window.location.href = targetUrl;
+  return { mode: 'redirect' };
+}
+
+/**
+ * Captures Kilo AI OAuth callback parameters (code/state or access_token/token) directly
+ * from the page URL on load, cleans sensitive params from history, and exchanges PKCE code.
+ */
+export async function completeKiloOAuthCallbackFromUrl(): Promise<
+  | { status: 'none' }
+  | { status: 'connected'; openedFromIframe: boolean }
+  | { status: 'error'; error: string }
+> {
+  if (typeof window === 'undefined') return { status: 'none' };
+
+  const currentUrl = new URL(window.location.href);
+  const searchParams = currentUrl.searchParams;
+  const rawHash = currentUrl.hash.startsWith('#') ? currentUrl.hash.slice(1) : '';
+  const hashParams = new URLSearchParams(rawHash);
+
+  const code = (searchParams.get('code') || hashParams.get('code') || '').trim();
+  const state = (searchParams.get('state') || hashParams.get('state') || '').trim();
+  const directToken = (
+    searchParams.get('access_token') ||
+    searchParams.get('token') ||
+    hashParams.get('access_token') ||
+    hashParams.get('token') ||
+    ''
+  ).trim();
+  const error = (searchParams.get('error') || hashParams.get('error') || '').trim();
+  const errorDescription = (
+    searchParams.get('error_description') ||
+    hashParams.get('error_description') ||
+    ''
+  ).trim();
+  const expiresInRaw = Number(searchParams.get('expires_in') || hashParams.get('expires_in') || 0);
+
+  if (!code && !directToken && !error) {
+    return { status: 'none' };
+  }
+
+  // Strip OAuth callback params from URL immediately so refresh never replays them
+  for (const key of ['code', 'state', 'error', 'error_description', 'access_token', 'token', 'expires_in', 'scope', 'token_type']) {
+    searchParams.delete(key);
+    hashParams.delete(key);
+  }
+  const remainingHash = hashParams.toString();
+  const remainingSearch = searchParams.toString();
+  const cleanUrl = `${currentUrl.pathname}${remainingSearch ? `?${remainingSearch}` : ''}${remainingHash ? `#${remainingHash}` : ''}`;
+  try {
+    window.history.replaceState({}, document.title, cleanUrl);
+  } catch {
+    // ignore history restriction
+  }
+
+  const pending = readPendingKiloPkce();
+  clearPendingKiloPkce();
+
+  if (error) {
+    return { status: 'error', error: errorDescription || error || 'Kilo AI authorization was declined.' };
+  }
+
+  if (!pending || Date.now() - pending.createdAt > KILO_PKCE_TTL_MS) {
+    return {
+      status: 'error',
+      error: 'Kilo AI authorization expired. Please click Connect Kilo AI to try again.',
+    };
+  }
+
+  if (!state || state !== pending.state) {
+    return {
+      status: 'error',
+      error: 'Invalid Kilo AI authorization state. Please try connecting again.',
+    };
+  }
+
+  if (directToken) {
+    persistKiloOAuthSession({
+      accessToken: directToken,
+      expiresAt: expiresInRaw > 0 ? Date.now() + expiresInRaw * 1000 : undefined,
+      scope: KILO_GATEWAY_SCOPE,
+      accountLabel: decodeKiloJwtLabel(directToken) || 'Kilo Account',
+      connectedAt: Date.now(),
+      tokenEndpoint: pending.tokenEndpoint,
+      revocationEndpoint: pending.revocationEndpoint,
+      clientId: pending.clientId,
+    });
+    return { status: 'connected', openedFromIframe: Boolean(pending.fromIframe) };
+  }
+
+  const payload = {
+    grant_type: 'authorization_code',
+    code,
+    code_verifier: pending.verifier,
+    redirect_uri: pending.redirectUri,
+    client_id: pending.clientId,
+  };
+
+  interface TokenResp {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    scope?: string;
+    error?: string;
+    error_description?: string;
+  }
+
+  let tokenJson: TokenResp | null = null;
+  try {
+    const proxyRes = await fetch('/api/kilo/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token_endpoint: pending.tokenEndpoint, ...payload }),
+    });
+    const parsed = (await proxyRes.json().catch(() => ({}))) as TokenResp;
+    if (proxyRes.ok && parsed.access_token) {
+      tokenJson = parsed;
+    } else if (proxyRes.status !== 404 && proxyRes.status !== 405 && parsed.error) {
+      return { status: 'error', error: parsed.error_description || parsed.error };
+    }
+  } catch {
+    // fall through to direct token_endpoint exchange
+  }
+
+  if (!tokenJson?.access_token) {
+    try {
+      const directRes = await fetch(pending.tokenEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: new URLSearchParams(payload).toString(),
+      });
+      const parsed = (await directRes.json().catch(() => ({}))) as TokenResp;
+      if (!directRes.ok || !parsed.access_token) {
+        return {
+          status: 'error',
+          error:
+            parsed.error_description ||
+            parsed.error ||
+            `Kilo AI token exchange failed (HTTP ${directRes.status}). Please retry or paste a personal Kilo API key.`,
+        };
+      }
+      tokenJson = parsed;
+    } catch {
+      return {
+        status: 'error',
+        error: 'Could not reach Kilo AI to finish sign-in. Please retry or paste a personal Kilo API key.',
+      };
+    }
+  }
+
+  const accessToken = tokenJson?.access_token;
+  if (!accessToken) {
+    return {
+      status: 'error',
+      error: 'Kilo AI did not return an access token. Please retry or paste a personal Kilo API key.',
+    };
+  }
+
+  persistKiloOAuthSession({
+    accessToken,
+    refreshToken: tokenJson.refresh_token,
+    expiresAt:
+      typeof tokenJson.expires_in === 'number'
+        ? Date.now() + tokenJson.expires_in * 1000
+        : undefined,
+    scope: tokenJson.scope || KILO_GATEWAY_SCOPE,
+    accountLabel: decodeKiloJwtLabel(accessToken) || 'Kilo Account',
+    connectedAt: Date.now(),
+    tokenEndpoint: pending.tokenEndpoint,
+    revocationEndpoint: pending.revocationEndpoint,
+    clientId: pending.clientId,
+  });
+
+  return { status: 'connected', openedFromIframe: Boolean(pending.fromIframe) };
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Error Local IndexedDB Vault (Default alongside localStorage)
+// ---------------------------------------------------------------------------
+
+const LOCAL_IDB_NAME = 'endlock_local_vault_v1';
+const LOCAL_IDB_STORE = 'kv';
+
+function openLocalVaultDb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise(resolve => {
+    try {
+      const req = indexedDB.open(LOCAL_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(LOCAL_IDB_STORE)) {
+          db.createObjectStore(LOCAL_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function readLocalIdbValue(key: string): Promise<string | null> {
+  const db = await openLocalVaultDb();
+  if (!db) return null;
+  return new Promise(resolve => {
+    try {
+      const tx = db.transaction(LOCAL_IDB_STORE, 'readonly');
+      const req = tx.objectStore(LOCAL_IDB_STORE).get(key);
+      req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function writeLocalIdbValue(key: string, value: string): Promise<void> {
+  const db = await openLocalVaultDb();
+  if (!db) return;
+  await new Promise<void>(resolve => {
+    try {
+      const tx = db.transaction(LOCAL_IDB_STORE, 'readwrite');
+      tx.objectStore(LOCAL_IDB_STORE).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Puter.js Overlay DOM Guard & On-Demand Hosting Publisher (0 AI Tokens)
+// ---------------------------------------------------------------------------
+
+const PUTER_USAGE_OVERLAY_RE =
+  /out of usage|usage limit|low balance|out of credits|upgrade your|upgrade plan|quota exceeded|insufficient balance|add funds/i;
+
+export function setPuterUserActionActive(active: boolean): void {
+  if (typeof window === 'undefined') return;
+  (window as unknown as { __ENDLOCK_PUTER_USER_ACTION__?: boolean }).__ENDLOCK_PUTER_USER_ACTION__ = active;
+}
+
+/**
+ * Immediately removes any Puter.js 'Out of Usage' / 'Upgrade' overlay if Puter's script
+ * ever injects one into the document outside #root.
+ */
+export function installPuterOverlayGuard(): () => void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return () => {};
+  }
+
+  const shouldRemoveNode = (node: Element): boolean => {
+    const root = document.getElementById('root');
+    if (root && (node === root || root.contains(node))) return false;
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'html' || tag === 'head' || tag === 'body' || tag === 'script' || tag === 'style' || tag === 'link') {
+      return false;
+    }
+
+    const userActionActive = Boolean(
+      (window as unknown as { __ENDLOCK_PUTER_USER_ACTION__?: boolean }).__ENDLOCK_PUTER_USER_ACTION__
+    );
+    const idAndClass = `${node.id || ''} ${typeof node.className === 'string' ? node.className : ''}`;
+    const srcAttr = node.getAttribute('src') || '';
+    const isPuterTagged =
+      /puter/i.test(tag) ||
+      /puter/i.test(idAndClass) ||
+      /puter\.com/i.test(srcAttr) ||
+      Boolean(node.querySelector?.('iframe[src*="puter.com"], [class*="puter"], [id*="puter"]'));
+
+    if (!isPuterTagged) {
+      const style = window.getComputedStyle(node);
+      if (style.position !== 'fixed') return false;
+      const text = `${node.textContent || ''} ${node.shadowRoot?.textContent || ''}`;
+      return /puter/i.test(text) && PUTER_USAGE_OVERLAY_RE.test(text);
+    }
+
+    const text = `${node.textContent || ''} ${node.shadowRoot?.textContent || ''}`;
+    if (PUTER_USAGE_OVERLAY_RE.test(text)) return true;
+    // Remove unsolicited Puter modal/iframe overlays when user did NOT click Cloud Sync / Publish
+    if (!userActionActive && (tag === 'iframe' || /modal|dialog|overlay|popup|backdrop/i.test(idAndClass))) {
+      return true;
+    }
+    return false;
+  };
+
+  const sweep = () => {
+    try {
+      const body = document.body;
+      if (!body) return;
+      let removed = false;
+      for (const child of Array.from(body.children)) {
+        if (shouldRemoveNode(child)) {
+          child.remove();
+          removed = true;
+        }
+      }
+      for (const el of Array.from(document.querySelectorAll('iframe[src*="puter.com"], [id*="puter"], [class*="puter-dialog"], [class*="puter-modal"], [class*="puter-overlay"]'))) {
+        if (shouldRemoveNode(el)) {
+          el.remove();
+          removed = true;
+        }
+      }
+      if (removed && document.body.style.overflow === 'hidden') {
+        document.body.style.overflow = '';
+      }
+    } catch {
+      // ignore DOM sweep errors
+    }
+  };
+
+  sweep();
+  const observer = new MutationObserver(mutations => {
+    const root = document.getElementById('root');
+    const hasExternalAddition = mutations.some(m => {
+      if (m.addedNodes.length === 0) return false;
+      if (!root) return true;
+      return !(m.target === root || root.contains(m.target));
+    });
+    if (hasExternalAddition) sweep();
+  });
+  observer.observe(document.documentElement, { childList: true, subtree: true });
+  return () => observer.disconnect();
+}
+
 /**
  * Puter.js Outer-Shell Live Hosting Publisher (0 AI Tokens):
  * Writes the built single-file app/game HTML to puter.fs and publishes a live shareable URL via puter.hosting.create.
+ * Invoked ONLY when the user explicitly clicks Host Live / Publish.
  */
 export async function publishProjectToPuterHosting(
   html: string,
@@ -659,6 +1211,7 @@ export async function publishProjectToPuterHosting(
     };
   }
 
+  setPuterUserActionActive(true);
   try {
     if (puter.auth?.isSignedIn && !puter.auth.isSignedIn() && puter.auth.signIn) {
       await puter.auth.signIn();
@@ -684,6 +1237,8 @@ export async function publishProjectToPuterHosting(
       mode: 'puter-hosting',
       error: err instanceof Error ? err.message : 'Could not publish via Puter Hosting.',
     };
+  } finally {
+    setPuterUserActionActive(false);
   }
 }
 
@@ -2089,7 +2644,10 @@ export async function discoverFreePuterModels(options?: {
   forceRefresh?: boolean;
   signal?: AbortSignal;
 }): Promise<string[]> {
-  if (isPuterAccountTemporarilyExhausted()) {
+  // Puter AI is disabled for model discovery (prevents Puter 'Out of Usage' overlays on load).
+  const isPuterAiDiscoveryAllowed = (): boolean => false;
+  if (!isPuterAiDiscoveryAllowed()) {
+    void options;
     return [];
   }
   const now = Date.now();
@@ -2176,12 +2734,7 @@ export function extractPuterErrorDetail(val: unknown): string {
   return '';
 }
 
-// Startup warm-up: silently discover newest $0 free Puter.js models without blocking or throwing
-if (typeof window !== 'undefined') {
-  setTimeout(() => {
-    void discoverFreePuterModels().catch(() => []);
-  }, 0);
-}
+// Startup Puter.js auto-discovery removed so Puter.js never auto-initializes on page load.
 
 function getPuterAiChat(): ((input: unknown, options?: unknown) => Promise<unknown> | unknown) | null {
   if (typeof window === 'undefined') return null;

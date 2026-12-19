@@ -104,6 +104,7 @@ const CORS_HEADERS: Record<string, string> = {
 const SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'SAMEORIGIN',
+  'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
 };
@@ -860,7 +861,7 @@ function handleKiloClientMetadata(request: Request, url: URL): Response {
       client_id: clientId,
       client_name: 'Endlock AI Studio',
       client_uri: origin,
-      redirect_uris: [`${origin}/auth-callback.html`],
+      redirect_uris: [`${origin}/`, origin, `${origin}/auth-callback.html`],
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
       token_endpoint_auth_method: 'none',
@@ -2336,20 +2337,69 @@ export default {
       return handleApiRequest(request);
     }
 
+    if (url.pathname === '/auth-callback.html' || url.pathname === '/auth-callback') {
+      const hasOAuthParams =
+        url.searchParams.has('code') ||
+        url.searchParams.has('state') ||
+        url.searchParams.has('error') ||
+        url.searchParams.has('access_token') ||
+        url.searchParams.has('token');
+      const forwardHtml = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>Completing Kilo AI Sign-In</title></head>
+<body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f8fafc;color:#0f172a;">
+<p>Completing Kilo AI authorization…</p>
+<script>
+(function(){
+  try {
+    var target = '/' + (window.location.search || '') + (window.location.hash || '');
+    window.location.replace(target);
+  } catch (e) {
+    window.location.href = '/';
+  }
+})();
+</script>
+</body>
+</html>`;
+      return new Response(forwardHtml, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          ...SECURITY_HEADERS,
+          ...(hasOAuthParams ? { 'X-Kilo-Callback-Forward': 'same-tab' } : {}),
+        },
+      });
+    }
+
+    const isOAuthCallbackUrl =
+      url.searchParams.has('code') ||
+      url.searchParams.has('state') ||
+      url.searchParams.has('error') ||
+      url.searchParams.has('access_token') ||
+      url.searchParams.has('token');
+
     const edgeCache =
-      typeof caches !== 'undefined' && (caches as unknown as { default?: Cache }).default
+      !isOAuthCallbackUrl &&
+      typeof caches !== 'undefined' &&
+      (caches as unknown as { default?: Cache }).default
         ? (caches as unknown as { default: Cache }).default
         : null;
     if (edgeCache && request.method.toUpperCase() === 'GET') {
       try {
         const hit = await edgeCache.match(request);
-        if (hit) return hit;
+        if (hit) return withSecurityHeaders(hit);
       } catch {
         // ignore cache read errors
       }
     }
 
     const assetRes = withSecurityHeaders(await env.ASSETS.fetch(request));
+    if (isOAuthCallbackUrl) {
+      const noStoreRes = new Response(assetRes.body, assetRes);
+      noStoreRes.headers.set('Cache-Control', 'no-store');
+      return noStoreRes;
+    }
     if (edgeCache && request.method.toUpperCase() === 'GET' && assetRes.ok) {
       try {
         const cachedCopy = new Response(assetRes.clone().body, assetRes);

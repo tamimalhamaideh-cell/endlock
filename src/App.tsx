@@ -42,10 +42,13 @@ import {
   decomposePromptIntoSprints,
   extractProjectMapJson,
   generateCode,
+  broadcastKiloSessionSync,
+  completeKiloOAuthCallbackFromUrl,
   generatePlan,
   getByokProviderLabel,
   getSelectedModelTier,
   getStoredByokConfig,
+  installPuterOverlayGuard,
   isComplexMultiFeaturePrompt,
   isCreditOrQuotaError,
   isGameBuildPrompt,
@@ -53,10 +56,16 @@ import {
   isValidRealEmail,
   KILO_AUTH_REQUIRED_EVENT,
   KILO_DIRECT_GATEWAY_URL,
+  KILO_SESSION_UPDATED_EVENT,
+  KILO_SYNC_STORAGE_KEY,
   mergePlanBullets,
   publishProjectToPuterHosting,
+  readLocalIdbValue,
+  setPuterUserActionActive,
   setSelectedModelTier,
+  startKiloSameTabOAuth,
   subscribeQuotaUpdates,
+  writeLocalIdbValue,
   type BuildActivityInput,
   type ByokConfig,
   type ClarifyingQuestion,
@@ -68,8 +77,9 @@ import {
 import {
   clearStoredManualKiloKey,
   getKiloAuthState,
+  KILO_MANUAL_KEY_STORAGE_KEY,
+  KILO_OAUTH_STORAGE_KEY,
   setStoredManualKiloKey,
-  signInWithKiloOAuth,
   signOutKiloOAuth,
   subscribeKiloAuthUpdates,
   type KiloAuthState,
@@ -636,21 +646,28 @@ async function signCreatorProgression(state: Omit<CreatorProgressionState, 'sign
   return computeSha256Hex(canonical);
 }
 
-async function writeCreatorProgressionSigned(next: Omit<CreatorProgressionState, 'signature'>): Promise<CreatorProgressionState> {
+async function writeCreatorProgressionSigned(
+  next: Omit<CreatorProgressionState, 'signature'>,
+  syncToPuter = false
+): Promise<CreatorProgressionState> {
   const signature = await signCreatorProgression(next);
   const signed: CreatorProgressionState = { ...next, signature, updatedAt: Date.now() };
+  const serialized = JSON.stringify(signed);
   try {
-    localStorage.setItem(CREATOR_PROGRESSION_STORAGE_KEY, JSON.stringify(signed));
+    localStorage.setItem(CREATOR_PROGRESSION_STORAGE_KEY, serialized);
   } catch {
     // ignore storage quota errors
   }
-  try {
-    const kv = (window as unknown as { puter?: { kv?: { set?: (k: string, v: string) => Promise<unknown> } } }).puter?.kv;
-    if (kv && typeof kv.set === 'function') {
-      await kv.set(CREATOR_PROGRESSION_KV_KEY, JSON.stringify(signed));
+  void writeLocalIdbValue(CREATOR_PROGRESSION_STORAGE_KEY, serialized);
+  if (syncToPuter) {
+    try {
+      const kv = (window as unknown as { puter?: { kv?: { set?: (k: string, v: string) => Promise<unknown> } } }).puter?.kv;
+      if (kv && typeof kv.set === 'function') {
+        await kv.set(CREATOR_PROGRESSION_KV_KEY, serialized);
+      }
+    } catch {
+      // ignore offline Puter KV failures
     }
-  } catch {
-    // ignore offline Puter KV failures
   }
   return signed;
 }
@@ -1751,7 +1768,7 @@ function StudioMissionChecklist({
 }
 
 export default function App() {
-  const { showWelcome, setShowWelcome, language, setLanguage, hasChosen, t } = useLanguage();
+  const { showWelcome, setShowWelcome, language, setLanguage, t } = useLanguage();
   const {
     projects,
     loading: projectsLoading,
@@ -1997,6 +2014,7 @@ export default function App() {
   const [kiloKeyInput, setKiloKeyInput] = useState<string>('');
   const [kiloBusy, setKiloBusy] = useState<boolean>(false);
   const [kiloError, setKiloError] = useState<string>('');
+  const [kiloInfo, setKiloInfo] = useState<string>('');
   const [kiloBannerDismissed, setKiloBannerDismissed] = useState<boolean>(false);
   const [puterHostingBusy, setPuterHostingBusy] = useState<boolean>(false);
   const [puterHostedUrl, setPuterHostedUrl] = useState<string>('');
@@ -2009,6 +2027,15 @@ export default function App() {
       return false;
     }
   });
+  const [day1RulesAccepted, setDay1RulesAccepted] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return sessionStorage.getItem('endlock_day1_rules_ok') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [day1KeyOpen, setDay1KeyOpen] = useState<boolean>(false);
   const [changePuterEmailOpen, setChangePuterEmailOpen] = useState<boolean>(false);
   const [changeEmailDraft, setChangeEmailDraft] = useState<string>('');
   const [changeEmailBusy, setChangeEmailBusy] = useState<boolean>(false);
@@ -2128,34 +2155,32 @@ export default function App() {
   );
   const rankRewardInFlightRef = useRef<boolean>(false);
 
-  // Hydrate signed progression from Puter.kv on mount (keeping max verified counts)
+  // Hydrate signed progression from local IndexedDB vault on mount (zero Puter.js call on load)
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const kv = (window as unknown as { puter?: { kv?: { get?: (k: string) => Promise<string | null> } } }).puter?.kv;
-        if (!kv || typeof kv.get !== 'function') return;
-        const raw = await kv.get(CREATOR_PROGRESSION_KV_KEY);
+        const raw = await readLocalIdbValue(CREATOR_PROGRESSION_STORAGE_KEY);
         if (!raw || cancelled) return;
-        const remote = JSON.parse(raw) as Partial<CreatorProgressionState>;
+        const stored = JSON.parse(raw) as Partial<CreatorProgressionState>;
         setCreatorProgression(prev => ({
-          buildsCount: Math.max(prev.buildsCount, Number(remote.buildsCount) || 0),
-          totalPlays: Math.max(prev.totalPlays, Number(remote.totalPlays) || 0),
-          remixesCount: Math.max(prev.remixesCount, Number(remote.remixesCount) || 0),
-          isTopFeatured: prev.isTopFeatured || Boolean(remote.isTopFeatured),
-          hasPublishedOrAdvanced: prev.hasPublishedOrAdvanced || Boolean(remote.hasPublishedOrAdvanced),
+          buildsCount: Math.max(prev.buildsCount, Number(stored.buildsCount) || 0),
+          totalPlays: Math.max(prev.totalPlays, Number(stored.totalPlays) || 0),
+          remixesCount: Math.max(prev.remixesCount, Number(stored.remixesCount) || 0),
+          isTopFeatured: prev.isTopFeatured || Boolean(stored.isTopFeatured),
+          hasPublishedOrAdvanced: prev.hasPublishedOrAdvanced || Boolean(stored.hasPublishedOrAdvanced),
           claimedRankRewards: Array.from(
             new Set([
               'rookie',
               ...prev.claimedRankRewards,
-              ...(Array.isArray(remote.claimedRankRewards) ? remote.claimedRankRewards : []),
+              ...(Array.isArray(stored.claimedRankRewards) ? stored.claimedRankRewards : []),
             ])
           ) as CreatorRankId[],
-          updatedAt: Math.max(prev.updatedAt, Number(remote.updatedAt) || 0),
-          signature: remote.signature || prev.signature,
+          updatedAt: Math.max(prev.updatedAt, Number(stored.updatedAt) || 0),
+          signature: stored.signature || prev.signature,
         }));
       } catch {
-        // ignore offline Puter KV read errors
+        // ignore local IndexedDB read errors
       }
     })();
     return () => {
@@ -4710,50 +4735,17 @@ export default function App() {
 
   const markOnboardingComplete = useCallback(() => {
     setHasCompletedOnboarding(true);
+    setLanguage(language);
     setShowWelcome(false);
     try {
       localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+      sessionStorage.removeItem('endlock_day1_rules_ok');
     } catch {
       // ignore storage failure
     }
-  }, [setShowWelcome]);
+  }, [language, setLanguage, setShowWelcome]);
 
-  // Restore active Puter.js session on mount (tokens remain strictly managed by Puter SDK)
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const auth = await waitForPuterAuthSdk(2200);
-      if (cancelled || !auth || typeof auth.isSignedIn !== 'function') return;
-      try {
-        if (!auth.isSignedIn()) return;
-        const user = typeof auth.getUser === 'function' ? await auth.getUser() : null;
-        if (cancelled || !user || !user.username || user.is_temp === true) return;
-        const userKey = user.uuid || user.username;
-        const resolvedEmail =
-          user.email && isValidRealEmail(user.email)
-            ? user.email.trim().toLowerCase()
-            : readSavedPuterEmail(userKey);
-        setPuterUser({
-          uuid: user.uuid,
-          username: user.username,
-          email: resolvedEmail || undefined,
-          is_temp: Boolean(user.is_temp),
-        });
-        if (resolvedEmail) {
-          setPuterEmail(resolvedEmail);
-          setPuterEmailInput(resolvedEmail);
-          if (hasChosen) {
-            markOnboardingComplete();
-          }
-        }
-      } catch {
-        // leave unverified until explicit sign-in
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [waitForPuterAuthSdk, readSavedPuterEmail, hasChosen, markOnboardingComplete]);
+  // Puter.js is never auto-initialized or queried on page load; invoke only when the user clicks Cloud Sync / Publish.
 
   const handlePuterSignIn = useCallback(
     async (e?: React.FormEvent) => {
@@ -4766,6 +4758,7 @@ export default function App() {
       }
       setPuterAuthError('');
       setPuterAuthBusy(true);
+      setPuterUserActionActive(true);
       try {
         const auth = await waitForPuterAuthSdk(3000);
         if (!auth || typeof auth.signIn !== 'function') {
@@ -4801,7 +4794,6 @@ export default function App() {
         setPuterEmailInput(verifiedEmail);
         isPuterAccountVerifiedRef.current = true;
         setPuterAuthPrompted(false);
-        markOnboardingComplete();
         const pending = pendingAfterAuthRef.current;
         pendingAfterAuthRef.current = null;
         if (pending) {
@@ -4822,10 +4814,11 @@ export default function App() {
           err instanceof Error ? err.message : 'Unable to complete Puter.js sign-in. Please try again.'
         );
       } finally {
+        setPuterUserActionActive(false);
         setPuterAuthBusy(false);
       }
     },
-    [puterAuthBusy, puterEmailInput, waitForPuterAuthSdk, writeSavedPuterEmail, markOnboardingComplete]
+    [puterAuthBusy, puterEmailInput, waitForPuterAuthSdk, writeSavedPuterEmail]
   );
 
   const openChangePuterEmailModal = useCallback(() => {
@@ -4845,6 +4838,7 @@ export default function App() {
       }
       setChangeEmailBusy(true);
       setChangeEmailError('');
+      if (switchAccount) setPuterUserActionActive(true);
       try {
         if (switchAccount) {
           const auth = await waitForPuterAuthSdk(4000);
@@ -4875,17 +4869,17 @@ export default function App() {
         setPuterEmail(normalized);
         setPuterEmailInput(normalized);
         isPuterAccountVerifiedRef.current = Boolean(puterUser?.username || switchAccount);
-        markOnboardingComplete();
         setChangePuterEmailOpen(false);
       } catch (err) {
         setChangeEmailError(
           err instanceof Error ? err.message : 'Unable to update Puter.js email right now.'
         );
       } finally {
+        if (switchAccount) setPuterUserActionActive(false);
         setChangeEmailBusy(false);
       }
     },
-    [changeEmailBusy, changeEmailDraft, puterUser, waitForPuterAuthSdk, writeSavedPuterEmail, markOnboardingComplete]
+    [changeEmailBusy, changeEmailDraft, puterUser, waitForPuterAuthSdk, writeSavedPuterEmail]
   );
 
   const handlePuterSignOut = useCallback(async () => {
@@ -4922,6 +4916,12 @@ export default function App() {
     !fullScreenPlayerApp &&
     puterAuthPrompted;
 
+  const showDay1EntryGate =
+    !hasCompletedOnboarding &&
+    !resolvingSharedApp &&
+    !fullScreenPlayerApp &&
+    !showMandatoryPuterGate;
+
   const unstoppableCostEstimate = useMemo(
     () =>
       calculatePromptCost(unstoppablePrompt.trim() || '3D game', {
@@ -4938,33 +4938,94 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  // Remove any unsolicited Puter.js 'Out of Usage' / 'Upgrade' overlay injected outside #root
+  useEffect(() => {
+    return installPuterOverlayGuard();
+  }, []);
+
   useEffect(() => {
     const syncKilo = () => {
       const next = getKiloAuthState();
       setKiloAuth(next);
-      // Persist non-secret session metadata per user in puter.kv (0 AI tokens)
-      const pw = (typeof window !== 'undefined' ? window : undefined) as
-        | { puter?: { kv?: { set?: (k: string, v: string) => Promise<unknown> } } }
-        | undefined;
-      if (pw?.puter?.kv?.set) {
-        const meta = JSON.stringify({
-          mode: next.mode,
-          accountLabel: next.accountLabel || '',
-          connected: next.mode !== 'anonymous',
-          updatedAt: Date.now(),
-        });
-        void pw.puter.kv.set('endlock_kilo_status_v1', meta).catch(() => {});
+      if (next.mode !== 'anonymous' && next.token) {
+        setKiloError('');
+        setKiloInfo('');
+        setKiloBusy(false);
+        setShowKiloModal(false);
       }
+      // Persist non-secret session metadata locally in localStorage + IndexedDB (zero Puter.js calls)
+      const meta = JSON.stringify({
+        mode: next.mode,
+        accountLabel: next.accountLabel || '',
+        connected: next.mode !== 'anonymous',
+        updatedAt: Date.now(),
+      });
+      try {
+        localStorage.setItem('endlock_kilo_status_v1', meta);
+      } catch {
+        // ignore storage quota errors
+      }
+      void writeLocalIdbValue('endlock_kilo_status_v1', meta);
     };
     const unsub = subscribeKiloAuthUpdates(syncKilo);
+    const onStorage = (e: StorageEvent) => {
+      if (
+        e.key === null ||
+        e.key === KILO_OAUTH_STORAGE_KEY ||
+        e.key === KILO_MANUAL_KEY_STORAGE_KEY ||
+        e.key === KILO_SYNC_STORAGE_KEY
+      ) {
+        syncKilo();
+      }
+    };
     const onAuthRequired = () => {
+      setKiloInfo('');
       setKiloError('Connect your free Kilo AI account to generate games & apps on your own Kilo token bucket.');
       setShowKiloModal(true);
     };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener(KILO_SESSION_UPDATED_EVENT, syncKilo);
     window.addEventListener(KILO_AUTH_REQUIRED_EVENT, onAuthRequired);
     return () => {
       unsub();
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(KILO_SESSION_UPDATED_EVENT, syncKilo);
       window.removeEventListener(KILO_AUTH_REQUIRED_EVENT, onAuthRequired);
+    };
+  }, []);
+
+  // Capture Kilo AI same-tab OAuth callback (code/state or token) automatically on load
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const result = await completeKiloOAuthCallbackFromUrl();
+      if (cancelled || result.status === 'none') return;
+      if (result.status === 'connected') {
+        const next = getKiloAuthState();
+        setKiloAuth(next);
+        setKiloError('');
+        setKiloBusy(false);
+        setShowKiloModal(false);
+        if (result.openedFromIframe) {
+          setKiloInfo('Kilo AI connected! You can continue here or return to your previous tab.');
+        } else {
+          setKiloInfo('');
+        }
+      } else {
+        setKiloBusy(false);
+        setKiloInfo('');
+        setKiloError(result.error);
+        try {
+          if (localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1') {
+            setShowKiloModal(true);
+          }
+        } catch {
+          // ignore storage access failure
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -5610,14 +5671,17 @@ export default function App() {
   const handleKiloOAuthConnect = async () => {
     if (kiloBusy) return;
     setKiloError('');
+    setKiloInfo('');
     setKiloBusy(true);
     try {
-      const next = await signInWithKiloOAuth();
-      setKiloAuth(next);
-      setShowKiloModal(false);
+      const res = await startKiloSameTabOAuth();
+      if (res.mode === 'new-tab') {
+        setKiloBusy(false);
+        setKiloInfo('Finish signing in to Kilo AI in the tab that just opened — this page will connect automatically.');
+      }
+      // In 'redirect' mode, the browser navigates directly to Kilo AI and returns to window.location.origin.
     } catch (err) {
-      setKiloError(err instanceof Error ? err.message : 'Could not complete Kilo AI sign-in.');
-    } finally {
+      setKiloError(err instanceof Error ? err.message : 'Could not start Kilo AI sign-in.');
       setKiloBusy(false);
     }
   };
@@ -5657,7 +5721,9 @@ export default function App() {
         );
       }
       setStoredManualKiloKey(trimmed);
+      broadcastKiloSessionSync();
       setKiloKeyInput('');
+      setKiloInfo('');
       setKiloAuth(getKiloAuthState());
       setShowKiloModal(false);
     } catch (err) {
@@ -5669,8 +5735,10 @@ export default function App() {
 
   const handleKiloDisconnect = async () => {
     setKiloError('');
+    setKiloInfo('');
     clearStoredManualKiloKey();
     await signOutKiloOAuth().catch(() => {});
+    broadcastKiloSessionSync();
     setKiloAuth(getKiloAuthState());
   };
 
@@ -5698,7 +5766,7 @@ export default function App() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="kilo-direct-connect-title"
-        className="fixed inset-0 z-[96] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
+        className="fixed inset-0 z-[98] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
       >
         <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl shadow-slate-950/25 sm:p-7">
           <div className="mb-4 flex items-start justify-between gap-3">
@@ -5801,6 +5869,12 @@ export default function App() {
             </button>
           </form>
 
+          {kiloInfo && (
+            <p role="status" className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
+              {kiloInfo}
+            </p>
+          )}
+
           {kiloError && (
             <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
               {kiloError}
@@ -5808,8 +5882,274 @@ export default function App() {
           )}
 
           <p className="mt-3.5 text-center text-[11px] leading-relaxed text-slate-500">
-            Stored only in your browser &amp; optional private Puter.kv vault. Never sent to our server.
+            Stored locally in your browser (localStorage &amp; IndexedDB). Never sent to our server.
           </p>
+        </div>
+      </div>
+    );
+  };
+
+  const renderDay1EntryGate = () => {
+    if (!showDay1EntryGate) return null;
+    const canStartBuilding = isKiloConnected && day1RulesAccepted && !kiloBusy;
+    const missingHint = !day1RulesAccepted && !isKiloConnected
+      ? 'Agree to the App Rules and connect your Kilo AI account to start building.'
+      : !day1RulesAccepted
+        ? 'Please accept the App Rules above to continue.'
+        : !isKiloConnected
+          ? 'Please connect your free Kilo AI account above to continue.'
+          : '';
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="day1-entry-gate-title"
+        className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-md"
+      >
+        <div className="relative max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl shadow-slate-950/25 sm:p-8">
+          <div className="mb-6 flex items-start gap-3.5">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-900 to-slate-800 shadow-md">
+              <Rocket size={22} className="text-amber-400" />
+            </div>
+            <div className="min-w-0">
+              <h2
+                id="day1-entry-gate-title"
+                className="text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl"
+              >
+                {t.welcome.title}
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-500 sm:text-sm">
+                {t.welcome.subtitle}
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-5">
+            {/* 1. Language Selector */}
+            <section className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                  <Globe size={14} className="text-indigo-600" />
+                  <span>1. {t.welcome.selectLanguage}</span>
+                </div>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  {LANGUAGES.find(l => l.code === language)?.nativeLabel || 'English'}
+                </span>
+              </div>
+              <div className="grid max-h-32 grid-cols-2 gap-1.5 overflow-y-auto sm:grid-cols-3">
+                {LANGUAGES.map(lang => {
+                  const selected = language === lang.code;
+                  return (
+                    <button
+                      key={lang.code}
+                      type="button"
+                      onClick={() => setLanguage(lang.code)}
+                      className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
+                        selected
+                          ? 'border-indigo-400 bg-indigo-50 text-indigo-900 shadow-xs'
+                          : 'border-slate-200/80 bg-white text-slate-700 hover:border-slate-300 hover:text-slate-900'
+                      }`}
+                    >
+                      <span aria-hidden="true">{lang.flagEmoji}</span>
+                      <span className="truncate">{lang.nativeLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 2. App Rules */}
+            <section className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4">
+              <div className="mb-2.5 flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                <ShieldCheck size={14} className="text-indigo-600" />
+                <span>2. {t.settings.infoSafetyTitle}</span>
+              </div>
+              <ul className="max-h-36 space-y-1.5 overflow-y-auto pr-1 text-xs leading-relaxed text-slate-600">
+                {[t.settings.infoBody1, t.settings.infoBody2, t.settings.infoBody3, t.settings.infoBody4].map(
+                  (rule, idx) => (
+                    <li
+                      key={idx}
+                      className="flex items-start gap-2 rounded-xl border border-slate-200/70 bg-white px-3 py-2 font-medium text-slate-700"
+                    >
+                      <Check size={13} className="mt-0.5 shrink-0 text-indigo-500" />
+                      <span>{rule}</span>
+                    </li>
+                  )
+                )}
+              </ul>
+              <label className="mt-3 flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-bold text-slate-800 transition-colors hover:border-indigo-300">
+                <input
+                  type="checkbox"
+                  checked={day1RulesAccepted}
+                  onChange={e => {
+                    const checked = e.target.checked;
+                    setDay1RulesAccepted(checked);
+                    try {
+                      if (checked) {
+                        sessionStorage.setItem('endlock_day1_rules_ok', '1');
+                      } else {
+                        sessionStorage.removeItem('endlock_day1_rules_ok');
+                      }
+                    } catch {
+                      // ignore storage errors
+                    }
+                  }}
+                  className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>I have read and agree to the App Rules</span>
+              </label>
+            </section>
+
+            {/* 3. Required Kilo AI Connection */}
+            <section
+              className={`rounded-2xl border p-4 transition-colors ${
+                isKiloConnected
+                  ? 'border-emerald-300 bg-emerald-50/70'
+                  : 'border-amber-300/90 bg-amber-50/60'
+              }`}
+            >
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                  <Zap
+                    size={14}
+                    className={isKiloConnected ? 'text-emerald-600' : 'text-amber-500'}
+                    fill="currentColor"
+                  />
+                  <span>3. Connect Kilo AI (Required)</span>
+                </div>
+                <span
+                  className={`text-[11px] font-bold ${
+                    isKiloConnected ? 'text-emerald-700' : 'text-amber-800'
+                  }`}
+                >
+                  {isKiloConnected ? 'Connected' : 'Required to build'}
+                </span>
+              </div>
+
+              {isKiloConnected ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-white px-3.5 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <CheckCircle2 size={18} className="shrink-0 text-emerald-600" />
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-bold text-slate-900">
+                        {kiloAuth.accountLabel || 'Kilo Account'}
+                      </div>
+                      <div className="truncate text-[11px] text-slate-500">
+                        {kiloAuth.mode === 'oauth' ? 'Connected via Kilo AI OAuth' : 'Connected via personal Kilo API key'}
+                        {kiloAuth.maskedKey ? ` · ${kiloAuth.maskedKey}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowKiloModal(true)}
+                    className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100"
+                  >
+                    Switch Account
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <p className="text-xs leading-relaxed text-slate-600">
+                    Connect your free Kilo AI account to generate games and apps directly from your browser on your own token bucket.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={kiloBusy}
+                    onClick={() => void handleKiloOAuthConnect()}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white shadow-sm transition-all hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    {kiloBusy ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <Zap size={15} className="text-amber-400" fill="currentColor" />
+                    )}
+                    <span>{kiloBusy ? 'Redirecting to Kilo AI...' : '⚡ Connect Kilo AI'}</span>
+                  </button>
+
+                  <div className="flex items-center justify-between pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setDay1KeyOpen(v => !v)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                    >
+                      <KeyRound size={12} />
+                      <span>Or paste a personal Kilo API key</span>
+                      <ChevronDown
+                        size={12}
+                        className={`transition-transform ${day1KeyOpen ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+                    <a
+                      href="https://kilo.ai"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-xs font-semibold text-indigo-600 hover:underline"
+                    >
+                      Get free key ↗
+                    </a>
+                  </div>
+
+                  {day1KeyOpen && (
+                    <form onSubmit={e => void handleKiloManualKeySubmit(e)} className="flex flex-col gap-2 pt-1 sm:flex-row">
+                      <input
+                        type="password"
+                        value={kiloKeyInput}
+                        onChange={e => {
+                          setKiloKeyInput(e.target.value);
+                          if (kiloError) setKiloError('');
+                        }}
+                        placeholder="Paste Kilo AI API key..."
+                        autoComplete="off"
+                        spellCheck={false}
+                        disabled={kiloBusy}
+                        className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
+                      />
+                      <button
+                        type="submit"
+                        disabled={kiloBusy}
+                        className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-amber-600 disabled:opacity-60"
+                      >
+                        {kiloBusy ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+                        <span>Verify &amp; Connect</span>
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
+
+              {kiloInfo && (
+                <p role="status" className="mt-2.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
+                  {kiloInfo}
+                </p>
+              )}
+
+              {kiloError && (
+                <p role="alert" className="mt-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                  {kiloError}
+                </p>
+              )}
+            </section>
+          </div>
+
+          <div className="mt-6 space-y-2">
+            <button
+              type="button"
+              disabled={!canStartBuilding}
+              onClick={markOnboardingComplete}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-3.5 text-sm font-extrabold text-white shadow-md shadow-indigo-500/20 transition-all hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:brightness-100"
+            >
+              <span>🚀 Start Building</span>
+              <ArrowRight size={16} />
+            </button>
+            {missingHint ? (
+              <p className="text-center text-[11px] font-medium text-slate-500">{missingHint}</p>
+            ) : (
+              <p className="text-center text-[11px] font-medium text-emerald-700">
+                All set — you can switch Kilo AI accounts anytime from the top bar.
+              </p>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -6488,8 +6828,8 @@ export default function App() {
             <Zap size={12} className={isKiloConnected ? 'text-emerald-500' : 'text-amber-500'} fill="currentColor" />
             <span>
               {isKiloConnected
-                ? 'Kilo AI Connected'
-                : 'Connect Free Kilo AI'}
+                ? 'Kilo AI'
+                : 'Connect Kilo AI'}
             </span>
           </button>
 
@@ -6643,15 +6983,16 @@ export default function App() {
             }}
           />
         </div>
+        {renderDay1EntryGate()}
         {renderKiloConnectModal()}
         {renderPuterAuthGate()}
         {renderChangePuterEmailModal()}
         <WelcomeModal
-          open={showWelcome && !hasCompletedOnboarding && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp}
+          open={showWelcome && hasCompletedOnboarding && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp}
           onLaunchDemo={handleLaunchDemoShowreel}
         />
         <StudioGuidedTour
-          active={(!showWelcome || hasCompletedOnboarding) && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
+          active={!showDay1EntryGate && !showWelcome && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
           replayNonce={tourReplayNonce}
           studioSection={studioSection}
           onSwitchSection={handleSwitchStudioSection}
@@ -9339,11 +9680,12 @@ export default function App() {
         onFixAll={handleFixAllBuildIssues}
         fixSummary={buildHealthFixSummary}
       />
+      {renderDay1EntryGate()}
       {renderKiloConnectModal()}
       {renderPuterAuthGate()}
       {renderChangePuterEmailModal()}
       <WelcomeModal
-        open={showWelcome && !hasCompletedOnboarding && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp}
+        open={showWelcome && hasCompletedOnboarding && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp}
         onLaunchDemo={handleLaunchDemoShowreel}
       />
       <InfoSafetyModal
@@ -9351,7 +9693,7 @@ export default function App() {
         onClose={() => setShowInfoSafetyModal(false)}
       />
       <StudioGuidedTour
-        active={!showMandatoryPuterGate && (!showWelcome || hasCompletedOnboarding) && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
+        active={!showDay1EntryGate && !showMandatoryPuterGate && !showWelcome && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
         replayNonce={tourReplayNonce}
         studioSection={studioSection}
         onSwitchSection={handleSwitchStudioSection}
