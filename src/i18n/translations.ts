@@ -67,7 +67,7 @@ export interface TranslationKeys {
     noProjectsDesc: string;
     continueBuilding: string;
     lastEdited: string;
-    kiloPrivacyNotice: string;
+    aiPrivacyNotice: string;
   };
   sidebar: {
     tabNewProject: string;
@@ -296,7 +296,7 @@ export interface TranslationKeys {
   settings: {
     aiConfig: string;
     zeroKeys: string;
-    kiloActive: string;
+    kadoActive: string;
     save: string;
     saved: string;
     language: string;
@@ -453,7 +453,7 @@ const en: TranslationKeys = {
     noProjectsDesc: 'Create your first web app, website, tool, or game — or import an .html file from + New Project.',
     continueBuilding: 'Continue Building →',
     lastEdited: 'Last edited',
-    kiloPrivacyNotice: 'Free builds are powered by Kilo AI (kilo-auto/free), which may log prompts—do not enter passwords, personal data, or secret keys.',
+    aiPrivacyNotice: 'Free builds are powered by Kado (up to 1,000/day)—avoid entering passwords, personal data, or secret keys in prompts.',
   },
   sidebar: {
     tabNewProject: '+ New Project',
@@ -685,7 +685,7 @@ const en: TranslationKeys = {
   settings: {
     aiConfig: 'AI Engine & Preferences',
     zeroKeys: 'Zero API Keys Required',
-    kiloActive: 'Kilo AI Gateway Proxy Active',
+    kadoActive: 'Kado Direct Active',
     save: 'Save',
     saved: 'Saved',
     language: 'Language',
@@ -695,8 +695,8 @@ const en: TranslationKeys = {
     infoSafetyBtn: 'ⓘ Info & Safety',
     infoBody1: '1. How It Works: Runs 100% in your browser—projects & secrets are saved locally on your device, not on our servers.',
     infoBody2: '2. AI & Content Rules: Do not generate phishing, malware, or harmful content—users are responsible for exported apps/links.',
-    infoBody3: '3. Fair Use: Free builds use Kilo\'s free gateway—if rate-limited, wait a few minutes or connect your Kilo account / BYOK key.',
-    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kilo AI Gateway.',
+    infoBody3: '3. Fair Use: Free builds run directly through your Kado account (up to 1,000 requests/day)—if rate-limited, wait a few minutes or switch to a personal BYOK key.',
+    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kado.',
   },
   channel: {
     creatorChannel: 'Creator Channel',
@@ -842,7 +842,7 @@ const ar: TranslationKeys = {
     noProjectsDesc: 'أنشئ أول تطبيق ويب أو موقع أو لعبة — أو استورد ملف .html من مشروع جديد.',
     continueBuilding: 'متابعة البناء ←',
     lastEdited: 'آخر تعديل',
-    kiloPrivacyNotice: 'Free builds are powered by Kilo AI (kilo-auto/free), which may log prompts—do not enter passwords, personal data, or secret keys.',
+    aiPrivacyNotice: 'Free builds are powered by Kado (up to 1,000/day)—avoid entering passwords, personal data, or secret keys in prompts.',
 
   },
   sidebar: {
@@ -1075,7 +1075,7 @@ const ar: TranslationKeys = {
   settings: {
     aiConfig: 'محرك الذكاء الاصطناعي والتفضيلات',
     zeroKeys: 'لا يتطلب مفاتيح API',
-    kiloActive: 'بوابة Kilo AI نشطة',
+    kadoActive: 'Kado متصل مباشرة',
     save: 'حفظ',
     saved: 'تم الحفظ',
     language: 'اللغة',
@@ -1085,8 +1085,8 @@ const ar: TranslationKeys = {
     infoSafetyBtn: 'ⓘ Info & Safety',
     infoBody1: '1. How It Works: Runs 100% in your browser—projects & secrets are saved locally on your device, not on our servers.',
     infoBody2: '2. AI & Content Rules: Do not generate phishing, malware, or harmful content—users are responsible for exported apps/links.',
-    infoBody3: '3. Fair Use: Free builds use Kilo\'s free gateway—if rate-limited, wait a few minutes or connect your Kilo account / BYOK key.',
-    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kilo AI Gateway.',
+    infoBody3: '3. Fair Use: Free builds run directly through your Kado account (up to 1,000 requests/day)—if rate-limited, wait a few minutes or switch to a personal BYOK key.',
+    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kado.',
 
   },
   channel: {
@@ -1234,7 +1234,7 @@ const es: TranslationKeys = {
     noProjectsDesc: 'Crea tu primera app web, sitio o juego — o importa un archivo .html desde + Nuevo Proyecto.',
     continueBuilding: 'Seguir Construyendo →',
     lastEdited: 'Editado',
-    kiloPrivacyNotice: 'Free builds are powered by Kilo AI (kilo-auto/free), which may log prompts—do not enter passwords, personal data, or secret keys.',
+    aiPrivacyNotice: 'Free builds are powered by Kado (up to 1,000/day)—avoid entering passwords, personal data, or secret keys in prompts.',
 
   },
   sidebar: {
@@ -1437,8 +1437,8 @@ const es: TranslationKeys = {
     infoSafetyBtn: 'ⓘ Info & Safety',
     infoBody1: '1. How It Works: Runs 100% in your browser—projects & secrets are saved locally on your device, not on our servers.',
     infoBody2: '2. AI & Content Rules: Do not generate phishing, malware, or harmful content—users are responsible for exported apps/links.',
-    infoBody3: '3. Fair Use: Free builds use Kilo\'s free gateway—if rate-limited, wait a few minutes or connect your Kilo account / BYOK key.',
-    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kilo AI Gateway.',
+    infoBody3: '3. Fair Use: Free builds run directly through your Kado account (up to 1,000 requests/day)—if rate-limited, wait a few minutes or switch to a personal BYOK key.',
+    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kado.',
 
   },
   channel: {
@@ -1529,7 +1529,7 @@ const fr: TranslationKeys = {
     noProjectsDesc: 'Créez votre première app ou jeu — ou importez un fichier .html.',
     continueBuilding: 'Continuer →',
     lastEdited: 'Modifié',
-    kiloPrivacyNotice: 'Free builds are powered by Kilo AI (kilo-auto/free), which may log prompts—do not enter passwords, personal data, or secret keys.',
+    aiPrivacyNotice: 'Free builds are powered by Kado (up to 1,000/day)—avoid entering passwords, personal data, or secret keys in prompts.',
 
   },
   sidebar: {
@@ -1705,8 +1705,8 @@ const fr: TranslationKeys = {
     infoSafetyBtn: 'ⓘ Info & Safety',
     infoBody1: '1. How It Works: Runs 100% in your browser—projects & secrets are saved locally on your device, not on our servers.',
     infoBody2: '2. AI & Content Rules: Do not generate phishing, malware, or harmful content—users are responsible for exported apps/links.',
-    infoBody3: '3. Fair Use: Free builds use Kilo\'s free gateway—if rate-limited, wait a few minutes or connect your Kilo account / BYOK key.',
-    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kilo AI Gateway.',
+    infoBody3: '3. Fair Use: Free builds run directly through your Kado account (up to 1,000 requests/day)—if rate-limited, wait a few minutes or switch to a personal BYOK key.',
+    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kado.',
 
   },
   channel: {
@@ -1793,7 +1793,7 @@ const it: TranslationKeys = {
     noProjectsDesc: 'Crea la tua prima app o gioco — oppure importa un file .html.',
     continueBuilding: 'Continua →',
     lastEdited: 'Modificato',
-    kiloPrivacyNotice: 'Free builds are powered by Kilo AI (kilo-auto/free), which may log prompts—do not enter passwords, personal data, or secret keys.',
+    aiPrivacyNotice: 'Free builds are powered by Kado (up to 1,000/day)—avoid entering passwords, personal data, or secret keys in prompts.',
 
   },
   sidebar: {
@@ -1965,8 +1965,8 @@ const it: TranslationKeys = {
     infoSafetyBtn: 'ⓘ Info & Safety',
     infoBody1: '1. How It Works: Runs 100% in your browser—projects & secrets are saved locally on your device, not on our servers.',
     infoBody2: '2. AI & Content Rules: Do not generate phishing, malware, or harmful content—users are responsible for exported apps/links.',
-    infoBody3: '3. Fair Use: Free builds use Kilo\'s free gateway—if rate-limited, wait a few minutes or connect your Kilo account / BYOK key.',
-    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kilo AI Gateway.',
+    infoBody3: '3. Fair Use: Free builds run directly through your Kado account (up to 1,000 requests/day)—if rate-limited, wait a few minutes or switch to a personal BYOK key.',
+    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kado.',
 
   },
   channel: {
@@ -2053,7 +2053,7 @@ const ru: TranslationKeys = {
     noProjectsDesc: 'Создайте первое приложение или игру — или импортируйте .html файл.',
     continueBuilding: 'Продолжить →',
     lastEdited: 'Изменено',
-    kiloPrivacyNotice: 'Free builds are powered by Kilo AI (kilo-auto/free), which may log prompts—do not enter passwords, personal data, or secret keys.',
+    aiPrivacyNotice: 'Free builds are powered by Kado (up to 1,000/day)—avoid entering passwords, personal data, or secret keys in prompts.',
 
   },
   sidebar: {
@@ -2225,8 +2225,8 @@ const ru: TranslationKeys = {
     infoSafetyBtn: 'ⓘ Info & Safety',
     infoBody1: '1. How It Works: Runs 100% in your browser—projects & secrets are saved locally on your device, not on our servers.',
     infoBody2: '2. AI & Content Rules: Do not generate phishing, malware, or harmful content—users are responsible for exported apps/links.',
-    infoBody3: '3. Fair Use: Free builds use Kilo\'s free gateway—if rate-limited, wait a few minutes or connect your Kilo account / BYOK key.',
-    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kilo AI Gateway.',
+    infoBody3: '3. Fair Use: Free builds run directly through your Kado account (up to 1,000 requests/day)—if rate-limited, wait a few minutes or switch to a personal BYOK key.',
+    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kado.',
 
   },
   channel: {
@@ -2313,7 +2313,7 @@ const ptBR: TranslationKeys = {
     noProjectsDesc: 'Crie seu primeiro app ou jogo — ou importe um arquivo .html.',
     continueBuilding: 'Continuar Construindo →',
     lastEdited: 'Editado',
-    kiloPrivacyNotice: 'Free builds are powered by Kilo AI (kilo-auto/free), which may log prompts—do not enter passwords, personal data, or secret keys.',
+    aiPrivacyNotice: 'Free builds are powered by Kado (up to 1,000/day)—avoid entering passwords, personal data, or secret keys in prompts.',
 
   },
   sidebar: {
@@ -2485,8 +2485,8 @@ const ptBR: TranslationKeys = {
     infoSafetyBtn: 'ⓘ Info & Safety',
     infoBody1: '1. How It Works: Runs 100% in your browser—projects & secrets are saved locally on your device, not on our servers.',
     infoBody2: '2. AI & Content Rules: Do not generate phishing, malware, or harmful content—users are responsible for exported apps/links.',
-    infoBody3: '3. Fair Use: Free builds use Kilo\'s free gateway—if rate-limited, wait a few minutes or connect your Kilo account / BYOK key.',
-    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kilo AI Gateway.',
+    infoBody3: '3. Fair Use: Free builds run directly through your Kado account (up to 1,000 requests/day)—if rate-limited, wait a few minutes or switch to a personal BYOK key.',
+    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kado.',
 
   },
   channel: {
@@ -2573,7 +2573,7 @@ const ja: TranslationKeys = {
     noProjectsDesc: '最初のアプリやゲームを作成するか、.html ファイルを読み込んでください。',
     continueBuilding: '構築を続ける →',
     lastEdited: '最終編集',
-    kiloPrivacyNotice: 'Free builds are powered by Kilo AI (kilo-auto/free), which may log prompts—do not enter passwords, personal data, or secret keys.',
+    aiPrivacyNotice: 'Free builds are powered by Kado (up to 1,000/day)—avoid entering passwords, personal data, or secret keys in prompts.',
 
   },
   sidebar: {
@@ -2745,8 +2745,8 @@ const ja: TranslationKeys = {
     infoSafetyBtn: 'ⓘ Info & Safety',
     infoBody1: '1. How It Works: Runs 100% in your browser—projects & secrets are saved locally on your device, not on our servers.',
     infoBody2: '2. AI & Content Rules: Do not generate phishing, malware, or harmful content—users are responsible for exported apps/links.',
-    infoBody3: '3. Fair Use: Free builds use Kilo\'s free gateway—if rate-limited, wait a few minutes or connect your Kilo account / BYOK key.',
-    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kilo AI Gateway.',
+    infoBody3: '3. Fair Use: Free builds run directly through your Kado account (up to 1,000 requests/day)—if rate-limited, wait a few minutes or switch to a personal BYOK key.',
+    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kado.',
 
   },
   channel: {
@@ -2833,7 +2833,7 @@ const zh: TranslationKeys = {
     noProjectsDesc: '立即创建你的第一个应用或游戏，或导入 .html 文件。',
     continueBuilding: '继续构建 →',
     lastEdited: '最近编辑',
-    kiloPrivacyNotice: 'Free builds are powered by Kilo AI (kilo-auto/free), which may log prompts—do not enter passwords, personal data, or secret keys.',
+    aiPrivacyNotice: 'Free builds are powered by Kado (up to 1,000/day)—avoid entering passwords, personal data, or secret keys in prompts.',
 
   },
   sidebar: {
@@ -3005,8 +3005,8 @@ const zh: TranslationKeys = {
     infoSafetyBtn: 'ⓘ Info & Safety',
     infoBody1: '1. How It Works: Runs 100% in your browser—projects & secrets are saved locally on your device, not on our servers.',
     infoBody2: '2. AI & Content Rules: Do not generate phishing, malware, or harmful content—users are responsible for exported apps/links.',
-    infoBody3: '3. Fair Use: Free builds use Kilo\'s free gateway—if rate-limited, wait a few minutes or connect your Kilo account / BYOK key.',
-    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kilo AI Gateway.',
+    infoBody3: '3. Fair Use: Free builds run directly through your Kado account (up to 1,000 requests/day)—if rate-limited, wait a few minutes or switch to a personal BYOK key.',
+    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kado.',
 
   },
   channel: {
@@ -3093,7 +3093,7 @@ const de: TranslationKeys = {
     noProjectsDesc: 'Erstelle deine erste Web-App oder dein erstes Spiel — oder importiere eine .html-Datei.',
     continueBuilding: 'Weiterbauen →',
     lastEdited: 'Bearbeitet',
-    kiloPrivacyNotice: 'Free builds are powered by Kilo AI (kilo-auto/free), which may log prompts—do not enter passwords, personal data, or secret keys.',
+    aiPrivacyNotice: 'Free builds are powered by Kado (up to 1,000/day)—avoid entering passwords, personal data, or secret keys in prompts.',
 
   },
   sidebar: {
@@ -3265,8 +3265,8 @@ const de: TranslationKeys = {
     infoSafetyBtn: 'ⓘ Info & Safety',
     infoBody1: '1. How It Works: Runs 100% in your browser—projects & secrets are saved locally on your device, not on our servers.',
     infoBody2: '2. AI & Content Rules: Do not generate phishing, malware, or harmful content—users are responsible for exported apps/links.',
-    infoBody3: '3. Fair Use: Free builds use Kilo\'s free gateway—if rate-limited, wait a few minutes or connect your Kilo account / BYOK key.',
-    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kilo AI Gateway.',
+    infoBody3: '3. Fair Use: Free builds run directly through your Kado account (up to 1,000 requests/day)—if rate-limited, wait a few minutes or switch to a personal BYOK key.',
+    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kado.',
 
   },
   channel: {
@@ -3353,7 +3353,7 @@ const nl: TranslationKeys = {
     noProjectsDesc: 'Maak je eerste web-app of game — of importeer een .html-bestand.',
     continueBuilding: 'Verder Bouwen →',
     lastEdited: 'Bewerkt',
-    kiloPrivacyNotice: 'Free builds are powered by Kilo AI (kilo-auto/free), which may log prompts—do not enter passwords, personal data, or secret keys.',
+    aiPrivacyNotice: 'Free builds are powered by Kado (up to 1,000/day)—avoid entering passwords, personal data, or secret keys in prompts.',
 
   },
   sidebar: {
@@ -3525,8 +3525,8 @@ const nl: TranslationKeys = {
     infoSafetyBtn: 'ⓘ Info & Safety',
     infoBody1: '1. How It Works: Runs 100% in your browser—projects & secrets are saved locally on your device, not on our servers.',
     infoBody2: '2. AI & Content Rules: Do not generate phishing, malware, or harmful content—users are responsible for exported apps/links.',
-    infoBody3: '3. Fair Use: Free builds use Kilo\'s free gateway—if rate-limited, wait a few minutes or connect your Kilo account / BYOK key.',
-    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kilo AI Gateway.',
+    infoBody3: '3. Fair Use: Free builds run directly through your Kado account (up to 1,000 requests/day)—if rate-limited, wait a few minutes or switch to a personal BYOK key.',
+    infoBody4: '4. Credits & Open Source: Powered by Three.js, Rapier.js, PeerJS, esm.sh, and Kado.',
 
   },
   channel: {

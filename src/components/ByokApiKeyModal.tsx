@@ -28,13 +28,6 @@ interface ProviderOption {
 
 const PROVIDER_OPTIONS: ProviderOption[] = [
   {
-    id: 'kilo',
-    name: 'Kilo AI',
-    modelSummary: 'Kilo Gateway + Frontier Models',
-    placeholder: 'sk_live_...',
-    helperText: 'Use your personal Kilo API key for unlimited builds and frontier models.',
-  },
-  {
     id: 'gemini',
     name: 'Google AI Studio',
     modelSummary: 'gemini-2.5-flash / Gemini 4',
@@ -59,11 +52,16 @@ const PROVIDER_OPTIONS: ProviderOption[] = [
 
 export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
   const [keyName, setKeyName] = useState('');
-  const [selectedProvider, setSelectedProvider] = useState<ByokProvider>('kilo');
+  const [selectedProvider, setSelectedProvider] = useState<ByokProvider>('gemini');
   const [apiKey, setApiKey] = useState('');
   const [showInputKey, setShowInputKey] = useState(false);
-  const [savedKeys, setSavedKeys] = useState<NamedByokKeyMetadata[]>(() => listNamedByokKeys());
-  const [isActive, setIsActive] = useState(() => Boolean(getActiveByokConfigSync()));
+  const [savedKeys, setSavedKeys] = useState<NamedByokKeyMetadata[]>(() =>
+    listNamedByokKeys().filter(k => k.provider !== 'kilo')
+  );
+  const [isActive, setIsActive] = useState(() => {
+    const active = getActiveByokConfigSync();
+    return Boolean(active && active.provider !== 'kilo');
+  });
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
@@ -73,8 +71,9 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
 
   useEffect(() => {
     const unsub = subscribeByokVaultUpdates(() => {
-      setSavedKeys(listNamedByokKeys());
-      setIsActive(Boolean(getActiveByokConfigSync()));
+      setSavedKeys(listNamedByokKeys().filter(k => k.provider !== 'kilo'));
+      const active = getActiveByokConfigSync();
+      setIsActive(Boolean(active && active.provider !== 'kilo'));
     });
     return unsub;
   }, []);
@@ -85,9 +84,9 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
       return;
     }
     const active = getActiveByokConfigSync();
-    setSelectedProvider(active?.provider ?? 'kilo');
-    setSavedKeys(listNamedByokKeys());
-    setIsActive(Boolean(active));
+    setSelectedProvider(active?.provider && active.provider !== 'kilo' ? active.provider : 'gemini');
+    setSavedKeys(listNamedByokKeys().filter(k => k.provider !== 'kilo'));
+    setIsActive(Boolean(active && active.provider !== 'kilo'));
     setKeyName('');
     setApiKey('');
     setShowInputKey(false);
@@ -116,17 +115,8 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
     setErrorMsg('');
     setSaving(true);
     try {
-      if (selectedProvider === 'kilo') {
-        const res = await fetch('https://api.kilo.ai/api/gateway/models', {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${keyToSave}` },
-        });
-        if (res.status === 401 || res.status === 403) {
-          throw new Error('Invalid Kilo API key. Please verify your key at kilo.ai.');
-        }
-      }
       const next = await saveNamedByokKey(cleanName, selectedProvider, keyToSave, true);
-      setSavedKeys(next);
+      setSavedKeys(next.filter(k => k.provider !== 'kilo'));
       setKeyName('');
       setApiKey('');
       setIsActive(true);

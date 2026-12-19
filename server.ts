@@ -2,8 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { config as loadEnv } from 'dotenv';
-import chatHandler from './api/chat.ts';
-import { handleKiloDeviceAuthRelay, handleMultiplayerRequest } from './functions/api/chat.ts';
+import { handleMultiplayerRequest } from './functions/api/chat.ts';
 
 loadEnv();
 
@@ -14,37 +13,21 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
-
-  app.all(['/api/chat', '/api/chat/{*path}', '/api/completions'], async (req, res) => {
-    await chatHandler(req, res);
+  app.use(['/api/chat', '/api/completions'], (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(410).json({
+      ok: false,
+      code: 'KADO_CLIENT_REQUIRED',
+      connectUrl: 'https://kado.so',
+      error:
+        'Central /api/chat AI proxy has been removed. Sign in with Kado (https://kado.so) directly in your browser for 1,000 free requests/day.',
+    });
   });
 
-  app.use('/api/kilo/device-auth', async (req, res) => {
-      try {
-        const host = req.headers.host || `127.0.0.1:${PORT}`;
-        const targetUrl = new URL(req.originalUrl || req.url || '/api/kilo/device-auth', `http://${host}`);
-        const headers = new Headers();
-        for (const [k, v] of Object.entries(req.headers)) {
-          const lower = k.toLowerCase();
-          if (lower === 'content-length' || lower === 'cookie' || lower === 'authorization') continue;
-          if (typeof v === 'string') headers.set(k, v);
-          else if (Array.isArray(v)) headers.set(k, v.join(', '));
-        }
-        const method = (req.method || 'GET').toUpperCase();
-        const webReq = new Request(targetUrl.toString(), {
-          method,
-          headers,
-        });
-        const relayRes = await handleKiloDeviceAuthRelay(webReq, targetUrl);
-        relayRes.headers.forEach((val, key) => res.setHeader(key, val));
-        const text = await relayRes.text();
-        res.status(relayRes.status).send(text);
-      } catch {
-        res.status(502).json({ error: 'Unable to reach Kilo device-auth service.' });
-      }
-    }
-  );
-
+  app.use('/api/kilo', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(404).json({ ok: false, error: 'API endpoint not found.' });
+  });
   app.all(['/api/multiplayer', '/api/multiplayer/'], async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
     if (method === 'OPTIONS') {

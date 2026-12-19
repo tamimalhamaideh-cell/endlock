@@ -192,7 +192,7 @@ export function DashboardSidebar({
   onOpenFeedback,
   onOpenOwnerInbox,
   nextStepSuggestions = [],
-  selectedModel = 'kilo-auto/free',
+  selectedModel = 'kado',
   onModelChange,
 }: Props) {
   const { t, language } = useLanguage();
@@ -1047,7 +1047,7 @@ export function DashboardSidebar({
             </div>
 
             <div className="mt-2 text-center text-[10px] text-slate-400">
-              {t.landing.kiloPrivacyNotice}
+              {t.landing.aiPrivacyNotice}
             </div>
           </div>
         </>

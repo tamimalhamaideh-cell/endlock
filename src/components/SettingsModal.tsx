@@ -1,11 +1,10 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import {
   X,
   Zap,
   Globe,
   Infinity as InfinityIcon,
   Check,
-  Copy,
   Trash2,
   LogOut,
   KeyRound,
@@ -17,24 +16,20 @@ import {
 } from 'lucide-react';
 import { useLanguage, LANGUAGES } from '@/i18n/LanguageContext';
 import {
-  broadcastKiloSessionSync,
-  KILO_API_KEYS_URL,
-  KILO_DEVICE_POLL_INTERVAL_MS,
-  KILO_DIRECT_GATEWAY_URL,
-  KILO_SESSION_UPDATED_EVENT,
+  broadcastKadoSessionSync,
+  KADO_SESSION_UPDATED_EVENT,
   maskUserEmail,
-  pollKiloDeviceAuthCode,
-  requestKiloDeviceAuthCode,
-  type KiloDeviceAuthSession,
 } from '@/services/aiService';
 import {
-  clearStoredManualKiloKey,
-  getKiloAuthState,
-  saveKiloDeviceTokenSession,
-  setStoredManualKiloKey,
-  signOutKiloOAuth,
-  subscribeKiloAuthUpdates,
-  type KiloAuthState,
+  getConfiguredKadoAppId,
+  getEnvKadoAppId,
+  getKadoAuthState,
+  KADO_DASHBOARD_URL,
+  setConfiguredKadoAppId,
+  signOutKado,
+  startKadoOAuthRedirect,
+  subscribeKadoAuthUpdates,
+  type KadoAuthState,
 } from '@/services/kiloAuth';
 import {
   deleteNamedByokKey,
@@ -61,7 +56,6 @@ const BYOK_PROVIDER_OPTIONS: Array<{
   label: string;
   placeholder: string;
 }> = [
-  { id: 'kilo', label: 'Kilo AI', placeholder: 'sk_live_...' },
   { id: 'gemini', label: 'Google AI Studio', placeholder: 'AIza...' },
   { id: 'groq', label: 'Groq', placeholder: 'gsk_...' },
   { id: 'openrouter', label: 'OpenRouter', placeholder: 'sk-or-...' },
@@ -74,20 +68,18 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   const [activeByokProvider, setActiveByokProvider] = useState<ByokProvider | null>(
     () => getActiveByokConfigSync()?.provider ?? null
   );
-  const hasActiveByok = activeByokProvider !== null;
+  const hasActiveByok = activeByokProvider !== null && activeByokProvider !== 'kilo';
 
-  const [kiloAuth, setKiloAuth] = useState<KiloAuthState>(() => getKiloAuthState());
-  const [kiloDeviceBusy, setKiloDeviceBusy] = useState(false);
-  const [kiloDeviceSession, setKiloDeviceSession] = useState<KiloDeviceAuthSession | null>(null);
-  const [kiloDeviceCopied, setKiloDeviceCopied] = useState(false);
-  const [kiloTokenDraft, setKiloTokenDraft] = useState('');
-  const [kiloTokenBusy, setKiloTokenBusy] = useState(false);
-  const [kiloAuthError, setKiloAuthError] = useState('');
-  const kiloPollInFlightRef = useRef(false);
+  const envKadoAppId = getEnvKadoAppId();
+  const [kadoAuth, setKadoAuth] = useState<KadoAuthState>(() => getKadoAuthState());
+  const [kadoAppIdDraft, setKadoAppIdDraft] = useState(() => getConfiguredKadoAppId());
+  const [kadoBusy, setKadoBusy] = useState(false);
+  const [kadoAuthError, setKadoAuthError] = useState('');
+  const [kadoAppIdSaved, setKadoAppIdSaved] = useState(false);
 
   // Named BYOK form state
   const [keyNameInput, setKeyNameInput] = useState('');
-  const [selectedProvider, setSelectedProvider] = useState<ByokProvider>('kilo');
+  const [selectedProvider, setSelectedProvider] = useState<ByokProvider>('gemini');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [showNewKeyInput, setShowNewKeyInput] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
@@ -99,34 +91,35 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   const [revealingId, setRevealingId] = useState<string | null>(null);
 
   useEffect(() => {
-    const sync = () => setKiloAuth(getKiloAuthState());
-    const unsubKilo = subscribeKiloAuthUpdates(sync);
+    const sync = () => {
+      setKadoAuth(getKadoAuthState());
+      setKadoAppIdDraft(getConfiguredKadoAppId());
+    };
+    const unsubKado = subscribeKadoAuthUpdates(sync);
     const unsubVault = subscribeByokVaultUpdates(() => {
       setSavedKeys(listNamedByokKeys());
       setActiveByokProvider(getActiveByokConfigSync()?.provider ?? null);
     });
-    window.addEventListener(KILO_SESSION_UPDATED_EVENT, sync);
+    window.addEventListener(KADO_SESSION_UPDATED_EVENT, sync);
     return () => {
-      unsubKilo();
+      unsubKado();
       unsubVault();
-      window.removeEventListener(KILO_SESSION_UPDATED_EVENT, sync);
+      window.removeEventListener(KADO_SESSION_UPDATED_EVENT, sync);
     };
   }, []);
 
   useEffect(() => {
     if (!open) {
       setRevealedSecrets({});
-      setKiloDeviceSession(null);
       return;
     }
     setBuildCredits(getStoredBuildCredits());
     setSavedKeys(listNamedByokKeys());
     setActiveByokProvider(getActiveByokConfigSync()?.provider ?? null);
-    setKiloAuth(getKiloAuthState());
-    setKiloAuthError('');
-    setKiloTokenDraft('');
-    setKiloDeviceSession(null);
-    setKiloDeviceCopied(false);
+    setKadoAuth(getKadoAuthState());
+    setKadoAppIdDraft(getConfiguredKadoAppId());
+    setKadoAuthError('');
+    setKadoAppIdSaved(false);
     setKeyNameInput('');
     setApiKeyInput('');
     setShowNewKeyInput(false);
@@ -135,142 +128,48 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     setRevealedSecrets({});
   }, [open]);
 
-  useEffect(() => {
-    if (!open || !kiloDeviceSession) return;
-    let cancelled = false;
-    const runPoll = async () => {
-      if (cancelled || kiloPollInFlightRef.current) return;
-      if (Date.now() >= kiloDeviceSession.expiresAt) {
-        setKiloDeviceSession(null);
-        setKiloAuthError('That Kilo device code expired. Request a new code or paste your free token below.');
-        return;
-      }
-      kiloPollInFlightRef.current = true;
-      try {
-        const res = await pollKiloDeviceAuthCode(kiloDeviceSession.code);
-        if (cancelled) return;
-        if (res.status === 'approved') {
-          cancelled = true;
-          clearStoredManualKiloKey();
-          const next = saveKiloDeviceTokenSession(res.token, res.userEmail);
-          broadcastKiloSessionSync();
-          setKiloDeviceSession(null);
-          setKiloAuth(next);
-          setKiloAuthError('');
-        } else if (res.status === 'expired') {
-          cancelled = true;
-          setKiloDeviceSession(null);
-          setKiloAuthError('That Kilo device code expired. Request a new code or paste your free token below.');
-        } else if (res.status === 'denied') {
-          cancelled = true;
-          setKiloDeviceSession(null);
-          setKiloAuthError('Kilo AI authorization was declined. Try again or paste your free token below.');
-        } else if (res.status === 'blocked') {
-          cancelled = true;
-          setKiloDeviceSession(null);
-          setKiloAuthError(res.error);
-        }
-      } finally {
-        kiloPollInFlightRef.current = false;
-      }
-    };
-    const timer = window.setInterval(() => void runPoll(), KILO_DEVICE_POLL_INTERVAL_MS);
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void runPoll();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [open, kiloDeviceSession]);
-
   if (!open) return null;
 
-  const maskedKiloAccountLabel = kiloAuth.accountLabel?.includes('@')
-    ? maskUserEmail(kiloAuth.accountLabel) || 'Kilo Account'
-    : kiloAuth.accountLabel;
+  const maskedKadoAccountLabel = kadoAuth.accountLabel?.includes('@')
+    ? maskUserEmail(kadoAuth.accountLabel) || 'Kado Account'
+    : kadoAuth.accountLabel;
 
   const activeProviderMeta =
     BYOK_PROVIDER_OPTIONS.find(p => p.id === selectedProvider) ?? BYOK_PROVIDER_OPTIONS[0];
 
-  const verifyKiloGatewayToken = async (rawToken: string) => {
-    const res = await fetch(KILO_DIRECT_GATEWAY_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${rawToken}`,
-        'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://endlock.ai',
-        'X-Title': 'Endlock AI Studio',
-      },
-      body: JSON.stringify({
-        model: 'kilo-auto/free',
-        messages: [{ role: 'user', content: 'ok' }],
-        max_tokens: 1,
-        stream: false,
-      }),
-    });
-    await res.body?.cancel().catch(() => {});
-    if (!res.ok && res.status !== 429) {
-      throw new Error(
-        res.status === 401 || res.status === 403
-          ? 'Invalid or revoked Kilo API key/token. Please verify your token at app.kilo.ai/profile.'
-          : `Kilo AI returned HTTP ${res.status}. Please check your token at app.kilo.ai/profile.`
+  const handleKadoConnect = async () => {
+    if (kadoBusy) return;
+    setKadoAuthError('');
+    setKadoBusy(true);
+    try {
+      await startKadoOAuthRedirect(envKadoAppId || kadoAppIdDraft);
+    } catch (err) {
+      setKadoBusy(false);
+      setKadoAuthError(
+        err instanceof Error ? err.message : 'Could not start Kado sign-in.'
       );
     }
   };
 
-  const handleKiloDeviceStart = async () => {
-    if (kiloDeviceBusy) return;
-    setKiloAuthError('');
-    setKiloDeviceCopied(false);
-    setKiloDeviceBusy(true);
-    try {
-      const res = await requestKiloDeviceAuthCode();
-      if (res.ok) {
-        setKiloDeviceSession(res.session);
-      } else {
-        setKiloDeviceSession(null);
-        setKiloAuthError(res.error);
-      }
-    } finally {
-      setKiloDeviceBusy(false);
-    }
-  };
-
-  const handleSaveDirectKiloToken = async (e: React.FormEvent) => {
+  const handleSaveKadoAppId = (e: React.FormEvent) => {
     e.preventDefault();
-    if (kiloTokenBusy) return;
-    const trimmed = kiloTokenDraft.trim().replace(/^Bearer\s+/i, '').trim();
-    if (!trimmed || trimmed.toLowerCase() === 'anonymous') {
-      setKiloAuthError('Paste a valid free Kilo API key or token from app.kilo.ai/profile.');
-      return;
-    }
-    setKiloAuthError('');
-    setKiloTokenBusy(true);
+    setKadoAuthError('');
     try {
-      await verifyKiloGatewayToken(trimmed);
-      setKiloDeviceSession(null);
-      await signOutKiloOAuth();
-      setStoredManualKiloKey(trimmed);
-      broadcastKiloSessionSync();
-      setKiloTokenDraft('');
-      setKiloAuth(getKiloAuthState());
+      const saved = setConfiguredKadoAppId(kadoAppIdDraft);
+      setKadoAppIdDraft(saved);
+      setKadoAuth(getKadoAuthState());
+      setKadoAppIdSaved(true);
+      window.setTimeout(() => setKadoAppIdSaved(false), 1800);
     } catch (err) {
-      setKiloAuthError(err instanceof Error ? err.message : 'Could not verify Kilo token.');
-    } finally {
-      setKiloTokenBusy(false);
+      setKadoAuthError(err instanceof Error ? err.message : 'Invalid Kado App ID.');
     }
   };
 
-  const handleKiloSignOut = async () => {
-    setKiloAuthError('');
-    setKiloDeviceSession(null);
-    await signOutKiloOAuth();
-    clearStoredManualKiloKey();
-    broadcastKiloSessionSync();
-    setKiloAuth(getKiloAuthState());
+  const handleKadoSignOut = async () => {
+    setKadoAuthError('');
+    await signOutKado();
+    broadcastKadoSessionSync();
+    setKadoAuth(getKadoAuthState());
   };
 
   const handleSaveNamedKey = async (e: React.FormEvent) => {
@@ -286,14 +185,6 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     setKeyError('');
     setSavingKey(true);
     try {
-      if (selectedProvider === 'kilo') {
-        await verifyKiloGatewayToken(trimmedKey);
-        setKiloDeviceSession(null);
-        await signOutKiloOAuth();
-        setStoredManualKiloKey(trimmedKey);
-        broadcastKiloSessionSync();
-        setKiloAuth(getKiloAuthState());
-      }
 
       const updated = await saveNamedByokKey(trimmedName, selectedProvider, trimmedKey, true);
       setSavedKeys(updated);
@@ -377,13 +268,11 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
           </div>
           {hasActiveByok ? (
             <span className="shrink-0 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200">
-              {activeByokProvider === 'kilo'
-                ? 'Kilo Account Connected (Free Tier Active)'
-                : t.credits.byokFreeUnlimited}
+              {t.credits.byokFreeUnlimited}
             </span>
-          ) : kiloAuth.mode !== 'anonymous' ? (
+          ) : kadoAuth.connected ? (
             <span className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
-              Kilo Account Connected (Free Tier Active)
+              Kado Connected (1,000/day)
             </span>
           ) : (
             <button
@@ -399,7 +288,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
           )}
         </div>
 
-        {/* 1) Connect Your Kilo AI Account (Device Auth + Direct Token) */}
+        {/* 1) Connect with Kado (1,000 Free Builds/Day via Google/GitHub PKCE) */}
         <div className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
           <div className="flex items-start gap-2.5">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
@@ -407,33 +296,33 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-xs font-bold text-emerald-950">
-                Connect Your Kilo AI Account (Free Tier Active)
+                Kado — 1,000 Free Builds/Day
               </p>
               <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-900">
-                {kiloAuth.mode !== 'anonymous'
-                  ? `Connected (${maskedKiloAccountLabel || 'Kilo Account'}) directly from your browser.`
-                  : 'Sign in with a Kilo device code or paste a free personal Kilo token saved locally in your browser.'}
+                {kadoAuth.connected
+                  ? `Connected (${maskedKadoAccountLabel || 'Kado Account'}) directly from your browser. Zero API keys or server load.`
+                  : 'Sign in once with Google or GitHub via Kado for 1,000 free requests every day. No API keys to paste.'}
               </p>
             </div>
           </div>
 
           <div className="mt-3 space-y-2.5 border-t border-emerald-200/85 pt-3">
-            {kiloAuth.mode !== 'anonymous' ? (
+            {kadoAuth.connected ? (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <ShieldCheck size={16} className="shrink-0 text-emerald-600" />
                   <div className="min-w-0">
                     <p className="truncate text-xs font-bold text-slate-900">
-                      {maskedKiloAccountLabel || 'Kilo Account'}
+                      {maskedKadoAccountLabel || 'Kado Account'}
                     </p>
                     <p className="text-[10.5px] text-emerald-700">
-                      Token {kiloAuth.maskedKey} • {kiloAuth.mode === 'oauth' ? 'Device login' : 'Local token'}
+                      Session {kadoAuth.maskedToken} • Google / GitHub PKCE
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={handleKiloSignOut}
+                  onClick={() => void handleKadoSignOut()}
                   className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600"
                 >
                   <LogOut size={13} />
@@ -441,110 +330,70 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
                 </button>
               </div>
             ) : (
-              <>
-                {kiloDeviceSession ? (
-                  <div className="rounded-xl border border-indigo-200 bg-white p-3">
-                    <div className="flex items-center justify-between gap-2 text-[10.5px] font-bold uppercase tracking-wider text-indigo-800">
-                      <span>Approval Code</span>
-                      <button
-                        type="button"
-                        onClick={() => setKiloDeviceSession(null)}
-                        className="font-semibold normal-case text-slate-500 hover:text-slate-800"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                    <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                      <code className="select-all font-mono text-base font-extrabold tracking-[0.18em] text-slate-900">
-                        {kiloDeviceSession.userCode}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(kiloDeviceSession.userCode).then(() => {
-                            setKiloDeviceCopied(true);
-                            window.setTimeout(() => setKiloDeviceCopied(false), 1600);
-                          }).catch(() => {});
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                      >
-                        {kiloDeviceCopied ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
-                        <span>{kiloDeviceCopied ? 'Copied' : 'Copy'}</span>
-                      </button>
-                    </div>
-                    <a
-                      href={kiloDeviceSession.verificationUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-2 flex w-full items-center justify-center rounded-lg bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700"
-                    >
-                      Open Kilo AI to Approve ↗
-                    </a>
-                    <p className="mt-1.5 flex items-center justify-center gap-1 text-[10.5px] text-slate-600">
-                      <Loader2 size={11} className="animate-spin text-indigo-600" />
-                      <span>Waiting for approval (checking every 3s)…</span>
-                    </p>
-                  </div>
+              <button
+                type="button"
+                onClick={() => void handleKadoConnect()}
+                disabled={kadoBusy}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.99] disabled:opacity-60"
+              >
+                {kadoBusy ? (
+                  <Loader2 size={14} className="animate-spin" />
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleKiloDeviceStart()}
-                    disabled={kiloDeviceBusy || kiloTokenBusy}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.99] disabled:opacity-60"
-                  >
-                    {kiloDeviceBusy ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <Zap size={14} className="text-amber-400" fill="currentColor" />
-                    )}
-                    <span>{kiloDeviceBusy ? 'Requesting Kilo device code…' : '⚡ Connect Kilo AI'}</span>
-                  </button>
+                  <Zap size={14} className="text-amber-400" fill="currentColor" />
                 )}
-
-                <form onSubmit={e => void handleSaveDirectKiloToken(e)} className="space-y-1.5 rounded-xl border border-emerald-200/80 bg-white p-2.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <label htmlFor="settings-kilo-direct-token" className="font-semibold text-slate-700">
-                      Or paste free Kilo API key / token
-                    </label>
-                    <a
-                      href={KILO_API_KEYS_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-semibold text-indigo-600 hover:underline"
-                    >
-                      Get free token ↗
-                    </a>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      id="settings-kilo-direct-token"
-                      type="password"
-                      value={kiloTokenDraft}
-                      onChange={e => {
-                        setKiloTokenDraft(e.target.value);
-                        if (kiloAuthError) setKiloAuthError('');
-                      }}
-                      placeholder="Paste Kilo API key or token..."
-                      autoComplete="off"
-                      spellCheck={false}
-                      disabled={kiloTokenBusy}
-                      className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-400 focus:bg-white focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={kiloTokenBusy}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-                    >
-                      {kiloTokenBusy ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
-                      <span>{kiloTokenBusy ? 'Checking…' : 'Save'}</span>
-                    </button>
-                  </div>
-                </form>
-              </>
+                <span>
+                  {kadoBusy
+                    ? 'Redirecting to Kado…'
+                    : '⚡ Continue with Kado (1,000 Free Builds/Day)'}
+                </span>
+              </button>
             )}
 
-            {kiloAuthError && (
-              <p className="text-xs font-medium leading-relaxed text-red-600">{kiloAuthError}</p>
+            {!envKadoAppId && (
+              <form
+                onSubmit={handleSaveKadoAppId}
+                className="space-y-1.5 rounded-xl border border-emerald-200/80 bg-white p-2.5"
+              >
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor="settings-kado-app-id" className="font-semibold text-slate-700">
+                    Public Kado App ID (or set VITE_KADO_APP_ID)
+                  </label>
+                  <a
+                    href={KADO_DASHBOARD_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-indigo-600 hover:underline"
+                  >
+                    Open kado.so ↗
+                  </a>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="settings-kado-app-id"
+                    type="text"
+                    value={kadoAppIdDraft}
+                    onChange={e => {
+                      setKadoAppIdDraft(e.target.value);
+                      if (kadoAuthError) setKadoAuthError('');
+                    }}
+                    placeholder="app_..."
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-400 focus:bg-white focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <Check size={12} />
+                    <span>{kadoAppIdSaved ? 'Saved' : 'Save'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {kadoAuthError && (
+              <p className="text-xs font-medium leading-relaxed text-red-600">{kadoAuthError}</p>
             )}
           </div>
         </div>

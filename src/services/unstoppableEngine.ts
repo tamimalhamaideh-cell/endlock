@@ -1,21 +1,19 @@
 import {
   callUnifiedAiPrompt,
   getStoredByokConfig,
-  discoverFreePuterModels,
-  extractPuterErrorDetail,
-  isPuterFundingOrBalanceError,
-  isPuterQuotaOrRateError,
-  isPuterAccountWideQuotaError,
-  isPuterAccountTemporarilyExhausted,
-  isPuterModelTemporarilyExhausted,
-  markPuterModelTemporarilyExhausted,
-  markPuterAccountTemporarilyExhausted,
+  notifyKadoAuthRequired,
   sanitizeClientErrorMessage,
   buildProjectSymbolGraph,
   assembleProjectFiles,
   diagnoseRootCause,
 } from '@/services/aiService';
-import { getActiveKiloToken } from '@/services/kiloAuth';
+import {
+  ensureFreshKadoToken,
+  getActiveKadoToken,
+  getConfiguredKadoAppId,
+  KADO_API_URL,
+  KADO_MODEL_ID,
+} from '@/services/kiloAuth';
 import referenceVaultRaw from '@/data/referenceVault.json';
 
 export const UNSTOPPABLE_FILES = [
@@ -44,16 +42,7 @@ export const UNSTOPPABLE_JS_ORDER = [
 
 export const UNSTOPPABLE_BUNDLE_MARKER = '__ENDLOCK_UNSTOPPABLE_BUNDLE__';
 
-export const FREE_TIER_WATERFALL_MODELS = [
-  'kilo-auto/free',
-  'z-ai/glm-5',
-  'deepseek/deepseek-v4.1-flash',
-  'qwen/qwen3-coder',
-  'moonshotai/kimi-k2',
-] as const;
-
-const KILO_DIRECT_GATEWAY_URL = 'https://api.kilo.ai/api/gateway/chat/completions';
-const KILO_AUTH_REQUIRED_EVENT = 'endlock:kilo-auth-required';
+export const FREE_TIER_WATERFALL_MODELS = [KADO_MODEL_ID] as const;
 
 export type PipelineStageId = 1 | 2 | 3 | 4 | 5 | 6;
 export type PipelineStageStatus = 'pending' | 'running' | 'done' | 'error';
@@ -1168,11 +1157,11 @@ function isRateLimitMessage(status: number | undefined, msg: string): boolean {
 }
 
 /**
- * Zero-Key High-Limit AI Waterfall:
- * 1) window.puter?.ai?.chat (strictly $0 free models auto-discovered via puter.ai.listModels())
- * 2) Free Cloudflare /api/chat waterfall (auto-free + OpenRouter :free + Groq + Google AI Studio)
- * 3) Optional BYOK (Gemini / Groq / OpenRouter / Kilo) via callUnifiedAiPrompt
- * Enforces a 3.5-4s cooldown delay between sequential steps; falls back immediately from Puter on quota/balance/rate limits.
+ * Zero-Server-Bill Direct Kado AI Runner:
+ * 1) Direct browser-to-Kado (https://api.kado.so/v1/chat/completions, model: 'kado')
+ *    using the user's own Kado PKCE Bearer token (1,000 free requests/day).
+ * 2) Optional external BYOK (Gemini / Groq / OpenRouter) via callUnifiedAiPrompt.
+ * Enforces a short cooldown delay between sequential steps; never calls puter.ai.chat().
  */
 export async function generateWithZeroKeyWaterfall(
   prompt: string,
@@ -1200,41 +1189,39 @@ export async function generateWithZeroKeyWaterfall(
     onAttempt?.(a);
   };
 
-  // Zero-Server-Bill Direct Browser-to-Kilo AI Waterfall:
+  // Zero-Server-Bill Direct Browser-to-Kado Execution:
   // - Central /api/chat proxy removed (0 server AI keys, 0 server AI load).
   // - Puter.js reserved strictly for outer shell (auth, kv, fs, hosting) — never puter.ai.chat().
-  // - Runs 100% on each user's own Kilo AI account (GLM-5, DeepSeek, Qwen-Coder, Kimi).
+  // - Runs directly on each user's own Kado account (model: 'kado', 1,000 free requests/day).
   const messages = [
     ...(systemPrompt.trim() ? [{ role: 'system' as const, content: systemPrompt.trim() }] : []),
     { role: 'user' as const, content: prompt.trim() },
   ];
   const storedByok = typeof window !== 'undefined' ? getStoredByokConfig() : null;
-  const rawKiloToken =
-    storedByok?.provider === 'kilo' && storedByok.apiKey
-      ? storedByok.apiKey
-      : typeof window !== 'undefined'
-        ? getActiveKiloToken()
-        : '';
+  const hasExternalByok = Boolean(storedByok && storedByok.provider !== 'kilo' && storedByok.apiKey);
 
-  if (!rawKiloToken) {
-    if (storedByok && storedByok.provider !== 'kilo' && storedByok.apiKey) {
-      // Jump straight to optional external BYOK below
-    } else {
-      if (typeof window !== 'undefined') {
-        try {
-          window.dispatchEvent(new CustomEvent(KILO_AUTH_REQUIRED_EVENT));
-        } catch {
-          // ignore
-        }
+  let kadoToken =
+    typeof window !== 'undefined'
+      ? (await ensureFreshKadoToken(false)) || getActiveKadoToken()
+      : '';
+  const kadoAppId = typeof window !== 'undefined' ? getConfiguredKadoAppId() : '';
+
+  if (!kadoToken && !hasExternalByok) {
+    if (typeof window !== 'undefined') {
+      try {
+        notifyKadoAuthRequired();
+      } catch {
+        // ignore
       }
-      throw new Error(
-        'Connect your free Kilo AI account (https://kilo.ai) to generate games & apps directly on your own Kilo session.'
-      );
     }
+    throw new Error(
+      'Click ⚡ Continue with Kado (https://kado.so) to get 1,000 free builds/day directly in your browser.'
+    );
   }
 
-  for (let i = 0; i < FREE_TIER_WATERFALL_MODELS.length && rawKiloToken; i++) {
-    const model = FREE_TIER_WATERFALL_MODELS[i];
+  let refreshedOnce = false;
+  for (let attempt = 0; attempt < 3 && kadoToken; attempt++) {
+    const model = KADO_MODEL_ID;
     throwIfAborted(signal);
     const started = Date.now();
 
@@ -1244,21 +1231,23 @@ export async function generateWithZeroKeyWaterfall(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const res = await fetch(KILO_DIRECT_GATEWAY_URL, {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${kadoToken}`,
+      };
+      if (kadoAppId) {
+        headers['X-Kado-App-Id'] = kadoAppId;
+      }
+
+      const res = await fetch(KADO_API_URL, {
         method: 'POST',
         signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${rawKiloToken}`,
-          'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://endlock.ai',
-          'X-Title': 'Endlock Studio Kernel',
-        },
+        headers,
         body: JSON.stringify({
           model,
           messages,
           max_tokens: maxTokens,
           stream: false,
-          ...(model === 'kilo-auto/free' ? { reasoning: { enabled: false, effort: 'none' } } : {}),
         }),
       });
       const rawBody = await res.text();
@@ -1278,7 +1267,7 @@ export async function generateWithZeroKeyWaterfall(
         }
         const safeErr = sanitizeClientErrorMessage(errMsg, `HTTP ${res.status}`);
         record({
-          provider: 'Kilo AI',
+          provider: 'Kado',
           model,
           ok: false,
           status: res.status,
@@ -1286,61 +1275,72 @@ export async function generateWithZeroKeyWaterfall(
           durationMs: Date.now() - started,
         });
         if (res.status === 401 || res.status === 403) {
+          if (!refreshedOnce && typeof window !== 'undefined') {
+            refreshedOnce = true;
+            const refreshed = await ensureFreshKadoToken(true);
+            if (refreshed) {
+              kadoToken = refreshed;
+              continue;
+            }
+          }
           if (typeof window !== 'undefined') {
             try {
-              window.dispatchEvent(new CustomEvent(KILO_AUTH_REQUIRED_EVENT));
+              notifyKadoAuthRequired();
             } catch {
               // ignore
             }
           }
           throw new Error(
-            'Your Kilo AI session expired or key was rejected. Please reconnect your free Kilo AI account.'
+            'Your Kado session expired or was revoked. Please click ⚡ Continue with Kado to sign in again.'
           );
         }
-        if (isRateLimitMessage(res.status, errMsg) || res.status >= 500) {
+        if ((isRateLimitMessage(res.status, errMsg) || res.status >= 500) && attempt < 1) {
           await sleepWithAbort(Math.min(RATE_LIMIT_COOLDOWN_MS, 1500), signal);
+          continue;
         }
-        continue;
+        break;
       }
 
       const text = parseChatProxyBody(rawBody).trim();
       if (!text) {
         record({
-          provider: 'Kilo AI',
+          provider: 'Kado',
           model,
           ok: false,
           status: res.status,
           error: 'Empty completion body',
           durationMs: Date.now() - started,
         });
-        continue;
+        if (attempt < 1) continue;
+        break;
       }
 
       lastWaterfallCallAt = Date.now();
-      const usedModel = res.headers.get('x-kilo-model') || model;
-      record({ provider: 'Kilo AI', model: usedModel, ok: true, status: res.status, durationMs: Date.now() - started });
-      return { text, provider: 'Kilo AI', model: usedModel, attempts };
+      record({ provider: 'Kado', model, ok: true, status: res.status, durationMs: Date.now() - started });
+      return { text, provider: 'Kado', model, attempts };
     } catch (err) {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       if (signal?.aborted) throw makeAbortError();
       const msg = err instanceof Error ? err.message : String(err);
-      if (/session expired or key was rejected/i.test(msg)) throw err;
+      if (/Kado session expired/i.test(msg)) throw err;
       record({
-        provider: 'Kilo AI',
+        provider: 'Kado',
         model,
         ok: false,
         error: sanitizeClientErrorMessage(msg, 'Request failed').slice(0, 180),
         durationMs: Date.now() - started,
       });
-      if (isRateLimitMessage(undefined, msg)) {
+      if (isRateLimitMessage(undefined, msg) && attempt < 1) {
         await sleepWithAbort(Math.min(RATE_LIMIT_COOLDOWN_MS, 1500), signal);
+        continue;
       }
+      break;
     }
   }
 
-  // Tier 3: Unified BYOK / Gateway fallback (Gemini, Groq, OpenRouter, Kilo)
-  if (storedByok && storedByok.apiKey) {
+  // Optional external BYOK fallback (Gemini, Groq, OpenRouter)
+  if (hasExternalByok && storedByok) {
     throwIfAborted(signal);
     const started = Date.now();
     try {
@@ -4122,7 +4122,7 @@ export async function runUnstoppablePipeline(
     let customRes: WaterfallCallResult | null = null;
     try {
       customRes = await generateWithZeroKeyWaterfall(customizerPrompt, {
-        systemPrompt: 'You are Kilo AI StudioKernel Architect. Output ONLY compact GAME_RECIPE.json (~50 lines) and short rules.js (<=100 lines) wired to BabylonAAAKernel.',
+        systemPrompt: 'You are StudioKernel Architect. Output ONLY compact GAME_RECIPE.json (~50 lines) and short rules.js (<=100 lines) wired to BabylonAAAKernel.',
         signal: customCtrl.signal,
         skipCooldown: true,
         maxTokens: 1400,

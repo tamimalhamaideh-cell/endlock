@@ -30,7 +30,6 @@ import {
 import { useLanguage } from '@/i18n/LanguageContext';
 import { TOUR_TRANSLATIONS } from '@/i18n/tourTranslations';
 import { isGameBuildPrompt, type FrontierModelId } from '@/services/aiService';
-import { getActiveKiloToken } from '@/services/kiloAuth';
 import { useVoiceInput } from '@/hooks/useVoiceInput';
 import { PROMPT_ATTACHMENT_ACCEPT, readPromptFiles } from '@/utils/promptMedia';
 import { ChannelView } from '@/components/ChannelView';
@@ -111,6 +110,7 @@ interface LandingPageProps {
   onOpenApiKeys?: () => void;
   onOpenSettings?: () => void;
   byokProviderLabel?: string | null;
+  /** @deprecated Kept optional for untouched App.tsx compatibility; ignored. */
   kiloUserActive?: boolean;
   buildCredits?: number;
   onOpenRewardModal?: () => void;
@@ -190,7 +190,6 @@ export function LandingPage({
   onOpenApiKeys,
   onOpenSettings,
   byokProviderLabel,
-  kiloUserActive = false,
   buildCredits = WELCOME_BUILD_CREDITS,
   onOpenRewardModal,
   onOpenFeedback,
@@ -202,7 +201,7 @@ export function LandingPage({
   onOpenInfoSafety,
   onLaunchDemo,
   onLaunchFullScreenPlayer,
-  selectedModel = 'kilo-auto/free',
+  selectedModel = 'kado',
   onModelChange,
 }: LandingPageProps) {
   const [activeTab, setActiveTab] = useState<HomeTab>('new');
@@ -684,7 +683,7 @@ export function LandingPage({
                   <LiveCreditsStatusBar
                     prompt={prompt}
                     buildCredits={buildCredits}
-                    hasByokOrKilo={Boolean(byokProviderLabel || kiloUserActive)}
+                    hasByokOrKilo={Boolean(byokProviderLabel)}
                     onOpenRewardModal={onOpenRewardModal || (() => {})}
                     hasGenerated={false}
                     hasAttachments={attachments.length > 0}
@@ -795,7 +794,7 @@ export function LandingPage({
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        {(Boolean(byokProviderLabel) || kiloUserActive) && onModelChange && (
+                        {Boolean(byokProviderLabel) && onModelChange && (
                           <ModelTierPill
                             model={selectedModel}
                             onChange={onModelChange}
@@ -845,7 +844,7 @@ export function LandingPage({
                   </div>
 
                   <p className="mt-2 text-[11px] font-medium text-slate-400">
-                    {t.landing.kiloPrivacyNotice}
+                    {t.landing.aiPrivacyNotice}
                   </p>
 
                   {(attachError || voiceError) && (

@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 // ---------------------------------------------------------------------------
-// Zero-Server-Bill /api/chat Stub (Express dev/server route)
-// All AI generation runs directly from each user's browser session to Kilo AI
-// (https://kilo.ai). This server holds zero AI keys and zero AI load.
+// Zero-Server-Bill /api/chat Stub
+// All AI generation runs directly from each user's browser session via Kado
+// (https://kado.so). This endpoint holds zero AI keys and zero AI load.
 // ---------------------------------------------------------------------------
 
 interface ResLike extends ServerResponse {
@@ -33,21 +33,11 @@ export default async function handler(req: IncomingMessage, res: ResLike): Promi
     res.end();
     return;
   }
-  if (method === 'GET') {
-    sendJson(res, 200, {
-      ok: true,
-      zeroServerAi: true,
-      provider: 'kilo-client-direct',
-      streaming: false,
-      connectUrl: 'https://kilo.ai',
-    });
-    return;
-  }
   sendJson(res, 410, {
     ok: false,
-    code: 'KILO_CLIENT_REQUIRED',
-    connectUrl: 'https://kilo.ai',
+    code: 'KADO_CLIENT_REQUIRED',
+    connectUrl: 'https://kado.so',
     error:
-      'Central /api/chat AI proxy has been removed for zero-server-bill scaling. Connect your free Kilo AI account directly in the browser.',
+      'Central /api/chat AI proxy has been removed. Sign in with Kado (https://kado.so) directly in your browser for 1,000 free requests/day.',
   });
 }

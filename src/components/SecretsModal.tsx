@@ -61,20 +61,6 @@ export function SecretsModal({ open, onClose, onSecretsChanged }: SecretsModalPr
         if (email && email.trim()) {
           await saveCreatorSecret('BUILDER_EMAIL', email.trim());
         }
-        const kiloManual = localStorage.getItem('endlock_kilo_manual_key');
-        if (kiloManual && kiloManual.trim()) {
-          await saveCreatorSecret('KILO_API_KEY', kiloManual.trim());
-        }
-        const kiloOAuthRaw = localStorage.getItem('endlock_kilo_oauth_session');
-        if (kiloOAuthRaw) {
-          try {
-            const parsed = JSON.parse(kiloOAuthRaw) as { token?: string; accessToken?: string };
-            const token = parsed.token || parsed.accessToken;
-            if (token && typeof token === 'string' && token.trim()) {
-              await saveCreatorSecret('KILO_OAUTH_TOKEN', token.trim());
-            }
-          } catch {}
-        }
         const githubPat = localStorage.getItem('endlock_github_pat');
         if (githubPat && githubPat.trim()) {
           await saveCreatorSecret('GITHUB_PAT', githubPat.trim());

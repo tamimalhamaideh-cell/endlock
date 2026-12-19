@@ -25,11 +25,12 @@ import {
   type LanguageCode,
 } from '@/i18n/translations';
 import {
-  ensureFreshKiloToken,
-  getActiveKiloToken,
-  KILO_GATEWAY_SCOPE,
-  KILO_OAUTH_STORAGE_KEY,
-  type KiloOAuthSession,
+  ensureFreshKadoToken,
+  getActiveKadoToken,
+  getConfiguredKadoAppId,
+  KADO_API_URL,
+  KADO_MODEL_ID,
+  KADO_SYNC_STORAGE_KEY,
 } from '@/services/kiloAuth';
 import { sanitizeScriptTypeScript } from '@/utils/stripTypeScript';
 import { getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
@@ -76,6 +77,7 @@ export {
 };
 
 export type FrontierModelId =
+  | 'kado'
   | 'kilo-auto/free'
   | 'z-ai/glm-5'
   | 'deepseek/deepseek-v4.1-flash'
@@ -84,16 +86,10 @@ export type FrontierModelId =
   | 'google/gemini-4-hydrogen'
   | 'anthropic/claude-opus-5.5';
 
-export const KILO_DIRECT_GATEWAY_URL = 'https://api.kilo.ai/api/gateway/chat/completions';
-export const KILO_AUTH_REQUIRED_EVENT = 'endlock:kilo-auth-required';
-
-export const KILO_PRIORITY_FREE_MODELS = [
-  'kilo-auto/free',
-  'z-ai/glm-5',
-  'deepseek/deepseek-v4.1-flash',
-  'qwen/qwen3-coder',
-  'moonshotai/kimi-k2',
-] as const;
+export const KADO_DIRECT_GATEWAY_URL = KADO_API_URL;
+export const KADO_AUTH_REQUIRED_EVENT = 'endlock:kado-auth-required';
+export const KADO_SESSION_UPDATED_EVENT = 'endlock:kado-session-updated';
+export { KADO_SYNC_STORAGE_KEY };
 
 export const STUDIO_KERNEL_FORCE_MULTIPLIER_PROMPT = [
   'PRE-BUNDLED BABYLONAAAKERNEL FORCE MULTIPLIER (5x-10x Token Efficiency):',
@@ -123,52 +119,24 @@ export interface FrontierModelOption {
 
 export const FRONTIER_MODEL_OPTIONS: FrontierModelOption[] = [
   {
-    id: 'kilo-auto/free',
-    label: 'Kilo AI Auto Free',
-    shortLabel: 'Kilo Free',
+    id: 'kado',
+    label: 'Kado Free (1,000/day)',
+    shortLabel: 'Kado Free',
     badge: 'Free',
     isFreeTier: true,
   },
   {
-    id: 'z-ai/glm-5',
-    label: 'GLM-5 (Kilo)',
-    shortLabel: 'GLM-5',
-    badge: 'Architect',
-    isFreeTier: true,
-  },
-  {
-    id: 'deepseek/deepseek-v4.1-flash',
-    label: 'DeepSeek V4.1 (Kilo)',
-    shortLabel: 'DeepSeek V4.1',
-    badge: 'Fast',
-    isFreeTier: true,
-  },
-  {
-    id: 'qwen/qwen3-coder',
-    label: 'Qwen-Coder (Kilo)',
-    shortLabel: 'Qwen-Coder',
-    badge: 'Code',
-    isFreeTier: true,
-  },
-  {
-    id: 'moonshotai/kimi-k2',
-    label: 'Kimi K2 (Kilo)',
-    shortLabel: 'Kimi K2',
-    badge: 'Long',
-    isFreeTier: true,
-  },
-  {
     id: 'google/gemini-4-hydrogen',
-    label: 'Gemini 4 Hydrogen',
+    label: 'Gemini 4 Hydrogen (BYOK)',
     shortLabel: 'Gemini 4',
-    badge: 'Pro',
+    badge: 'BYOK',
     isFreeTier: false,
   },
   {
     id: 'anthropic/claude-opus-5.5',
-    label: 'Claude Opus 5.5',
+    label: 'Claude Opus 5.5 (BYOK)',
     shortLabel: 'Opus 5.5',
-    badge: 'Flagship',
+    badge: 'BYOK',
     isFreeTier: false,
   },
 ];
@@ -407,17 +375,17 @@ export function isValidFrontierModelId(raw: string): raw is FrontierModelId {
 }
 
 export function getSelectedModelTier(): FrontierModelId {
-  if (typeof window === 'undefined') return 'kilo-auto/free';
+  if (typeof window === 'undefined') return 'kado';
   try {
     const raw = (localStorage.getItem(SELECTED_MODEL_TIER_STORAGE_KEY) || '').trim();
-    return isValidFrontierModelId(raw) ? raw : 'kilo-auto/free';
+    return isValidFrontierModelId(raw) ? raw : 'kado';
   } catch {
-    return 'kilo-auto/free';
+    return 'kado';
   }
 }
 
 export function setSelectedModelTier(model: FrontierModelId): void {
-  const next = isValidFrontierModelId(model) ? model : 'kilo-auto/free';
+  const next = isValidFrontierModelId(model) ? model : 'kado';
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(SELECTED_MODEL_TIER_STORAGE_KEY, next);
@@ -481,7 +449,7 @@ export function getStoredByokProvider(): ByokProvider {
   const active = getActiveByokConfigSync();
   if (active) return active.provider;
   const list = listNamedByokKeys();
-  return list[0]?.provider ?? 'kilo';
+  return list[0]?.provider ?? 'gemini';
 }
 
 export function getStoredByokKey(): string {
@@ -599,309 +567,43 @@ function toPlainTextMessages(
   }));
 }
 
-function formatKiloModelName(model: string): string {
-  if (model === 'kilo-auto/free') return 'Kilo Auto Free';
-  if (model === 'z-ai/glm-5') return 'GLM-5';
-  if (model === 'deepseek/deepseek-v4.1-flash') return 'DeepSeek V4.1';
-  if (model === 'qwen/qwen3-coder' || model === 'qwen/qwen3-coder:free') return 'Qwen-Coder';
-  if (model === 'moonshotai/kimi-k2') return 'Kimi K2';
-  if (model === 'nvidia/nemotron-3.5-lightning:free') return 'Nemotron 3.5 Lightning Free';
-  if (model === 'google/gemma-4-26b-a4b-it:free') return 'Gemma 4 26B Free';
-  if (model === 'meta-llama/llama-3.3-70b-instruct:free') return 'Llama 3.3 70B Free';
+function formatKadoModelName(model: string): string {
+  if (model === 'kado') return 'Kado Free';
   return model;
 }
 
-export class KiloAuthRequiredError extends ChatApiError {
-  readonly code = 'KILO_AUTH_REQUIRED';
-  readonly connectUrl = 'https://kilo.ai';
+export class KadoAuthRequiredError extends ChatApiError {
+  readonly code = 'KADO_AUTH_REQUIRED';
+  readonly connectUrl = 'https://kado.so';
   constructor(
-    message = 'Connect your free Kilo AI account (https://kilo.ai) to generate games and apps directly on your own Kilo session.'
+    message = 'Click ⚡ Continue with Kado (https://kado.so) to get 1,000 free builds/day directly in your browser.'
   ) {
     super(message, 401);
-    this.name = 'KiloAuthRequiredError';
+    this.name = 'KadoAuthRequiredError';
   }
 }
 
-export function notifyKiloAuthRequired(): void {
+export function notifyKadoAuthRequired(): void {
   if (typeof window !== 'undefined') {
     try {
-      window.dispatchEvent(new CustomEvent(KILO_AUTH_REQUIRED_EVENT));
+      window.dispatchEvent(new CustomEvent(KADO_AUTH_REQUIRED_EVENT));
     } catch {
       // ignore event dispatch errors
     }
   }
 }
 
-export const KILO_SESSION_UPDATED_EVENT = 'endlock:kilo-session-updated';
-export const KILO_SYNC_STORAGE_KEY = 'endlock_kilo_sync_v1';
-export const KILO_DEVICE_AUTH_CODES_URL = '/api/kilo/device-auth';
-export const KILO_DEVICE_AUTH_VERIFY_URL = 'https://app.kilo.ai/device-auth';
-export const KILO_API_KEYS_URL = 'https://app.kilo.ai/profile';
-export const KILO_DEVICE_POLL_INTERVAL_MS = 3000;
-
-export interface KiloDeviceAuthSession {
-  code: string;
-  userCode: string;
-  verificationUrl: string;
-  expiresIn: number;
-  expiresAt: number;
-}
-
-export type KiloDeviceAuthStartResult =
-  | { ok: true; session: KiloDeviceAuthSession }
-  | { ok: false; blocked: boolean; error: string };
-
-export type KiloDeviceAuthPollResult =
-  | { status: 'pending' }
-  | { status: 'approved'; token: string; userEmail?: string }
-  | { status: 'denied' }
-  | { status: 'expired' }
-  | { status: 'blocked'; error: string };
-
-function decodeKiloJwtLabel(token: string): string | undefined {
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return undefined;
-    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-    const json = JSON.parse(atob(padded)) as {
-      email?: unknown;
-      preferred_username?: unknown;
-      name?: unknown;
-      sub?: unknown;
-    };
-    const candidate =
-      (typeof json.email === 'string' && json.email.trim()) ||
-      (typeof json.preferred_username === 'string' && json.preferred_username.trim()) ||
-      (typeof json.name === 'string' && json.name.trim()) ||
-      (typeof json.sub === 'string' && json.sub.trim()) ||
-      '';
-    if (!candidate) return undefined;
-    if (candidate.includes('@')) {
-      const [local, domain] = candidate.split('@');
-      if (local && domain) {
-        return `${'.'.repeat(Math.min(Math.max(local.length, 3), 9))}@${domain}`;
-      }
-    }
-    return candidate.length > 24 ? `${candidate.slice(0, 12)}…` : candidate;
-  } catch {
-    return undefined;
-  }
-}
-
-export function broadcastKiloSessionSync(): void {
+export function broadcastKadoSessionSync(): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(KILO_SYNC_STORAGE_KEY, String(Date.now()));
+    localStorage.setItem(KADO_SYNC_STORAGE_KEY, String(Date.now()));
   } catch {
     // ignore
   }
   try {
-    window.dispatchEvent(new CustomEvent(KILO_SESSION_UPDATED_EVENT));
+    window.dispatchEvent(new CustomEvent(KADO_SESSION_UPDATED_EVENT));
   } catch {
     // ignore
-  }
-}
-
-function persistKiloOAuthSession(session: KiloOAuthSession): void {
-  try {
-    localStorage.setItem(KILO_OAUTH_STORAGE_KEY, JSON.stringify(session));
-  } catch {
-    // ignore
-  }
-  broadcastKiloSessionSync();
-}
-
-function sanitizeKiloVerificationUrl(raw: unknown, userCode: string): string {
-  if (typeof raw === 'string' && raw.trim().startsWith('https://')) {
-    try {
-      const parsed = new URL(raw.trim());
-      if (parsed.protocol === 'https:' && parsed.hostname.endsWith('kilo.ai')) {
-        return parsed.toString();
-      }
-    } catch {
-      // fall through to safe default
-    }
-  }
-  return `${KILO_DEVICE_AUTH_VERIFY_URL}?code=${encodeURIComponent(userCode)}`;
-}
-
-async function fetchWithShortTimeout(input: string, init: RequestInit, timeoutMs = 8000): Promise<Response> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(input, { ...init, signal: controller.signal });
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
-/**
- * Initiates Kilo AI's Device Authorization Flow (no custom client_id metadata URL).
- * Gracefully reports CORS/network blocks so the UI can route the user to paste a free API token.
- */
-export async function requestKiloDeviceAuthCode(): Promise<KiloDeviceAuthStartResult> {
-  if (typeof window === 'undefined') {
-    return { ok: false, blocked: false, error: 'Kilo AI sign-in must run in the browser.' };
-  }
-  try {
-    const res = await fetchWithShortTimeout(KILO_DEVICE_AUTH_CODES_URL, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: '{}',
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      code?: unknown;
-      user_code?: unknown;
-      userCode?: unknown;
-      device_code?: unknown;
-      verificationUrl?: unknown;
-      verification_uri_complete?: unknown;
-      verification_uri?: unknown;
-      expiresIn?: unknown;
-      expires_in?: unknown;
-      error?: unknown;
-      message?: unknown;
-    };
-    if (!res.ok) {
-      const msg =
-        (typeof data.message === 'string' && data.message) ||
-        (typeof data.error === 'string' && data.error) ||
-        `Kilo device login returned HTTP ${res.status}.`;
-      return {
-        ok: false,
-        blocked: res.status === 403 || res.status === 429,
-        error: `${msg} Paste your free Kilo API key / token below to connect in 5 seconds.`,
-      };
-    }
-    const code =
-      (typeof data.code === 'string' && data.code.trim()) ||
-      (typeof data.device_code === 'string' && data.device_code.trim()) ||
-      '';
-    if (!code) {
-      return {
-        ok: false,
-        blocked: false,
-        error: 'Kilo did not return a device code. Paste your free Kilo API key / token below instead.',
-      };
-    }
-    const userCode =
-      (typeof data.user_code === 'string' && data.user_code.trim()) ||
-      (typeof data.userCode === 'string' && data.userCode.trim()) ||
-      code;
-    const rawExpires = Number(data.expiresIn ?? data.expires_in ?? 600);
-    const expiresIn = Number.isFinite(rawExpires) && rawExpires > 30 ? Math.round(rawExpires) : 600;
-    const verificationUrl = sanitizeKiloVerificationUrl(
-      data.verificationUrl ?? data.verification_uri_complete ?? data.verification_uri,
-      userCode
-    );
-    return {
-      ok: true,
-      session: {
-        code,
-        userCode,
-        verificationUrl,
-        expiresIn,
-        expiresAt: Date.now() + expiresIn * 1000,
-      },
-    };
-  } catch (err) {
-    const isAbort = err instanceof DOMException && err.name === 'AbortError';
-    return {
-      ok: false,
-      blocked: true,
-      error: isAbort
-        ? 'Kilo device code request timed out. Paste your free Kilo API key / token below to connect in 5 seconds.'
-        : 'Could not reach the Kilo device-login relay right now. Paste your free Kilo API key / token from app.kilo.ai/profile below to connect in 5 seconds.',
-    };
-  }
-}
-
-/**
- * Polls Kilo AI's Device Authorization endpoint for a pending code.
- * Persists the approved token locally in localStorage and broadcasts cross-tab sync.
- */
-export async function pollKiloDeviceAuthCode(code: string): Promise<KiloDeviceAuthPollResult> {
-  if (typeof window === 'undefined' || !code.trim()) {
-    return { status: 'expired' };
-  }
-  try {
-    const url = `${KILO_DEVICE_AUTH_CODES_URL}?code=${encodeURIComponent(code.trim())}`;
-    const res = await fetchWithShortTimeout(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
-    if (res.status === 202) {
-      return { status: 'pending' };
-    }
-    if (res.status === 404 || res.status === 410) {
-      return { status: 'expired' };
-    }
-    if (res.status === 403) {
-      return { status: 'denied' };
-    }
-    const data = (await res.json().catch(() => ({}))) as {
-      status?: unknown;
-      token?: unknown;
-      accessToken?: unknown;
-      access_token?: unknown;
-      refreshToken?: unknown;
-      refresh_token?: unknown;
-      userEmail?: unknown;
-      email?: unknown;
-      expiresIn?: unknown;
-      expires_in?: unknown;
-      scope?: unknown;
-    };
-    const status = typeof data.status === 'string' ? data.status.toLowerCase().trim() : '';
-    const token =
-      (typeof data.token === 'string' && data.token.trim()) ||
-      (typeof data.accessToken === 'string' && data.accessToken.trim()) ||
-      (typeof data.access_token === 'string' && data.access_token.trim()) ||
-      '';
-    if (token || status === 'approved' || status === 'authorized' || status === 'complete') {
-      if (!token) {
-        return {
-          status: 'blocked',
-          error: 'Kilo approved the request without returning a token. Paste your free Kilo API key / token below.',
-        };
-      }
-      const userEmail =
-        (typeof data.userEmail === 'string' && data.userEmail.trim()) ||
-        (typeof data.email === 'string' && data.email.trim()) ||
-        undefined;
-      const rawExpires = Number(data.expiresIn ?? data.expires_in ?? 0);
-      persistKiloOAuthSession({
-        accessToken: token,
-        refreshToken:
-          (typeof data.refreshToken === 'string' && data.refreshToken.trim()) ||
-          (typeof data.refresh_token === 'string' && data.refresh_token.trim()) ||
-          undefined,
-        expiresAt: Number.isFinite(rawExpires) && rawExpires > 0 ? Date.now() + rawExpires * 1000 : undefined,
-        scope: (typeof data.scope === 'string' && data.scope.trim()) || KILO_GATEWAY_SCOPE,
-        accountLabel: userEmail || decodeKiloJwtLabel(token) || 'Kilo Account',
-        connectedAt: Date.now(),
-      });
-      return { status: 'approved', token, userEmail };
-    }
-    if (status === 'pending' || status === 'authorization_pending' || status === 'slow_down') {
-      return { status: 'pending' };
-    }
-    if (status === 'denied' || status === 'access_denied' || status === 'rejected') {
-      return { status: 'denied' };
-    }
-    if (status === 'expired' || status === 'expired_token') {
-      return { status: 'expired' };
-    }
-    return { status: 'pending' };
-  } catch {
-    return {
-      status: 'blocked',
-      error: 'Automatic device polling was blocked by the browser. Paste your free Kilo API key / token below to connect immediately.',
-    };
   }
 }
 
@@ -2054,7 +1756,7 @@ async function callOpenAiByokSingle(
         ? [GROQ_BYOK_MODEL]
         : (() => {
             return getDynamicOpenRouterFreeModels(timeoutController.signal).then(freeModels => {
-              if (preferredModel && preferredModel !== 'kilo-auto/free') {
+              if (preferredModel && preferredModel !== 'kilo-auto/free' && preferredModel !== 'kado') {
                 return [preferredModel, ...freeModels.filter(m => m !== preferredModel)];
               }
               return freeModels;
@@ -2282,16 +1984,7 @@ export interface CloudflareWaterfallRoute {
   label: string;
 }
 
-export const CLOUDFLARE_FREE_WATERFALL_ROUTES: readonly CloudflareWaterfallRoute[] = [
-  { provider: 'auto', model: 'kilo-auto/free', label: 'Cloudflare /api/chat (auto-free)' },
-  { provider: 'openrouter', model: 'google/gemini-3.8-flash:free', label: 'OpenRouter :free' },
-  { provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1214:free', label: 'OpenRouter :free' },
-  { provider: 'openrouter', model: 'qwen/qwen3.8-flash-next:free', label: 'OpenRouter :free' },
-  { provider: 'openrouter', model: 'google/gemma-4-31b-it:free', label: 'OpenRouter :free' },
-  { provider: 'openrouter', model: 'meta-llama/llama-4-maverick:free', label: 'OpenRouter :free' },
-  { provider: 'groq', model: 'llama-3.3-70b-versatile', label: 'Groq Free' },
-  { provider: 'google', model: 'gemini-2.5-flash', label: 'Google AI Studio Free' },
-];
+export const CLOUDFLARE_FREE_WATERFALL_ROUTES: readonly CloudflareWaterfallRoute[] = [];
 
 const PRIORITY_FREE_PUTER_MODELS = [
   'google/gemini-3.8-flash',
@@ -2945,18 +2638,15 @@ async function callServerChatProxySingle(
     }
   }
 
-  const oauthOrManualKiloToken = await ensureFreshKiloToken().catch(() => getActiveKiloToken());
-  const effectiveKiloToken =
-    byok?.provider === 'kilo' && byok.apiKey
-      ? byok.apiKey
-      : oauthOrManualKiloToken;
+  let effectiveKadoToken = await ensureFreshKadoToken().catch(() => getActiveKadoToken());
+  let attemptedTokenRefresh = false;
 
-  if (!effectiveKiloToken) {
+  if (!effectiveKadoToken) {
     if (hasExternalByok) {
       return tryExternalByok();
     }
-    notifyKiloAuthRequired();
-    throw new KiloAuthRequiredError();
+    notifyKadoAuthRequired();
+    throw new KadoAuthRequiredError();
   }
 
   const timeoutController = new AbortController();
@@ -2970,26 +2660,29 @@ async function callServerChatProxySingle(
     ? messages.map(m => ({ role: m.role, content: m.content }))
     : toPlainTextMessages(messages);
 
-  const sendDirectKiloFetch = (modelName: string, stream: boolean) =>
-    fetch(KILO_DIRECT_GATEWAY_URL, {
+  const sendDirectKadoFetch = (stream: boolean, bearerToken = effectiveKadoToken) => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${bearerToken}`,
+    };
+    const kadoAppId = getConfiguredKadoAppId();
+    if (kadoAppId) {
+      headers['X-Kado-App-Id'] = kadoAppId;
+    }
+    return fetch(KADO_DIRECT_GATEWAY_URL, {
       method: 'POST',
       signal: timeoutController.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${effectiveKiloToken}`,
-        'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://endlock.ai',
-        'X-Title': 'Endlock AI Studio',
-      },
+      headers,
       body: JSON.stringify({
-        model: modelName,
+        model: KADO_MODEL_ID,
         messages: payloadMessages,
         max_tokens: maxTokens,
         stream,
-        ...(modelName === 'kilo-auto/free' ? { reasoning: { enabled: false, effort: 'none' } } : {}),
       }),
     });
+  };
 
-  const extractProxyError = async (response: Response): Promise<string> => {
+  const extractKadoError = async (response: Response): Promise<string> => {
     const status = response.status || 502;
     const ct = (response.headers.get('content-type') || '').toLowerCase();
     try {
@@ -3017,120 +2710,108 @@ async function callServerChatProxySingle(
           }
         } catch {
           if (ct.includes('text/html') || /^\s*(?:<!DOCTYPE|<html)/i.test(trimmed)) {
-            return `Kilo AI returned an unexpected response (HTTP ${status}). Please try again.`;
+            return `Kado returned an unexpected response (HTTP ${status}). Please try again.`;
           }
           return sanitizeClientErrorMessage(
             `HTTP ${status}: ${trimmed.slice(0, 180)}`,
-            `HTTP ${status} from Kilo AI`
+            `HTTP ${status} from Kado`
           );
         }
       }
     } catch {
       // ignore body read error
     }
-    return `Kilo AI returned HTTP ${status}. Please try again.`;
+    return `Kado returned HTTP ${status}. Please try again.`;
   };
 
   try {
-    const candidateModels: string[] = [];
-    if (selectedModelTier) candidateModels.push(selectedModelTier);
-    for (const m of KILO_PRIORITY_FREE_MODELS) {
-      if (!candidateModels.includes(m)) candidateModels.push(m);
-    }
-
     if (purpose !== 'plan') {
-      callbacks?.onStatus?.('⚡ Building directly on your Kilo AI account...');
+      callbacks?.onStatus?.('⚡ Building directly on Kado (1,000 free requests/day)...');
     }
 
-    let lastKiloError: ChatApiError | null = null;
-    for (let idx = 0; idx < candidateModels.length; idx++) {
-      const modelName = candidateModels[idx];
-      throwIfAborted(parentSignal);
-      if (timeoutController.signal.aborted) break;
-
-      const res = await sendDirectKiloFetch(modelName, true);
-      if (!res.ok) {
-        const errText = await extractProxyError(res);
-        if (res.status === 401 || res.status === 403) {
-          notifyKiloAuthRequired();
-          throw new KiloAuthRequiredError(
-            'Your Kilo AI session expired or key was rejected. Please reconnect your free Kilo AI account.'
-          );
-        }
-        lastKiloError = new ChatApiError(errText, res.status || 502);
-        continue;
+    throwIfAborted(parentSignal);
+    let res = await sendDirectKadoFetch(true);
+    if (!res.ok && (res.status === 401 || res.status === 403) && !attemptedTokenRefresh) {
+      attemptedTokenRefresh = true;
+      const refreshedToken = await ensureFreshKadoToken(true).catch(() => '');
+      if (refreshedToken && refreshedToken !== effectiveKadoToken) {
+        effectiveKadoToken = refreshedToken;
+        broadcastKadoSessionSync();
+        res = await sendDirectKadoFetch(true, effectiveKadoToken);
       }
-
-      const resContentType = (res.headers.get('content-type') || '').toLowerCase();
-      if (resContentType.includes('text/html')) {
-        lastKiloError = new ChatApiError(
-          `Kilo AI returned an unexpected response format (HTTP ${res.status}).`,
-          502
+    }
+    if (!res.ok) {
+      const errText = await extractKadoError(res);
+      if (res.status === 401 || res.status === 403) {
+        notifyKadoAuthRequired();
+        throw new KadoAuthRequiredError(
+          'Your Kado session expired. Click ⚡ Continue with Kado to sign back in.'
         );
-        continue;
       }
-
-      const modelUsed = res.headers.get('x-kilo-model') || modelName;
-      if (purpose !== 'plan') {
-        callbacks?.onActivity?.({
-          kind: 'model',
-          text: `⚡ Kilo AI (${formatKiloModelName(modelUsed)})`,
-        });
-      }
-
-      let notifiedStreamingWrite = false;
-      const handleStreamChunkWithPhase = (partial: string) => {
-        if (!notifiedStreamingWrite && purpose !== 'plan' && partial.trim().length > 0) {
-          notifiedStreamingWrite = true;
-          callbacks?.onStepPhase?.('write', 'Streaming generated code...');
-        }
-        callbacks?.onStreamChunk?.(partial);
-      };
-
-      const text = await readResponseText(
-        res,
-        handleStreamChunkWithPhase,
-        timeoutController.signal
-      );
-
-      if (text.trim() && isGatewaySiteHtmlShell(text)) {
-        lastKiloError = new ChatApiError('Kilo AI returned an unexpected HTML response.', 502);
-        continue;
-      }
-
-      if (text.trim()) {
-        let embeddedStreamErr: string | null = null;
-        try {
-          const maybeErrObj = JSON.parse(text.trim()) as { error?: string | { message?: string } };
-          if (maybeErrObj && typeof maybeErrObj === 'object' && maybeErrObj.error) {
-            const errStr =
-              typeof maybeErrObj.error === 'string'
-                ? maybeErrObj.error
-                : maybeErrObj.error?.message || 'Kilo AI returned an error.';
-            embeddedStreamErr = sanitizeClientErrorMessage(errStr);
-          }
-        } catch {
-          // Normal non-JSON completion text
-        }
-        if (embeddedStreamErr) {
-          lastKiloError = new ChatApiError(embeddedStreamErr, 502);
-          continue;
-        }
-        return { text, modelUsed };
-      }
-
-      lastKiloError = new ChatApiError('Empty response returned from Kilo AI.', 502);
+      throw new ChatApiError(errText, res.status || 502);
     }
 
-    throw (
-      lastKiloError ??
-      new ChatApiError('Kilo AI is temporarily busy. Please try again in a moment.', 502)
+    const resContentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (resContentType.includes('text/html')) {
+      throw new ChatApiError(
+        `Kado returned an unexpected response format (HTTP ${res.status}).`,
+        502
+      );
+    }
+
+    const modelUsed = res.headers.get('x-kado-model') || KADO_MODEL_ID;
+    if (purpose !== 'plan') {
+      callbacks?.onActivity?.({
+        kind: 'model',
+        text: `⚡ Kado (${formatKadoModelName(modelUsed)})`,
+      });
+    }
+
+    let notifiedStreamingWrite = false;
+    const handleStreamChunkWithPhase = (partial: string) => {
+      if (!notifiedStreamingWrite && purpose !== 'plan' && partial.trim().length > 0) {
+        notifiedStreamingWrite = true;
+        callbacks?.onStepPhase?.('write', 'Streaming generated code...');
+      }
+      callbacks?.onStreamChunk?.(partial);
+    };
+
+    const text = await readResponseText(
+      res,
+      handleStreamChunkWithPhase,
+      timeoutController.signal
     );
+
+    if (text.trim() && isGatewaySiteHtmlShell(text)) {
+      throw new ChatApiError('Kado returned an unexpected HTML response.', 502);
+    }
+
+    if (text.trim()) {
+      let embeddedStreamErr: string | null = null;
+      try {
+        const maybeErrObj = JSON.parse(text.trim()) as { error?: string | { message?: string } };
+        if (maybeErrObj && typeof maybeErrObj === 'object' && maybeErrObj.error) {
+          const errStr =
+            typeof maybeErrObj.error === 'string'
+              ? maybeErrObj.error
+              : maybeErrObj.error?.message || 'Kado returned an error.';
+          embeddedStreamErr = sanitizeClientErrorMessage(errStr);
+        }
+      } catch {
+        // Normal non-JSON completion text
+      }
+      if (embeddedStreamErr) {
+        throw new ChatApiError(embeddedStreamErr, 502);
+      }
+      return { text, modelUsed };
+    }
+
+    throw new ChatApiError('Empty response returned from Kado. Please try again.', 502);
   } catch (err) {
     if (isAbortError(err, parentSignal)) {
       throw new GenerationCancelledError();
     }
-    if (err instanceof KiloAuthRequiredError) {
+    if (err instanceof KadoAuthRequiredError) {
       throw err;
     }
     if (!routing?.preferByokBackup && hasExternalByok) {
@@ -3142,7 +2823,7 @@ async function callServerChatProxySingle(
     }
     if (timeoutController.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
       throw new ChatApiError(
-        `Request timed out after ${Math.round(timeoutMs / 1000)}s waiting for Kilo AI. Please retry.`,
+        `Request timed out after ${Math.round(timeoutMs / 1000)}s waiting for Kado. Please retry.`,
         504
       );
     }
@@ -4525,8 +4206,8 @@ RESPECTFUL COPY RULE:
 AUTO-SUPABASE CONNECTOR RULE (WHEN USER ASKS FOR "SUPABASE", "REAL USER AUTHENTICATION/LOGIN", OR "CUSTOM CLOUD DATABASE"):
 - \`window.supabase\` CDN and \`window.DataHelper\` are pre-loaded! Also include a clean **"Database Settings (Supabase)"** header button + interactive settings modal when Supabase/auth is requested (Project URL + masked Anon Key in \`localStorage\` + **"Get Free Supabase Project →"** link to https://supabase.com) wired to \`window.supabase.createClient()\`, falling back gracefully to \`window.DataHelper\` when unconfigured so the app works immediately out of the box.
 
-AUTO-BYOK BUILDER RULE (ONLY WHEN USER EXPLICITLY SAYS "ADD BYOK", OR NAMES GROQ / OPENROUTER / GOOGLE AI STUDIO / GEMINI / KILO):
-- Build a working API Key (BYOK) header button and settings modal directly inside the generated app with masked \`<input type="password">\`, Save/Clear buttons, real \`fetch()\` calls, and clickable key links (\`https://console.groq.com/keys\`, \`https://openrouter.ai/keys\`, \`https://aistudio.google.com/apikey\`, \`https://app.kilo.ai\`). (For standard AI apps without BYOK requested, prefer built-in \`await window.EndlockAI.ask(prompt)\`!).
+AUTO-BYOK BUILDER RULE (ONLY WHEN USER EXPLICITLY SAYS "ADD BYOK", OR NAMES GROQ / OPENROUTER / GOOGLE AI STUDIO / GEMINI):
+- Build a working API Key (BYOK) header button and settings modal directly inside the generated app with masked \`<input type="password">\`, Save/Clear buttons, real \`fetch()\` calls, and clickable key links (\`https://console.groq.com/keys\`, \`https://openrouter.ai/keys\`, \`https://aistudio.google.com/apikey\`). (For standard AI apps without BYOK requested, prefer built-in \`await window.EndlockAI.ask(prompt)\`!).
 
 SMART NEXT-STEP CHIPS (MANDATORY LAST LINE):
 - At the very end of your response (outside/after all files), append ONE single hidden comment line with 3 short, tailored next-step upgrade ideas in the user's selected UI language:
