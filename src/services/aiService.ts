@@ -24,14 +24,6 @@ import {
   isSupportedLanguage,
   type LanguageCode,
 } from '@/i18n/translations';
-import {
-  ensureFreshKadoToken,
-  getActiveKadoToken,
-  getConfiguredKadoAppId,
-  KADO_API_URL,
-  KADO_MODEL_ID,
-  KADO_SYNC_STORAGE_KEY,
-} from '@/services/kiloAuth';
 import { sanitizeScriptTypeScript } from '@/utils/stripTypeScript';
 import { getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
 import { promptRequestsAudioDisabled } from '@/utils/gameRuntimeHelpers';
@@ -55,7 +47,7 @@ import {
 } from '@/utils/byokVault';
 
 // ---------------------------------------------------------------------------
-// Zero-Key Serverless /api/chat Kilo AI Gateway Client
+// Zero-Login Kado Server Proxy Client (/api/kado/chat)
 // ---------------------------------------------------------------------------
 
 export const SELECTED_MODEL_TIER_STORAGE_KEY = 'endlock_selected_model_tier';
@@ -86,10 +78,12 @@ export type FrontierModelId =
   | 'google/gemini-4-hydrogen'
   | 'anthropic/claude-opus-5.5';
 
-export const KADO_DIRECT_GATEWAY_URL = KADO_API_URL;
+export const KADO_PROXY_URL = '/api/kado/chat';
+export const KADO_DIRECT_GATEWAY_URL = KADO_PROXY_URL;
+export const KADO_MODEL_ID = 'kado';
 export const KADO_AUTH_REQUIRED_EVENT = 'endlock:kado-auth-required';
 export const KADO_SESSION_UPDATED_EVENT = 'endlock:kado-session-updated';
-export { KADO_SYNC_STORAGE_KEY };
+export const KADO_SYNC_STORAGE_KEY = 'endlock_kado_sync_v1';
 
 export const STUDIO_KERNEL_FORCE_MULTIPLIER_PROMPT = [
   'PRE-BUNDLED BABYLONAAAKERNEL FORCE MULTIPLIER (5x-10x Token Efficiency):',
@@ -2593,10 +2587,10 @@ async function callServerChatProxySingle(
   const parentSignal = callbacks?.signal;
   throwIfAborted(parentSignal);
 
-  // Zero-Server-Bill Direct Browser-to-Kilo AI Gateway Router:
-  // - Central /api/chat AI waterfall is removed (0 server AI keys, 0 server AI load).
+  // Zero-Login Kado Server Proxy Router:
+  // - All default generations post to same-origin /api/kado/chat (model: 'kado',
+  //   x-kado-web-search: 'off', server-side KADO_API_KEY + per-visitor safety_identifier).
   // - Puter.js is strictly outer shell (auth, kv, fs, hosting) — NEVER puter.ai.chat().
-  // - 100% of generations run directly on each user's own Kilo AI token bucket.
   void routing?.skipPuter;
   const byok = await ensureActiveByokConfig();
   const selectedModelTier = getSelectedModelTier();
@@ -2634,19 +2628,8 @@ async function callServerChatProxySingle(
       return await tryExternalByok();
     } catch (byokErr) {
       if (isAbortError(byokErr, parentSignal)) throw new GenerationCancelledError();
-      // Fall through to user's Kilo AI direct session
+      // Fall through to zero-login Kado server proxy
     }
-  }
-
-  let effectiveKadoToken = await ensureFreshKadoToken().catch(() => getActiveKadoToken());
-  let attemptedTokenRefresh = false;
-
-  if (!effectiveKadoToken) {
-    if (hasExternalByok) {
-      return tryExternalByok();
-    }
-    notifyKadoAuthRequired();
-    throw new KadoAuthRequiredError();
   }
 
   const timeoutController = new AbortController();
@@ -2660,27 +2643,19 @@ async function callServerChatProxySingle(
     ? messages.map(m => ({ role: m.role, content: m.content }))
     : toPlainTextMessages(messages);
 
-  const sendDirectKadoFetch = (stream: boolean, bearerToken = effectiveKadoToken) => {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${bearerToken}`,
-    };
-    const kadoAppId = getConfiguredKadoAppId();
-    if (kadoAppId) {
-      headers['X-Kado-App-Id'] = kadoAppId;
-    }
-    return fetch(KADO_DIRECT_GATEWAY_URL, {
+  const sendKadoProxyFetch = (stream: boolean) =>
+    fetch(KADO_PROXY_URL, {
       method: 'POST',
       signal: timeoutController.signal,
-      headers,
+      headers: {
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({
-        model: KADO_MODEL_ID,
         messages: payloadMessages,
         max_tokens: maxTokens,
         stream,
       }),
     });
-  };
 
   const extractKadoError = async (response: Response): Promise<string> => {
     const status = response.status || 502;
@@ -2726,28 +2701,13 @@ async function callServerChatProxySingle(
 
   try {
     if (purpose !== 'plan') {
-      callbacks?.onStatus?.('⚡ Building directly on Kado (1,000 free requests/day)...');
+      callbacks?.onStatus?.('⚡ Building with Kado (1,000 free requests/day)...');
     }
 
     throwIfAborted(parentSignal);
-    let res = await sendDirectKadoFetch(true);
-    if (!res.ok && (res.status === 401 || res.status === 403) && !attemptedTokenRefresh) {
-      attemptedTokenRefresh = true;
-      const refreshedToken = await ensureFreshKadoToken(true).catch(() => '');
-      if (refreshedToken && refreshedToken !== effectiveKadoToken) {
-        effectiveKadoToken = refreshedToken;
-        broadcastKadoSessionSync();
-        res = await sendDirectKadoFetch(true, effectiveKadoToken);
-      }
-    }
+    const res = await sendKadoProxyFetch(true);
     if (!res.ok) {
       const errText = await extractKadoError(res);
-      if (res.status === 401 || res.status === 403) {
-        notifyKadoAuthRequired();
-        throw new KadoAuthRequiredError(
-          'Your Kado session expired. Click ⚡ Continue with Kado to sign back in.'
-        );
-      }
       throw new ChatApiError(errText, res.status || 502);
     }
 
@@ -2811,9 +2771,6 @@ async function callServerChatProxySingle(
     if (isAbortError(err, parentSignal)) {
       throw new GenerationCancelledError();
     }
-    if (err instanceof KadoAuthRequiredError) {
-      throw err;
-    }
     if (!routing?.preferByokBackup && hasExternalByok) {
       try {
         return await tryExternalByok();
@@ -2854,8 +2811,8 @@ async function callServerChatProxy(
     options?.purpose ?? (modeHint === 'plan' ? 'plan' : modeHint === 'edit' ? 'edit' : 'build');
 
   if (modeHint !== 'plan') {
-    callbacks?.onStepPhase?.('design', 'Kilo AI Architect');
-    callbacks?.onStatus?.('⚡ Connecting directly to your Kilo AI account...');
+    callbacks?.onStepPhase?.('design', 'Kado AI Architect');
+    callbacks?.onStatus?.('⚡ Building with Kado (1,000 free requests/day)...');
   }
 
   const firstAttempt = await callServerChatProxySingle(
@@ -7429,7 +7386,7 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
       /\b(workflow|automation|automate|trigger|rule|rules|webhook|notify|inventory|copilot|co[\s-]*pilot|ask\s*ai|forecast|smart\s*summary|insights?)\b/i,
     ],
     whatItDoes:
-      'WorkflowEngine running Trigger -> Condition -> Action automations (e.g., on ORDER_PAID deduct inventory, notify toast, refresh charts) plus a working Ask AI Co-Pilot / Smart Forecast assistant powered directly by each user\'s Kilo AI session with deterministic offline fallback.',
+      'WorkflowEngine running Trigger -> Condition -> Action automations (e.g., on ORDER_PAID deduct inventory, notify toast, refresh charts) plus a working Ask AI Co-Pilot / Smart Forecast assistant powered via the zero-login Kado AI proxy with deterministic offline fallback.',
     initSequence:
       'const W = EnterpriseAppKernel.workflow; W.registerDefaultOrderAutomations({ onRefresh: render }); W.onEvent("ORDER_PAID", { name: "VIP Alert", condition: { field: "total", op: ">", value: 200 }, action: () => EnterpriseAppKernel.toast("VIP order!", "success") }); W.mountCopilotButton();',
     loopSequence:

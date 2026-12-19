@@ -42,7 +42,6 @@ import {
   decomposePromptIntoSprints,
   extractProjectMapJson,
   generateCode,
-  broadcastKadoSessionSync,
   generatePlan,
   getByokProviderLabel,
   getSelectedModelTier,
@@ -53,9 +52,6 @@ import {
   isGameBuildPrompt,
   isTransientRateLimitError,
   isValidRealEmail,
-  KADO_AUTH_REQUIRED_EVENT,
-  KADO_SESSION_UPDATED_EVENT,
-  KADO_SYNC_STORAGE_KEY,
   mergePlanBullets,
   publishProjectToPuterHosting,
   readLocalIdbValue,
@@ -71,21 +67,6 @@ import {
   type FrontierModelId,
   type ProjectMapBrain,
 } from '@/services/aiService';
-import {
-  getConfiguredKadoAppId,
-  getEnvKadoAppId,
-  getKadoAuthState,
-  handleKadoOAuthCallback,
-  hasPendingKadoOAuthCallbackParams,
-  KADO_APP_ID_STORAGE_KEY,
-  KADO_DASHBOARD_URL,
-  KADO_OAUTH_STORAGE_KEY,
-  setConfiguredKadoAppId,
-  signOutKado,
-  startKadoOAuthRedirect,
-  subscribeKadoAuthUpdates,
-  type KadoAuthState,
-} from '@/services/kiloAuth';
 import {
   buildUnstoppableEvolvePrompt,
   bundleUnstoppableGame,
@@ -1997,15 +1978,6 @@ export default function App() {
   const [puterAuthBusy, setPuterAuthBusy] = useState<boolean>(false);
   const [puterAuthError, setPuterAuthError] = useState<string>('');
   const [puterAuthPrompted, setPuterAuthPrompted] = useState<boolean>(false);
-  const envKadoAppId = getEnvKadoAppId();
-  const [kadoAuth, setKadoAuth] = useState<KadoAuthState>(() => getKadoAuthState());
-  const [showKadoModal, setShowKadoModal] = useState<boolean>(false);
-  const [kadoAppIdInput, setKadoAppIdInput] = useState<string>(() => getConfiguredKadoAppId());
-  const [showKadoAppIdSetup, setShowKadoAppIdSetup] = useState<boolean>(() => !getConfiguredKadoAppId());
-  const [kadoBusy, setKadoBusy] = useState<boolean>(false);
-  const [kadoError, setKadoError] = useState<string>('');
-  const [kadoInfo, setKadoInfo] = useState<string>('');
-  const [kadoBannerDismissed, setKadoBannerDismissed] = useState<boolean>(false);
   const [puterHostingBusy, setPuterHostingBusy] = useState<boolean>(false);
   const [puterHostedUrl, setPuterHostedUrl] = useState<string>('');
   const [puterHostedError, setPuterHostedError] = useState<string>('');
@@ -2013,14 +1985,6 @@ export default function App() {
     if (typeof window === 'undefined') return false;
     try {
       return localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [day1RulesAccepted, setDay1RulesAccepted] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return sessionStorage.getItem('endlock_day1_rules_ok') === '1';
     } catch {
       return false;
     }
@@ -4919,95 +4883,6 @@ export default function App() {
     return installPuterOverlayGuard();
   }, []);
 
-  useEffect(() => {
-    const syncKado = () => {
-      const next = getKadoAuthState();
-      setKadoAuth(next);
-      const configuredAppId = getConfiguredKadoAppId();
-      setKadoAppIdInput(configuredAppId);
-      if (configuredAppId) {
-        setShowKadoAppIdSetup(false);
-      }
-      if (next.connected && next.token) {
-        setKadoError('');
-        setKadoInfo('');
-        setKadoBusy(false);
-        setShowKadoModal(false);
-      }
-      // Persist non-secret session metadata locally in localStorage + IndexedDB (zero Puter.js calls)
-      const meta = JSON.stringify({
-        accountLabel: next.accountLabel || '',
-        connected: next.connected,
-        updatedAt: Date.now(),
-      });
-      try {
-        localStorage.setItem('endlock_kado_status_v1', meta);
-      } catch {
-        // ignore storage quota errors
-      }
-      void writeLocalIdbValue('endlock_kado_status_v1', meta);
-    };
-    const unsub = subscribeKadoAuthUpdates(syncKado);
-    const onStorage = (e: StorageEvent) => {
-      if (
-        e.key === null ||
-        e.key === KADO_OAUTH_STORAGE_KEY ||
-        e.key === KADO_APP_ID_STORAGE_KEY ||
-        e.key === KADO_SYNC_STORAGE_KEY
-      ) {
-        syncKado();
-      }
-    };
-    const onAuthRequired = () => {
-      setKadoInfo('');
-      setKadoError('Click ⚡ Continue with Kado to get 1,000 free builds/day directly in your browser.');
-      setShowKadoModal(true);
-    };
-    window.addEventListener('storage', onStorage);
-    window.addEventListener(KADO_SESSION_UPDATED_EVENT, syncKado);
-    window.addEventListener(KADO_AUTH_REQUIRED_EVENT, onAuthRequired);
-
-    let callbackCancelled = false;
-    if (hasPendingKadoOAuthCallbackParams()) {
-      setKadoError('');
-      setKadoInfo('Completing Kado sign-in...');
-      setKadoBusy(true);
-      void handleKadoOAuthCallback().then(result => {
-        if (callbackCancelled) return;
-        if (result.status === 'success') {
-          broadcastKadoSessionSync();
-          setKadoAuth(result.state);
-          setKadoError('');
-          setKadoInfo('');
-          setKadoBusy(false);
-          setShowKadoModal(false);
-        } else if (result.status === 'error') {
-          setKadoInfo('');
-          setKadoError(result.error);
-          setKadoBusy(false);
-          try {
-            if (localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1') {
-              setShowKadoModal(true);
-            }
-          } catch {
-            // ignore storage errors
-          }
-        } else {
-          setKadoInfo('');
-          setKadoBusy(false);
-        }
-      });
-    }
-
-    return () => {
-      callbackCancelled = true;
-      unsub();
-      window.removeEventListener('storage', onStorage);
-      window.removeEventListener(KADO_SESSION_UPDATED_EVENT, syncKado);
-      window.removeEventListener(KADO_AUTH_REQUIRED_EVENT, onAuthRequired);
-    };
-  }, []);
-
   // Live elapsed timer for Unstoppable Engine builds
   useEffect(() => {
     if (!unstoppableRunning) return;
@@ -5645,58 +5520,6 @@ export default function App() {
     );
   }
 
-  const isKadoConnected = kadoAuth.connected && Boolean(kadoAuth.token);
-
-  const handleKadoOAuthConnect = async (openModalOnError = false) => {
-    if (kadoBusy) return;
-    setKadoError('');
-    setKadoInfo('Redirecting to Kado sign-in...');
-    setKadoBusy(true);
-    try {
-      await startKadoOAuthRedirect(envKadoAppId || kadoAppIdInput);
-    } catch (err) {
-      setKadoBusy(false);
-      setKadoInfo('');
-      if (!envKadoAppId) {
-        setShowKadoAppIdSetup(true);
-      }
-      setKadoError(
-        err instanceof Error && err.message.trim()
-          ? err.message.trim()
-          : 'Could not start Kado sign-in. Check your public Kado App ID and try again.'
-      );
-      if (openModalOnError) {
-        setShowKadoModal(true);
-      }
-    }
-  };
-
-  const handleSaveKadoAppId = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (envKadoAppId || kadoBusy) return;
-    setKadoError('');
-    setKadoInfo('');
-    try {
-      const saved = setConfiguredKadoAppId(kadoAppIdInput);
-      setKadoAppIdInput(saved);
-      broadcastKadoSessionSync();
-      setKadoInfo(saved ? 'Public Kado App ID saved.' : 'Public Kado App ID cleared.');
-      if (saved) {
-        setShowKadoAppIdSetup(false);
-      }
-    } catch (err) {
-      setKadoError(err instanceof Error ? err.message : 'Enter a valid public Kado App ID.');
-    }
-  };
-
-  const handleKadoDisconnect = async () => {
-    setKadoError('');
-    setKadoInfo('');
-    await signOutKado().catch(() => {});
-    broadcastKadoSessionSync();
-    setKadoAuth(getKadoAuthState());
-  };
-
   const handleHostLiveOnPuter = async () => {
     if (puterHostingBusy || !gameCode.trim()) return;
     setPuterHostedError('');
@@ -5714,154 +5537,8 @@ export default function App() {
     }
   };
 
-  const renderKadoConnectModal = () => {
-    if (!showKadoModal) return null;
-    return (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="kado-connect-title"
-        className="fixed inset-0 z-[98] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
-      >
-        <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl shadow-slate-950/25 sm:p-7">
-          <div className="mb-4 flex items-start justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 shadow-md shadow-amber-500/25">
-                <Zap size={20} className="text-white" fill="currentColor" />
-              </div>
-              <div className="min-w-0">
-                <h2 id="kado-connect-title" className="text-base font-extrabold tracking-tight text-slate-900">
-                  {isKadoConnected ? '⚡ Kado Connected' : '⚡ Continue with Kado'}
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                  Sign in with Google or GitHub via Kado for 1,000 free builds/day directly from your browser. Zero API keys, zero server AI bill.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowKadoModal(false)}
-              aria-label="Close Kado sign-in dialog"
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <X size={16} />
-            </button>
-          </div>
-
-          {isKadoConnected && (
-            <div className="mb-4 flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs">
-              <div className="min-w-0">
-                <div className="font-bold text-emerald-900">Kado Account Connected</div>
-                <div className="truncate text-[11px] text-emerald-700">
-                  {kadoAuth.accountLabel || 'Kado Account'} {kadoAuth.maskedToken ? `(${kadoAuth.maskedToken})` : ''}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleKadoDisconnect()}
-                className="shrink-0 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
-              >
-                Disconnect
-              </button>
-            </div>
-          )}
-
-          <button
-            type="button"
-            disabled={kadoBusy}
-            onClick={() => void handleKadoOAuthConnect()}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-sm font-bold text-white shadow-md transition-all hover:bg-slate-800 disabled:opacity-60"
-          >
-            {kadoBusy ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : (
-              <Zap size={15} className="text-amber-400" fill="currentColor" />
-            )}
-            <span>
-              {kadoBusy
-                ? 'Connecting to Kado...'
-                : isKadoConnected
-                  ? '⚡ Switch Kado Account'
-                  : '⚡ Continue with Kado (1,000 Free Builds/Day)'}
-            </span>
-          </button>
-
-          {kadoInfo && (
-            <p role="status" className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
-              {kadoInfo}
-            </p>
-          )}
-
-          {!envKadoAppId && (
-            <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5">
-              <form onSubmit={handleSaveKadoAppId} className="space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <label htmlFor="kado-public-app-id" className="font-bold text-slate-800">
-                    Public Kado App ID
-                  </label>
-                  <a
-                    href={KADO_DASHBOARD_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-semibold text-indigo-600 hover:underline"
-                  >
-                    Open kado.so ↗
-                  </a>
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    id="kado-public-app-id"
-                    type="text"
-                    value={kadoAppIdInput}
-                    onChange={e => {
-                      setKadoAppIdInput(e.target.value);
-                      if (kadoError) setKadoError('');
-                    }}
-                    placeholder="app_..."
-                    autoComplete="off"
-                    spellCheck={false}
-                    disabled={kadoBusy}
-                    className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
-                  />
-                  <button
-                    type="submit"
-                    disabled={kadoBusy}
-                    className="shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
-                  >
-                    Save
-                  </button>
-                </div>
-                <p className="text-[11px] leading-relaxed text-slate-500">
-                  Public client identifier from Kado Client Apps (not a secret). Or set <code className="font-mono text-[10.5px]">VITE_KADO_APP_ID</code>.
-                </p>
-              </form>
-            </div>
-          )}
-
-          {kadoError && (
-            <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
-              {kadoError}
-            </p>
-          )}
-
-          <p className="mt-3.5 text-center text-[11px] leading-relaxed text-slate-500">
-            Session stored locally in your browser (localStorage &amp; IndexedDB). Never sent to our server.
-          </p>
-        </div>
-      </div>
-    );
-  };
-
   const renderDay1EntryGate = () => {
     if (!showDay1EntryGate) return null;
-    const canStartBuilding = isKadoConnected && day1RulesAccepted && !kadoBusy;
-    const missingHint = !day1RulesAccepted && !isKadoConnected
-      ? 'Agree to the App Rules and sign in with Kado to start building.'
-      : !day1RulesAccepted
-        ? 'Please accept the App Rules above to continue.'
-        : !isKadoConnected
-          ? 'Please sign in with Kado above to continue.'
-          : '';
     return (
       <div
         role="dialog"
@@ -5869,7 +5546,7 @@ export default function App() {
         aria-labelledby="day1-entry-gate-title"
         className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-md"
       >
-        <div className="relative max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl shadow-slate-950/25 sm:p-8">
+        <div className="relative max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl shadow-slate-950/25 sm:p-8">
           <div className="mb-6 flex items-start gap-3.5">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-900 to-slate-800 shadow-md">
               <Rocket size={22} className="text-amber-400" />
@@ -5887,246 +5564,50 @@ export default function App() {
             </div>
           </div>
 
-          <div className="space-y-5">
-            {/* 1. Language Selector */}
-            <section className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4">
-              <div className="mb-2.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-700">
-                  <Globe size={14} className="text-indigo-600" />
-                  <span>1. {t.welcome.selectLanguage}</span>
-                </div>
-                <span className="text-[11px] font-semibold text-slate-500">
-                  {LANGUAGES.find(l => l.code === language)?.nativeLabel || 'English'}
-                </span>
+          <section className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                <Globe size={14} className="text-indigo-600" />
+                <span>{t.welcome.selectLanguage}</span>
               </div>
-              <div className="grid max-h-32 grid-cols-2 gap-1.5 overflow-y-auto sm:grid-cols-3">
-                {LANGUAGES.map(lang => {
-                  const selected = language === lang.code;
-                  return (
-                    <button
-                      key={lang.code}
-                      type="button"
-                      onClick={() => setLanguage(lang.code)}
-                      className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
-                        selected
-                          ? 'border-indigo-400 bg-indigo-50 text-indigo-900 shadow-xs'
-                          : 'border-slate-200/80 bg-white text-slate-700 hover:border-slate-300 hover:text-slate-900'
-                      }`}
-                    >
-                      <span aria-hidden="true">{lang.flagEmoji}</span>
-                      <span className="truncate">{lang.nativeLabel}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* 2. App Rules */}
-            <section className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4">
-              <div className="mb-2.5 flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-700">
-                <ShieldCheck size={14} className="text-indigo-600" />
-                <span>2. {t.settings.infoSafetyTitle}</span>
-              </div>
-              <ul className="max-h-36 space-y-1.5 overflow-y-auto pr-1 text-xs leading-relaxed text-slate-600">
-                {[t.settings.infoBody1, t.settings.infoBody2, t.settings.infoBody3, t.settings.infoBody4].map(
-                  (rule, idx) => (
-                    <li
-                      key={idx}
-                      className="flex items-start gap-2 rounded-xl border border-slate-200/70 bg-white px-3 py-2 font-medium text-slate-700"
-                    >
-                      <Check size={13} className="mt-0.5 shrink-0 text-indigo-500" />
-                      <span>{rule}</span>
-                    </li>
-                  )
-                )}
-              </ul>
-              <label className="mt-3 flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-bold text-slate-800 transition-colors hover:border-indigo-300">
-                <input
-                  type="checkbox"
-                  checked={day1RulesAccepted}
-                  onChange={e => {
-                    const checked = e.target.checked;
-                    setDay1RulesAccepted(checked);
-                    try {
-                      if (checked) {
-                        sessionStorage.setItem('endlock_day1_rules_ok', '1');
-                      } else {
-                        sessionStorage.removeItem('endlock_day1_rules_ok');
-                      }
-                    } catch {
-                      // ignore storage errors
-                    }
-                  }}
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                />
-                <span>I have read and agree to the App Rules</span>
-              </label>
-            </section>
-
-            {/* 3. Required Kado Sign-In */}
-            <section
-              className={`rounded-2xl border p-4 transition-colors ${
-                isKadoConnected
-                  ? 'border-emerald-300 bg-emerald-50/70'
-                  : 'border-amber-300/90 bg-amber-50/60'
-              }`}
-            >
-              <div className="mb-2.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-800">
-                  <Zap
-                    size={14}
-                    className={isKadoConnected ? 'text-emerald-600' : 'text-amber-500'}
-                    fill="currentColor"
-                  />
-                  <span>3. Sign In with Kado (1,000 Free Builds/Day)</span>
-                </div>
-                <span
-                  className={`text-[11px] font-bold ${
-                    isKadoConnected ? 'text-emerald-700' : 'text-amber-800'
-                  }`}
-                >
-                  {isKadoConnected ? 'Connected' : 'Required to build'}
-                </span>
-              </div>
-
-              {isKadoConnected ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-white px-3.5 py-2.5">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <CheckCircle2 size={18} className="shrink-0 text-emerald-600" />
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-bold text-slate-900">
-                        {kadoAuth.accountLabel || 'Kado Account'}
-                      </div>
-                      <div className="truncate text-[11px] text-slate-500">
-                        Connected via Kado (1,000 free builds/day)
-                        {kadoAuth.maskedToken ? ` · ${kadoAuth.maskedToken}` : ''}
-                      </div>
-                    </div>
-                  </div>
+              <span className="text-[11px] font-semibold text-slate-500">
+                {LANGUAGES.find(l => l.code === language)?.nativeLabel || 'English'}
+              </span>
+            </div>
+            <div className="grid max-h-48 grid-cols-2 gap-1.5 overflow-y-auto sm:grid-cols-3">
+              {LANGUAGES.map(lang => {
+                const selected = language === lang.code;
+                return (
                   <button
+                    key={lang.code}
                     type="button"
-                    onClick={() => setShowKadoModal(true)}
-                    className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100"
+                    onClick={() => setLanguage(lang.code)}
+                    className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
+                      selected
+                        ? 'border-indigo-400 bg-indigo-50 text-indigo-900 shadow-xs'
+                        : 'border-slate-200/80 bg-white text-slate-700 hover:border-slate-300 hover:text-slate-900'
+                    }`}
                   >
-                    Switch Account
+                    <span aria-hidden="true">{lang.flagEmoji}</span>
+                    <span className="truncate">{lang.nativeLabel}</span>
                   </button>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <p className="text-xs leading-relaxed text-slate-600">
-                    Sign in with Google or GitHub via Kado in 1 click for 1,000 free builds/day — no API keys to paste.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={kadoBusy}
-                    onClick={() => void handleKadoOAuthConnect()}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white shadow-sm transition-all hover:bg-slate-800 disabled:opacity-60"
-                  >
-                    {kadoBusy ? (
-                      <Loader2 size={15} className="animate-spin" />
-                    ) : (
-                      <Zap size={15} className="text-amber-400" fill="currentColor" />
-                    )}
-                    <span>{kadoBusy ? 'Connecting to Kado...' : '⚡ Continue with Kado (1,000 Free Builds/Day)'}</span>
-                  </button>
-
-                  {kadoInfo && (
-                    <p role="status" className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
-                      {kadoInfo}
-                    </p>
-                  )}
-
-                  {!envKadoAppId && (
-                    <div className="rounded-xl border border-amber-200/80 bg-white px-3 py-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowKadoAppIdSetup(prev => !prev)}
-                        aria-expanded={showKadoAppIdSetup}
-                        className="flex w-full items-center justify-between text-left text-xs font-semibold text-slate-600 hover:text-slate-900"
-                      >
-                        <span>Configure public Kado App ID</span>
-                        <ChevronDown
-                          size={13}
-                          className={`transition-transform ${showKadoAppIdSetup ? 'rotate-180' : ''}`}
-                        />
-                      </button>
-                      {showKadoAppIdSetup && (
-                        <form onSubmit={handleSaveKadoAppId} className="mt-2.5 space-y-2">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <label htmlFor="day1-kado-app-id" className="font-bold text-slate-800">
-                              Public Kado App ID
-                            </label>
-                            <a
-                              href={KADO_DASHBOARD_URL}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="shrink-0 font-semibold text-indigo-600 hover:underline"
-                            >
-                              Open kado.so ↗
-                            </a>
-                          </div>
-                          <div className="flex flex-col gap-2 sm:flex-row">
-                            <input
-                              id="day1-kado-app-id"
-                              type="text"
-                              value={kadoAppIdInput}
-                              onChange={e => {
-                                setKadoAppIdInput(e.target.value);
-                                if (kadoError) setKadoError('');
-                              }}
-                              placeholder="app_..."
-                              autoComplete="off"
-                              spellCheck={false}
-                              disabled={kadoBusy}
-                              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-amber-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-400/20"
-                            />
-                            <button
-                              type="submit"
-                              disabled={kadoBusy}
-                              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-amber-600 disabled:opacity-60"
-                            >
-                              <CheckCircle2 size={13} />
-                              <span>Save App ID</span>
-                            </button>
-                          </div>
-                        </form>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {isKadoConnected && kadoInfo && (
-                <p role="status" className="mt-2.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800">
-                  {kadoInfo}
-                </p>
-              )}
-
-              {kadoError && (
-                <p role="alert" className="mt-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
-                  {kadoError}
-                </p>
-              )}
-            </section>
-          </div>
+                );
+              })}
+            </div>
+          </section>
 
           <div className="mt-6 space-y-2">
             <button
               type="button"
-              disabled={!canStartBuilding}
               onClick={markOnboardingComplete}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-3.5 text-sm font-extrabold text-white shadow-md shadow-indigo-500/20 transition-all hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:brightness-100"
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-3.5 text-sm font-extrabold text-white shadow-md shadow-indigo-500/20 transition-all hover:brightness-110 active:scale-[0.99]"
             >
               <span>🚀 Start Building</span>
               <ArrowRight size={16} />
             </button>
-            {missingHint ? (
-              <p className="text-center text-[11px] font-medium text-slate-500">{missingHint}</p>
-            ) : (
-              <p className="text-center text-[11px] font-medium text-emerald-700">
-                All set — you can switch Kado accounts anytime from the top bar.
-              </p>
-            )}
+            <p className="text-center text-[11px] font-medium text-slate-500">
+              No login or API key required — 1,000 free AI builds/day ready right away.
+            </p>
           </div>
         </div>
       </div>
@@ -6158,7 +5639,7 @@ export default function App() {
                   ☁️ Optional Cloud Sync (Puter.js)
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                  Kado builds directly from your own browser session (0 AI tokens used on Puter). Connect Puter.js anytime for cloud saves (puter.kv), file uploads (puter.fs), and live hosted game/app URLs (puter.hosting).
+                  AI builds run instantly through Kado with zero login required (0 AI tokens used on Puter). Connect Puter.js anytime for optional cloud saves (puter.kv), file uploads (puter.fs), and live hosted game/app URLs (puter.hosting).
                 </p>
               </div>
             </div>
@@ -6784,46 +6265,6 @@ export default function App() {
             </button>
           )}
 
-          {/* Persistent Kado Connected / Switch Account Pill */}
-          <button
-            type="button"
-            disabled={kadoBusy}
-            onClick={() => {
-              if (isKadoConnected) {
-                setShowKadoModal(true);
-              } else {
-                void handleKadoOAuthConnect(true);
-              }
-            }}
-            title={
-              isKadoConnected
-                ? `Kado connected (${kadoAuth.accountLabel || 'Kado Account'}) — click to switch account`
-                : 'Continue with Kado for 1,000 free builds/day'
-            }
-            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-all disabled:opacity-60 ${
-              isKadoConnected
-                ? isDarkNav
-                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                  : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                : isDarkNav
-                  ? 'border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-                  : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-            }`}
-          >
-            {kadoBusy && !isKadoConnected ? (
-              <Loader2 size={12} className="animate-spin text-amber-500" />
-            ) : (
-              <Zap size={12} className={isKadoConnected ? 'text-emerald-500' : 'text-amber-500'} fill="currentColor" />
-            )}
-            <span>
-              {isKadoConnected
-                ? 'Kado'
-                : kadoBusy
-                  ? 'Connecting...'
-                  : 'Continue with Kado'}
-            </span>
-          </button>
-
           <button
             type="button"
             onClick={() => setShowByokModal(true)}
@@ -6975,7 +6416,6 @@ export default function App() {
           />
         </div>
         {renderDay1EntryGate()}
-        {renderKadoConnectModal()}
         {renderPuterAuthGate()}
         {renderChangePuterEmailModal()}
         <WelcomeModal
@@ -8607,37 +8047,6 @@ export default function App() {
 
         {/* Workspace — right 65% */}
         <main ref={workspaceRef} className="flex h-full w-[65%] flex-col overflow-hidden bg-[#F8FAFC] text-slate-900">
-          {/* Prominent Kado Entry Banner inside Live Studio Workspace */}
-          {!isKadoConnected && !kadoBannerDismissed && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-gradient-to-r from-amber-50 via-orange-50 to-rose-50 px-3.5 py-2 text-xs text-amber-950">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-white">
-                  <Zap size={13} fill="currentColor" />
-                </span>
-                <span className="font-semibold">
-                  Sign in with Kado using Google or GitHub for 1,000 free builds/day — zero API keys, zero server bill.
-                </span>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={kadoBusy}
-                  onClick={() => void handleKadoOAuthConnect(true)}
-                  className="rounded-lg bg-slate-900 px-3 py-1 text-[11px] font-bold text-white hover:bg-slate-800 disabled:opacity-60"
-                >
-                  {kadoBusy ? 'Connecting...' : '⚡ Continue with Kado (1,000 Free Builds/Day)'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setKadoBannerDismissed(true)}
-                  aria-label="Dismiss Kado banner"
-                  className="rounded-lg p-1 text-amber-700 hover:bg-amber-100"
-                >
-                  <X size={13} />
-                </button>
-              </div>
-            </div>
-          )}
 
           {puterHostedUrl && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs text-emerald-900">
@@ -9673,7 +9082,6 @@ export default function App() {
         fixSummary={buildHealthFixSummary}
       />
       {renderDay1EntryGate()}
-      {renderKadoConnectModal()}
       {renderPuterAuthGate()}
       {renderChangePuterEmailModal()}
       <WelcomeModal

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { config as loadEnv } from 'dotenv';
-import { handleMultiplayerRequest } from './functions/api/chat.ts';
+import { handleKadoChatRequest, handleMultiplayerRequest } from './functions/api/chat.ts';
 
 loadEnv();
 
@@ -13,14 +13,89 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
+
+  app.all(['/api/kado/chat', '/api/kado/chat/'], async (req, res) => {
+    const method = (req.method || 'POST').toUpperCase();
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const proto = req.protocol === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/api/kado/chat', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        const lower = k.toLowerCase();
+        if (lower === 'content-length' || lower === 'authorization' || lower === 'cookie') continue;
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      if (req.ip && !headers.has('x-forwarded-for')) {
+        headers.set('x-forwarded-for', req.ip);
+      }
+      const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+      const bodyStr = hasBody
+        ? typeof req.body === 'string'
+          ? req.body
+          : JSON.stringify(req.body ?? {})
+        : undefined;
+      const webReq = new Request(targetUrl.toString(), {
+        method,
+        headers,
+        body: bodyStr,
+        signal: abortController.signal,
+      });
+      const workerRes = await handleKadoChatRequest(webReq, {
+        ASSETS: { fetch: async () => new Response(null, { status: 404 }) },
+        KADO_API_KEY: process.env.KADO_API_KEY,
+      });
+      res.status(workerRes.status);
+      workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+      if (!workerRes.body) {
+        res.end();
+        return;
+      }
+      const ct = (workerRes.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/event-stream')) {
+        res.flushHeaders?.();
+        const reader = workerRes.body.getReader();
+        try {
+          while (true) {
+            if (abortController.signal.aborted || res.writableEnded) break;
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.length > 0 && !res.writableEnded) {
+              res.write(Buffer.from(value));
+            }
+          }
+        } finally {
+          reader.releaseLock();
+          if (!res.writableEnded) res.end();
+        }
+        return;
+      }
+      const text = await workerRes.text();
+      if (!res.writableEnded) res.send(text);
+    } catch {
+      if (!abortController.signal.aborted && !res.headersSent) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(502).json({ ok: false, error: 'Unable to reach Kado right now. Please try again.' });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
   app.use(['/api/chat', '/api/completions'], (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.status(410).json({
       ok: false,
-      code: 'KADO_CLIENT_REQUIRED',
-      connectUrl: 'https://kado.so',
-      error:
-        'Central /api/chat AI proxy has been removed. Sign in with Kado (https://kado.so) directly in your browser for 1,000 free requests/day.',
+      code: 'USE_KADO_PROXY',
+      error: 'Legacy /api/chat endpoint has been retired. Use /api/kado/chat instead.',
     });
   });
 

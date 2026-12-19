@@ -1,19 +1,13 @@
 import {
   callUnifiedAiPrompt,
   getStoredByokConfig,
-  notifyKadoAuthRequired,
+  KADO_MODEL_ID,
+  KADO_PROXY_URL,
   sanitizeClientErrorMessage,
   buildProjectSymbolGraph,
   assembleProjectFiles,
   diagnoseRootCause,
 } from '@/services/aiService';
-import {
-  ensureFreshKadoToken,
-  getActiveKadoToken,
-  getConfiguredKadoAppId,
-  KADO_API_URL,
-  KADO_MODEL_ID,
-} from '@/services/kiloAuth';
 import referenceVaultRaw from '@/data/referenceVault.json';
 
 export const UNSTOPPABLE_FILES = [
@@ -1157,9 +1151,9 @@ function isRateLimitMessage(status: number | undefined, msg: string): boolean {
 }
 
 /**
- * Zero-Server-Bill Direct Kado AI Runner:
- * 1) Direct browser-to-Kado (https://api.kado.so/v1/chat/completions, model: 'kado')
- *    using the user's own Kado PKCE Bearer token (1,000 free requests/day).
+ * Zero-Login Kado Proxy AI Runner:
+ * 1) Same-origin /api/kado/chat (model: 'kado', x-kado-web-search: 'off', server-side
+ *    KADO_API_KEY + stable per-visitor anonymous SHA-256 safety_identifier).
  * 2) Optional external BYOK (Gemini / Groq / OpenRouter) via callUnifiedAiPrompt.
  * Enforces a short cooldown delay between sequential steps; never calls puter.ai.chat().
  */
@@ -1189,10 +1183,9 @@ export async function generateWithZeroKeyWaterfall(
     onAttempt?.(a);
   };
 
-  // Zero-Server-Bill Direct Browser-to-Kado Execution:
-  // - Central /api/chat proxy removed (0 server AI keys, 0 server AI load).
+  // Zero-Login Same-Origin Kado Server Proxy:
+  // - Never exposes KADO_API_KEY to the browser; no visitor login required.
   // - Puter.js reserved strictly for outer shell (auth, kv, fs, hosting) — never puter.ai.chat().
-  // - Runs directly on each user's own Kado account (model: 'kado', 1,000 free requests/day).
   const messages = [
     ...(systemPrompt.trim() ? [{ role: 'system' as const, content: systemPrompt.trim() }] : []),
     { role: 'user' as const, content: prompt.trim() },
@@ -1200,27 +1193,7 @@ export async function generateWithZeroKeyWaterfall(
   const storedByok = typeof window !== 'undefined' ? getStoredByokConfig() : null;
   const hasExternalByok = Boolean(storedByok && storedByok.provider !== 'kilo' && storedByok.apiKey);
 
-  let kadoToken =
-    typeof window !== 'undefined'
-      ? (await ensureFreshKadoToken(false)) || getActiveKadoToken()
-      : '';
-  const kadoAppId = typeof window !== 'undefined' ? getConfiguredKadoAppId() : '';
-
-  if (!kadoToken && !hasExternalByok) {
-    if (typeof window !== 'undefined') {
-      try {
-        notifyKadoAuthRequired();
-      } catch {
-        // ignore
-      }
-    }
-    throw new Error(
-      'Click ⚡ Continue with Kado (https://kado.so) to get 1,000 free builds/day directly in your browser.'
-    );
-  }
-
-  let refreshedOnce = false;
-  for (let attempt = 0; attempt < 3 && kadoToken; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     const model = KADO_MODEL_ID;
     throwIfAborted(signal);
     const started = Date.now();
@@ -1231,20 +1204,13 @@ export async function generateWithZeroKeyWaterfall(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${kadoToken}`,
-      };
-      if (kadoAppId) {
-        headers['X-Kado-App-Id'] = kadoAppId;
-      }
-
-      const res = await fetch(KADO_API_URL, {
+      const res = await fetch(KADO_PROXY_URL, {
         method: 'POST',
         signal: controller.signal,
-        headers,
+        headers: {
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify({
-          model,
           messages,
           max_tokens: maxTokens,
           stream: false,
@@ -1274,26 +1240,6 @@ export async function generateWithZeroKeyWaterfall(
           error: safeErr.slice(0, 180),
           durationMs: Date.now() - started,
         });
-        if (res.status === 401 || res.status === 403) {
-          if (!refreshedOnce && typeof window !== 'undefined') {
-            refreshedOnce = true;
-            const refreshed = await ensureFreshKadoToken(true);
-            if (refreshed) {
-              kadoToken = refreshed;
-              continue;
-            }
-          }
-          if (typeof window !== 'undefined') {
-            try {
-              notifyKadoAuthRequired();
-            } catch {
-              // ignore
-            }
-          }
-          throw new Error(
-            'Your Kado session expired or was revoked. Please click ⚡ Continue with Kado to sign in again.'
-          );
-        }
         if ((isRateLimitMessage(res.status, errMsg) || res.status >= 500) && attempt < 1) {
           await sleepWithAbort(Math.min(RATE_LIMIT_COOLDOWN_MS, 1500), signal);
           continue;
@@ -1323,7 +1269,6 @@ export async function generateWithZeroKeyWaterfall(
       signal?.removeEventListener('abort', onAbort);
       if (signal?.aborted) throw makeAbortError();
       const msg = err instanceof Error ? err.message : String(err);
-      if (/Kado session expired/i.test(msg)) throw err;
       record({
         provider: 'Kado',
         model,

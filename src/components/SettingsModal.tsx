@@ -3,10 +3,8 @@ import {
   X,
   Zap,
   Globe,
-  Infinity as InfinityIcon,
   Check,
   Trash2,
-  LogOut,
   KeyRound,
   Loader2,
   ShieldCheck,
@@ -15,22 +13,6 @@ import {
   Plus,
 } from 'lucide-react';
 import { useLanguage, LANGUAGES } from '@/i18n/LanguageContext';
-import {
-  broadcastKadoSessionSync,
-  KADO_SESSION_UPDATED_EVENT,
-  maskUserEmail,
-} from '@/services/aiService';
-import {
-  getConfiguredKadoAppId,
-  getEnvKadoAppId,
-  getKadoAuthState,
-  KADO_DASHBOARD_URL,
-  setConfiguredKadoAppId,
-  signOutKado,
-  startKadoOAuthRedirect,
-  subscribeKadoAuthUpdates,
-  type KadoAuthState,
-} from '@/services/kiloAuth';
 import {
   deleteNamedByokKey,
   getActiveByokConfigSync,
@@ -70,13 +52,6 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   );
   const hasActiveByok = activeByokProvider !== null && activeByokProvider !== 'kilo';
 
-  const envKadoAppId = getEnvKadoAppId();
-  const [kadoAuth, setKadoAuth] = useState<KadoAuthState>(() => getKadoAuthState());
-  const [kadoAppIdDraft, setKadoAppIdDraft] = useState(() => getConfiguredKadoAppId());
-  const [kadoBusy, setKadoBusy] = useState(false);
-  const [kadoAuthError, setKadoAuthError] = useState('');
-  const [kadoAppIdSaved, setKadoAppIdSaved] = useState(false);
-
   // Named BYOK form state
   const [keyNameInput, setKeyNameInput] = useState('');
   const [selectedProvider, setSelectedProvider] = useState<ByokProvider>('gemini');
@@ -91,21 +66,10 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   const [revealingId, setRevealingId] = useState<string | null>(null);
 
   useEffect(() => {
-    const sync = () => {
-      setKadoAuth(getKadoAuthState());
-      setKadoAppIdDraft(getConfiguredKadoAppId());
-    };
-    const unsubKado = subscribeKadoAuthUpdates(sync);
-    const unsubVault = subscribeByokVaultUpdates(() => {
+    return subscribeByokVaultUpdates(() => {
       setSavedKeys(listNamedByokKeys());
       setActiveByokProvider(getActiveByokConfigSync()?.provider ?? null);
     });
-    window.addEventListener(KADO_SESSION_UPDATED_EVENT, sync);
-    return () => {
-      unsubKado();
-      unsubVault();
-      window.removeEventListener(KADO_SESSION_UPDATED_EVENT, sync);
-    };
   }, []);
 
   useEffect(() => {
@@ -116,10 +80,6 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     setBuildCredits(getStoredBuildCredits());
     setSavedKeys(listNamedByokKeys());
     setActiveByokProvider(getActiveByokConfigSync()?.provider ?? null);
-    setKadoAuth(getKadoAuthState());
-    setKadoAppIdDraft(getConfiguredKadoAppId());
-    setKadoAuthError('');
-    setKadoAppIdSaved(false);
     setKeyNameInput('');
     setApiKeyInput('');
     setShowNewKeyInput(false);
@@ -130,47 +90,8 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
 
   if (!open) return null;
 
-  const maskedKadoAccountLabel = kadoAuth.accountLabel?.includes('@')
-    ? maskUserEmail(kadoAuth.accountLabel) || 'Kado Account'
-    : kadoAuth.accountLabel;
-
   const activeProviderMeta =
     BYOK_PROVIDER_OPTIONS.find(p => p.id === selectedProvider) ?? BYOK_PROVIDER_OPTIONS[0];
-
-  const handleKadoConnect = async () => {
-    if (kadoBusy) return;
-    setKadoAuthError('');
-    setKadoBusy(true);
-    try {
-      await startKadoOAuthRedirect(envKadoAppId || kadoAppIdDraft);
-    } catch (err) {
-      setKadoBusy(false);
-      setKadoAuthError(
-        err instanceof Error ? err.message : 'Could not start Kado sign-in.'
-      );
-    }
-  };
-
-  const handleSaveKadoAppId = (e: React.FormEvent) => {
-    e.preventDefault();
-    setKadoAuthError('');
-    try {
-      const saved = setConfiguredKadoAppId(kadoAppIdDraft);
-      setKadoAppIdDraft(saved);
-      setKadoAuth(getKadoAuthState());
-      setKadoAppIdSaved(true);
-      window.setTimeout(() => setKadoAppIdSaved(false), 1800);
-    } catch (err) {
-      setKadoAuthError(err instanceof Error ? err.message : 'Invalid Kado App ID.');
-    }
-  };
-
-  const handleKadoSignOut = async () => {
-    setKadoAuthError('');
-    await signOutKado();
-    broadcastKadoSessionSync();
-    setKadoAuth(getKadoAuthState());
-  };
 
   const handleSaveNamedKey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -270,10 +191,6 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
             <span className="shrink-0 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200">
               {t.credits.byokFreeUnlimited}
             </span>
-          ) : kadoAuth.connected ? (
-            <span className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
-              Kado Connected (1,000/day)
-            </span>
           ) : (
             <button
               type="button"
@@ -288,113 +205,18 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
           )}
         </div>
 
-        {/* 1) Connect with Kado (1,000 Free Builds/Day via Google/GitHub PKCE) */}
-        <div className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
-          <div className="flex items-start gap-2.5">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
-              <InfinityIcon size={15} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-bold text-emerald-950">
-                Kado — 1,000 Free Builds/Day
-              </p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-900">
-                {kadoAuth.connected
-                  ? `Connected (${maskedKadoAccountLabel || 'Kado Account'}) directly from your browser. Zero API keys or server load.`
-                  : 'Sign in once with Google or GitHub via Kado for 1,000 free requests every day. No API keys to paste.'}
-              </p>
-            </div>
+        {/* 1) Zero-Login Kado Engine Status */}
+        <div className="mb-3 flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
+            <ShieldCheck size={15} />
           </div>
-
-          <div className="mt-3 space-y-2.5 border-t border-emerald-200/85 pt-3">
-            {kadoAuth.connected ? (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <ShieldCheck size={16} className="shrink-0 text-emerald-600" />
-                  <div className="min-w-0">
-                    <p className="truncate text-xs font-bold text-slate-900">
-                      {maskedKadoAccountLabel || 'Kado Account'}
-                    </p>
-                    <p className="text-[10.5px] text-emerald-700">
-                      Session {kadoAuth.maskedToken} • Google / GitHub PKCE
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleKadoSignOut()}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600"
-                >
-                  <LogOut size={13} />
-                  <span>Sign Out</span>
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleKadoConnect()}
-                disabled={kadoBusy}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.99] disabled:opacity-60"
-              >
-                {kadoBusy ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Zap size={14} className="text-amber-400" fill="currentColor" />
-                )}
-                <span>
-                  {kadoBusy
-                    ? 'Redirecting to Kado…'
-                    : '⚡ Continue with Kado (1,000 Free Builds/Day)'}
-                </span>
-              </button>
-            )}
-
-            {!envKadoAppId && (
-              <form
-                onSubmit={handleSaveKadoAppId}
-                className="space-y-1.5 rounded-xl border border-emerald-200/80 bg-white p-2.5"
-              >
-                <div className="flex items-center justify-between text-[11px]">
-                  <label htmlFor="settings-kado-app-id" className="font-semibold text-slate-700">
-                    Public Kado App ID (or set VITE_KADO_APP_ID)
-                  </label>
-                  <a
-                    href={KADO_DASHBOARD_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-semibold text-indigo-600 hover:underline"
-                  >
-                    Open kado.so ↗
-                  </a>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    id="settings-kado-app-id"
-                    type="text"
-                    value={kadoAppIdDraft}
-                    onChange={e => {
-                      setKadoAppIdDraft(e.target.value);
-                      if (kadoAuthError) setKadoAuthError('');
-                    }}
-                    placeholder="app_..."
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-400 focus:bg-white focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                  >
-                    <Check size={12} />
-                    <span>{kadoAppIdSaved ? 'Saved' : 'Save'}</span>
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {kadoAuthError && (
-              <p className="text-xs font-medium leading-relaxed text-red-600">{kadoAuthError}</p>
-            )}
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold text-emerald-950">
+              ⚡ Kado Zero-Login Engine Active — 1,000 Free Builds/Day
+            </p>
+            <p className="mt-0.5 text-[11px] text-emerald-900">
+              Ready right away with no sign-in or API key required. Optional personal keys can still be added below.
+            </p>
           </div>
         </div>
 
