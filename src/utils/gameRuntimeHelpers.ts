@@ -2171,9 +2171,79 @@ export const PRO_AUDIO_ENGINE_SCRIPT = String.raw`
     } catch (e) {}
   });
 
+  function playMaterialFoley(material, velocity, pos3D) {
+    if (!state.enabled || state.muted) return { ok: false, material: material || 'grass' };
+    var mat = String(material || 'grass').toLowerCase();
+    var speed = Math.max(0.1, Math.min(40, Number(velocity) || 8));
+    var vol = Math.max(0.12, Math.min(0.95, speed / 22));
+    var ac = ensureContext(false);
+    if (!ac) {
+      var fallbackName = mat === 'metal' ? 'crossbar_clang' : mat === 'concrete' ? 'hit' : mat === 'net' ? 'ui_pop' : 'kick';
+      play(fallbackName, { volume: vol, pos3D: pos3D });
+      return { ok: true, material: mat, volume: vol, mode: 'synth-fallback' };
+    }
+    try {
+      var now = ac.currentTime;
+      var gain = ac.createGain();
+      var osc = ac.createOscillator();
+      var filter = ac.createBiquadFilter();
+      if (mat === 'metal') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(620 + speed * 14, now);
+        osc.frequency.exponentialRampToValueAtTime(190, now + 0.24);
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(1400, now);
+        filter.Q.setValueAtTime(5, now);
+        gain.gain.setValueAtTime(vol * 0.42, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      } else if (mat === 'concrete') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(150 + speed * 2, now);
+        osc.frequency.exponentialRampToValueAtTime(48, now + 0.14);
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(520, now);
+        gain.gain.setValueAtTime(vol * 0.5, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      } else if (mat === 'net') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(210, now);
+        osc.frequency.exponentialRampToValueAtTime(95, now + 0.22);
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(680, now);
+        filter.Q.setValueAtTime(1.8, now);
+        gain.gain.setValueAtTime(vol * 0.36, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+      } else {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(115 + speed * 1.4, now);
+        osc.frequency.exponentialRampToValueAtTime(42, now + 0.12);
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(340, now);
+        gain.gain.setValueAtTime(vol * 0.44, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+      }
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + 0.3);
+      return { ok: true, material: mat, volume: vol, mode: 'webaudio' };
+    } catch (e) {
+      return { ok: false, material: mat };
+    }
+  }
+
+  function triggerCrowdSwell(intensity) {
+    var vol = Math.max(0.15, Math.min(0.9, Number(intensity) || 0.65));
+    try { play('crowd_swell', { volume: vol }); } catch (e) {}
+    return { ok: true, volume: vol };
+  }
+
   window.ProAudioEngine = {
     SFX_LIST: SFX_LIST,
     play: play,
+    playMaterialFoley: playMaterialFoley,
+    triggerCrowdSwell: triggerCrowdSwell,
     setMusicMood: setMusicMood,
     getMusicMood: function() { return state.mood; },
     stopMusic: function() { return setMusicMood('off'); },
@@ -11381,5 +11451,330 @@ ${APP_ENGINE_HELPERS_SCRIPT}
       } catch (e) {}
     }
   });
-})();` + '</script>\n<script>/* __ENDLOCK_PRO_AUDIO_ENGINE__ */' + PRO_AUDIO_ENGINE_SCRIPT + '<' + '/script>\n<script>' + EXTERNAL_WIDGET_AND_CLOUD_SCRIPT + '<' + '/script>\n';
+})();` + '</script>\n<script>/* __ENDLOCK_PRO_AUDIO_ENGINE__ */' + PRO_AUDIO_ENGINE_SCRIPT + '<' + '/script>\n<script>' + EXTERNAL_WIDGET_AND_CLOUD_SCRIPT + '<' + '/script>\n<script>/* __ENDLOCK_MOBILE_PRO_KERNEL__ */' + MOBILE_PRO_KERNEL_SCRIPT + '<' + '/script>\n';
 }
+
+const MOBILE_PRO_KERNEL_SCRIPT = String.raw`
+(function() {
+  if (window.MobileProKernel) return;
+
+  var STORAGE_KEY = 'endlock_mobile_pro_120fps';
+  var state = {
+    proMode120: false,
+    onBattery: false,
+    charging: true,
+    isMobileOrTablet: false,
+    is3DGame: false,
+    drsScale: 1.0,
+    targetFps: 120,
+    layoutMode: 'desktop',
+    settingsOpen: false,
+    gamepadConnected: false,
+    gamepadId: ''
+  };
+
+  try {
+    state.proMode120 = window.localStorage && window.localStorage.getItem(STORAGE_KEY) === '1';
+  } catch (e) {}
+
+  function detectDevice() {
+    var w = Number(window.innerWidth) || 1280;
+    var h = Number(window.innerHeight) || 720;
+    var touch = (typeof navigator !== 'undefined' && (navigator.maxTouchPoints || 0) > 0) ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+    state.isMobileOrTablet = Boolean(touch && w <= 1366);
+    if (w < 768) state.layoutMode = 'phone';
+    else if (w <= 1366 && touch) state.layoutMode = 'tablet-pro';
+    else state.layoutMode = 'desktop';
+    return { width: w, height: h, touch: touch, layoutMode: state.layoutMode };
+  }
+
+  function computeTargetFps() {
+    detectDevice();
+    if (state.layoutMode === 'desktop' || (state.charging && !state.onBattery)) {
+      state.targetFps = state.proMode120 ? 144 : 120;
+    } else {
+      state.targetFps = state.proMode120 ? 120 : 60;
+    }
+    return state.targetFps;
+  }
+
+  function stepDrs(frameMs, engineOpt) {
+    var budget = 1000 / Math.max(30, computeTargetFps());
+    var ms = Number(frameMs) || budget;
+    if (state.layoutMode !== 'desktop' && state.onBattery && !state.proMode120) {
+      if (ms > budget * 1.18) state.drsScale = Math.max(0.6, state.drsScale - 0.05);
+      else if (ms < budget * 0.82) state.drsScale = Math.min(1.0, state.drsScale + 0.02);
+    } else {
+      if (ms > budget * 1.35) state.drsScale = Math.max(0.75, state.drsScale - 0.04);
+      else if (ms < budget * 0.9) state.drsScale = Math.min(1.0, state.drsScale + 0.02);
+    }
+    state.drsScale = Math.round(state.drsScale * 100) / 100;
+    if (engineOpt && typeof engineOpt.setHardwareScalingLevel === 'function') {
+      try { engineOpt.setHardwareScalingLevel(1 / Math.max(0.6, state.drsScale)); } catch (e) {}
+    }
+    return state.drsScale;
+  }
+
+  function injectSafeAreaAndTouchStyles() {
+    try {
+      if (typeof document === 'undefined' || !document.head) return;
+      if (document.getElementById('endlock-mobile-pro-css')) return;
+      var style = document.createElement('style');
+      style.id = 'endlock-mobile-pro-css';
+      style.textContent = [
+        ':root{--el-safe-top:env(safe-area-inset-top,0px);--el-safe-right:env(safe-area-inset-right,0px);--el-safe-bottom:env(safe-area-inset-bottom,0px);--el-safe-left:env(safe-area-inset-left,0px);}',
+        'html,body{padding:var(--el-safe-top) var(--el-safe-right) var(--el-safe-bottom) var(--el-safe-left);box-sizing:border-box;}',
+        'canvas,.el-touch-lock{touch-action:none!important;user-select:none!important;-webkit-user-select:none!important;-webkit-touch-callout:none!important;}',
+        '.el-thumb-btn{min-width:48px;min-height:48px;border-radius:9999px;border:1px solid rgba(255,255,255,0.28);background:rgba(15,23,42,0.74);color:#f8fafc;font:700 13px/1 system-ui,sans-serif;display:inline-flex;align-items:center;justify-content:center;touch-action:none;user-select:none;-webkit-user-select:none;}',
+        '@media (min-width:768px) and (max-width:1366px){.el-tablet-saas-split{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:14px!important;}}'
+      ].join('\n');
+      document.head.appendChild(style);
+    } catch (e) {}
+  }
+
+  function updateLandscapePrompt(is3D) {
+    if (typeof is3D === 'boolean') state.is3DGame = is3D;
+    try {
+      if (typeof document === 'undefined' || !document.body) return null;
+      var d = detectDevice();
+      var shouldShow = Boolean(state.is3DGame && d.layoutMode === 'phone' && d.height > d.width);
+      var existing = document.getElementById('endlock-landscape-prompt');
+      if (!shouldShow) {
+        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+        return null;
+      }
+      if (!existing) {
+        existing = document.createElement('div');
+        existing.id = 'endlock-landscape-prompt';
+        existing.style.cssText = 'position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:2147482000;padding:8px 14px;border-radius:12px;background:rgba(15,23,42,0.92);border:1px solid rgba(56,189,248,0.45);color:#f1f5f9;font:600 12px/1.3 system-ui,sans-serif;display:flex;align-items:center;gap:8px;box-shadow:0 10px 28px rgba(0,0,0,0.45);';
+        var txt = document.createElement('span');
+        txt.textContent = 'Rotate phone for wide 3D view';
+        var close = document.createElement('button');
+        close.type = 'button';
+        close.textContent = 'Dismiss';
+        close.style.cssText = 'background:transparent;border:none;color:#38bdf8;font:700 11px system-ui;cursor:pointer;padding:2px 4px;';
+        close.addEventListener('click', function() { if (existing.parentNode) existing.parentNode.removeChild(existing); });
+        existing.appendChild(txt);
+        existing.appendChild(close);
+        document.body.appendChild(existing);
+      }
+      return existing;
+    } catch (e) { return null; }
+  }
+
+  function setProMode(enabled) {
+    state.proMode120 = Boolean(enabled);
+    try { if (window.localStorage) window.localStorage.setItem(STORAGE_KEY, state.proMode120 ? '1' : '0'); } catch (e) {}
+    return computeTargetFps();
+  }
+
+  function toggleFullscreen() {
+    try {
+      if (typeof document === 'undefined') return Promise.resolve({ ok: false, reason: 'no-dom' });
+      var doc = document;
+      if (doc.fullscreenElement && typeof doc.exitFullscreen === 'function') {
+        return Promise.resolve(doc.exitFullscreen()).then(function() { return { ok: true, fullscreen: false }; }).catch(function() { return { ok: false, fullscreen: false }; });
+      }
+      var root = doc.documentElement;
+      if (root && typeof root.requestFullscreen === 'function') {
+        return Promise.resolve(root.requestFullscreen()).then(function() { return { ok: true, fullscreen: true }; }).catch(function() { return { ok: false, fullscreen: false }; });
+      }
+    } catch (e) {}
+    return Promise.resolve({ ok: false, fullscreen: false });
+  }
+
+  function mountControls(opts) {
+    opts = opts || {};
+    if (typeof document === 'undefined' || !document.body) return null;
+    injectSafeAreaAndTouchStyles();
+    var old = document.getElementById('endlock-mobile-pro-controls');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var d = detectDevice();
+    var wrap = document.createElement('div');
+    wrap.id = 'endlock-mobile-pro-controls';
+    wrap.className = 'el-touch-lock';
+    wrap.dataset.layout = d.layoutMode;
+    wrap.style.cssText = d.layoutMode === 'tablet-pro'
+      ? 'position:fixed;inset:0;pointer-events:none;z-index:2147481500;'
+      : 'position:fixed;left:0;right:0;bottom:0;height:35vh;pointer-events:none;z-index:2147481500;';
+
+    // Action cluster (>=48px buttons in lower 35% thumb zone / tablet edge)
+    var rightCluster = document.createElement('div');
+    rightCluster.style.cssText = 'position:absolute;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));display:flex;gap:10px;pointer-events:auto;';
+    var actions = Array.isArray(opts.actions) && opts.actions.length ? opts.actions : [
+      { id: 'jump', label: 'JUMP' },
+      { id: 'fire', label: 'ACT' }
+    ];
+    actions.forEach(function(act) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'el-thumb-btn';
+      b.textContent = String(act.label || 'ACT');
+      b.style.padding = '0 14px';
+      b.addEventListener('pointerdown', function() {
+        if (typeof opts.onAction === 'function') opts.onAction(act.id, true);
+      });
+      b.addEventListener('pointerup', function() {
+        if (typeof opts.onAction === 'function') opts.onAction(act.id, false);
+      });
+      rightCluster.appendChild(b);
+    });
+    wrap.appendChild(rightCluster);
+
+    // Compact top-right utility bar (Fullscreen + Settings with 120 FPS Pro Mode toggle)
+    var utilBar = document.createElement('div');
+    utilBar.style.cssText = 'position:fixed;top:calc(10px + env(safe-area-inset-top,0px));right:calc(10px + env(safe-area-inset-right,0px));display:flex;gap:6px;z-index:2147481600;pointer-events:auto;';
+    var fsBtn = document.createElement('button');
+    fsBtn.type = 'button';
+    fsBtn.textContent = '⛶ Full Screen';
+    fsBtn.style.cssText = 'min-height:32px;padding:0 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.82);color:#e2e8f0;font:600 11px system-ui;cursor:pointer;';
+    fsBtn.addEventListener('click', toggleFullscreen);
+    var cfgBtn = document.createElement('button');
+    cfgBtn.type = 'button';
+    cfgBtn.textContent = '⚙️ Settings';
+    cfgBtn.style.cssText = 'min-height:32px;padding:0 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.82);color:#e2e8f0;font:600 11px system-ui;cursor:pointer;';
+    cfgBtn.addEventListener('click', function() { mountSettingsModal(); });
+    utilBar.appendChild(fsBtn);
+    utilBar.appendChild(cfgBtn);
+    wrap.appendChild(utilBar);
+    document.body.appendChild(wrap);
+    return wrap;
+  }
+
+  function mountSettingsModal() {
+    if (typeof document === 'undefined' || !document.body) return null;
+    var old = document.getElementById('endlock-mobile-pro-settings');
+    if (old && old.parentNode) { old.parentNode.removeChild(old); state.settingsOpen = false; return null; }
+    state.settingsOpen = true;
+    var box = document.createElement('div');
+    box.id = 'endlock-mobile-pro-settings';
+    box.style.cssText = 'position:fixed;top:calc(52px + env(safe-area-inset-top,0px));right:calc(10px + env(safe-area-inset-right,0px));z-index:2147482500;width:240px;padding:12px;border-radius:12px;background:#0f172a;border:1px solid rgba(56,189,248,0.4);color:#f8fafc;font:500 12px/1.4 system-ui,sans-serif;box-shadow:0 16px 36px rgba(0,0,0,0.5);';
+    var title = document.createElement('div');
+    title.textContent = '⚙️ Hardware & Display';
+    title.style.cssText = 'font-weight:700;margin-bottom:8px;';
+    var toggle = document.createElement('button');
+    toggle.type = 'button';
+    function syncText() {
+      toggle.textContent = state.proMode120 ? '⚡ 120 FPS Pro Mode: ON' : '⚡ 120 FPS Pro Mode: OFF (Thermal 60)';
+      toggle.style.background = state.proMode120 ? '#059669' : '#1e293b';
+    }
+    toggle.style.cssText = 'width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.3);color:#fff;font:700 11px system-ui;cursor:pointer;';
+    syncText();
+    toggle.addEventListener('click', function() {
+      setProMode(!state.proMode120);
+      syncText();
+    });
+    var info = document.createElement('div');
+    info.style.cssText = 'margin-top:8px;font-size:11px;color:#94a3b8;';
+    info.textContent = 'Layout: ' + state.layoutMode + ' · DRS: ' + Math.round(state.drsScale * 100) + '%';
+    box.appendChild(title);
+    box.appendChild(toggle);
+    box.appendChild(info);
+    document.body.appendChild(box);
+    return box;
+  }
+
+  function applySaasSplitView(el) {
+    if (!el || !el.classList) return false;
+    injectSafeAreaAndTouchStyles();
+    el.classList.add('el-tablet-saas-split');
+    return true;
+  }
+
+  function pollGamepad() {
+    try {
+      if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return null;
+      var pads = navigator.getGamepads();
+      if (!pads) return null;
+      for (var i = 0; i < pads.length; i++) {
+        var gp = pads[i];
+        if (!gp) continue;
+        state.gamepadConnected = true;
+        state.gamepadId = String(gp.id || 'Gamepad');
+        var dz = function(v) { return Math.abs(v || 0) < 0.14 ? 0 : Math.round((v || 0) * 100) / 100; };
+        return {
+          id: state.gamepadId,
+          leftStick: { x: dz(gp.axes && gp.axes[0]), y: dz(gp.axes && gp.axes[1]) },
+          rightStick: { x: dz(gp.axes && gp.axes[2]), y: dz(gp.axes && gp.axes[3]) },
+          buttons: {
+            confirm: Boolean(gp.buttons && gp.buttons[0] && gp.buttons[0].pressed),
+            back: Boolean(gp.buttons && gp.buttons[1] && gp.buttons[1].pressed),
+            actionX: Boolean(gp.buttons && gp.buttons[2] && gp.buttons[2].pressed),
+            actionY: Boolean(gp.buttons && gp.buttons[3] && gp.buttons[3].pressed),
+            lt: gp.buttons && gp.buttons[6] ? Number(gp.buttons[6].value || 0) : 0,
+            rt: gp.buttons && gp.buttons[7] ? Number(gp.buttons[7].value || 0) : 0
+          }
+        };
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function rumble(intensity, durationMs) {
+    try {
+      if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return false;
+      var pads = navigator.getGamepads();
+      if (!pads) return false;
+      var mag = Math.max(0, Math.min(1, Number(intensity) || 0.6));
+      var dur = Math.max(20, Math.min(1500, Number(durationMs) || 160));
+      for (var i = 0; i < pads.length; i++) {
+        var gp = pads[i];
+        if (gp && gp.vibrationActuator && typeof gp.vibrationActuator.playEffect === 'function') {
+          gp.vibrationActuator.playEffect('dual-rumble', {
+            startDelay: 0,
+            duration: dur,
+            weakMagnitude: mag * 0.7,
+            strongMagnitude: mag
+          }).catch(function() {});
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.getBattery === 'function') {
+      navigator.getBattery().then(function(bat) {
+        if (!bat) return;
+        state.charging = Boolean(bat.charging);
+        state.onBattery = !bat.charging;
+        computeTargetFps();
+        if (typeof bat.addEventListener === 'function') {
+          bat.addEventListener('chargingchange', function() {
+            state.charging = Boolean(bat.charging);
+            state.onBattery = !bat.charging;
+            computeTargetFps();
+          });
+        }
+      }).catch(function() {});
+    }
+  } catch (e) {}
+
+  injectSafeAreaAndTouchStyles();
+  computeTargetFps();
+  try {
+    window.addEventListener('resize', function() {
+      computeTargetFps();
+      updateLandscapePrompt();
+    });
+  } catch (e) {}
+
+  window.MobileProKernel = {
+    detectDevice: detectDevice,
+    getLayoutMode: function() { return detectDevice().layoutMode; },
+    getTargetFps: computeTargetFps,
+    setProMode: setProMode,
+    stepDrs: stepDrs,
+    updateLandscapePrompt: updateLandscapePrompt,
+    mountControls: mountControls,
+    mountSettingsModal: mountSettingsModal,
+    applySaasSplitView: applySaasSplitView,
+    toggleFullscreen: toggleFullscreen,
+    pollGamepad: pollGamepad,
+    rumble: rumble,
+    getState: function() { return Object.assign({}, state); }
+  };
+})();
+`;

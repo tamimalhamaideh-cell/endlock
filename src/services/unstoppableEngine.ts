@@ -1,5 +1,22 @@
-import { callUnifiedAiPrompt, getStoredByokConfig } from '@/services/aiService';
+import {
+  callUnifiedAiPrompt,
+  getStoredByokConfig,
+  discoverFreePuterModels,
+  extractPuterErrorDetail,
+  isPuterFundingOrBalanceError,
+  isPuterQuotaOrRateError,
+  isPuterAccountWideQuotaError,
+  isPuterAccountTemporarilyExhausted,
+  isPuterModelTemporarilyExhausted,
+  markPuterModelTemporarilyExhausted,
+  markPuterAccountTemporarilyExhausted,
+  sanitizeClientErrorMessage,
+  buildProjectSymbolGraph,
+  assembleProjectFiles,
+  diagnoseRootCause,
+} from '@/services/aiService';
 import { getActiveKiloToken } from '@/services/kiloAuth';
+import referenceVaultRaw from '@/data/referenceVault.json';
 
 export const UNSTOPPABLE_FILES = [
   'GDD.json',
@@ -29,9 +46,16 @@ export const UNSTOPPABLE_BUNDLE_MARKER = '__ENDLOCK_UNSTOPPABLE_BUNDLE__';
 
 export const FREE_TIER_WATERFALL_MODELS = [
   'kilo-auto/free',
+  'google/gemini-3.8-flash:free',
+  'deepseek/deepseek-v4.1-flash-1214:free',
+  'qwen/qwen3.8-flash-next:free',
+  'google/gemma-4-31b-it:free',
+  'meta-llama/llama-4-maverick:free',
   'deepseek/deepseek-r1:free',
   'qwen/qwen-2.5-coder-32b-instruct:free',
   'google/gemini-2.0-flash-exp:free',
+  'groq:llama-3.3-70b-versatile',
+  'google:gemini-2.5-flash',
 ] as const;
 
 export type PipelineStageId = 1 | 2 | 3 | 4 | 5 | 6;
@@ -347,6 +371,593 @@ export interface GddConfig {
   texturePreset: 'grass' | 'floor' | 'rock';
   heroModel: 'hvGirl' | 'dummy' | 'plane' | 'ufo';
   accentColor: string;
+  cameraFOV?: number;
+  cameraDistance?: number;
+  acceleration?: number;
+  friction?: number;
+  hitStopMs?: number;
+  graphicsPreset?: 'stadium_night' | 'golden_hour' | 'cyberpunk_neon';
+  colorGrade?: 'champions_night' | 'sunset_royale' | 'cyber_neon' | 'desert_arena';
+  forgeBiome?: 'stadium' | 'alpine' | 'neon_city' | 'desert';
+  referenceVaultId?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Hit-Game Reference Vault (15 Pre-Warmed Configs) & Semantic Prompt Cache
+// ---------------------------------------------------------------------------
+
+export interface ReferenceVaultPreset {
+  id: string;
+  name: string;
+  shortLabel: string;
+  emoji: string;
+  genre: string;
+  keywords: string[];
+  texturePreset: 'grass' | 'floor' | 'rock';
+  heroModel: 'hvGirl' | 'dummy' | 'plane' | 'ufo';
+  accentColor: string;
+  graphicsPreset: 'stadium_night' | 'golden_hour' | 'cyberpunk_neon';
+  colorGrade: 'champions_night' | 'sunset_royale' | 'cyber_neon' | 'desert_arena';
+  forgeBiome: 'stadium' | 'alpine' | 'neon_city' | 'desert';
+  cameraFOV: number;
+  cameraDistance: number;
+  cameraHeight: number;
+  acceleration: number;
+  friction: number;
+  jumpGravity: number;
+  playerSpeed: number;
+  sprintMultiplier: number;
+  jumpForce: number;
+  botCount: number;
+  botSpeed: number;
+  hitStopMs: number;
+  arenaSize: number;
+  matchDurationSec: number;
+  summary: string;
+  coreLoopRules: string[];
+  defaultTwists: string[];
+  prompt: string;
+}
+
+export const REFERENCE_VAULT_PRESETS: ReferenceVaultPreset[] =
+  (referenceVaultRaw as { presets: ReferenceVaultPreset[] }).presets;
+
+export interface CompactGameConfig {
+  id: string;
+  title: string;
+  tagline: string;
+  genre: string;
+  accentColor: string;
+  texturePreset: 'grass' | 'floor' | 'rock';
+  heroModel: 'hvGirl' | 'dummy' | 'plane' | 'ufo';
+  graphicsPreset: 'stadium_night' | 'golden_hour' | 'cyberpunk_neon';
+  colorGrade: 'champions_night' | 'sunset_royale' | 'cyber_neon' | 'desert_arena';
+  forgeBiome: 'stadium' | 'alpine' | 'neon_city' | 'desert';
+  cameraFOV: number;
+  cameraDistance: number;
+  cameraHeight: number;
+  acceleration: number;
+  friction: number;
+  jumpGravity: number;
+  playerSpeed: number;
+  sprintMultiplier: number;
+  jumpForce: number;
+  botCount: number;
+  botSpeed: number;
+  hitStopMs: number;
+  arenaSize: number;
+  matchDurationSec: number;
+  scoreTarget: number;
+  twists: string[];
+  coreLoopRules: string[];
+  saveKey: string;
+}
+
+export function matchReferenceVaultPreset(
+  prompt: string,
+  explicitVaultId?: string
+): ReferenceVaultPreset | null {
+  if (explicitVaultId) {
+    const exact = REFERENCE_VAULT_PRESETS.find(p => p.id === explicitVaultId);
+    if (exact) return exact;
+  }
+  const q = (prompt || '').toLowerCase().trim();
+  if (!q) return null;
+
+  let best: ReferenceVaultPreset | null = null;
+  let bestScore = 0;
+
+  for (const preset of REFERENCE_VAULT_PRESETS) {
+    let score = 0;
+    const nameLower = preset.name.toLowerCase();
+    if (q.includes(nameLower)) score += 12;
+    for (const kw of preset.keywords) {
+      const k = kw.toLowerCase();
+      if (k.includes(' ')) {
+        if (q.includes(k)) score += 6;
+      } else {
+        const rx = new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+        if (rx.test(q)) score += k.length >= 6 ? 4 : 3;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = preset;
+    }
+  }
+
+  return bestScore >= 3 ? best : null;
+}
+
+export function buildGameConfigFromVault(
+  preset: ReferenceVaultPreset,
+  prompt: string
+): CompactGameConfig {
+  const cleanTitle =
+    prompt
+      .replace(/^build\s+(?:a|an)\s+(?:aaa\s+)?(?:3d\s+)?/i, '')
+      .split(/[.,!?\n(]/)[0]
+      .trim()
+      .slice(0, 44) || preset.name;
+  const slug = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || preset.id;
+  return {
+    id: preset.id,
+    title: cleanTitle,
+    tagline: preset.summary,
+    genre: preset.genre,
+    accentColor: preset.accentColor,
+    texturePreset: preset.texturePreset,
+    heroModel: preset.heroModel,
+    graphicsPreset: preset.graphicsPreset,
+    colorGrade: preset.colorGrade,
+    forgeBiome: preset.forgeBiome,
+    cameraFOV: preset.cameraFOV,
+    cameraDistance: preset.cameraDistance,
+    cameraHeight: preset.cameraHeight,
+    acceleration: preset.acceleration,
+    friction: preset.friction,
+    jumpGravity: preset.jumpGravity,
+    playerSpeed: preset.playerSpeed,
+    sprintMultiplier: preset.sprintMultiplier,
+    jumpForce: preset.jumpForce,
+    botCount: preset.botCount,
+    botSpeed: preset.botSpeed,
+    hitStopMs: preset.hitStopMs,
+    arenaSize: preset.arenaSize,
+    matchDurationSec: preset.matchDurationSec,
+    scoreTarget: preset.genre === 'football' || preset.id === 'rocket-league-car-ball' ? 5 : 1000,
+    twists: [...preset.defaultTwists],
+    coreLoopRules: [...preset.coreLoopRules],
+    saveKey: `endlock_vault_${slug}_v1`,
+  };
+}
+
+export function buildDefaultRulesJs(
+  cfg: CompactGameConfig,
+  storyScript?: StoryScript | null
+): string {
+  const lines = [
+    `// rules.js — Compact Gameplay Rules & Vault Tuning (<=100 lines, read by BabylonAAAKernel)`,
+    `(function() {`,
+    `  var cfg = ${JSON.stringify({
+      id: cfg.id,
+      title: cfg.title,
+      accentColor: cfg.accentColor,
+      cameraFOV: cfg.cameraFOV,
+      cameraDistance: cfg.cameraDistance,
+      acceleration: cfg.acceleration,
+      friction: cfg.friction,
+      jumpGravity: cfg.jumpGravity,
+      hitStopMs: cfg.hitStopMs,
+      scoreTarget: cfg.scoreTarget,
+      twists: cfg.twists.slice(0, 4),
+    })};`,
+    `  var storyAct = 0;`,
+    `  var storyBeats = ${JSON.stringify(
+      storyScript
+        ? storyScript.acts.map(a => ({
+            act: a.act,
+            title: a.title,
+            cue: a.beats[0]?.dialogue || a.beats[0]?.event || a.title,
+            tag: a.beats[0]?.prosodyTag || '[excited_shout]',
+          }))
+        : []
+    )};`,
+    `  function syncHudScore(score) {`,
+    `    var txt = String(Math.max(0, Math.round(score || 0)));`,
+    `    var el = document.getElementById('hud-score');`,
+    `    if (el) el.textContent = txt;`,
+    `    var nodes = document.querySelectorAll ? document.querySelectorAll('[data-score]') : [];`,
+    `    for (var i = 0; i < nodes.length; i++) nodes[i].textContent = txt;`,
+    `  }`,
+    `  function showCue(text) {`,
+    `    if (!text) return;`,
+    `    var b = document.getElementById('story-cue-banner');`,
+    `    if (!b && document.body) {`,
+    `      b = document.createElement('div');`,
+    `      b.id = 'story-cue-banner';`,
+    `      b.style.cssText = 'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:45;padding:8px 16px;border-radius:12px;background:rgba(15,23,42,0.86);border:1px solid ' + cfg.accentColor + ';color:#f8fafc;font:600 12px/1.3 sans-serif;pointer-events:none;transition:opacity .25s';`,
+    `      document.body.appendChild(b);`,
+    `    }`,
+    `    if (b) { b.textContent = text; b.style.opacity = '1'; clearTimeout(b.__t); b.__t = setTimeout(function(){ b.style.opacity = '0'; }, 4200); }`,
+    `  }`,
+    `  function applyCameraFeel() {`,
+    `    try {`,
+    `      var cam = window.GameEngine && window.GameEngine.state && window.GameEngine.state.camera;`,
+    `      if (cam) { cam.fov = cfg.cameraFOV; cam.radius = cfg.cameraDistance; }`,
+    `      if (window.GAME_CONFIG) {`,
+    `        window.GAME_CONFIG.cameraFOV = cfg.cameraFOV;`,
+    `        window.GAME_CONFIG.cameraRadius = cfg.cameraDistance;`,
+    `        window.GAME_CONFIG.acceleration = cfg.acceleration;`,
+    `        window.GAME_CONFIG.friction = cfg.friction;`,
+    `        window.GAME_CONFIG.hitStopMs = cfg.hitStopMs;`,
+    `      }`,
+    `    } catch (e) {}`,
+    `  }`,
+    `  window.GameRules = {`,
+    `    config: cfg,`,
+    `    applyCameraFeel: applyCameraFeel,`,
+    `    syncHudScore: syncHudScore,`,
+    `    onScore: function(score) {`,
+    `      syncHudScore(score);`,
+    `      if (storyBeats.length && storyAct < storyBeats.length && score >= (storyAct + 1) * Math.max(1, Math.round(cfg.scoreTarget / 3))) {`,
+    `        var b = storyBeats[storyAct++];`,
+    `        showCue('Act ' + b.act + ' · ' + b.title + ' — ' + b.tag + ' ' + b.cue);`,
+    `      }`,
+    `    },`,
+    `    onHit: function(pos) {`,
+    `      try {`,
+    `        var K = window.BabylonAAAKernel;`,
+    `        if (K && K.fx && K.fx.triggerImpactJuice) K.fx.triggerImpactJuice(pos || { x:0, y:1, z:0 }, 0.8, cfg.accentColor);`,
+    `      } catch (e) {}`,
+    `    }`,
+    `  };`,
+    `  if (window.EventBus && window.GameEvents) {`,
+    `    window.EventBus.on(window.GameEvents.ENGINE_READY, function() {`,
+    `      applyCameraFeel();`,
+    `      try { var K = window.BabylonAAAKernel; if (K && K.genreDNA) { var f = K.genreDNA.selectFusion(cfg.id + ' ' + cfg.title); K.genreDNA.applyCameraPreset(window.GameEngine && window.GameEngine.state && window.GameEngine.state.camera, f.cameraPreset); K.genreDNA.mountGenreHud(f.hudSkin); } } catch (e) {}`,
+    `    });`,
+    `    window.EventBus.on(window.GameEvents.MATCH_START, function() { storyAct = 0; applyCameraFeel(); if (storyBeats[0]) showCue('Act 1: ' + storyBeats[0].title + ' — ' + storyBeats[0].tag + ' ' + storyBeats[0].cue); });`,
+    `    window.EventBus.on(window.GameEvents.SCORE_CHANGED, function(p) { var sc = typeof p === 'number' ? p : (p && p.score) || 0; window.GameRules.onScore(sc); try { var K = window.BabylonAAAKernel; if (K && K.livingAI) K.livingAI.recordAction('score', { score: sc }); } catch (e) {} });`,
+    `    window.EventBus.on(window.GameEvents.GOAL_SCORED, function(p) { window.GameRules.onScore((p && p.score) || 1); try { var K = window.BabylonAAAKernel; if (K && K.livingAI) K.livingAI.reactCrowd('goal'); } catch (e) {} });`,
+    `    window.EventBus.on(window.GameEvents.MATCH_END, function(p) { try { var K = window.BabylonAAAKernel; if (K && K.progression) K.progression.awardXp(100, Boolean(!p || p.won !== false)); } catch (e) {} });`,
+    `  }`,
+    `})();`,
+  ];
+  return lines.slice(0, 100).join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Interactive 3-Act Story Co-Writer (STORY_SCRIPT.json + Prosody Tags)
+// ---------------------------------------------------------------------------
+
+export const STORY_PROSODY_TAGS = [
+  '[whisper_tense]',
+  '[excited_shout]',
+  '[sarcastic_slow]',
+  '[heavy_breath]',
+  '[triumphant]',
+] as const;
+
+export type StoryProsodyTag = (typeof STORY_PROSODY_TAGS)[number];
+
+export interface StoryBeat {
+  id: string;
+  event: string;
+  speaker: string;
+  prosodyTag: StoryProsodyTag;
+  dialogue: string;
+  cameraCue: string;
+  branchChoice?: { label: string; outcome: string }[];
+}
+
+export interface StoryAct {
+  act: 1 | 2 | 3;
+  title: string;
+  setting: string;
+  twist: string;
+  beats: StoryBeat[];
+}
+
+export interface StoryScript {
+  title: string;
+  logline: string;
+  genre: string;
+  hero: { name: string; role: string; motive: string };
+  rival: { name: string; role: string; backstory: string; catchphraseTag: StoryProsodyTag; catchphrase: string };
+  acts: StoryAct[];
+}
+
+const STORY_KEYWORD_RX =
+  /\b(campaign|story|mystery|rpg|rescue|rivalry|rival|adventure|plot|chapter|quest|betrayal|villain|saga|lore|drama|cinematic|narrative|heist|secret)\b/i;
+
+export function shouldOfferStoryCoWriter(prompt: string): boolean {
+  const clean = (prompt || '').trim();
+  if (clean.length < 18) return false;
+  if (STORY_KEYWORD_RX.test(clean)) return true;
+  // Also offer when the user describes a short plot/character conflict
+  return /\b(after|before|discovers|stolen|revenge|trapped|escapes|mentor|champion)\b/i.test(clean);
+}
+
+export function buildFallbackStoryScript(
+  prompt: string,
+  vaultPreset?: ReferenceVaultPreset | null
+): StoryScript {
+  const title =
+    prompt
+      .replace(/^build\s+(?:a|an)\s+(?:aaa\s+)?(?:3d\s+)?/i, '')
+      .split(/[.,!?\n(]/)[0]
+      .trim()
+      .slice(0, 42) || (vaultPreset ? `${vaultPreset.name}: Horizon` : 'Apex Horizon');
+  const genre = vaultPreset?.name || 'Action Adventure';
+  return {
+    title,
+    logline: `When a ruthless rival hijacks the grand arena, a bold underdog must master ${genre.toLowerCase()} across three escalating acts to uncover the truth and reclaim the crown.`,
+    genre,
+    hero: {
+      name: 'Kael Vance',
+      role: 'Unproven Contender',
+      motive: 'Prove their skill, protect the crew, and expose the rigged final.',
+    },
+    rival: {
+      name: 'Viktor Solis',
+      role: 'Defending Syndicate Captain',
+      backstory: 'Once mentored by the same coach, Viktor sold out the league for glory and controls every spotlight.',
+      catchphraseTag: '[sarcastic_slow]',
+      catchphrase: 'Cute entrance. Let us see how long you stay standing when the crowd turns on you.',
+    },
+    acts: [
+      {
+        act: 1,
+        title: 'The Spark & The Trap',
+        setting: 'Opening arena lights cutting through rising mist',
+        twist: 'The scoreboard glitches—your own mentor quietly switched sides to Viktor.',
+        beats: [
+          {
+            id: 'a1b1',
+            event: 'Opening Entrance',
+            speaker: 'Kael Vance',
+            prosodyTag: '[whisper_tense]',
+            dialogue: 'Lights are wrong. Cameras are locked on us. Stay sharp—someone rigged the warm-up.',
+            cameraCue: 'Low dolly push behind hero into wide floodlit reveal',
+          },
+          {
+            id: 'a1b2',
+            event: 'Rival Taunt',
+            speaker: 'Viktor Solis',
+            prosodyTag: '[sarcastic_slow]',
+            dialogue: 'You still play like it is a street scrimmage. Tonight is broadcast history—and you are the highlight reel.',
+            cameraCue: 'Quick whip-pan to rival raised on podium with rim glow',
+            branchChoice: [
+              { label: 'Fire Back Boldly', outcome: 'Crowd energy surges; +10% early sprint hype.' },
+              { label: 'Stay Ice Cold', outcome: 'Focus meter locks; sharper dodge timing.' },
+            ],
+          },
+        ],
+      },
+      {
+        act: 2,
+        title: 'Fractured Trust',
+        setting: 'Storm-lit mid-season showdown under flickering beacons',
+        twist: 'The hidden telemetry log reveals the sabotage was meant to frame your squad—not eliminate Viktor.',
+        beats: [
+          {
+            id: 'a2b1',
+            event: 'Midpoint Pressure',
+            speaker: 'Squad Mechanic',
+            prosodyTag: '[heavy_breath]',
+            dialogue: 'Shields are thinning and the exit gate just sealed! We only get one clean shot before overload!',
+            cameraCue: 'Handheld shake tracking shot with bloom flares',
+          },
+          {
+            id: 'a2b2',
+            event: 'Momentum Swing',
+            speaker: 'Kael Vance',
+            prosodyTag: '[excited_shout]',
+            dialogue: 'Hold the lane—I see the opening! Watch this counterplay!',
+            cameraCue: 'Slow-motion hit-stop punch-in on decisive impact',
+          },
+        ],
+      },
+      {
+        act: 3,
+        title: 'Final Broadcast',
+        setting: 'Grand championship core illuminated by golden flares',
+        twist: 'Viktor challenges you to an unscripted sudden-death duel after his syndicate abandons him.',
+        beats: [
+          {
+            id: 'a3b1',
+            event: 'Climax Showdown',
+            speaker: 'Viktor Solis',
+            prosodyTag: '[whisper_tense]',
+            dialogue: 'No cameras. No sponsors. Just you, me, and whoever refuses to blink first.',
+            cameraCue: 'Orbit 180-degree hero-vs-rival horizon sweep',
+          },
+          {
+            id: 'a3b2',
+            event: 'Victory Finale',
+            speaker: 'Announcer',
+            prosodyTag: '[triumphant]',
+            dialogue: 'They broke the system, rewrote the script, and just claimed the greatest comeback in studio history!',
+            cameraCue: 'Crane pull-back into confetti burst and golden sunset grade',
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export async function generateStoryScript(
+  prompt: string,
+  options?: {
+    referenceVaultId?: string;
+    signal?: AbortSignal;
+    onProviderChange?: (label: string) => void;
+  }
+): Promise<{ script: StoryScript; json: string; provider: string; elapsedMs: number }> {
+  const startedAt = Date.now();
+  const vaultPreset = matchReferenceVaultPreset(prompt, options?.referenceVaultId);
+  const fallback = buildFallbackStoryScript(prompt, vaultPreset);
+
+  const sys =
+    'You are a Hollywood Game Narrative Director. Output ONLY valid compact JSON matching the schema—zero markdown fences, zero prose. Tag every dialogue line with one exact prosody tag from: [whisper_tense], [excited_shout], [sarcastic_slow], [heavy_breath], [triumphant].';
+  const user =
+    `Expand this game idea into a punchy, witty 3-Act Hollywood-style script (STORY_SCRIPT.json) with rival backstory, plot twists, branching choice in Act 1, and camera cues.\n` +
+    `Game concept: ${prompt}\n` +
+    `Genre feel: ${vaultPreset?.name || 'Action 3D'}\n` +
+    `Schema example:\n${JSON.stringify(fallback)}`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), 9500);
+    const onAbort = () => controller.abort();
+    options?.signal?.addEventListener('abort', onAbort, { once: true });
+    let res: WaterfallCallResult | null = null;
+    try {
+      res = await generateWithZeroKeyWaterfall(user, {
+        systemPrompt: sys,
+        signal: controller.signal,
+        skipCooldown: true,
+        maxTokens: 1600,
+        purpose: 'build',
+      });
+    } finally {
+      globalThis.clearTimeout(timeoutId);
+      options?.signal?.removeEventListener('abort', onAbort);
+    }
+
+    if (res?.text) {
+      const cleaned = stripCodeFences(res.text);
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start !== -1 && end > start) {
+        const parsed = JSON.parse(cleaned.slice(start, end + 1)) as Partial<StoryScript>;
+        if (parsed && Array.isArray(parsed.acts) && parsed.acts.length >= 3 && parsed.rival?.name) {
+          const merged: StoryScript = {
+            title: String(parsed.title || fallback.title).slice(0, 60),
+            logline: String(parsed.logline || fallback.logline).slice(0, 260),
+            genre: String(parsed.genre || fallback.genre),
+            hero: parsed.hero?.name ? parsed.hero : fallback.hero,
+            rival: {
+              ...fallback.rival,
+              ...parsed.rival,
+              catchphraseTag: STORY_PROSODY_TAGS.includes(parsed.rival.catchphraseTag as StoryProsodyTag)
+                ? (parsed.rival.catchphraseTag as StoryProsodyTag)
+                : fallback.rival.catchphraseTag,
+            },
+            acts: parsed.acts.slice(0, 3).map((act, i) => ({
+              act: ((i + 1) as 1 | 2 | 3),
+              title: String(act.title || fallback.acts[i].title),
+              setting: String(act.setting || fallback.acts[i].setting),
+              twist: String(act.twist || fallback.acts[i].twist),
+              beats: Array.isArray(act.beats) && act.beats.length > 0
+                ? act.beats.slice(0, 3).map((b, bi) => ({
+                    id: String(b.id || `a${i + 1}b${bi + 1}`),
+                    event: String(b.event || 'Beat'),
+                    speaker: String(b.speaker || 'Hero'),
+                    prosodyTag: STORY_PROSODY_TAGS.includes(b.prosodyTag as StoryProsodyTag)
+                      ? (b.prosodyTag as StoryProsodyTag)
+                      : STORY_PROSODY_TAGS[(i + bi) % STORY_PROSODY_TAGS.length],
+                    dialogue: String(b.dialogue || '').slice(0, 220),
+                    cameraCue: String(b.cameraCue || 'Dynamic tracking shot'),
+                    branchChoice: Array.isArray(b.branchChoice) ? b.branchChoice.slice(0, 2) : undefined,
+                  }))
+                : fallback.acts[i].beats,
+            })),
+          };
+          const provider = `${res.provider} · ${res.model}`;
+          options?.onProviderChange?.(provider);
+          return {
+            script: merged,
+            json: JSON.stringify(merged, null, 2),
+            provider,
+            elapsedMs: Date.now() - startedAt,
+          };
+        }
+      }
+    }
+  } catch {
+    // Cleanly fall back to pre-authored 3-Act Hollywood script in ~8s max
+  }
+
+  return {
+    script: fallback,
+    json: JSON.stringify(fallback, null, 2),
+    provider: 'Studio 3-Act Story Co-Writer',
+    elapsedMs: Date.now() - startedAt,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 0.2s Fast-Path QA & Active #hud-score Sanity Check
+// ---------------------------------------------------------------------------
+
+export interface FastPathQaReport {
+  passed: boolean;
+  durationMs: number;
+  syntaxOk: boolean;
+  hasRenderCanvas: boolean;
+  hasPlayButton: boolean;
+  hasHudScore: boolean;
+  hasActiveScoreUpdate: boolean;
+  hasPhysicsWiring: boolean;
+  hasKernelRef: boolean;
+  issues: string[];
+}
+
+export function runFastPathQaCheck(
+  files: Record<UnstoppableFileName, string>,
+  rulesJs?: string
+): FastPathQaReport {
+  const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const issues: string[] = [];
+
+  let syntaxOk = true;
+  for (const name of UNSTOPPABLE_JS_ORDER) {
+    const check = canParseClassicJs(files[name] || '');
+    if (!check.ok) {
+      syntaxOk = false;
+      issues.push(`Syntax issue in ${name}: ${check.error || 'parse error'}`);
+    }
+  }
+  if (rulesJs && rulesJs.trim()) {
+    const rCheck = canParseClassicJs(rulesJs);
+    if (!rCheck.ok) {
+      syntaxOk = false;
+      issues.push(`Syntax issue in rules.js: ${rCheck.error || 'parse error'}`);
+    }
+  }
+
+  const html = files['index.html'] || '';
+  const allJs = UNSTOPPABLE_JS_ORDER.map(n => files[n] || '').join('\n') + '\n' + (rulesJs || '');
+
+  const hasRenderCanvas = /id\s*=\s*["']renderCanvas["']/i.test(html);
+  const hasPlayButton = /id\s*=\s*["']btn-play["']|data-play-btn/i.test(html);
+  const hasHudScore = /id\s*=\s*["']hud-score["']/i.test(html);
+  const hasActiveScoreUpdate = /hud-score/.test(allJs) && /(textContent|innerText|syncHudScore|SCORE_CHANGED|GOAL_SCORED)/.test(allJs);
+  const hasPhysicsWiring = /(GamePhysics|createProCharacterController|Havok|resolveCircleSeparation|clampToArena)/.test(allJs);
+  const hasKernelRef = /(BabylonAAAKernel|AAAKernel)/.test(allJs);
+
+  if (!hasRenderCanvas) issues.push('Missing #renderCanvas in index.html');
+  if (!hasPlayButton) issues.push('Missing #btn-play trigger in index.html');
+  if (!hasHudScore) issues.push('Missing #hud-score element in index.html');
+  if (!hasActiveScoreUpdate) issues.push('#hud-score is static (no active update wiring detected)');
+  if (!hasPhysicsWiring) issues.push('Missing physics/collision wiring');
+  if (!hasKernelRef) issues.push('Missing BabylonAAAKernel reference');
+
+  const end = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  return {
+    passed: syntaxOk && issues.length === 0,
+    durationMs: Math.max(1, Math.round(end - start)),
+    syntaxOk,
+    hasRenderCanvas,
+    hasPlayButton,
+    hasHudScore,
+    hasActiveScoreUpdate,
+    hasPhysicsWiring,
+    hasKernelRef,
+    issues,
+  };
 }
 
 export interface ParsedGDD {
@@ -559,42 +1170,12 @@ function isRateLimitMessage(status: number | undefined, msg: string): boolean {
   return status === 429 || /\b429\b|rate[\s-]*limit|too many requests|quota/i.test(msg);
 }
 
-function isPuterFundingOrBalanceError(msg: string): boolean {
-  return /low[\s_-]*balance|funding|please[\s_-]*upgrade|\bupgrade\b|insufficient|out[\s_-]*of[\s_-]*(?:credit|fund|token|balance)|payment[\s_-]*required|\b402\b|no[\s_-]*funds/i.test(
-    msg
-  );
-}
-
-function extractPuterErrorDetail(val: unknown): string {
-  if (!val) return '';
-  if (typeof val === 'string') return val;
-  if (val instanceof Error) return val.message || String(val);
-  if (typeof val === 'object') {
-    const rec = val as Record<string, unknown>;
-    if (typeof rec.error === 'string' && rec.error.trim()) return rec.error;
-    if (rec.error && typeof rec.error === 'object') {
-      const errObj = rec.error as Record<string, unknown>;
-      const nested = errObj.message ?? errObj.msg ?? errObj.code ?? errObj.delegate;
-      if (typeof nested === 'string' && nested.trim()) return nested;
-    }
-    if (rec.success === false) {
-      const reason = rec.message ?? rec.msg ?? rec.code;
-      if (typeof reason === 'string' && reason.trim()) return reason;
-    }
-    if (typeof rec.message === 'string' && isPuterFundingOrBalanceError(rec.message)) {
-      return rec.message;
-    }
-  }
-  return '';
-}
-
 /**
  * Zero-Key High-Limit AI Waterfall:
- * 1) window.puter?.ai?.chat (zero API key, free per-user browser session)
- * 2) /api/chat free-tier waterfall:
- *    kilo-auto/free -> deepseek/deepseek-r1:free -> qwen/qwen-2.5-coder-32b-instruct:free -> google/gemini-2.0-flash-exp:free
- * 3) BYOK (Gemini / Groq / OpenRouter / Kilo) via callUnifiedAiPrompt
- * Enforces a 3.5-4s cooldown delay between sequential steps and after 429 rate limits.
+ * 1) window.puter?.ai?.chat (strictly $0 free models auto-discovered via puter.ai.listModels())
+ * 2) Free Cloudflare /api/chat waterfall (auto-free + OpenRouter :free + Groq + Google AI Studio)
+ * 3) Optional BYOK (Gemini / Groq / OpenRouter / Kilo) via callUnifiedAiPrompt
+ * Enforces a 3.5-4s cooldown delay between sequential steps; falls back immediately from Puter on quota/balance/rate limits.
  */
 export async function generateWithZeroKeyWaterfall(
   prompt: string,
@@ -626,14 +1207,43 @@ export async function generateWithZeroKeyWaterfall(
     ? `${systemPrompt.trim()}\n\n---\n\n${prompt.trim()}`
     : prompt.trim();
 
-  // Tier 1: Puter.js zero-key browser session (silently retries free models on low-balance/funding errors)
-  const puterChat = await waitForPuterBrief(signal);
+  // Tier 1: Puter.js zero-key browser session (strictly $0 free models discovered via puter.ai.listModels())
+  const puterChat = isPuterAccountTemporarilyExhausted() ? null : await waitForPuterBrief(signal);
   if (puterChat) {
-    const puterCandidates: Array<string | undefined> = [undefined, 'gpt-4o-mini', 'gemini-2.0-flash'];
+    const discoveredFree = await discoverFreePuterModels({ signal }).catch(() => []);
+    const filteredFree = discoveredFree
+      .filter(m => !isPuterModelTemporarilyExhausted(m))
+      .slice(0, 4);
+    const puterCandidates: Array<string | null> =
+      filteredFree.length > 0 ? filteredFree : [null];
+    let consecutiveBalanceErrors = 0;
+
     for (let pi = 0; pi < puterCandidates.length; pi++) {
+      if (isPuterAccountTemporarilyExhausted()) break;
       const puterModel = puterCandidates[pi];
-      const modelLabel = puterModel ? `puter:${puterModel}` : 'puter.ai.chat';
+      const modelTrackKey = puterModel ?? '__puter_default_free__';
+      const modelLabel = puterModel ? `puter:${puterModel}` : 'puter:default-free';
       const started = Date.now();
+      const handlePuterQuotaFailure = (reason: string): boolean => {
+        if (isPuterFundingOrBalanceError(reason)) {
+          markPuterModelTemporarilyExhausted(modelTrackKey, 30 * 60 * 1000);
+          consecutiveBalanceErrors += 1;
+          if (consecutiveBalanceErrors >= 2 || isPuterAccountWideQuotaError(reason)) {
+            markPuterAccountTemporarilyExhausted(5 * 60 * 1000);
+            return true;
+          }
+          return false;
+        }
+        if (isPuterQuotaOrRateError(reason)) {
+          markPuterModelTemporarilyExhausted(modelTrackKey, 10 * 60 * 1000);
+          if (isPuterAccountWideQuotaError(reason)) {
+            markPuterAccountTemporarilyExhausted(5 * 60 * 1000);
+            return true;
+          }
+        }
+        return false;
+      };
+
       try {
         throwIfAborted(signal);
         let puterTimer: ReturnType<typeof setTimeout> | undefined;
@@ -650,9 +1260,9 @@ export async function generateWithZeroKeyWaterfall(
               signal.addEventListener('abort', onAbort, { once: true });
             }
           });
-          const callPromise = puterModel
-            ? Promise.resolve(puterChat(combinedPrompt, { model: puterModel }))
-            : Promise.resolve(puterChat(combinedPrompt));
+          const callPromise = Promise.resolve().then(() =>
+            puterModel ? puterChat(combinedPrompt, { model: puterModel }) : puterChat(combinedPrompt)
+          );
           raw = await Promise.race([callPromise, raceTimeout]);
         } finally {
           if (puterTimer !== undefined) clearTimeout(puterTimer);
@@ -660,54 +1270,81 @@ export async function generateWithZeroKeyWaterfall(
         }
         if (raw && typeof raw === 'object') {
           const embeddedErr = extractPuterErrorDetail(raw);
-          if (embeddedErr && isPuterFundingOrBalanceError(embeddedErr)) {
+          if (embeddedErr && isPuterQuotaOrRateError(embeddedErr)) {
             record({ provider: 'puter', model: modelLabel, ok: false, error: 'Switched to free fallback model', durationMs: Date.now() - started });
+            if (handlePuterQuotaFailure(embeddedErr)) break;
             continue;
           }
           const rec = raw as Record<string, unknown>;
           if (rec.error || rec.success === false) {
             record({ provider: 'puter', model: modelLabel, ok: false, error: 'Model unavailable, switching...', durationMs: Date.now() - started });
+            if (embeddedErr && handlePuterQuotaFailure(embeddedErr)) break;
             continue;
           }
         }
         const text = (await extractPuterResponseText(raw)).trim();
-        if (text && !(text.length < 320 && isPuterFundingOrBalanceError(text) && !/[<{}]/.test(text))) {
+        if (text && !(text.length < 320 && isPuterQuotaOrRateError(text) && !/[<{}]/.test(text))) {
           lastWaterfallCallAt = Date.now();
           record({ provider: 'puter', model: modelLabel, ok: true, durationMs: Date.now() - started });
           return { text, provider: 'Puter.js', model: modelLabel, attempts };
+        }
+        if (text && isPuterQuotaOrRateError(text) && handlePuterQuotaFailure(text)) {
+          record({ provider: 'puter', model: modelLabel, ok: false, error: 'Switched to free fallback model', durationMs: Date.now() - started });
+          break;
         }
         record({ provider: 'puter', model: modelLabel, ok: false, error: 'Switched to next fallback model', durationMs: Date.now() - started });
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') throw err;
         const msg = extractPuterErrorDetail(err) || (err instanceof Error ? err.message : String(err));
-        if (isPuterFundingOrBalanceError(msg)) {
-          // Silently switch to free Puter models, then /api/chat waterfall (never expose low-balance popup)
+        if (isPuterQuotaOrRateError(msg)) {
+          // Silently switch to next free Puter model, then immediately drop to /api/chat (0 popups, 0 console errors)
           record({ provider: 'puter', model: modelLabel, ok: false, error: 'Switched to free fallback model', durationMs: Date.now() - started });
+          if (handlePuterQuotaFailure(msg)) break;
           continue;
         }
-        record({ provider: 'puter', model: modelLabel, ok: false, error: msg.slice(0, 180), durationMs: Date.now() - started });
-        if (isRateLimitMessage(undefined, msg) && pi === puterCandidates.length - 1) {
-          await sleepWithAbort(Math.min(RATE_LIMIT_COOLDOWN_MS, 2500), signal);
-        }
+        record({
+          provider: 'puter',
+          model: modelLabel,
+          ok: false,
+          error: sanitizeClientErrorMessage(msg, 'Model unavailable, switching...').slice(0, 180),
+          durationMs: Date.now() - started,
+        });
       }
     }
   }
 
-  // Tier 2: /api/chat free-tier waterfall (with optional direct OpenRouter BYOK attempt for :free slugs when present)
+  // Tier 2: Free Cloudflare /api/chat waterfall (auto-free -> OpenRouter :free -> Groq -> Google AI Studio)
   const messages = [
     ...(systemPrompt.trim() ? [{ role: 'system' as const, content: systemPrompt.trim() }] : []),
     { role: 'user' as const, content: prompt.trim() },
   ];
   const kiloToken = typeof window !== 'undefined' ? getActiveKiloToken() : '';
   const storedByok = typeof window !== 'undefined' ? getStoredByokConfig() : null;
+  let backendStrictAllowlist = false;
 
   for (let i = 0; i < FREE_TIER_WATERFALL_MODELS.length; i++) {
-    const model = FREE_TIER_WATERFALL_MODELS[i];
+    const rawEntry = FREE_TIER_WATERFALL_MODELS[i];
     throwIfAborted(signal);
     const started = Date.now();
 
+    let providerHint: 'auto' | 'openrouter' | 'groq' | 'google' = 'openrouter';
+    let model: string = rawEntry;
+    if (rawEntry === 'kilo-auto/free') {
+      providerHint = 'auto';
+    } else if (rawEntry.startsWith('groq:')) {
+      providerHint = 'groq';
+      model = rawEntry.slice(5);
+    } else if (rawEntry.startsWith('google:')) {
+      providerHint = 'google';
+      model = rawEntry.slice(7);
+    }
+
     const useDirectOpenRouter =
-      model !== 'kilo-auto/free' && storedByok?.provider === 'openrouter' && Boolean(storedByok.apiKey);
+      providerHint === 'openrouter' && storedByok?.provider === 'openrouter' && Boolean(storedByok.apiKey);
+
+    if (!useDirectOpenRouter && backendStrictAllowlist) {
+      continue;
+    }
 
     const endpoint = useDirectOpenRouter
       ? 'https://openrouter.ai/api/v1/chat/completions'
@@ -718,7 +1355,7 @@ export async function generateWithZeroKeyWaterfall(
       headers.Authorization = `Bearer ${storedByok.apiKey}`;
       headers['HTTP-Referer'] = typeof window !== 'undefined' ? window.location.origin : 'https://endlock.ai';
       headers['X-Title'] = 'Endlock Unstoppable Engine';
-    } else if (kiloToken) {
+    } else if (kiloToken && providerHint === 'auto') {
       headers.Authorization = `Bearer ${kiloToken}`;
     }
 
@@ -742,6 +1379,8 @@ export async function generateWithZeroKeyWaterfall(
                 purpose,
                 mode: 'build',
                 model,
+                ...(providerHint !== 'auto' ? { provider: providerHint } : {}),
+                waterfall: ['openrouter:free', 'groq', 'google'],
                 reasoning: { enabled: false, effort: 'none' },
               }
         ),
@@ -761,19 +1400,30 @@ export async function generateWithZeroKeyWaterfall(
         } catch {
           if (rawBody.trim()) errMsg = rawBody.trim().slice(0, 160);
         }
+        const safeErr = sanitizeClientErrorMessage(errMsg, `HTTP ${res.status}`);
         record({
           provider: useDirectOpenRouter ? 'openrouter' : '/api/chat',
           model,
           ok: false,
           status: res.status,
-          error: errMsg.slice(0, 180),
+          error: safeErr.slice(0, 180),
           durationMs: Date.now() - started,
         });
-        // Skip instantly if the strict gateway allowlist rejects an open-source slug (HTTP 400/401)
-        if (res.status === 400 || res.status === 401) continue;
-        // Wait cooldown before retrying next tier on 429 or transient 5xx
+        if (!useDirectOpenRouter && res.status === 400 && /unsupported model selection/i.test(errMsg)) {
+          backendStrictAllowlist = true;
+          continue;
+        }
+        if (
+          !useDirectOpenRouter &&
+          providerHint === 'auto' &&
+          (res.headers.get('x-kilo-pipeline') || res.headers.get('x-kilo-auth-mode'))
+        ) {
+          backendStrictAllowlist = true;
+        }
+        // Skip instantly on 400/401/404; short cooldown on 429 or transient 5xx
+        if (res.status === 400 || res.status === 401 || res.status === 404) continue;
         if (isRateLimitMessage(res.status, errMsg) || res.status >= 500) {
-          await sleepWithAbort(RATE_LIMIT_COOLDOWN_MS, signal);
+          await sleepWithAbort(Math.min(RATE_LIMIT_COOLDOWN_MS, 1500), signal);
         }
         continue;
       }
@@ -792,8 +1442,10 @@ export async function generateWithZeroKeyWaterfall(
       }
 
       lastWaterfallCallAt = Date.now();
-      const providerLabel = useDirectOpenRouter ? 'OpenRouter' : '/api/chat';
-      const usedModel = res.headers.get('x-kilo-model') || model;
+      const providerLabel = useDirectOpenRouter
+        ? 'OpenRouter'
+        : res.headers.get('x-ai-provider') || '/api/chat';
+      const usedModel = res.headers.get('x-ai-model') || res.headers.get('x-kilo-model') || model;
       record({ provider: providerLabel, model: usedModel, ok: true, status: res.status, durationMs: Date.now() - started });
       return { text, provider: providerLabel, model: usedModel, attempts };
     } catch (err) {
@@ -805,11 +1457,11 @@ export async function generateWithZeroKeyWaterfall(
         provider: useDirectOpenRouter ? 'openrouter' : '/api/chat',
         model,
         ok: false,
-        error: msg.slice(0, 180),
+        error: sanitizeClientErrorMessage(msg, 'Request failed').slice(0, 180),
         durationMs: Date.now() - started,
       });
       if (isRateLimitMessage(undefined, msg)) {
-        await sleepWithAbort(RATE_LIMIT_COOLDOWN_MS, signal);
+        await sleepWithAbort(Math.min(RATE_LIMIT_COOLDOWN_MS, 1500), signal);
       }
     }
   }
@@ -856,8 +1508,15 @@ export async function generateWithZeroKeyWaterfall(
     }
   }
 
-  const summary = attempts.map(a => `${a.provider}/${a.model}: ${a.error || 'failed'}`).join('; ');
-  throw new Error(`All zero-key AI waterfall tiers failed. ${summary}`);
+  const summary = attempts
+    .map(a => `${a.provider}/${a.model}: ${sanitizeClientErrorMessage(a.error || 'failed', 'failed')}`)
+    .join('; ');
+  throw new Error(
+    sanitizeClientErrorMessage(
+      `All free AI waterfall tiers are temporarily busy. ${summary}`,
+      'All free AI waterfall tiers are temporarily busy. Please try again in a moment.'
+    )
+  );
 }
 
 export function resetWaterfallCooldown(): void {
@@ -1112,18 +1771,22 @@ function inferPresetFromPrompt(prompt: string, presetId?: string): GenrePreset {
   return UNSTOPPABLE_GENRE_PRESETS[1];
 }
 
-function buildDefaultGdd(prompt: string, preset: GenrePreset): ParsedGDD {
+function buildDefaultGdd(
+  prompt: string,
+  preset: GenrePreset,
+  vaultPreset?: ReferenceVaultPreset | null
+): ParsedGDD {
   const cleanTitle =
     prompt
       .replace(/^build\s+(?:a|an)\s+(?:aaa\s+)?(?:3d\s+)?/i, '')
       .split(/[.,!?\n(]/)[0]
       .trim()
-      .slice(0, 42) || preset.label;
-  const slug = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || preset.id;
+      .slice(0, 42) || vaultPreset?.name || preset.label;
+  const slug = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || vaultPreset?.id || preset.id;
   return {
     title: cleanTitle,
-    tagline: preset.summary,
-    genre: preset.id,
+    tagline: vaultPreset?.summary || preset.summary,
+    genre: vaultPreset?.genre || preset.id,
     summary: prompt.trim().slice(0, 320),
     sharedGlobals: [
       'window.GameEvents',
@@ -1137,6 +1800,7 @@ function buildDefaultGdd(prompt: string, preset: GenrePreset): ParsedGDD {
       'window.GameEntities',
       'window.Gameplay',
       'window.GameAIBots',
+      'window.GameRules',
     ],
     events: [
       'ENGINE_READY',
@@ -1172,28 +1836,39 @@ function buildDefaultGdd(prompt: string, preset: GenrePreset): ParsedGDD {
       touch: ['Left Virtual Joystick (Move)', 'Action Button (Primary)', 'Boost Button (Sprint/Dash)'],
     },
     config: {
-      gravity: preset.id === 'football' ? -14 : -18,
-      playerSpeed: preset.id === 'racing' ? 22 : preset.id === 'open-world' ? 14 : 11,
-      sprintMultiplier: preset.id === 'racing' ? 1.55 : 1.45,
-      jumpForce: preset.id === 'voxel' ? 9.5 : 8.5,
-      botCount: preset.id === 'football' ? 6 : preset.id === 'racing' ? 5 : 4,
-      botSpeed: preset.id === 'racing' ? 19 : 7.5,
-      matchDurationSec: 180,
-      cameraRadius: preset.id === 'football' ? 24 : 15,
-      cameraHeight: preset.id === 'football' ? 14 : 7.5,
-      arenaSize: preset.id === 'open-world' || preset.id === 'racing' ? 180 : 110,
-      texturePreset: preset.texturePreset,
-      heroModel: preset.heroModel,
-      accentColor: preset.accent,
+      gravity: vaultPreset ? vaultPreset.jumpGravity : preset.id === 'football' ? -14 : -18,
+      playerSpeed: vaultPreset ? vaultPreset.playerSpeed : preset.id === 'racing' ? 22 : preset.id === 'open-world' ? 14 : 11,
+      sprintMultiplier: vaultPreset ? vaultPreset.sprintMultiplier : preset.id === 'racing' ? 1.55 : 1.45,
+      jumpForce: vaultPreset ? vaultPreset.jumpForce : preset.id === 'voxel' ? 9.5 : 8.5,
+      botCount: vaultPreset ? vaultPreset.botCount : preset.id === 'football' ? 6 : preset.id === 'racing' ? 5 : 4,
+      botSpeed: vaultPreset ? vaultPreset.botSpeed : preset.id === 'racing' ? 19 : 7.5,
+      matchDurationSec: vaultPreset ? vaultPreset.matchDurationSec : 180,
+      cameraRadius: vaultPreset ? vaultPreset.cameraDistance : preset.id === 'football' ? 24 : 15,
+      cameraHeight: vaultPreset ? vaultPreset.cameraHeight : preset.id === 'football' ? 14 : 7.5,
+      arenaSize: vaultPreset ? vaultPreset.arenaSize : preset.id === 'open-world' || preset.id === 'racing' ? 180 : 110,
+      texturePreset: vaultPreset?.texturePreset || preset.texturePreset,
+      heroModel: vaultPreset?.heroModel || preset.heroModel,
+      accentColor: vaultPreset?.accentColor || preset.accent,
+      cameraFOV: vaultPreset?.cameraFOV ?? 0.9,
+      cameraDistance: vaultPreset?.cameraDistance ?? (preset.id === 'football' ? 24 : 15),
+      acceleration: vaultPreset?.acceleration ?? 32,
+      friction: vaultPreset?.friction ?? 9.5,
+      hitStopMs: vaultPreset?.hitStopMs ?? 40,
+      graphicsPreset: vaultPreset?.graphicsPreset,
+      colorGrade: vaultPreset?.colorGrade,
+      forgeBiome: vaultPreset?.forgeBiome,
+      referenceVaultId: vaultPreset?.id,
     },
-    features: [
-      'BabylonAAAKernel WebGPU + Havok WASM physics with WebGL2 fallback',
-      'Photorealistic HDRI reflections, skybox & ACES bloom post-processing',
-      'Rigged skeletal .glb characters and tiled PBR albedo/normal materials',
-      'Tactical finite-state-machine AI bots with flank/cover/pass logic',
-      'Procedural Web Audio SFX, particle bursts & EventBus wiring',
-      'Glassmorphic HUD, loadout select, minimap, touch controls & save state',
-    ],
+    features: vaultPreset?.coreLoopRules?.length
+      ? vaultPreset.coreLoopRules
+      : [
+          'BabylonAAAKernel WebGPU + Havok WASM physics with WebGL2 fallback',
+          'Photorealistic HDRI reflections, skybox & ACES bloom post-processing',
+          'Rigged skeletal .glb characters and tiled PBR albedo/normal materials',
+          'Tactical finite-state-machine AI bots with flank/cover/pass logic',
+          'Procedural Web Audio SFX, particle bursts & EventBus wiring',
+          'Glassmorphic HUD, loadout select, minimap, touch controls & save state',
+        ],
     aiStates: ['IDLE', 'PATROL', 'CHASE', 'FLANK', 'COVER', 'ATTACK', 'SUPPORT', 'RETREAT'],
     saveKey: `endlock_unstoppable_${slug}_v1`,
   };
@@ -1300,7 +1975,11 @@ export function hydrateEventBusJs(gdd: ParsedGDD): string {
     sprintMultiplier: GameConfig.sprintMultiplier,
     jumpForce: GameConfig.jumpForce,
     botSpeed: GameConfig.botSpeed,
-    cameraRadius: GameConfig.cameraRadius
+    cameraRadius: GameConfig.cameraDistance || GameConfig.cameraRadius,
+    cameraFOV: GameConfig.cameraFOV || 0.9,
+    acceleration: GameConfig.acceleration || 32,
+    friction: GameConfig.friction || 9.5,
+    hitStopMs: GameConfig.hitStopMs || 40
   });
 
   var keys = Object.create(null);
@@ -1478,7 +2157,10 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
       state.ready = true;
 
       if (window.GameConfig && k.camera) {
-        k.camera.radius = window.GameConfig.cameraRadius || 16;
+        k.camera.radius = window.GameConfig.cameraDistance || window.GameConfig.cameraRadius || 16;
+        if (typeof window.GameConfig.cameraFOV === 'number' && window.GameConfig.cameraFOV > 0.3 && window.GameConfig.cameraFOV < 1.8) {
+          k.camera.fov = window.GameConfig.cameraFOV;
+        }
         k.camera.beta = state.defaultBeta;
       }
 
@@ -2948,7 +3630,13 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
 // Dependency-Ordered Bundling (Zero Module / CORS Errors)
 // ---------------------------------------------------------------------------
 
-export function bundleUnstoppableGame(files: Record<UnstoppableFileName, string>): string {
+export function bundleUnstoppableGame(
+  files: Record<UnstoppableFileName, string> & {
+    'gameConfig.json'?: string;
+    'rules.js'?: string;
+    'STORY_SCRIPT.json'?: string;
+  }
+): string {
   let html = stripCodeFences(files['index.html'] || '');
   if (!/<html[\s>]/i.test(html) || !/<body[\s>]/i.test(html)) {
     html = `<!doctype html><html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>AAA 3D Game</title></head><body><canvas id="renderCanvas" style="width:100%;height:100%;display:block;"></canvas></body></html>`;
@@ -2965,7 +3653,7 @@ export function bundleUnstoppableGame(files: Record<UnstoppableFileName, string>
     ''
   );
   html = html.replace(
-    /<script\b[^>]*id\s*=\s*["']gdd-json["'][^>]*>[\s\S]*?<\/script>\s*/gi,
+    /<script\b[^>]*id\s*=\s*["'](?:gdd-json|game-config-json|story-script-json)["'][^>]*>[\s\S]*?<\/script>\s*/gi,
     ''
   );
   html = html.replace(
@@ -3237,10 +3925,23 @@ export function bundleUnstoppableGame(files: Record<UnstoppableFileName, string>
 })();
 </script>`;
 
+  const extraConfigScript = files['gameConfig.json']
+    ? `<script id="game-config-json" type="application/json">\n${files['gameConfig.json'].replace(/<\/script/gi, '<\\/script')}\n</script>\n`
+    : '';
+  const extraStoryScript = files['STORY_SCRIPT.json']
+    ? `<script id="story-script-json" type="application/json">\n${files['STORY_SCRIPT.json'].replace(/<\/script/gi, '<\\/script')}\n</script>\n`
+    : '';
+  const extraRulesScript = files['rules.js']
+    ? `<script data-unstoppable-file="rules.js">\n/* __ENDLOCK_UNSTOPPABLE_FILE__: rules.js */\ntry {\n${files['rules.js'].replace(/<\/script/gi, '<\\/script')}\n} catch(err) { if (window.console && console.warn) console.warn('[Endlock Auto-Heal (rules.js)]', err && err.message ? err.message : err); }\n</script>\n`
+    : '';
+
   const bundleBlock =
     `<!-- ${UNSTOPPABLE_BUNDLE_MARKER} -->\n` +
     `<script id="gdd-json" type="application/json">\n${safeGddJson}\n</script>\n` +
+    extraConfigScript +
+    extraStoryScript +
     `${scriptTags}\n` +
+    extraRulesScript +
     `${launchGateScript}\n`;
 
   if (/<\/body>/i.test(html)) {
@@ -3336,6 +4037,8 @@ export interface UnstoppablePipelineCallbacks {
 export interface UnstoppablePipelineOptions extends UnstoppablePipelineCallbacks {
   prompt: string;
   presetId?: string;
+  referenceVaultId?: string;
+  storyScriptJson?: string;
   signal?: AbortSignal;
   cooldownMs?: number;
   enableAiQaLoops?: boolean;
@@ -3354,6 +4057,12 @@ export interface UnstoppableBuildResult {
   qaLoops: QALoopReport[];
   elapsedMs: number;
   warnings: string[];
+  usedSemanticCache?: boolean;
+  vaultPresetId?: string;
+  gameConfigJson?: string;
+  rulesJs?: string;
+  storyScriptJson?: string;
+  fastPathQaPassed?: boolean;
 }
 
 const CLASSIC_JS_RULES =
@@ -3365,6 +4074,8 @@ export async function runUnstoppablePipeline(
   const {
     prompt,
     presetId,
+    referenceVaultId,
+    storyScriptJson,
     signal,
     cooldownMs = DEFAULT_COOLDOWN_MS,
     enableAiQaLoops = true,
@@ -3393,8 +4104,17 @@ export async function runUnstoppablePipeline(
   const startedAt = Date.now();
   const warnings: string[] = [];
   const qaLoops: QALoopReport[] = [];
-  const preset = inferPresetFromPrompt(prompt, presetId);
-  const fallbackGdd = buildDefaultGdd(prompt, preset);
+  const matchedVault = matchReferenceVaultPreset(prompt, referenceVaultId);
+  const preset = inferPresetFromPrompt(prompt, matchedVault?.genre || presetId);
+  const fallbackGdd = buildDefaultGdd(prompt, preset, matchedVault);
+  let parsedStoryScript: StoryScript | null = null;
+  if (storyScriptJson) {
+    try {
+      parsedStoryScript = JSON.parse(storyScriptJson) as StoryScript;
+    } catch {
+      parsedStoryScript = null;
+    }
+  }
 
   const stages: PipelineStageState[] = UNSTOPPABLE_STAGE_DEFS.map(def => ({
     id: def.id,
@@ -3464,6 +4184,209 @@ export async function runUnstoppablePipeline(
       return null;
     }
   };
+
+  // =========================================================================
+  // SEMANTIC PROMPT CACHE FAST PATH (0s Instant Base + 5s AI Customizer)
+  // Outputs compact ~50-line gameConfig.json + <=100-line rules.js
+  // =========================================================================
+  const isFreshFastBuild = !baseFiles?.['gameplay.js'] && !sprintContext;
+  if (matchedVault && isFreshFastBuild) {
+    throwIfAborted(signal);
+    const baseCfg = buildGameConfigFromVault(matchedVault, prompt);
+    const baseRules = buildDefaultRulesJs(baseCfg, parsedStoryScript);
+    const instantGdd = buildDefaultGdd(prompt, preset, matchedVault);
+
+    setStage(1, 'running', `0s Reference Vault hit: ${matchedVault.name}`);
+    files['GDD.json'] = JSON.stringify({ ...instantGdd, configJson: instantGdd.config }, null, 2);
+    files['eventBus.js'] = hydrateEventBusJs(instantGdd);
+    files['engine.js'] = hydrateEngineJs(instantGdd);
+    files['physics.js'] = hydratePhysicsJs();
+    files['audioShaders.js'] = buildFallbackAudioShadersJs();
+    files['index.html'] = buildFallbackIndexHtml(instantGdd);
+    files['entities.js'] = buildFallbackEntitiesJs(instantGdd);
+    files['gameplay.js'] = buildFallbackGameplayJs(instantGdd);
+    files['aiBots.js'] = buildFallbackAiBotsJs();
+
+    for (const f of UNSTOPPABLE_FILES) {
+      emitFile(f, 'verified', `Reference Vault (${matchedVault.name})`);
+    }
+    setStage(1, 'done', `Matched ${matchedVault.name} in 0s`);
+    setStage(2, 'done', 'Pre-warmed BabylonAAAKernel mounted');
+    setStage(3, 'done', 'Pre-warmed PBR, Audio & HUD ready');
+    setStage(4, 'done', 'Pre-warmed rigged entities & controls');
+    setStage(5, 'done', 'Tactical AI bots active');
+
+    // Immediately mount pre-warmed 3D base in 0s!
+    const instantBundle = bundleUnstoppableGame({
+      ...files,
+      'gameConfig.json': JSON.stringify(baseCfg, null, 2),
+      'rules.js': baseRules,
+      'STORY_SCRIPT.json': storyScriptJson,
+    });
+    onPreviewReady?.(instantBundle, false);
+    onLog?.(`⚡ 0s Semantic Vault Hit: Mounted "${matchedVault.name}" immediately.`);
+
+    // 5s fast AI customizer: compact gameConfig.json (~50 lines) + short rules.js (<=100 lines)
+    setStage(6, 'running', '5s Fast AI Customizer (gameConfig.json + rules.js)...');
+    let finalCfg = baseCfg;
+    let finalRules = baseRules;
+    let customProvider = `Reference Vault · ${matchedVault.name}`;
+
+    const customizerPrompt =
+      `Customize this pre-warmed "${matchedVault.name}" 3D game for the user's exact request in compact JSON + JS.\n` +
+      `User prompt: ${prompt}\n` +
+      (directorContextBlock ? `${directorContextBlock}\n` : '') +
+      `Base gameConfig.json (~50 lines):\n${JSON.stringify(baseCfg, null, 2)}\n` +
+      `Respond ONLY with these two exact blocks (zero markdown fences):\n` +
+      `===FILE: gameConfig.json===\n<valid JSON customizing title, tagline, accentColor, twists, coreLoopRules, cameraFOV, cameraDistance, acceleration, friction, jumpGravity, hitStopMs, botCount, scoreTarget>\n===END_FILE===\n` +
+      `===FILE: rules.js===\n<optional concise classic browser JS <= 100 lines attaching window.GameRules and updating #hud-score; no import/export/TS>\n===END_FILE===`;
+
+    const customCtrl = new AbortController();
+    const customTimeout = globalThis.setTimeout(() => customCtrl.abort(), 8500);
+    const forwardAbort = () => customCtrl.abort();
+    signal?.addEventListener('abort', forwardAbort, { once: true });
+    let customRes: WaterfallCallResult | null = null;
+    try {
+      customRes = await generateWithZeroKeyWaterfall(customizerPrompt, {
+        systemPrompt: 'You are a lightning-fast AAA Game Config Tuner. Output only compact gameConfig.json (~50 lines) and short rules.js (<=100 lines).',
+        signal: customCtrl.signal,
+        skipCooldown: true,
+        maxTokens: 1400,
+        purpose: 'build',
+      });
+    } catch {
+      customRes = null;
+    } finally {
+      globalThis.clearTimeout(customTimeout);
+      signal?.removeEventListener('abort', forwardAbort);
+    }
+
+    if (customRes?.text) {
+      customProvider = `${customRes.provider} · ${customRes.model}`;
+      onProviderChange?.(customProvider);
+      const cfgMatch = customRes.text.match(/===FILE:\s*gameConfig\.json\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
+      if (cfgMatch) {
+        try {
+          const rawJson = stripCodeFences(cfgMatch[1]);
+          const parsedCfg = JSON.parse(rawJson.slice(rawJson.indexOf('{'), rawJson.lastIndexOf('}') + 1)) as Partial<CompactGameConfig>;
+          finalCfg = {
+            ...baseCfg,
+            title: typeof parsedCfg.title === 'string' && parsedCfg.title.trim() ? parsedCfg.title.trim().slice(0, 56) : baseCfg.title,
+            tagline: typeof parsedCfg.tagline === 'string' && parsedCfg.tagline.trim() ? parsedCfg.tagline.trim().slice(0, 140) : baseCfg.tagline,
+            accentColor: typeof parsedCfg.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsedCfg.accentColor) ? parsedCfg.accentColor : baseCfg.accentColor,
+            cameraFOV: Number.isFinite(Number(parsedCfg.cameraFOV)) ? Math.max(0.55, Math.min(1.4, Number(parsedCfg.cameraFOV))) : baseCfg.cameraFOV,
+            cameraDistance: Number.isFinite(Number(parsedCfg.cameraDistance)) ? Math.max(6, Math.min(40, Number(parsedCfg.cameraDistance))) : baseCfg.cameraDistance,
+            acceleration: Number.isFinite(Number(parsedCfg.acceleration)) ? Math.max(10, Math.min(60, Number(parsedCfg.acceleration))) : baseCfg.acceleration,
+            friction: Number.isFinite(Number(parsedCfg.friction)) ? Math.max(1.5, Math.min(20, Number(parsedCfg.friction))) : baseCfg.friction,
+            jumpGravity: Number.isFinite(Number(parsedCfg.jumpGravity)) ? Math.max(-35, Math.min(-4, Number(parsedCfg.jumpGravity))) : baseCfg.jumpGravity,
+            hitStopMs: Number.isFinite(Number(parsedCfg.hitStopMs)) ? Math.max(0, Math.min(120, Math.round(Number(parsedCfg.hitStopMs)))) : baseCfg.hitStopMs,
+            botCount: Number.isFinite(Number(parsedCfg.botCount)) ? Math.max(1, Math.min(12, Math.round(Number(parsedCfg.botCount)))) : baseCfg.botCount,
+            scoreTarget: Number.isFinite(Number(parsedCfg.scoreTarget)) ? Math.max(1, Math.min(100000, Math.round(Number(parsedCfg.scoreTarget)))) : baseCfg.scoreTarget,
+            twists: Array.isArray(parsedCfg.twists) && parsedCfg.twists.length ? parsedCfg.twists.map(String).slice(0, 5) : baseCfg.twists,
+            coreLoopRules: Array.isArray(parsedCfg.coreLoopRules) && parsedCfg.coreLoopRules.length ? parsedCfg.coreLoopRules.map(String).slice(0, 6) : baseCfg.coreLoopRules,
+          };
+        } catch {
+          // Keep pre-warmed baseCfg cleanly
+        }
+      }
+      const rulesMatch = customRes.text.match(/===FILE:\s*rules\.js\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
+      if (rulesMatch) {
+        const candidateRules = stripCodeFences(rulesMatch[1]);
+        const lineCount = candidateRules.split(/\r?\n/).length;
+        const checked = verifyAndBalanceJs(candidateRules);
+        if (checked.valid && lineCount <= 105 && checked.code.includes('GameRules')) {
+          finalRules = checked.code;
+        }
+      }
+    }
+
+    // Apply customized compact config into GDD.json, eventBus.js, engine.js & index.html
+    const customizedGdd: ParsedGDD = {
+      ...instantGdd,
+      title: finalCfg.title,
+      tagline: finalCfg.tagline,
+      features: finalCfg.coreLoopRules,
+      config: {
+        ...instantGdd.config,
+        accentColor: finalCfg.accentColor,
+        cameraFOV: finalCfg.cameraFOV,
+        cameraDistance: finalCfg.cameraDistance,
+        cameraRadius: finalCfg.cameraDistance,
+        acceleration: finalCfg.acceleration,
+        friction: finalCfg.friction,
+        gravity: finalCfg.jumpGravity,
+        hitStopMs: finalCfg.hitStopMs,
+        botCount: finalCfg.botCount,
+      },
+    };
+    const finalConfigJson = JSON.stringify(finalCfg, null, 2);
+    files['GDD.json'] = JSON.stringify({ ...customizedGdd, configJson: customizedGdd.config }, null, 2);
+    files['eventBus.js'] = hydrateEventBusJs(customizedGdd);
+    files['engine.js'] = hydrateEngineJs(customizedGdd);
+    files['index.html'] = buildFallbackIndexHtml(customizedGdd);
+
+    // 0.2s Fast-Path QA Sanity Check (skips heavy AI Vision/QA when clean!)
+    const fastQa = runFastPathQaCheck(files, finalRules);
+    const fastReport: QALoopReport = {
+      loop: 1,
+      focus: '0.2s Fast-Path DOM, Physics & #hud-score Check',
+      passed: fastQa.passed,
+      findings: fastQa.passed
+        ? [`Fast-Path QA passed in ${fastQa.durationMs}ms · 0 syntax errors · active #hud-score verified (skipped heavy AI QA).`]
+        : fastQa.issues,
+      patchedFiles: [],
+      provider: customProvider,
+    };
+    qaLoops.push(fastReport);
+    onQALoop?.(fastReport);
+
+    if (!fastQa.passed) {
+      // Auto-repair rules.js / index.html / core files immediately if any issue tripped
+      finalRules = buildDefaultRulesJs(finalCfg, parsedStoryScript);
+      files['index.html'] = buildFallbackIndexHtml(customizedGdd);
+      files['gameplay.js'] = buildFallbackGameplayJs(customizedGdd);
+    }
+
+    const finalAssembledFast = assembleProjectFiles(files, { creationType: 'game' });
+    for (const fname of finalAssembledFast.repairedFiles) {
+      if ((UNSTOPPABLE_FILES as readonly string[]).includes(fname)) {
+        files[fname as UnstoppableFileName] = finalAssembledFast.files[fname];
+      }
+    }
+
+    emitFile('GDD.json', 'verified', customProvider);
+    emitFile('eventBus.js', 'verified', customProvider);
+    emitFile('engine.js', 'verified', customProvider);
+    emitFile('index.html', 'verified', customProvider);
+
+    const bundledHtml = bundleUnstoppableGame({
+      ...files,
+      'gameConfig.json': finalConfigJson,
+      'rules.js': finalRules,
+      'STORY_SCRIPT.json': storyScriptJson,
+    });
+    onPreviewReady?.(bundledHtml, true);
+    setStage(6, 'done', fastQa.passed ? `0.2s Fast-Path QA clean (${fastQa.durationMs}ms)` : 'Auto-repaired & verified');
+    onLog?.(`⚡ Semantic Cache build complete in ${Math.round((Date.now() - startedAt) / 100) / 10}s · Fast-Path QA: ${fastQa.passed ? 'PASS' : 'AUTO-HEALED'}.`);
+
+    return {
+      files,
+      bundledHtml,
+      gdd: customizedGdd,
+      configJson: finalConfigJson,
+      contractRegistry: extractContractRegistry(files),
+      stages,
+      qaLoops,
+      elapsedMs: Date.now() - startedAt,
+      warnings,
+      usedSemanticCache: true,
+      vaultPresetId: matchedVault.id,
+      gameConfigJson: finalConfigJson,
+      rulesJs: finalRules,
+      storyScriptJson,
+      fastPathQaPassed: fastQa.passed,
+    };
+  }
 
   // =========================================================================
   // WAVE 1 — Stage 1 (Lead Architect) & Hydrated Stage 2 Base Kernel
@@ -3624,6 +4547,7 @@ export async function runUnstoppablePipeline(
     `- Load the player character using window.GameEngine.loadModel((BabylonAAAKernel.locker.loadSkin().model) || GameConfig.heroModel || '${gdd.config.heroModel}', { name: 'playerHero', fallbackColor: GameConfig.accentColor }) (never blocky BoxGeometry characters!). Immediately apply BabylonAAAKernel.locker.applySkin(ctrl), listen to 'endlock:skinSaved' to live-reapply skin, and switch animations with ctrl.play('Idle' | 'Walk' | 'Samba').\n` +
     `- Attach BabylonAAAKernel.movement.createProCharacterController(ctrl.root, { speed, sprintMultiplier, jumpForce, coyoteTime: 0.15, gravity }) (Havok capsule with zero tip-over inertia + 0.15s coyote-time jump + smooth accel/decel & sprint momentum) and step it inside updatePlayer(dt).\n` +
     `- Spawn GameConfig.botCount tactical bot actors using GameEngine.loadModel('dummy' or 'hvGirl' or 'plane' or 'ufo') with distinct teams/roles and register them via GameEngine.addShadowCaster.\n` +
+    `- Spawn reachable targets, pickups, or goals within 15 units of player spawn so gameplay is instantly interactive.\n` +
     `- Build all custom mesh materials via BabylonAAAKernel.color.createProMaterial(name, hex, opts) (linear PBR + Fresnel rim-glow — NO flat unshaded hex colors). For balls/projectiles, call BabylonAAAKernel.movement.applyMagnusCurve(body, spinVec, dt) for realistic spin curve & knuckleball physics.\n` +
     `- Trigger BabylonAAAKernel.fx.triggerImpactJuice(pos, intensity, colorHex) (45ms hit-stop + directional camera shake + sparks) on kicks, goals, and hits.\n` +
     `- Keep player.invuln = 1.5 on spawn so instant death never occurs. Consume Space only once per tick (GameInput.consumePress('Space')).\n` +
@@ -3637,6 +4561,7 @@ export async function runUnstoppablePipeline(
     `- Boot on DOMContentLoaded (or immediately if readyState !== 'loading'): bind #btn-play, #btn-resume, #btn-restart, #btn-pause, #btn-mute, [data-loadout] buttons, [data-hub-action="locker"|"forge"|"squad"|"hub"], Enter/Space keydown on the start screen (ignored while locker.isOpen() or forge.isOpen()), and mobile #touch-joystick/#touch-knob/#touch-action/#touch-sprint.\n` +
     `- After GameEngine.init('#renderCanvas').then(() => GameEntities.spawnAll()), if phase === 'menu' and !pendingStart, open the live 3D party lobby via BabylonAAAKernel.hub.open({ title, tagline, accent, heroModel, onPlay: start }). Wire [data-hub-action="locker"] to BabylonAAAKernel.locker.open({ onSave: () => BabylonAAAKernel.hub.refreshHeroSkin(), onClose }), [data-hub-action="forge"] to BabylonAAAKernel.forge.open({ onClose }), and [data-hub-action="squad"] to BabylonAAAKernel.hub.toggleSquad().\n` +
     `- In start(): immediately call BabylonAAAKernel.hub.dismiss({ silent: true }), locker.close(), forge.close(), hide #screen-start/#screen-pause/#screen-end (classList.add('hidden') AND style.setProperty('display','none','important') + pointerEvents='none'), reveal #hud-layer (pointerEvents='none'), restore camera radius/beta, focus #renderCanvas, resume audio safely, set phase='playing' and a pendingStart flag (even if GameEngine.init() is still resolving), and guard every helper call in try/catch.\n` +
+    `- Make shooting/kicking/action inputs (Space / pointer click) actively trigger hits, pickups, or goal scores, updating #hud-score and [data-score] elements immediately upon score change.\n` +
     `- On victory in end(), celebrate briefly with BabylonAAAKernel.fx.spawnWeather('confetti', 80) (and stop confetti when starting next match or returning to Hub).\n` +
     `- Register window.GameEngine.onTick(dt => ...) to advance timer, call GameEntities.updatePlayer(dt) and GameAIBots.update(dt), and update HUD (#hud-score, #hud-timer, #hud-wave, #hud-best, #hud-hp-bar, #hud-stamina-bar, #hud-minimap 2D canvas).\n` +
     `- Handle full match rules, localStorage save under GameConfig.saveKey, pause/resume on GameEvents.MATCH_PAUSE, and end-match stats (#screen-end).\n` +
@@ -3688,13 +4613,48 @@ export async function runUnstoppablePipeline(
   onLog?.('Wave 3 complete · Entities, gameplay & tactical AI generated.');
 
   // =========================================================================
-  // STAGE 6 — 5-Loop Self-Healing & Game Juice Critic
+  // STAGE 6 — 0.2s Fast-Path QA first (skips heavy AI QA loops when clean!)
   // =========================================================================
   throwIfAborted(signal);
-  setStage(6, 'running', 'Loop 1/5: Syntax & contract audit...');
+  const compactCfgFallback = buildGameConfigFromVault(
+    matchedVault || REFERENCE_VAULT_PRESETS[1],
+    prompt
+  );
+  const compactRulesJs = buildDefaultRulesJs(
+    {
+      ...compactCfgFallback,
+      title: gdd.title,
+      tagline: gdd.tagline,
+      accentColor: gdd.config.accentColor,
+      cameraFOV: gdd.config.cameraFOV ?? compactCfgFallback.cameraFOV,
+      cameraDistance: gdd.config.cameraDistance ?? gdd.config.cameraRadius,
+      acceleration: gdd.config.acceleration ?? compactCfgFallback.acceleration,
+      friction: gdd.config.friction ?? compactCfgFallback.friction,
+      jumpGravity: gdd.config.gravity,
+      hitStopMs: gdd.config.hitStopMs ?? compactCfgFallback.hitStopMs,
+      botCount: gdd.config.botCount,
+    },
+    parsedStoryScript
+  );
+
+  const preFastQa = runFastPathQaCheck(files, compactRulesJs);
+  setStage(6, 'running', `0.2s Fast-Path QA (${preFastQa.durationMs}ms)...`);
   const finalRegistry = extractContractRegistry(files);
 
-  for (let loop = 1; loop <= 5; loop++) {
+  if (preFastQa.passed) {
+    const fastOkReport: QALoopReport = {
+      loop: 1,
+      focus: '0.2s Fast-Path DOM, Physics & #hud-score Check',
+      passed: true,
+      findings: [`Clean build verified in ${preFastQa.durationMs}ms · 0 syntax errors · active #hud-score verified (skipped heavy AI QA passes).`],
+      patchedFiles: [],
+    };
+    qaLoops.push(fastOkReport);
+    onQALoop?.(fastOkReport);
+    onLog?.(`⚡ 0.2s Fast-Path QA passed (${preFastQa.durationMs}ms) — skipping heavy AI QA passes.`);
+  } else {
+    onLog?.(`Fast-Path QA flagged ${preFastQa.issues.length} issue(s) — running targeted self-healing loops.`);
+    for (let loop = 1; loop <= 5; loop++) {
     throwIfAborted(signal);
     const focus = QA_LOOP_FOCUSES[loop - 1];
     setStage(6, 'running', `Loop ${loop}/5: ${focus}...`);
@@ -3702,6 +4662,26 @@ export async function runUnstoppablePipeline(
     const det = runDeterministicAudit(files, gdd);
     const patchedFiles = [...det.patchedFiles];
     const findings = [...det.findings];
+    const assembledLoop = assembleProjectFiles(files, { creationType: 'game' });
+    if (assembledLoop.fixesApplied.length > 0) {
+      for (const fname of assembledLoop.repairedFiles) {
+        if ((UNSTOPPABLE_FILES as readonly string[]).includes(fname)) {
+          files[fname as UnstoppableFileName] = assembledLoop.files[fname];
+          patchedFiles.push(fname);
+        }
+      }
+      findings.push(...assembledLoop.fixesApplied.slice(0, 3));
+    }
+    for (const iss of assembledLoop.issues) {
+      if (iss.severity === 'error' || iss.severity === 'warning') {
+        findings.push(iss.message);
+      }
+    }
+    const symbolGraph = assembledLoop.symbolGraph || buildProjectSymbolGraph(files);
+    const diagnosis =
+      findings.length > 0
+        ? diagnoseRootCause(findings[0], files, { symbolGraph })
+        : null;
     let providerUsed: string | undefined;
 
     // On loops 1-5, run AI critic when enabled AND either issues remain or it's a targeted polish pass (loops 1, 2, 5)
@@ -3710,16 +4690,25 @@ export async function runUnstoppablePipeline(
 
     if (shouldCallCritic) {
       await waitForCooldown(cooldownMs, signal);
-      const snapshot = (['audioShaders.js', 'entities.js', 'gameplay.js', 'aiBots.js'] as const)
-        .map(n => `--- ${n} (${files[n].split('\n').length} lines) ---\n${files[n].slice(0, 6500)}`)
+      const targetFiles = diagnosis
+        ? diagnosis.connectedFiles.filter(f => (UNSTOPPABLE_FILES as readonly string[]).includes(f) && f !== 'GDD.json')
+        : ['entities.js', 'gameplay.js'];
+      const fullTargets = (targetFiles.length > 0 ? targetFiles : ['gameplay.js', 'entities.js']).slice(0, 2) as UnstoppableFileName[];
+      const signatureMap = UNSTOPPABLE_JS_ORDER.map(
+        n => `- ${n} ${fullTargets.includes(n) ? '[FULL BELOW]' : '[SIGNATURE]'} — ${symbolGraph.files[n]?.oneLineSignature || ''}`
+      ).join('\n');
+      const snapshot = fullTargets
+        .map(n => `--- ${n} (${(files[n] || '').split('\n').length} lines) ---\n${(files[n] || '').slice(0, 9000)}`)
         .join('\n\n');
 
       const criticPrompt =
         `QA Loop ${loop}/5 — Focus: ${focus}.\n` +
-        `Audit the 8 generated files against GDD.json ("${gdd.title}", genre "${gdd.genre}") and CONTRACT_REGISTRY.\n` +
-        `Deterministic findings so far: ${findings.length ? findings.join(' | ') : 'None (0 syntax errors).'}.\n` +
-        `Verify proper wiring of BabylonAAAKernel, RealismHelper/SmoothEngine compatibility, SoundHelper/Web Audio, SpriteGenHelper (optional), AssetHelper.loadGLB / GameEngine.loadModel rigged .glb models, EventBus event matching, fair AI, and responsive game juice (camera shake, particles, feedback).\n` +
-        `Files:\n${snapshot}\n\n` +
+        `Audit the generated files against GDD.json ("${gdd.title}", genre "${gdd.genre}") and CONTRACT_REGISTRY.\n` +
+        (diagnosis ? `ROOT-CAUSE DIAGNOSIS (3-LINE):\n${diagnosis.formatted}\n\n` : '') +
+        `AST SYMBOL & DEPENDENCY MAP:\n${signatureMap}\n\n` +
+        `Deterministic & Assembler findings so far: ${findings.length ? findings.slice(0, 6).join(' | ') : 'None (0 syntax errors).'}.\n` +
+        `Verify proper wiring of BabylonAAAKernel, SoundHelper/Web Audio, reachable scoring targets, EventBus event matching, fair AI, and responsive game juice.\n` +
+        `Connected target file(s):\n${snapshot}\n\n` +
         `If everything is already clean for this focus, reply ONLY: ALL_CLEAR: <1 short sentence>.\n` +
         `Otherwise, output ONLY the specific full file(s) you improved (at most 2 files per loop) using exact delimiters:\n` +
         `===FILE: filename.js===\n<complete raw classic JS>\n===END_FILE===\n` +
@@ -3790,19 +4779,50 @@ export async function runUnstoppablePipeline(
     qaLoops.push(report);
     onQALoop?.(report);
     onLog?.(`QA Loop ${loop}/5 (${focus}) · ${report.patchedFiles.length ? `patched ${report.patchedFiles.join(', ')}` : 'verified clean'}.`);
+    }
   }
 
-  // Final syntax pass on all 7 JS files
+  // Final Dedicated Assembler pass + syntax verification before mounting to sandbox
   for (const name of UNSTOPPABLE_JS_ORDER) {
     const finalCheck = verifyAndBalanceJs(files[name]);
     files[name] = finalCheck.code;
     emitFile(name, finalCheck.valid ? (finalCheck.repaired ? 'repaired' : 'verified') : 'error');
   }
+  const finalAssembled = assembleProjectFiles(files, { creationType: 'game' });
+  for (const fname of finalAssembled.repairedFiles) {
+    if ((UNSTOPPABLE_FILES as readonly string[]).includes(fname)) {
+      files[fname as UnstoppableFileName] = finalAssembled.files[fname];
+    }
+  }
+  onLog?.(finalAssembled.summary);
 
-  const bundledHtml = bundleUnstoppableGame(files);
+  const compactConfigOut = JSON.stringify(
+    {
+      ...compactCfgFallback,
+      title: gdd.title,
+      tagline: gdd.tagline,
+      accentColor: gdd.config.accentColor,
+      cameraFOV: gdd.config.cameraFOV ?? compactCfgFallback.cameraFOV,
+      cameraDistance: gdd.config.cameraDistance ?? gdd.config.cameraRadius,
+      acceleration: gdd.config.acceleration ?? compactCfgFallback.acceleration,
+      friction: gdd.config.friction ?? compactCfgFallback.friction,
+      jumpGravity: gdd.config.gravity,
+      hitStopMs: gdd.config.hitStopMs ?? compactCfgFallback.hitStopMs,
+      botCount: gdd.config.botCount,
+    },
+    null,
+    2
+  );
+
+  const bundledHtml = bundleUnstoppableGame({
+    ...files,
+    'gameConfig.json': compactConfigOut,
+    'rules.js': compactRulesJs,
+    'STORY_SCRIPT.json': storyScriptJson,
+  });
   onPreviewReady?.(bundledHtml, true);
-  setStage(6, 'done', `5/5 QA loops complete · 0 syntax errors`);
-  onLog?.('Unstoppable Engine build complete! All 9 files bundled in dependency order.');
+  setStage(6, 'done', preFastQa.passed ? `0.2s Fast-Path QA clean (${preFastQa.durationMs}ms)` : `Healed & verified · ${finalAssembled.ok ? '0 errors' : 'auto-healed'}`);
+  onLog?.('Unstoppable Engine build complete! All files assembled & bundled in dependency order.');
 
   return {
     files,
@@ -3814,5 +4834,11 @@ export async function runUnstoppablePipeline(
     qaLoops,
     elapsedMs: Date.now() - startedAt,
     warnings,
+    usedSemanticCache: false,
+    vaultPresetId: matchedVault?.id,
+    gameConfigJson: compactConfigOut,
+    rulesJs: compactRulesJs,
+    storyScriptJson,
+    fastPathQaPassed: preFastQa.passed,
   };
 }

@@ -1,0 +1,98 @@
+{
+  "version": "1.0.0",
+  "license": "CC0 / Public Official Runtime CDN Assets (fictional archetypes only, zero celebrity likenesses)",
+  "coreRuntime": [
+    {
+      "id": "babylon-core",
+      "label": "Babylon.js Core Engine",
+      "url": "https://cdn.babylonjs.com/babylon.js",
+      "kind": "script",
+      "priority": 1
+    },
+    {
+      "id": "babylon-loaders",
+      "label": "Babylon.js GLB/GLTF Loaders",
+      "url": "https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js",
+      "kind": "script",
+      "priority": 2
+    },
+    {
+      "id": "havok-umd",
+      "label": "Havok Physics UMD",
+      "url": "https://cdn.babylonjs.com/havok/HavokPhysics_umd.js",
+      "kind": "script",
+      "priority": 3
+    },
+    {
+      "id": "havok-wasm",
+      "label": "Havok Physics WASM Kernel",
+      "url": "https://cdn.babylonjs.com/havok/HavokPhysics.wasm",
+      "kind": "wasm",
+      "priority": 4
+    }
+  ],
+  "archetypes": [
+    {
+      "id": "striker-scout",
+      "modelKey": "hvGirl",
+      "displayName": "Ace Vanguard",
+      "archetype": "Athletic Striker / Agile Hero / Parkour Runner",
+      "license": "Babylon.js Official Sample Asset (CC0/Apache-2.0)",
+      "url": "https://assets.babylonjs.com/meshes/HVGirl.glb",
+      "clips": ["Idle", "Walking", "Samba"],
+      "scale": 0.12,
+      "kind": "model",
+      "priority": 5
+    },
+    {
+      "id": "tactical-operator",
+      "modelKey": "dummy",
+      "displayName": "Cipher Warden",
+      "archetype": "Tactical Operator / Guard / Voxel Survivor",
+      "license": "Babylon.js Official Sample Asset (CC0/Apache-2.0)",
+      "url": "https://assets.babylonjs.com/meshes/dummy3.babylon",
+      "clips": ["Idle", "Walk", "Run"],
+      "scale": 1.0,
+      "kind": "model",
+      "priority": 6
+    },
+    {
+      "id": "aero-racer",
+      "modelKey": "plane",
+      "displayName": "Apex Striker Craft",
+      "archetype": "Drift Chassis / Stunt Aero / Turbo Racer",
+      "license": "Babylon.js Official Sample Asset (CC0/Apache-2.0)",
+      "url": "https://assets.babylonjs.com/meshes/aerobatic_plane.glb",
+      "clips": ["Idle"],
+      "scale": 1.0,
+      "kind": "model",
+      "priority": 7
+    },
+    {
+      "id": "hover-interceptor",
+      "modelKey": "ufo",
+      "displayName": "Nova Hovercraft",
+      "archetype": "Anti-Grav Hoverbike / Starfighter / Drone Boss",
+      "license": "Babylon.js Official Sample Asset (CC0/Apache-2.0)",
+      "url": "https://assets.babylonjs.com/meshes/ufo.glb",
+      "clips": ["Idle"],
+      "scale": 1.0,
+      "kind": "model",
+      "priority": 8
+    }
+  ],
+  "audioProfiles": [
+    {
+      "id": "procedural-sfx-pack",
+      "label": "Zero-CORS Procedural Web Audio SFX Pack (15+ layered synths)",
+      "mode": "web-audio-synth",
+      "events": ["kick", "goal_roar", "gunshot", "explosion", "sword_clash", "jump", "coin", "powerup", "hit", "ui_click", "ui_success", "ui_pop"]
+    },
+    {
+      "id": "prosody-dialogue-tags",
+      "label": "3-Act Emotional Prosody Voice Hints",
+      "mode": "prosody-metadata",
+      "tags": ["[whisper_tense]", "[excited_shout]", "[sarcastic_slow]", "[heavy_breath]", "[triumphant]"]
+    }
+  ]
+}

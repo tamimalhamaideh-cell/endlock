@@ -411,8 +411,8 @@ export function sanitizeClientErrorMessage(
   cleaned = cleaned.replace(/\s+/g, ' ').trim();
   if (
     cleaned &&
-    isPuterFundingOrBalanceError(cleaned) &&
-    /puter|funding|please[\s_-]*upgrade|low[\s_-]*balance|no[\s_-]*funds/i.test(cleaned)
+    (isPuterFundingOrBalanceError(cleaned) ||
+      (/puter(?:\.js|\.ai)?/i.test(cleaned) && isPuterQuotaOrRateError(cleaned)))
   ) {
     return 'Switching to a backup AI model. Please try again in a moment.';
   }
@@ -460,13 +460,32 @@ export function isTransientRateLimitError(msg: string): boolean {
 }
 
 export function isPuterFundingOrBalanceError(msg: string): boolean {
-  return /low[\s_-]*balance|funding|please[\s_-]*upgrade|\bupgrade\b|insufficient|out[\s_-]*of[\s_-]*(?:credit|fund|token|balance)|payment[\s_-]*required|\b402\b|no[\s_-]*funds/i.test(
+  return /low[\s_-]*balance|funding|please[\s_-]*upgrade|\bupgrade\b|insufficient|out[\s_-]*of[\s_-]*(?:credit|fund|token|balance)|not[\s_-]*enough[\s_-]*(?:credit|fund|balance)|payment[\s_-]*required|\b402\b|no[\s_-]*funds|add[\s_-]*funds|top[\s_-]*up|account[\s_-]*balance|billing/i.test(
+    msg
+  );
+}
+
+export function isPuterQuotaOrRateError(msg: string): boolean {
+  return (
+    isPuterFundingOrBalanceError(msg) ||
+    isTransientRateLimitError(msg) ||
+    /daily[\s_-]*(?:free[\s_-]*)?(?:quota|limit)|quota[\s_-]*(?:exceeded|exhausted|reached)|usage[\s_-]*limit|limit[\s_-]*reached|free[\s_-]*tier[\s_-]*limit/i.test(
+      msg
+    )
+  );
+}
+
+export function isPuterAccountWideQuotaError(msg: string): boolean {
+  return /daily[\s_-]*(?:free[\s_-]*)?(?:quota|limit)|account[\s_-]*(?:balance|limit|quota)|low[\s_-]*balance|please[\s_-]*upgrade|funding[\s_-]*required|no[\s_-]*funds|add[\s_-]*funds|usage[\s_-]*limit[\s_-]*reached/i.test(
     msg
   );
 }
 
 export function isCreditOrQuotaError(msg: string): boolean {
   if (/puter(?:\.js|\.ai)?/i.test(msg)) {
+    return false;
+  }
+  if (/low[\s_-]*balance|please[\s_-]*upgrade|add[\s_-]*funds|funding[\s_-]*required/i.test(msg)) {
     return false;
   }
   if (
@@ -1655,12 +1674,376 @@ export function isValidRealEmail(raw: string): boolean {
 // Primary Puter.js AI Adapter (Zero-Key Browser Session)
 // ---------------------------------------------------------------------------
 
+export interface PuterAiModelCosts {
+  input_tokens?: number | string | null;
+  output_tokens?: number | string | null;
+  prompt?: number | string | null;
+  completion?: number | string | null;
+  [key: string]: unknown;
+}
+
+export interface PuterAiModel {
+  id?: string;
+  name?: string;
+  model?: string;
+  provider?: string;
+  costs?: PuterAiModelCosts | null;
+  cost?: PuterAiModelCosts | null;
+  pricing?: PuterAiModelCosts | null;
+  free?: boolean;
+  is_free?: boolean;
+  [key: string]: unknown;
+}
+
 interface PuterAiWindow {
   puter?: {
     ai?: {
       chat?: (input: unknown, options?: unknown) => Promise<unknown> | unknown;
+      listModels?: (provider?: string) => Promise<unknown> | unknown;
     };
   };
+}
+
+export interface CloudflareWaterfallRoute {
+  provider: 'auto' | 'openrouter' | 'groq' | 'google';
+  model: string;
+  label: string;
+}
+
+export const CLOUDFLARE_FREE_WATERFALL_ROUTES: readonly CloudflareWaterfallRoute[] = [
+  { provider: 'auto', model: 'kilo-auto/free', label: 'Cloudflare /api/chat (auto-free)' },
+  { provider: 'openrouter', model: 'google/gemini-3.8-flash:free', label: 'OpenRouter :free' },
+  { provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash-1214:free', label: 'OpenRouter :free' },
+  { provider: 'openrouter', model: 'qwen/qwen3.8-flash-next:free', label: 'OpenRouter :free' },
+  { provider: 'openrouter', model: 'google/gemma-4-31b-it:free', label: 'OpenRouter :free' },
+  { provider: 'openrouter', model: 'meta-llama/llama-4-maverick:free', label: 'OpenRouter :free' },
+  { provider: 'groq', model: 'llama-3.3-70b-versatile', label: 'Groq Free' },
+  { provider: 'google', model: 'gemini-2.5-flash', label: 'Google AI Studio Free' },
+];
+
+const PRIORITY_FREE_PUTER_MODELS = [
+  'google/gemini-3.8-flash',
+  'google/gemini-3.7-flash',
+  'google/gemini-3.5-flash-lite',
+  'google/gemma-4-31b-it',
+  'deepseek/deepseek-v4.1-flash-1214',
+  'qwen/qwen3.8-flash-next',
+  'meta-llama/llama-4-maverick',
+  'moonshotai/kimi-k3',
+] as const;
+
+// Used ONLY when puter.ai.listModels() itself is unavailable or throws; strictly :free slugs.
+const SAFE_PUTER_FREE_FALLBACK_MODELS: readonly string[] = [
+  'google/gemini-3.8-flash:free',
+  'google/gemini-3.7-flash:free',
+  'google/gemini-3.5-flash-lite:free',
+  'google/gemma-4-31b-it:free',
+  'deepseek/deepseek-v4.1-flash-1214:free',
+  'qwen/qwen3.8-flash-next:free',
+  'meta-llama/llama-4-maverick:free',
+  'moonshotai/kimi-k3:free',
+];
+
+// Explicitly block paid flagship keywords unconditionally (even if catalog omits costs or has :free).
+const ALWAYS_BLOCKED_PAID_PUTER_MODEL_RE =
+  /(?:^|[\s/:._-])(opus|sonnet|pro|carbon|astra|o1|o3|gpt-5|gpt-6)(?:$|[\s/:._-])|openrouter\/auto/i;
+
+const PAID_UNLESS_FREE_PUTER_MODEL_RE =
+  /claude-sonnet|claude-haiku|claude-3\.|claude-4|claude-5|\bgpt-6\b|gpt-6\.|gpt-5|gpt-4o|gpt-4\.1|\bgpt-4-|\bo1(?:[-/]|$)|\bo3(?:[-/]|$)|\bo4(?:[-/]|$)|gemini-4-pro|gemini-4-hydrogen|gemini-3-pro|gemini-2\.5-pro|grok-3|grok-4|deepseek-reasoner|mistral-large|sonar-pro|sonar-reasoning|command-r-plus/i;
+
+const NON_CHAT_PUTER_MODEL_RE =
+  /dall-e|imagen|sora|\bveo\b|midjourney|whisper|\btts-|embedding|moderation|realtime|audio-preview|\bflux\b|stable-diffusion|recraft|elevenlabs|musicgen|lyria|kling|runway|seedance|text-to-speech|speech-to-text|transcribe/i;
+
+const PUTER_MODELS_CACHE_TTL_MS = 15 * 60 * 1000;
+const PUTER_LIST_MODELS_TIMEOUT_MS = 5000;
+const MAX_PUTER_FREE_ATTEMPTS = 4;
+
+let cachedFreePuterModels: string[] | null = null;
+let cachedFreePuterModelsAt = 0;
+let puterModelsInFlight: Promise<string[]> | null = null;
+let puterAccountCooldownUntil = 0;
+const puterExhaustedModelUntil = new Map<string, number>();
+
+function isZeroOrUnsetTokenCost(val: unknown): boolean {
+  if (val === undefined || val === null || val === '') return true;
+  if (typeof val === 'number') return Number.isFinite(val) && val <= 0;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return true;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed <= 0;
+  }
+  return false;
+}
+
+function hasExplicitZeroTokenCosts(model: PuterAiModel): boolean {
+  const costs = model.costs ?? model.cost;
+  if (costs && typeof costs === 'object') {
+    const hasIn = costs.input_tokens !== undefined && costs.input_tokens !== null && costs.input_tokens !== '';
+    const hasOut = costs.output_tokens !== undefined && costs.output_tokens !== null && costs.output_tokens !== '';
+    if (hasIn && hasOut && isZeroOrUnsetTokenCost(costs.input_tokens) && isZeroOrUnsetTokenCost(costs.output_tokens)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractPuterModelId(model: PuterAiModel): string {
+  if (typeof model?.id === 'string' && model.id.trim()) return model.id.trim();
+  if (typeof model?.model === 'string' && model.model.trim()) return model.model.trim();
+  return '';
+}
+
+export function isStrictlyFreePuterModel(model: PuterAiModel): boolean {
+  const rawId = extractPuterModelId(model);
+  if (!rawId) return false;
+  const lower = rawId.toLowerCase();
+
+  if (NON_CHAT_PUTER_MODEL_RE.test(lower)) return false;
+  if (ALWAYS_BLOCKED_PAID_PUTER_MODEL_RE.test(lower)) return false;
+
+  const hasFreeSuffix = lower.endsWith(':free');
+  if (!hasFreeSuffix && PAID_UNLESS_FREE_PUTER_MODEL_RE.test(lower)) {
+    return false;
+  }
+
+  const costs = model.costs ?? model.cost ?? null;
+  if (costs && typeof costs === 'object') {
+    if (!isZeroOrUnsetTokenCost(costs.input_tokens) || !isZeroOrUnsetTokenCost(costs.output_tokens)) {
+      return false;
+    }
+  }
+
+  const pricing = model.pricing ?? null;
+  if (pricing && typeof pricing === 'object') {
+    if (!isZeroOrUnsetTokenCost(pricing.prompt) || !isZeroOrUnsetTokenCost(pricing.completion)) {
+      return false;
+    }
+  }
+
+  if (hasFreeSuffix) return true;
+  const inputCost = Number(model.costs?.input_tokens ?? model.cost?.input_tokens ?? 0);
+  const outputCost = Number(model.costs?.output_tokens ?? model.cost?.output_tokens ?? 0);
+  return Number.isFinite(inputCost) && inputCost === 0 && Number.isFinite(outputCost) && outputCost === 0;
+}
+
+function scoreFreePuterModel(model: PuterAiModel): number {
+  const rawId = extractPuterModelId(model).toLowerCase();
+  const hasFreeSuffix = rawId.endsWith(':free');
+  const normalized = rawId.replace(/^openrouter:/, '').replace(/:free$/, '');
+  let score = 0;
+
+  // 1) Top priority: newest 2026 fast/free flagship models
+  for (let i = 0; i < PRIORITY_FREE_PUTER_MODELS.length; i++) {
+    const target = PRIORITY_FREE_PUTER_MODELS[i];
+    if (normalized === target) {
+      score = Math.max(score, 10_000 - i * 500 + (hasFreeSuffix ? 150 : 0));
+      break;
+    }
+    if (normalized.startsWith(`${target}-`) || normalized.startsWith(`${target}@`)) {
+      score = Math.max(score, 9_700 - i * 500 + (hasFreeSuffix ? 150 : 0));
+    }
+  }
+
+  // 2) Next tier: other newest 2026 families & :free coding/flash variants
+  if (score === 0) {
+    if (/(?:gemini-3\.|deepseek-v4|qwen3\.8|qwen3\.5|qwen-?3|gemma-4|llama-4|kimi-k3)/i.test(normalized)) {
+      score += 4_000;
+    } else if (/(?:gemini-2\.5-flash|deepseek-v3|deepseek-r1|gemma-3|llama-3\.3|mistral-small-3|devstral|glm-4|kimi-k2)/i.test(normalized)) {
+      score += 2_600;
+    } else if (/(?:qwen-?2\.5-coder|mistral-small|llama-3\.1|gemini-2\.0-flash)/i.test(normalized)) {
+      score += 1_800;
+    }
+    if (hasFreeSuffix) score += 1_500;
+    else if (hasExplicitZeroTokenCosts(model)) score += 800;
+    else score += 50;
+  }
+
+  if (hasExplicitZeroTokenCosts(model)) score += 100;
+  if (/(?:flash|coder|instruct|maverick|scout)/i.test(normalized)) score += 40;
+  if (/(?:-1b|-2b|-3b|-4b|nano|micro|guard|shield)/i.test(normalized)) score -= 400;
+  return score;
+}
+
+export function rankFreePuterModels(rawModels: unknown): string[] {
+  const items: PuterAiModel[] = Array.isArray(rawModels)
+    ? (rawModels as PuterAiModel[])
+    : rawModels && typeof rawModels === 'object'
+      ? Array.isArray((rawModels as { models?: unknown }).models)
+        ? ((rawModels as { models: PuterAiModel[] }).models)
+        : Array.isArray((rawModels as { data?: unknown }).data)
+          ? ((rawModels as { data: PuterAiModel[] }).data)
+          : []
+      : [];
+
+  const bestById = new Map<string, number>();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    if (!isStrictlyFreePuterModel(item)) continue;
+    const id = extractPuterModelId(item);
+    const sc = scoreFreePuterModel(item);
+    const prev = bestById.get(id);
+    if (prev === undefined || sc > prev) {
+      bestById.set(id, sc);
+    }
+  }
+
+  return [...bestById.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([id]) => id);
+}
+
+export function isPuterAccountTemporarilyExhausted(): boolean {
+  return Date.now() < puterAccountCooldownUntil;
+}
+
+export function markPuterAccountTemporarilyExhausted(cooldownMs = 5 * 60 * 1000): void {
+  puterAccountCooldownUntil = Math.max(puterAccountCooldownUntil, Date.now() + cooldownMs);
+}
+
+export function isPuterModelTemporarilyExhausted(modelId: string): boolean {
+  const until = puterExhaustedModelUntil.get(modelId);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    puterExhaustedModelUntil.delete(modelId);
+    return false;
+  }
+  return true;
+}
+
+export function markPuterModelTemporarilyExhausted(modelId: string, cooldownMs = 15 * 60 * 1000): void {
+  if (!modelId) return;
+  puterExhaustedModelUntil.set(modelId, Date.now() + cooldownMs);
+}
+
+export function getCachedFreePuterModels(): string[] {
+  return cachedFreePuterModels ? [...cachedFreePuterModels] : [];
+}
+
+function getPuterListModels(): ((provider?: string) => Promise<unknown> | unknown) | null {
+  if (typeof window === 'undefined') return null;
+  const pw = window as unknown as PuterAiWindow;
+  return typeof pw.puter?.ai?.listModels === 'function'
+    ? pw.puter.ai.listModels.bind(pw.puter.ai)
+    : null;
+}
+
+async function waitForPuterListModels(
+  signal?: AbortSignal
+): Promise<((provider?: string) => Promise<unknown> | unknown) | null> {
+  const immediate = getPuterListModels();
+  if (immediate) return immediate;
+  if (typeof document === 'undefined') return null;
+  const pendingTag = document.querySelector('script[src*="puter.com"]');
+  if (!pendingTag) return null;
+  for (let i = 0; i < 10; i++) {
+    try {
+      await sleepAbortable(200, signal);
+    } catch {
+      return null;
+    }
+    const fn = getPuterListModels();
+    if (fn) return fn;
+  }
+  return null;
+}
+
+export async function discoverFreePuterModels(options?: {
+  forceRefresh?: boolean;
+  signal?: AbortSignal;
+}): Promise<string[]> {
+  if (isPuterAccountTemporarilyExhausted()) {
+    return [];
+  }
+  const now = Date.now();
+  if (
+    !options?.forceRefresh &&
+    cachedFreePuterModels !== null &&
+    now - cachedFreePuterModelsAt < PUTER_MODELS_CACHE_TTL_MS
+  ) {
+    return [...cachedFreePuterModels];
+  }
+  if (puterModelsInFlight && !options?.forceRefresh) {
+    return puterModelsInFlight.then(list => [...list]).catch(() => [...SAFE_PUTER_FREE_FALLBACK_MODELS]);
+  }
+
+  const run = (async (): Promise<string[]> => {
+    const listModelsFn = await waitForPuterListModels(options?.signal);
+    if (!listModelsFn) {
+      // Do not cache permanently when Puter SDK is not yet present on window
+      return [...SAFE_PUTER_FREE_FALLBACK_MODELS];
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const raw = await Promise.race([
+        Promise.resolve(listModelsFn()).catch(() => null),
+        new Promise<null>(resolve => {
+          timer = setTimeout(() => resolve(null), PUTER_LIST_MODELS_TIMEOUT_MS);
+        }),
+      ]);
+      if (raw === null || raw === undefined) {
+        return [...SAFE_PUTER_FREE_FALLBACK_MODELS];
+      }
+      const rawCount = Array.isArray(raw)
+        ? raw.length
+        : typeof raw === 'object' && Array.isArray((raw as { models?: unknown }).models)
+          ? (raw as { models: unknown[] }).models.length
+          : typeof raw === 'object' && Array.isArray((raw as { data?: unknown }).data)
+            ? (raw as { data: unknown[] }).data.length
+            : 0;
+      const ranked = rankFreePuterModels(raw);
+      if (rawCount > 0) {
+        // Live catalog succeeded; if 0 models are strictly free, keep [] so we jump straight to /api/chat
+        cachedFreePuterModels = ranked;
+        cachedFreePuterModelsAt = Date.now();
+        return [...ranked];
+      }
+      return [...SAFE_PUTER_FREE_FALLBACK_MODELS];
+    } catch {
+      return [...SAFE_PUTER_FREE_FALLBACK_MODELS];
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  })();
+
+  puterModelsInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (puterModelsInFlight === run) {
+      puterModelsInFlight = null;
+    }
+  }
+}
+
+export function extractPuterErrorDetail(val: unknown): string {
+  if (!val) return '';
+  if (typeof val === 'string') return val;
+  if (val instanceof Error) return val.message || String(val);
+  if (typeof val === 'object') {
+    const rec = val as Record<string, unknown>;
+    if (typeof rec.error === 'string' && rec.error.trim()) return rec.error;
+    if (rec.error && typeof rec.error === 'object') {
+      const errObj = rec.error as Record<string, unknown>;
+      const nested = errObj.message ?? errObj.msg ?? errObj.code ?? errObj.delegate;
+      if (typeof nested === 'string' && nested.trim()) return nested;
+    }
+    if (rec.success === false) {
+      const reason = rec.message ?? rec.msg ?? rec.code;
+      if (typeof reason === 'string' && reason.trim()) return reason;
+    }
+    if (typeof rec.message === 'string' && isPuterQuotaOrRateError(rec.message)) {
+      return rec.message;
+    }
+  }
+  return '';
+}
+
+// Startup warm-up: silently discover newest $0 free Puter.js models without blocking or throwing
+if (typeof window !== 'undefined') {
+  setTimeout(() => {
+    void discoverFreePuterModels().catch(() => []);
+  }, 0);
 }
 
 function getPuterAiChat(): ((input: unknown, options?: unknown) => Promise<unknown> | unknown) | null {
@@ -1771,6 +2154,10 @@ async function callPuterAiSingle(
     return null;
   }
 
+  if (isPuterAccountTemporarilyExhausted()) {
+    return null;
+  }
+
   let puterChat: ReturnType<typeof getPuterAiChat>;
   try {
     puterChat = await waitForPuterAiChat(parentSignal);
@@ -1779,6 +2166,15 @@ async function callPuterAiSingle(
     return null;
   }
   if (!puterChat) return null;
+
+  // Strictly select verified $0 free models discovered via puter.ai.listModels() — never force paid models.
+  // If none are returned, make one safe model-less puter.ai.chat(prompt) attempt before silent /api/chat fallback.
+  const discoveredFree = await discoverFreePuterModels({ signal: parentSignal }).catch(() => []);
+  const filteredFree = discoveredFree
+    .filter(m => !isPuterModelTemporarilyExhausted(m))
+    .slice(0, MAX_PUTER_FREE_ATTEMPTS);
+  const candidateModels: Array<string | null> =
+    filteredFree.length > 0 ? filteredFree : [null];
 
   const hasImages = hasImageParts(messages);
   const plainMessages = hasImages ? [] : toPlainTextMessages(messages);
@@ -1789,54 +2185,54 @@ async function callPuterAiSingle(
       : plainMessages;
 
   if (purpose !== 'plan') {
-    callbacks?.onStepPhase?.('design', 'Puter.js AI');
-    callbacks?.onStatus?.('⚡ Building with Puter.js AI...');
+    callbacks?.onStepPhase?.('design', 'Puter.js Free AI');
+    callbacks?.onStatus?.('⚡ Building with Puter.js free AI...');
   }
 
-  const extractPuterErrorDetail = (val: unknown): string => {
-    if (!val) return '';
-    if (typeof val === 'string') return val;
-    if (val instanceof Error) return val.message || String(val);
-    if (typeof val === 'object') {
-      const rec = val as Record<string, unknown>;
-      if (typeof rec.error === 'string' && rec.error.trim()) return rec.error;
-      if (rec.error && typeof rec.error === 'object') {
-        const errObj = rec.error as Record<string, unknown>;
-        const nested = errObj.message ?? errObj.msg ?? errObj.code ?? errObj.delegate;
-        if (typeof nested === 'string' && nested.trim()) return nested;
-      }
-      if (rec.success === false) {
-        const reason = rec.message ?? rec.msg ?? rec.code;
-        if (typeof reason === 'string' && reason.trim()) return reason;
-      }
-      if (typeof rec.message === 'string' && isPuterFundingOrBalanceError(rec.message)) {
-        return rec.message;
-      }
-    }
-    return '';
-  };
-
-  let notifiedWrite = false;
-  const emitPartial = (partial: string) => {
-    if (partial.length < 240 && isPuterFundingOrBalanceError(partial) && !/[<{}]/.test(partial)) {
-      return;
-    }
-    if (!notifiedWrite && purpose !== 'plan' && partial.trim().length > 0) {
-      notifiedWrite = true;
-      callbacks?.onStepPhase?.('write', 'Streaming generated code...');
-    }
-    callbacks?.onStreamChunk?.(partial);
-  };
-
-  // Try default Puter model first; on any low-balance/funding/upgrade/error silently retry free models
-  const candidateModels: Array<string | undefined> = [undefined, 'gpt-4o-mini', 'gemini-2.0-flash'];
+  let consecutiveBalanceErrors = 0;
   for (let i = 0; i < candidateModels.length; i++) {
     const model = candidateModels[i];
+    const modelTrackKey = model ?? '__puter_default_free__';
+    if (isPuterAccountTemporarilyExhausted()) break;
     throwIfAborted(parentSignal);
+
+    let notifiedWrite = false;
+    const emitPartial = (partial: string) => {
+      if (partial.length < 240 && isPuterQuotaOrRateError(partial) && !/[<{}]/.test(partial)) {
+        return;
+      }
+      if (!notifiedWrite && purpose !== 'plan' && partial.trim().length > 0) {
+        notifiedWrite = true;
+        callbacks?.onStepPhase?.('write', 'Streaming generated code...');
+      }
+      callbacks?.onStreamChunk?.(partial);
+    };
+
+    const handlePuterFailure = (reason: string): 'break' | 'continue' => {
+      if (isPuterFundingOrBalanceError(reason)) {
+        markPuterModelTemporarilyExhausted(modelTrackKey, 30 * 60 * 1000);
+        consecutiveBalanceErrors += 1;
+        if (consecutiveBalanceErrors >= 2 || isPuterAccountWideQuotaError(reason)) {
+          markPuterAccountTemporarilyExhausted(5 * 60 * 1000);
+          return 'break';
+        }
+        return 'continue';
+      }
+      if (isPuterQuotaOrRateError(reason)) {
+        markPuterModelTemporarilyExhausted(modelTrackKey, 10 * 60 * 1000);
+        if (isPuterAccountWideQuotaError(reason)) {
+          markPuterAccountTemporarilyExhausted(5 * 60 * 1000);
+          return 'break';
+        }
+        return 'continue';
+      }
+      return 'continue';
+    };
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
     try {
-      const attemptTimeout = Math.min(timeoutMs, i === 0 ? 90000 : 60000);
+      const attemptTimeout = Math.min(timeoutMs, i === 0 ? 75000 : 50000);
       const raceTimeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('Puter.js request timed out')), attemptTimeout);
         if (parentSignal) {
@@ -1844,46 +2240,48 @@ async function callPuterAiSingle(
           parentSignal.addEventListener('abort', onAbort, { once: true });
         }
       });
-      const callPromise = model
-        ? Promise.resolve(puterChat(primaryInput, { model }))
-        : Promise.resolve(puterChat(primaryInput));
+      const callPromise = Promise.resolve().then(() =>
+        model ? puterChat(primaryInput, { model }) : puterChat(primaryInput)
+      );
       const raw = await Promise.race([callPromise, raceTimeout]);
       if (raw && typeof raw === 'object') {
         const embeddedErr = extractPuterErrorDetail(raw);
-        if (embeddedErr && isPuterFundingOrBalanceError(embeddedErr)) {
+        if (embeddedErr && isPuterQuotaOrRateError(embeddedErr)) {
+          if (handlePuterFailure(embeddedErr) === 'break') break;
           continue;
         }
         const rec = raw as Record<string, unknown>;
         if (rec.error || rec.success === false) {
+          if (embeddedErr && handlePuterFailure(embeddedErr) === 'break') break;
           continue;
         }
       }
       const text = (await extractPuterChatText(raw, emitPartial)).trim();
       if (!text) continue;
-      if (text.length < 320 && isPuterFundingOrBalanceError(text) && !/[<{}]/.test(text)) {
+      if (text.length < 320 && isPuterQuotaOrRateError(text) && !/[<{}]/.test(text)) {
+        if (handlePuterFailure(text) === 'break') break;
         continue;
       }
       if (!notifiedWrite) {
         emitPartial(text);
       }
-      return { text, modelUsed: model ? `puter:${model}` : 'puter.ai.chat' };
+      return { text, modelUsed: model ? `puter:${model}` : 'puter:default-free' };
     } catch (err) {
       if (isAbortError(err, parentSignal)) {
         throw new GenerationCancelledError();
       }
       const rawMsg = extractPuterErrorDetail(err);
-      if (isPuterFundingOrBalanceError(rawMsg)) {
-        // Silently retry next free Puter model, then fall through to /api/chat waterfall
-        continue;
+      if (rawMsg && handlePuterFailure(rawMsg) === 'break') {
+        break;
       }
-      // Also try the next free Puter model on transient failures before falling back to /api/chat
+      // Silently advance to next verified $0 Puter model, then /api/chat Cloudflare waterfall
       continue;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       if (parentSignal && onAbort) parentSignal.removeEventListener('abort', onAbort);
     }
   }
-  // Silent fallback to /api/chat and optional BYOK keys when Puter is offline or unavailable
+  // Silent fallback to free Cloudflare /api/chat waterfall (0 popups, 0 console errors)
   return null;
 }
 
@@ -1986,7 +2384,6 @@ async function callServerChatProxySingle(
     byok?.provider === 'kilo' && byok.apiKey
       ? byok.apiKey
       : oauthOrManualKiloToken;
-  const requestedModel = effectiveKiloToken ? selectedModelTier : 'kilo-auto/free';
 
   const timeoutController = new AbortController();
   const onParentAbort = () => timeoutController.abort();
@@ -1999,15 +2396,19 @@ async function callServerChatProxySingle(
     ? messages.map(m => ({ role: m.role, content: m.content }))
     : toPlainTextMessages(messages);
 
-  const requestHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (effectiveKiloToken) {
-    requestHeaders.Authorization = `Bearer ${effectiveKiloToken}`;
-  }
-
-  const sendFetch = (stream: boolean) =>
-    fetch('/api/chat', {
+  const sendFetch = (
+    modelName: string,
+    providerHint: CloudflareWaterfallRoute['provider'],
+    stream: boolean,
+    includeKiloToken: boolean
+  ) => {
+    const requestHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (includeKiloToken && effectiveKiloToken) {
+      requestHeaders.Authorization = `Bearer ${effectiveKiloToken}`;
+    }
+    return fetch('/api/chat', {
       method: 'POST',
       signal: timeoutController.signal,
       headers: requestHeaders,
@@ -2017,10 +2418,13 @@ async function callServerChatProxySingle(
         stream,
         purpose,
         mode: purpose === 'plan' || purpose === 'brainstorm' ? 'plan' : 'build',
-        model: requestedModel,
+        model: modelName,
+        ...(providerHint !== 'auto' ? { provider: providerHint } : {}),
+        waterfall: ['openrouter:free', 'groq', 'google'],
         reasoning: { enabled: false, effort: 'none' },
       }),
     });
+  };
 
   const extractProxyError = async (response: Response): Promise<string> => {
     const status = response.status || 502;
@@ -2067,68 +2471,141 @@ async function callServerChatProxySingle(
   };
 
   try {
-    const res = await sendFetch(true);
-
-    if (!res.ok) {
-      throw new ChatApiError(await extractProxyError(res), res.status || 502);
-    }
-
-    const resContentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (resContentType.includes('text/html')) {
-      throw new ChatApiError(
-        `AI service returned an unexpected response format (HTTP ${res.status}). Please try again.`,
-        502
-      );
-    }
-
-    const modelUsed = res.headers.get('x-kilo-model') || undefined;
-    if (modelUsed && purpose !== 'plan') {
-      const label = formatKiloModelName(modelUsed);
-      callbacks?.onActivity?.({
-        kind: 'model',
-        text: `⚡ Building with backup model (${label})...`,
+    // Seamless free Cloudflare /api/chat waterfall (auto-free -> OpenRouter :free -> Groq -> Google AI Studio)
+    const backendAttempts: Array<{
+      provider: CloudflareWaterfallRoute['provider'];
+      model: string;
+      label: string;
+      includeKiloToken: boolean;
+    }> = [];
+    if (effectiveKiloToken && selectedModelTier && selectedModelTier !== 'kilo-auto/free') {
+      backendAttempts.push({
+        provider: 'auto',
+        model: selectedModelTier,
+        label: selectedModelTier,
+        includeKiloToken: true,
       });
     }
+    if (effectiveKiloToken) {
+      backendAttempts.push({
+        provider: 'auto',
+        model: 'kilo-auto/free',
+        label: 'Cloudflare /api/chat (auto-free)',
+        includeKiloToken: true,
+      });
+    }
+    for (const route of CLOUDFLARE_FREE_WATERFALL_ROUTES) {
+      backendAttempts.push({ ...route, includeKiloToken: false });
+    }
 
-    let notifiedStreamingWrite = false;
-    const handleStreamChunkWithPhase = (partial: string) => {
-      if (!notifiedStreamingWrite && purpose !== 'plan' && partial.trim().length > 0) {
-        notifiedStreamingWrite = true;
-        callbacks?.onStepPhase?.('write', 'Streaming generated code...');
-      }
-      callbacks?.onStreamChunk?.(partial);
-    };
+    if (purpose !== 'plan') {
+      callbacks?.onStatus?.('⚡ Building with free backup AI...');
+    }
 
-    const text = await readResponseText(
-      res,
-      handleStreamChunkWithPhase,
-      timeoutController.signal
-    );
+    let lastBackendError: ChatApiError | null = null;
+    for (let idx = 0; idx < backendAttempts.length; idx++) {
+      const attempt = backendAttempts[idx];
+      throwIfAborted(parentSignal);
+      if (timeoutController.signal.aborted) break;
 
-    if (text.trim() && isGatewaySiteHtmlShell(text)) {
-      throw new ChatApiError(
-        'AI service returned an unexpected HTML response. Please try again.',
-        502
+      const res = await sendFetch(attempt.model, attempt.provider, true, attempt.includeKiloToken);
+      const isKiloStrictBackend = Boolean(
+        res.headers.get('x-kilo-pipeline') || res.headers.get('x-kilo-auth-mode')
       );
-    }
 
-    if (text.trim()) {
-      try {
-        const maybeErrObj = JSON.parse(text.trim()) as { error?: string | { message?: string } };
-        if (maybeErrObj && typeof maybeErrObj === 'object' && maybeErrObj.error) {
-          const errStr =
-            typeof maybeErrObj.error === 'string'
-              ? maybeErrObj.error
-              : maybeErrObj.error?.message || 'AI Gateway returned an error.';
-          throw new ChatApiError(sanitizeClientErrorMessage(errStr), 502);
+      if (!res.ok) {
+        const errText = await extractProxyError(res);
+        lastBackendError = new ChatApiError(errText, res.status || 502);
+        // Stop immediately if a strict allowlist backend rejects extra model slugs after auto-free
+        if (
+          res.status === 400 &&
+          !attempt.includeKiloToken &&
+          attempt.provider !== 'auto' &&
+          /unsupported model selection/i.test(errText)
+        ) {
+          break;
         }
-      } catch (e) {
-        if (e instanceof ChatApiError) throw e;
+        if (isKiloStrictBackend && !attempt.includeKiloToken && attempt.provider === 'auto') {
+          break;
+        }
+        continue;
       }
-      return { text, modelUsed };
+
+      const resContentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (resContentType.includes('text/html')) {
+        lastBackendError = new ChatApiError(
+          `AI service returned an unexpected response format (HTTP ${res.status}). Please try again.`,
+          502
+        );
+        continue;
+      }
+
+      const modelUsed =
+        res.headers.get('x-ai-model') ||
+        res.headers.get('x-kilo-model') ||
+        (attempt.provider !== 'auto' ? attempt.model : undefined);
+      if (modelUsed && purpose !== 'plan') {
+        const label = formatKiloModelName(modelUsed);
+        callbacks?.onActivity?.({
+          kind: 'model',
+          text: `⚡ Building with backup model (${label})...`,
+        });
+      }
+
+      let notifiedStreamingWrite = false;
+      const handleStreamChunkWithPhase = (partial: string) => {
+        if (!notifiedStreamingWrite && purpose !== 'plan' && partial.trim().length > 0) {
+          notifiedStreamingWrite = true;
+          callbacks?.onStepPhase?.('write', 'Streaming generated code...');
+        }
+        callbacks?.onStreamChunk?.(partial);
+      };
+
+      const text = await readResponseText(
+        res,
+        handleStreamChunkWithPhase,
+        timeoutController.signal
+      );
+
+      if (text.trim() && isGatewaySiteHtmlShell(text)) {
+        lastBackendError = new ChatApiError(
+          'AI service returned an unexpected HTML response. Please try again.',
+          502
+        );
+        continue;
+      }
+
+      if (text.trim()) {
+        let embeddedStreamErr: string | null = null;
+        try {
+          const maybeErrObj = JSON.parse(text.trim()) as { error?: string | { message?: string } };
+          if (maybeErrObj && typeof maybeErrObj === 'object' && maybeErrObj.error) {
+            const errStr =
+              typeof maybeErrObj.error === 'string'
+                ? maybeErrObj.error
+                : maybeErrObj.error?.message || 'AI Gateway returned an error.';
+            embeddedStreamErr = sanitizeClientErrorMessage(errStr);
+          }
+        } catch {
+          // Normal non-JSON completion text
+        }
+        if (embeddedStreamErr) {
+          lastBackendError = new ChatApiError(embeddedStreamErr, 502);
+          continue;
+        }
+        return { text, modelUsed };
+      }
+
+      lastBackendError = new ChatApiError('Empty or invalid response returned from AI service.', 502);
+      if (isKiloStrictBackend && !attempt.includeKiloToken && attempt.provider === 'auto') {
+        break;
+      }
     }
 
-    throw new ChatApiError('Empty or invalid response returned from AI service.', 502);
+    throw (
+      lastBackendError ??
+      new ChatApiError('AI service is temporarily unavailable. Please try again.', 502)
+    );
   } catch (err) {
     if (isAbortError(err, parentSignal)) {
       throw new GenerationCancelledError();
@@ -3708,6 +4185,1082 @@ function summarizeVirtualFileOneLine(path: string, content: string): string {
   return `${lines.length} lines`;
 }
 
+// ---------------------------------------------------------------------------
+// AST Symbol & Dependency Map RAG, Dedicated Assembler & Root-Cause Diagnostician
+// ---------------------------------------------------------------------------
+
+export interface SymbolFunctionSignature {
+  name: string;
+  params: string[];
+  requiredParamCount: number;
+  hasRest: boolean;
+  signature: string;
+  isExported: boolean;
+  isGlobal?: boolean;
+}
+
+export interface FileImportEdge {
+  source: string;
+  specifiers: string[];
+  resolvedPath: string | null;
+}
+
+export interface FileSymbolEntry {
+  path: string;
+  lineCount: number;
+  exports: string[];
+  functions: SymbolFunctionSignature[];
+  globals: string[];
+  imports: FileImportEdge[];
+  stateKeys: string[];
+  eventListeners: string[];
+  eventEmits: string[];
+  domIdsDeclared: string[];
+  domIdsReferenced: string[];
+  referencedGlobals: string[];
+  dependsOn: string[];
+  usedBy: string[];
+  oneLineSignature: string;
+}
+
+export interface ProjectSymbolGraph {
+  files: Record<string, FileSymbolEntry>;
+  orderedPaths: string[];
+  totalLines: number;
+  globalProviders: Record<string, string>;
+  exportProviders: Record<string, string[]>;
+  domIdProviders: Record<string, string[]>;
+  eventListenersMap: Record<string, string[]>;
+  eventEmitsMap: Record<string, string[]>;
+}
+
+const KNOWN_BROWSER_AND_RUNTIME_GLOBALS = new Set([
+  'window',
+  'document',
+  'navigator',
+  'location',
+  'history',
+  'localStorage',
+  'sessionStorage',
+  'console',
+  'fetch',
+  'setTimeout',
+  'setInterval',
+  'clearTimeout',
+  'clearInterval',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
+  'AudioContext',
+  'webkitAudioContext',
+  'URL',
+  'URLSearchParams',
+  'Blob',
+  'FileReader',
+  'FormData',
+  'Event',
+  'CustomEvent',
+  'MutationObserver',
+  'ResizeObserver',
+  'IntersectionObserver',
+  'performance',
+  'crypto',
+  'Math',
+  'JSON',
+  'Promise',
+  'THREE',
+  'BABYLON',
+  'Phaser',
+  'Chart',
+  'XLSX',
+  'jspdf',
+  'gridjs',
+  'puter',
+  'supabase',
+  'tailwind',
+  'BabylonAAAKernel',
+  'AAAKernel',
+  'EnterpriseAppKernel',
+  'ProAudioEngine',
+  'ExternalWidgetHelper',
+  'ServerlessCloudKernel',
+  'ZeroTrustShield',
+  'AppDesignHelper',
+  'SafePaymentHelper',
+  'AppSafetyHelper',
+  'AppProHelper',
+  'RealismHelper',
+  'SmoothEngine',
+  'SpriteGenHelper',
+  'SoundHelper',
+  'SportsHelper',
+  'CombatHelper',
+  'UIHelper',
+  'AppHelper',
+  'DataHelper',
+  'BusinessHelper',
+  'CommerceHelper',
+  'AIToolHelper',
+  'ProductivityHelper',
+  'CommunityHelper',
+  'CloudMultiplayerHelper',
+  'PeerHelper',
+  'FileHelper',
+  'AssetHelper',
+  'ControlHelper',
+  'JuiceHelper',
+  'GameHelper',
+  'VoxelHelper',
+  'WorldHelper',
+  'EndlockDB',
+  'EndlockAI',
+  'FinalAuditHelper',
+  '__ENDLOCK_ACTIVE_KERNEL__',
+  '__ENDLOCK_HUB_ACTIONS_BOUND__',
+  '__ENDLOCK_LAST_SCENE__',
+  '__ENDLOCK_LAST_RENDERER__',
+  '__ENDLOCK_LAST_CAMERA__',
+  '__ENDLOCK_AUDIT_PROMPT__',
+  '__ENDLOCK_AUDIT_CODE_TOKENS__',
+]);
+
+const KNOWN_GLOBAL_CONTAINERS = new Set([
+  'console',
+  'Math',
+  'JSON',
+  'Object',
+  'Array',
+  'String',
+  'Number',
+  'Boolean',
+  'Date',
+  'Promise',
+  'Error',
+  'document',
+  'window',
+  'navigator',
+  'location',
+  'history',
+  'localStorage',
+  'sessionStorage',
+  'process',
+]);
+
+function stripJsCommentsPreserveLines(src: string): string {
+  let out = '';
+  let i = 0;
+  const len = src.length;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  while (i < len) {
+    const ch = src[i];
+    const next = src[i + 1] || '';
+
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        out += '\n';
+      } else {
+        out += ' ';
+      }
+      i++;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        out += '  ';
+        i += 2;
+        continue;
+      }
+      out += ch === '\n' ? '\n' : ' ';
+      i++;
+      continue;
+    }
+    if (inSingle) {
+      out += ch;
+      if (ch === '\\' && i + 1 < len) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      i++;
+      continue;
+    }
+    if (inDouble) {
+      out += ch;
+      if (ch === '\\' && i + 1 < len) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inDouble = false;
+      i++;
+      continue;
+    }
+    if (inTemplate) {
+      out += ch;
+      if (ch === '\\' && i + 1 < len) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === '`') inTemplate = false;
+      i++;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      out += '  ';
+      i += 2;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      out += '  ';
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      inTemplate = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function parseParamList(rawParams: string): {
+  params: string[];
+  requiredParamCount: number;
+  hasRest: boolean;
+} {
+  const trimmed = rawParams.trim();
+  if (!trimmed) return { params: [], requiredParamCount: 0, hasRest: false };
+
+  const parts: string[] = [];
+  let current = '';
+  let depth = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '(' || ch === '[' || ch === '{' || ch === '<') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}' || ch === '>') depth = Math.max(0, depth - 1);
+    if (ch === ',' && depth === 0) {
+      parts.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) parts.push(current.trim());
+
+  let requiredParamCount = 0;
+  let hasRest = false;
+  const cleanParams: string[] = [];
+  for (const part of parts) {
+    if (!part) continue;
+    const isRest = part.startsWith('...');
+    if (isRest) hasRest = true;
+    const nameMatch = part.replace(/^\.\.\./, '').match(/^([A-Za-z_$][\w$]*)/);
+    const paramName = nameMatch ? nameMatch[1] : part.slice(0, 24);
+    const isOptional =
+      isRest ||
+      part.includes('=') ||
+      /^[A-Za-z_$][\w$]*\s*\?/.test(part);
+    if (!isOptional) {
+      requiredParamCount++;
+    }
+    cleanParams.push(isRest ? `...${paramName}` : paramName);
+  }
+  return { params: cleanParams, requiredParamCount, hasRest };
+}
+
+function resolveRelativeImportPath(fromPath: string, importSource: string, allPaths: Set<string>): string | null {
+  if (!importSource) return null;
+  let candidate = importSource.trim();
+  if (candidate.startsWith('@/')) {
+    candidate = `src/${candidate.slice(2)}`;
+  } else if (candidate.startsWith('./') || candidate.startsWith('../')) {
+    const fromParts = fromPath.split('/').slice(0, -1);
+    for (const seg of candidate.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') fromParts.pop();
+      else fromParts.push(seg);
+    }
+    candidate = fromParts.join('/');
+  } else {
+    return null;
+  }
+
+  const attempts = [
+    candidate,
+    `${candidate}.ts`,
+    `${candidate}.tsx`,
+    `${candidate}.js`,
+    `${candidate}.jsx`,
+    `${candidate}/index.ts`,
+    `${candidate}/index.tsx`,
+    `${candidate}/index.js`,
+  ];
+  for (const a of attempts) {
+    if (allPaths.has(a)) return a;
+    if (a.startsWith('src/') && allPaths.has(a.slice(4))) return a.slice(4);
+  }
+  return null;
+}
+
+function extractInlineScriptContent(html: string): string {
+  const parts: string[] = [];
+  for (const m of html.matchAll(/<script\b(?![^>]*\bsrc\s*=)(?![^>]*application\/json)[^>]*>([\s\S]*?)<\/script>/gi)) {
+    if (m[1]?.trim()) parts.push(m[1]);
+  }
+  return parts.join('\n');
+}
+
+function pushUnique(target: string[], value: string, limit = 60): void {
+  const v = value.trim();
+  if (!v || target.length >= limit) return;
+  if (!target.includes(v)) target.push(v);
+}
+
+/**
+ * Lightweight AST-style Symbol & Dependency Map builder (browser-safe, zero Node dependencies).
+ * Parses JS/TS/TSX/HTML/CSS files into exports, function signatures, globals, state keys,
+ * event listeners/emits, DOM IDs, and cross-file dependency edges so follow-up edits
+ * scale cleanly to 50,000+ lines with surgical context injection.
+ */
+export function buildProjectSymbolGraph(files: VirtualFiles): ProjectSymbolGraph {
+  const orderedPaths = orderScriptDependencies(
+    Object.keys(files).filter(k => typeof files[k] === 'string')
+  );
+  const pathSet = new Set(orderedPaths);
+  const entries: Record<string, FileSymbolEntry> = {};
+  const globalProviders: Record<string, string> = {};
+  const exportProviders: Record<string, string[]> = {};
+  const domIdProviders: Record<string, string[]> = {};
+  const eventListenersMap: Record<string, string[]> = {};
+  const eventEmitsMap: Record<string, string[]> = {};
+  let totalLines = 0;
+
+  for (const path of orderedPaths) {
+    const raw = files[path] || '';
+    const lineCount = raw ? raw.split(/\r?\n/).length : 0;
+    totalLines += lineCount;
+
+    const isHtml = /\.html?$/i.test(path);
+    const isCss = /\.css$/i.test(path);
+    const isJson = /\.json$/i.test(path);
+    const codeSrc = isHtml ? extractInlineScriptContent(raw) : isCss || isJson ? '' : raw;
+    const scanSrc = codeSrc ? stripJsCommentsPreserveLines(codeSrc) : '';
+
+    const exports: string[] = [];
+    const functions: SymbolFunctionSignature[] = [];
+    const globals: string[] = [];
+    const imports: FileImportEdge[] = [];
+    const stateKeys: string[] = [];
+    const eventListeners: string[] = [];
+    const eventEmits: string[] = [];
+    const domIdsDeclared: string[] = [];
+    const domIdsReferenced: string[] = [];
+    const referencedGlobals: string[] = [];
+
+    const addFn = (sig: SymbolFunctionSignature) => {
+      const existing = functions.find(f => f.name === sig.name && Boolean(f.isGlobal) === Boolean(sig.isGlobal));
+      if (existing) {
+        if (sig.isExported) existing.isExported = true;
+        return;
+      }
+      if (functions.length < 48) functions.push(sig);
+    };
+
+    // DOM IDs declared in HTML
+    if (isHtml) {
+      for (const m of raw.matchAll(/\bid\s*=\s*["']([^"'${}\s]+)["']/gi)) {
+        const id = m[1].trim();
+        pushUnique(domIdsDeclared, id, 120);
+        if (!domIdProviders[id]) domIdProviders[id] = [];
+        pushUnique(domIdProviders[id], path, 12);
+      }
+    }
+
+    if (scanSrc) {
+      // Dynamic DOM IDs declared inside JS/JSX/TSX
+      for (const m of scanSrc.matchAll(/\bid\s*=\s*["']([^"'${}\s]+)["']/gi)) {
+        const id = m[1].trim();
+        pushUnique(domIdsDeclared, id, 120);
+        if (!domIdProviders[id]) domIdProviders[id] = [];
+        pushUnique(domIdProviders[id], path, 12);
+      }
+      for (const m of scanSrc.matchAll(/\.id\s*=\s*["']([A-Za-z_][A-Za-z0-9_-]*)["']/g)) {
+        const id = m[1].trim();
+        pushUnique(domIdsDeclared, id, 120);
+        if (!domIdProviders[id]) domIdProviders[id] = [];
+        pushUnique(domIdProviders[id], path, 12);
+      }
+      for (const m of scanSrc.matchAll(/setAttribute\(\s*["']id["']\s*,\s*["']([A-Za-z_][A-Za-z0-9_-]*)["']\s*\)/g)) {
+        const id = m[1].trim();
+        pushUnique(domIdsDeclared, id, 120);
+        if (!domIdProviders[id]) domIdProviders[id] = [];
+        pushUnique(domIdProviders[id], path, 12);
+      }
+
+      // DOM ID references
+      for (const m of scanSrc.matchAll(/document\.getElementById\(\s*["']([A-Za-z_][A-Za-z0-9_-]*)["']\s*\)/g)) {
+        pushUnique(domIdsReferenced, m[1], 100);
+      }
+      for (const m of scanSrc.matchAll(/document\.querySelector(?:All)?\(\s*["']#([A-Za-z_][A-Za-z0-9_-]*)["']\s*\)/g)) {
+        pushUnique(domIdsReferenced, m[1], 100);
+      }
+
+      // Imports
+      for (const m of scanSrc.matchAll(
+        /\bimport\s+(?:type\s+)?(?:([A-Za-z_$][\w$]*)\s*,?\s*)?(?:\*\s+as\s+([A-Za-z_$][\w$]*)|\{([^}]*)\})?\s*from\s*["']([^"']+)["']/g
+      )) {
+        const specifiers: string[] = [];
+        if (m[1]) specifiers.push('default');
+        if (m[2]) specifiers.push('*');
+        if (m[3]) {
+          for (const part of m[3].split(',')) {
+            const clean = part.replace(/\btype\s+/, '').trim();
+            if (!clean) continue;
+            const origName = clean.split(/\s+as\s+/i)[0].trim();
+            if (origName) specifiers.push(origName);
+          }
+        }
+        const source = m[4].trim();
+        imports.push({
+          source,
+          specifiers,
+          resolvedPath: resolveRelativeImportPath(path, source, pathSet),
+        });
+      }
+
+      // Exports (functions, classes, const/let/var, interfaces/types, default, named blocks)
+      for (const m of scanSrc.matchAll(
+        /\bexport\s+(default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)?\s*(?:<[^>]*>)?\s*\(([^)]*)\)/g
+      )) {
+        const isDefault = Boolean(m[1]);
+        const name = (m[2] || (isDefault ? 'default' : '')).trim();
+        if (!name) continue;
+        const parsed = parseParamList(m[3] || '');
+        pushUnique(exports, name);
+        if (isDefault && name !== 'default') pushUnique(exports, 'default');
+        addFn({
+          name,
+          params: parsed.params,
+          requiredParamCount: parsed.requiredParamCount,
+          hasRest: parsed.hasRest,
+          signature: `${name}(${parsed.params.join(', ')})`,
+          isExported: true,
+        });
+      }
+      for (const m of scanSrc.matchAll(
+        /\bexport\s+(?:default\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:function\s*(?:[A-Za-z_$][\w$]*)?\s*)?\(([^)]*)\)\s*(?:=>|\{)/g
+      )) {
+        const name = m[1];
+        const parsed = parseParamList(m[2] || '');
+        pushUnique(exports, name);
+        addFn({
+          name,
+          params: parsed.params,
+          requiredParamCount: parsed.requiredParamCount,
+          hasRest: parsed.hasRest,
+          signature: `${name}(${parsed.params.join(', ')})`,
+          isExported: true,
+        });
+      }
+      for (const m of scanSrc.matchAll(
+        /\bexport\s+(?:default\s+)?(?:const|let|var|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/g
+      )) {
+        pushUnique(exports, m[1]);
+      }
+      for (const m of scanSrc.matchAll(/\bexport\s*\{([^}]+)\}/g)) {
+        for (const item of m[1].split(',')) {
+          const clean = item.replace(/\btype\s+/, '').trim();
+          if (!clean) continue;
+          const parts = clean.split(/\s+as\s+/i);
+          const exportedName = (parts[1] || parts[0]).trim();
+          if (exportedName) pushUnique(exports, exportedName);
+        }
+      }
+
+      // Top-level & local function declarations
+      for (const m of scanSrc.matchAll(/\b(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/g)) {
+        const name = m[1];
+        if (!name || name === 'if' || name === 'for' || name === 'while') continue;
+        const parsed = parseParamList(m[2] || '');
+        addFn({
+          name,
+          params: parsed.params,
+          requiredParamCount: parsed.requiredParamCount,
+          hasRest: parsed.hasRest,
+          signature: `${name}(${parsed.params.join(', ')})`,
+          isExported: exports.includes(name),
+        });
+      }
+
+      // Global assignments: window.Foo = ... / globalThis.Foo = ...
+      for (const m of scanSrc.matchAll(/\b(?:window|globalThis)\.([A-Za-z_$][\w$]*)\s*=(?!=)/g)) {
+        const g = m[1];
+        if (!g) continue;
+        pushUnique(globals, g);
+        if (!globalProviders[g]) globalProviders[g] = path;
+      }
+
+      // Global method signatures: window.Foo = { bar: function(a, b) } or window.Foo.bar = function(a, b)
+      for (const m of scanSrc.matchAll(
+        /\b(?:window|globalThis)\.([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\s*\(([^)]*)\)|\(([^)]*)\)\s*=>)/g
+      )) {
+        const fullName = `${m[1]}.${m[2]}`;
+        const parsed = parseParamList(m[3] ?? m[4] ?? '');
+        addFn({
+          name: fullName,
+          params: parsed.params,
+          requiredParamCount: parsed.requiredParamCount,
+          hasRest: parsed.hasRest,
+          signature: `${fullName}(${parsed.params.join(', ')})`,
+          isExported: true,
+          isGlobal: true,
+        });
+      }
+      for (const m of scanSrc.matchAll(
+        /\b(?:window|globalThis)\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\s*\(([^)]*)\)|\(([^)]*)\)\s*=>)/g
+      )) {
+        const name = m[1];
+        const parsed = parseParamList(m[2] ?? m[3] ?? '');
+        addFn({
+          name,
+          params: parsed.params,
+          requiredParamCount: parsed.requiredParamCount,
+          hasRest: parsed.hasRest,
+          signature: `${name}(${parsed.params.join(', ')})`,
+          isExported: true,
+          isGlobal: true,
+        });
+      }
+
+      // Global references (reads/calls)
+      for (const m of scanSrc.matchAll(/\b(?:window|globalThis)\.([A-Za-z_$][\w$]*)(?![\w$]|\s*=(?!=))/g)) {
+        pushUnique(referencedGlobals, m[1], 80);
+      }
+
+      // State keys (localStorage, sessionStorage, puter.kv, db.get/set, React useState)
+      for (const m of scanSrc.matchAll(
+        /\b(?:localStorage|sessionStorage|kv|db)\.(?:getItem|setItem|removeItem|get|set|del)\(\s*["']([^"']{1,64})["']/g
+      )) {
+        pushUnique(stateKeys, m[1], 40);
+      }
+      for (const m of scanSrc.matchAll(/\bconst\s*\[\s*([A-Za-z_$][\w$]*)\s*,\s*set[A-Z][\w$]*\s*\]\s*=\s*(?:React\.)?useState\b/g)) {
+        pushUnique(stateKeys, m[1], 40);
+      }
+
+      // Event listeners & emits
+      for (const m of scanSrc.matchAll(/\.addEventListener\(\s*["']([A-Za-z0-9_:.-]+)["']/g)) {
+        const ev = m[1];
+        pushUnique(eventListeners, ev, 40);
+        if (!eventListenersMap[ev]) eventListenersMap[ev] = [];
+        pushUnique(eventListenersMap[ev], path, 12);
+      }
+      for (const m of scanSrc.matchAll(/\bEventBus\.(?:on|once)\(\s*(?:GameEvents\.([A-Z0-9_]+)|["']([A-Za-z0-9_:.-]+)["'])/g)) {
+        const ev = m[1] || m[2];
+        if (!ev) continue;
+        pushUnique(eventListeners, ev, 40);
+        if (!eventListenersMap[ev]) eventListenersMap[ev] = [];
+        pushUnique(eventListenersMap[ev], path, 12);
+      }
+      for (const m of scanSrc.matchAll(/\bEventBus\.emit\(\s*(?:GameEvents\.([A-Z0-9_]+)|["']([A-Za-z0-9_:.-]+)["'])/g)) {
+        const ev = m[1] || m[2];
+        if (!ev) continue;
+        pushUnique(eventEmits, ev, 40);
+        if (!eventEmitsMap[ev]) eventEmitsMap[ev] = [];
+        pushUnique(eventEmitsMap[ev], path, 12);
+      }
+      for (const m of scanSrc.matchAll(/\bworkflow\.emit\(\s*["']([A-Za-z0-9_:.-]+)["']/g)) {
+        const ev = m[1];
+        pushUnique(eventEmits, ev, 40);
+        if (!eventEmitsMap[ev]) eventEmitsMap[ev] = [];
+        pushUnique(eventEmitsMap[ev], path, 12);
+      }
+      for (const m of scanSrc.matchAll(/\bworkflow\.onEvent\(\s*["']([A-Za-z0-9_:.-]+)["']/g)) {
+        const ev = m[1];
+        pushUnique(eventListeners, ev, 40);
+        if (!eventListenersMap[ev]) eventListenersMap[ev] = [];
+        pushUnique(eventListenersMap[ev], path, 12);
+      }
+    }
+
+    for (const exp of exports) {
+      if (!exportProviders[exp]) exportProviders[exp] = [];
+      pushUnique(exportProviders[exp], path, 12);
+    }
+
+    entries[path] = {
+      path,
+      lineCount,
+      exports,
+      functions,
+      globals,
+      imports,
+      stateKeys,
+      eventListeners,
+      eventEmits,
+      domIdsDeclared,
+      domIdsReferenced,
+      referencedGlobals,
+      dependsOn: [],
+      usedBy: [],
+      oneLineSignature: '',
+    };
+  }
+
+  // Second pass: resolve cross-file dependency edges & compact 1-line signatures
+  for (const path of orderedPaths) {
+    const entry = entries[path];
+    const depSet = new Set<string>();
+
+    for (const imp of entry.imports) {
+      if (imp.resolvedPath && imp.resolvedPath !== path) {
+        depSet.add(imp.resolvedPath);
+      }
+    }
+    for (const g of entry.referencedGlobals) {
+      const provider = globalProviders[g];
+      if (provider && provider !== path) {
+        depSet.add(provider);
+      }
+    }
+    for (const ev of entry.eventListeners) {
+      for (const emitterPath of eventEmitsMap[ev] || []) {
+        if (emitterPath !== path) depSet.add(emitterPath);
+      }
+    }
+    for (const id of entry.domIdsReferenced) {
+      for (const owner of domIdProviders[id] || []) {
+        if (owner !== path) depSet.add(owner);
+      }
+    }
+
+    entry.dependsOn = [...depSet];
+    for (const dep of entry.dependsOn) {
+      const target = entries[dep];
+      if (target && !target.usedBy.includes(path)) {
+        target.usedBy.push(path);
+      }
+    }
+  }
+
+  for (const path of orderedPaths) {
+    const e = entries[path];
+    const parts: string[] = [`${e.lineCount}L`];
+    if (e.exports.length > 0) parts.push(`exp:[${e.exports.slice(0, 5).join(',')}${e.exports.length > 5 ? ',…' : ''}]`);
+    if (e.globals.length > 0) parts.push(`globals:[${e.globals.slice(0, 4).join(',')}${e.globals.length > 4 ? ',…' : ''}]`);
+    const topFns = e.functions.slice(0, 4).map(f => f.signature);
+    if (topFns.length > 0) parts.push(`fn:[${topFns.join('; ')}${e.functions.length > 4 ? '; …' : ''}]`);
+    if (e.stateKeys.length > 0) parts.push(`state:[${e.stateKeys.slice(0, 3).join(',')}]`);
+    if (e.eventListeners.length > 0 || e.eventEmits.length > 0) {
+      const evs = [...new Set([...e.eventEmits, ...e.eventListeners])].slice(0, 3);
+      parts.push(`events:[${evs.join(',')}]`);
+    }
+    if (e.dependsOn.length > 0) parts.push(`deps:[${e.dependsOn.slice(0, 3).join(',')}]`);
+    e.oneLineSignature = parts.join(' · ');
+  }
+
+  return {
+    files: entries,
+    orderedPaths,
+    totalLines,
+    globalProviders,
+    exportProviders,
+    domIdProviders,
+    eventListenersMap,
+    eventEmitsMap,
+  };
+}
+
+export interface AssemblerIssue {
+  severity: 'error' | 'warning' | 'info';
+  kind:
+    | 'unresolved_import'
+    | 'unresolved_global'
+    | 'signature_mismatch'
+    | 'missing_dom_id'
+    | 'unmatched_event'
+    | 'syntax_guard';
+  file: string;
+  symbol: string;
+  message: string;
+}
+
+export interface AssemblerReport {
+  ok: boolean;
+  files: VirtualFiles;
+  issues: AssemblerIssue[];
+  repairedFiles: string[];
+  fixesApplied: string[];
+  missingDomIds: string[];
+  unresolvedImports: string[];
+  unresolvedGlobals: string[];
+  signatureMismatches: string[];
+  symbolGraph: ProjectSymbolGraph;
+  summary: string;
+}
+
+/**
+ * Dedicated Assembler Tool that sits between specialized multi-writers (gameplay, visuals,
+ * audio/feel, store, views) and the preview sandbox. Cross-checks imports, exports,
+ * function signatures, event contracts, and DOM IDs against buildProjectSymbolGraph().
+ */
+export function assembleProjectFiles(
+  files: VirtualFiles,
+  options?: {
+    architectureContract?: ParsedArchitectureContract | null;
+    callbacks?: AiRequestCallbacks;
+    creationType?: CreationType;
+  }
+): AssemblerReport {
+  let working: VirtualFiles = { ...files };
+  const fixesApplied: string[] = [];
+  const repairedSet = new Set<string>();
+  const issues: AssemblerIssue[] = [];
+
+  // 1) Run DOM ID alignment & classic script-order repair on HTML/JS projects
+  const domRepair = verifyAndRepairCrossFileSymbolsAndDomIds(
+    working,
+    options?.architectureContract,
+    options?.callbacks
+  );
+  if (domRepair.fixesApplied.length > 0) {
+    for (const [k, v] of Object.entries(domRepair.files)) {
+      if (working[k] !== v) repairedSet.add(k);
+    }
+    working = domRepair.files;
+    fixesApplied.push(...domRepair.fixesApplied);
+  }
+
+  // 2) Build AST Symbol & Dependency Map for full cross-file verification
+  const graph = buildProjectSymbolGraph(working);
+  const allExports = new Map<string, Set<string>>();
+  const globalFnSigs = new Map<string, SymbolFunctionSignature>();
+
+  for (const [fp, entry] of Object.entries(graph.files)) {
+    allExports.set(fp, new Set(entry.exports));
+    for (const fn of entry.functions) {
+      if (fn.isGlobal || fn.isExported) {
+        globalFnSigs.set(fn.name, fn);
+      }
+    }
+  }
+
+  const unresolvedImports: string[] = [];
+  const unresolvedGlobals: string[] = [];
+  const signatureMismatches: string[] = [];
+  const missingDomIds: string[] = [];
+
+  const isHtmlProject = Boolean(working['index.html'] && !isReactVirtualProject(working));
+
+  for (const fp of graph.orderedPaths) {
+    const entry = graph.files[fp];
+    const raw = working[fp] || '';
+    const scanSrc = /\.html?$/i.test(fp)
+      ? stripJsCommentsPreserveLines(extractInlineScriptContent(raw))
+      : /\.(?:js|jsx|ts|tsx|mjs)$/i.test(fp)
+        ? stripJsCommentsPreserveLines(raw)
+        : '';
+
+    // 2a) Check relative imports & named specifiers
+    for (const imp of entry.imports) {
+      const isRelative = imp.source.startsWith('./') || imp.source.startsWith('../') || imp.source.startsWith('@/');
+      if (!isRelative) continue;
+      if (!imp.resolvedPath) {
+        const msg = `${fp}: unresolved import "${imp.source}"`;
+        unresolvedImports.push(msg);
+        issues.push({
+          severity: 'error',
+          kind: 'unresolved_import',
+          file: fp,
+          symbol: imp.source,
+          message: msg,
+        });
+        continue;
+      }
+      const targetExports = allExports.get(imp.resolvedPath);
+      if (targetExports && targetExports.size > 0) {
+        for (const spec of imp.specifiers) {
+          if (spec === '*' || spec === 'default') continue;
+          if (!targetExports.has(spec)) {
+            const msg = `${fp}: "${spec}" is not exported by ${imp.resolvedPath}`;
+            unresolvedImports.push(msg);
+            issues.push({
+              severity: 'warning',
+              kind: 'unresolved_import',
+              file: fp,
+              symbol: spec,
+              message: msg,
+            });
+          }
+        }
+      }
+    }
+
+    // 2b) Check cross-file window.<Global> references in classic JS/HTML projects
+    if (isHtmlProject) {
+      for (const g of entry.referencedGlobals) {
+        if (KNOWN_BROWSER_AND_RUNTIME_GLOBALS.has(g) || KNOWN_GLOBAL_CONTAINERS.has(g)) continue;
+        if (g.startsWith('__') || g.startsWith('on')) continue;
+        if (graph.globalProviders[g]) continue;
+        // Skip references guarded with typeof or optional chaining in the same file
+        const escaped = g.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (
+          new RegExp(`typeof\\s+window\\.${escaped}|window\\.${escaped}\\s*(?:&&|\\?\\.|\\|\\||\\?)`).test(
+            scanSrc
+          )
+        ) {
+          continue;
+        }
+        const msg = `${fp}: window.${g} is referenced without a provider definition`;
+        unresolvedGlobals.push(msg);
+        issues.push({
+          severity: 'warning',
+          kind: 'unresolved_global',
+          file: fp,
+          symbol: `window.${g}`,
+          message: msg,
+        });
+      }
+
+      // 2c) Check missing DOM IDs that were neither declared in HTML nor dynamically created in JS
+      for (const id of entry.domIdsReferenced) {
+        if (graph.domIdProviders[id]?.length) continue;
+        if (!missingDomIds.includes(id)) {
+          missingDomIds.push(id);
+          issues.push({
+            severity: 'warning',
+            kind: 'missing_dom_id',
+            file: fp,
+            symbol: `#${id}`,
+            message: `${fp}: DOM element "#${id}" is referenced but not declared in any HTML/JS file`,
+          });
+        }
+      }
+    }
+
+    // 2d) Check obvious function-call arity mismatches against known cross-file global/exported signatures
+    if (scanSrc) {
+      for (const [fnName, sig] of globalFnSigs.entries()) {
+        if (sig.requiredParamCount === 0) continue;
+        if (entry.exports.includes(fnName) || entry.globals.includes(fnName.split('.')[0])) continue;
+        const escapedFn = fnName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const callRe = new RegExp(`(?:^|[^.\\w$])(?:window\\.)?${escapedFn}\\s*\\(([^()]{0,180})\\)`, 'g');
+        let m: RegExpExecArray | null;
+        while ((m = callRe.exec(scanSrc)) !== null) {
+          const rawArgs = (m[1] || '').trim();
+          const argCount = rawArgs ? parseParamList(rawArgs).params.length : 0;
+          if (argCount < sig.requiredParamCount) {
+            const msg = `${fp}: call ${fnName}(${argCount} arg${argCount === 1 ? '' : 's'}) expects at least ${sig.requiredParamCount} (${sig.signature})`;
+            if (!signatureMismatches.includes(msg)) {
+              signatureMismatches.push(msg);
+              issues.push({
+                severity: 'warning',
+                kind: 'signature_mismatch',
+                file: fp,
+                symbol: fnName,
+                message: msg,
+              });
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // 2e) Surface unmatched EventBus events (info level — helpful for diagnostics without blocking)
+  for (const [ev, emitters] of Object.entries(graph.eventEmitsMap)) {
+    if (!graph.eventListenersMap[ev]?.length && emitters.length > 0) {
+      issues.push({
+        severity: 'info',
+        kind: 'unmatched_event',
+        file: emitters[0],
+        symbol: ev,
+        message: `Event "${ev}" is emitted in ${emitters.join(', ')} with no registered listener`,
+      });
+    }
+  }
+
+  const errorCount = issues.filter(i => i.severity === 'error').length;
+  const warningCount = issues.filter(i => i.severity === 'warning').length;
+  const ok = errorCount === 0;
+  const summary = ok
+    ? warningCount === 0
+      ? `Assembler OK · ${graph.orderedPaths.length} files (${graph.totalLines} lines), 0 issues`
+      : `Assembler OK with ${warningCount} warning(s) · ${fixesApplied.length} auto-fix(es)`
+    : `Assembler flagged ${errorCount} error(s) and ${warningCount} warning(s)`;
+
+  return {
+    ok,
+    files: working,
+    issues,
+    repairedFiles: [...repairedSet],
+    fixesApplied,
+    missingDomIds,
+    unresolvedImports,
+    unresolvedGlobals,
+    signatureMismatches,
+    symbolGraph: graph,
+    summary,
+  };
+}
+
+export interface RootCauseDiagnosis {
+  file: string;
+  rootCause: string;
+  patchInstruction: string;
+  formatted: string;
+  connectedFiles: string[];
+  symbolGraph: ProjectSymbolGraph;
+}
+
+/**
+ * Fast Root-Cause Diagnostician Tool.
+ * Reads an exact runtime console / AI Test / compile error plus buildProjectSymbolGraph()
+ * and emits a surgical 3-line diagnosis (exact file, exact root cause, minimal patch instruction)
+ * BEFORE invoking the code patcher.
+ */
+export function diagnoseRootCause(
+  errorMessage: string,
+  files: VirtualFiles,
+  options?: { symbolGraph?: ProjectSymbolGraph }
+): RootCauseDiagnosis {
+  const err = String(errorMessage || 'Unknown runtime error').trim();
+  const graph = options?.symbolGraph ?? buildProjectSymbolGraph(files);
+  const paths = graph.orderedPaths;
+
+  let file =
+    paths.find(p => p === 'gameplay.js' || p === 'app.js' || p === 'App.tsx' || p === 'src/App.tsx') ||
+    paths.find(p => /\.js|\.tsx?$/i.test(p)) ||
+    paths[0] ||
+    'index.html';
+
+  // 1) Extract explicit filename or data-unstoppable-file / data-app-file hint from stack trace
+  for (const fp of paths) {
+    const base = fp.split('/').pop() || fp;
+    if (err.includes(fp) || (base.length >= 4 && err.includes(base))) {
+      file = fp;
+      break;
+    }
+  }
+
+  let rootCause = err.replace(/\s+/g, ' ').slice(0, 180);
+  let patchInstruction = `Inspect ${file} near the failing call and guard nullable references or missing definitions cleanly without rewriting unrelated code.`;
+
+  // 2) Pattern-based root-cause + dependency-map lookup
+  const refMatch = err.match(/(?:ReferenceError:\s*)?([A-Za-z_$][\w$]*)\s+is not defined/i);
+  const notFnMatch = err.match(/(?:TypeError:\s*)?(?:[\w.]+\.)?([A-Za-z_$][\w$]*)\s+is not a function/i);
+  const nullPropMatch = err.match(/Cannot read propert(?:y|ies) of (null|undefined)(?:\s*\(reading\s*['"]([^'"]+)['"]\))?/i);
+  const domMissMatch = err.match(/(?:missing|not found|null)[^\n#]*#([A-Za-z_][A-Za-z0-9_-]*)/i);
+  const moduleMissMatch = err.match(/Cannot find module\s+['"]([^'"]+)['"]|does not provide an export named\s+['"]([^'"]+)['"]/i);
+
+  if (refMatch) {
+    const sym = refMatch[1];
+    const provider = graph.globalProviders[sym] || graph.exportProviders[sym]?.[0];
+    const consumer = paths.find(p => {
+      const e = graph.files[p];
+      return e.referencedGlobals.includes(sym) || (files[p] || '').includes(sym);
+    });
+    if (consumer) file = consumer;
+    if (provider && provider !== file) {
+      rootCause = `ReferenceError: "${sym}" is defined in ${provider} but referenced in ${file} before load or without window.${sym}.`;
+      patchInstruction = `Ensure ${provider} loads before ${file} (or call window.${sym} with a safe existence guard) in ${file}.`;
+    } else {
+      rootCause = `ReferenceError: "${sym}" is referenced in ${file} without being declared or imported.`;
+      patchInstruction = `Declare/import "${sym}" or remove the dangling reference/listener to "${sym}" in ${file}.`;
+    }
+  } else if (notFnMatch) {
+    const fn = notFnMatch[1];
+    const owner = paths.find(p => (files[p] || '').includes(`.${fn}`) || (files[p] || '').includes(`${fn}(`));
+    if (owner) file = owner;
+    const provider = graph.exportProviders[fn]?.[0] || paths.find(p => graph.files[p].functions.some(f => f.name === fn || f.name.endsWith(`.${fn}`)));
+    rootCause = `TypeError: "${fn}" is not a callable function in ${file}${provider && provider !== file ? ` (provided by ${provider})` : ''}.`;
+    patchInstruction = `Guard with typeof ${fn} === 'function' before calling, or align the exported method name${provider && provider !== file ? ` between ${provider} and ${file}` : ''}.`;
+  } else if (domMissMatch) {
+    const id = domMissMatch[1];
+    const refFile = paths.find(p => graph.files[p].domIdsReferenced.includes(id));
+    if (graph.domIdProviders[id]?.length) {
+      file = refFile || file;
+      rootCause = `DOM element "#${id}" exists in ${graph.domIdProviders[id][0]} but ${file} accessed it before mount or with wrong timing.`;
+      patchInstruction = `Defer "#${id}" lookup inside DOMContentLoaded / mount hook and null-check before binding in ${file}.`;
+    } else {
+      file = paths.includes('index.html') ? 'index.html' : refFile || file;
+      rootCause = `DOM element "#${id}" is referenced in ${refFile || file} but missing from index.html.`;
+      patchInstruction = `Add the missing id="${id}" element in index.html (or guard the lookup in ${refFile || file}).`;
+    }
+  } else if (nullPropMatch) {
+    const kind = nullPropMatch[1];
+    const prop = nullPropMatch[2] || 'property';
+    rootCause = `TypeError: reading "${prop}" on ${kind} in ${file} (likely uninitialized DOM element, entity, or async state).`;
+    patchInstruction = `Add a null/optional check before accessing ".${prop}" in ${file} and ensure DOM queries run after DOMContentLoaded.`;
+  } else if (moduleMissMatch) {
+    const missing = moduleMissMatch[1] || moduleMissMatch[2];
+    rootCause = `Module/export mismatch for "${missing}" referenced in ${file}.`;
+    patchInstruction = `Fix the import path or add the missing named export "${missing}" matching the symbol map.`;
+  } else if (/reuse a post process|attach(?:ed|ing)?\s+post[- ]?process\s+twice|post[- ]?process.*already attached/i.test(err)) {
+    file = paths.includes('engine.js') ? 'engine.js' : file;
+    rootCause = `Babylon post-processing pipeline was attached twice without disposing the previous instance.`;
+    patchInstruction = `Dispose any existing post-process / DefaultRenderingPipeline before attaching a new one to the camera in ${file}.`;
+  } else if (/AudioContext|autoplay|play\(\) failed/i.test(err)) {
+    file = paths.includes('audioShaders.js') ? 'audioShaders.js' : file;
+    rootCause = `Web Audio / media playback was triggered before a user gesture or without try/catch protection.`;
+    patchInstruction = `Resume AudioContext lazily inside a click/keydown handler wrapped in try/catch in ${file}.`;
+  } else if (/SyntaxError|Unexpected token|Unexpected end of input/i.test(err)) {
+    rootCause = `JavaScript syntax error (unbalanced brace, broken regex, or TS syntax in classic JS) in ${file}.`;
+    patchInstruction = `Balance brackets/quotes, replace any TypeScript annotations with plain JS, and escape regex literals in ${file}.`;
+  } else if (/score|hud|no.*change|static|blank|black\s*screen/i.test(err)) {
+    file = paths.includes('gameplay.js') ? 'gameplay.js' : file;
+    rootCause = `Active gameplay loop or HUD counter (#hud-score / [data-score]) did not update on action input in ${file}.`;
+    patchInstruction = `Ensure Space/Click triggers hits/pickups/goals near the player and immediately writes the updated numeric score to #hud-score and [data-score] in ${file}.`;
+  }
+
+  const entry = graph.files[file];
+  const connected = entry
+    ? [file, ...entry.dependsOn.filter(p => p !== file), ...entry.usedBy.filter(p => p !== file)].slice(0, 2)
+    : paths.slice(0, 2);
+
+  const formatted = [
+    `FILE: ${file}`,
+    `ROOT CAUSE: ${rootCause}`,
+    `PATCH: ${patchInstruction}`,
+  ].join('\n');
+
+  return {
+    file,
+    rootCause,
+    patchInstruction,
+    formatted,
+    connectedFiles: [...new Set(connected)],
+    symbolGraph: graph,
+  };
+}
+
 export function buildSurgicalFileContext(
   files: VirtualFiles,
   prompt: string,
@@ -3718,62 +5271,90 @@ export function buildSurgicalFileContext(
   isSurgical: boolean;
   fullFiles: string[];
   summaryOnlyFiles: string[];
+  symbolGraph: ProjectSymbolGraph;
 } {
-  const allPaths = orderScriptDependencies(Object.keys(files));
+  const graph = buildProjectSymbolGraph(files);
+  const allPaths = graph.orderedPaths;
   const cleanTarget = (selectedTarget || '').replace(/^\[Selected:\s*|\]$/gi, '').trim();
   const hasExplicitTarget = Boolean(cleanTarget || (activeFilePath && files[activeFilePath]));
 
-  if (allPaths.length <= 3 && !hasExplicitTarget) {
+  // Always include full code for very small projects (<3 files & <450 lines) unless a target is specified
+  if (allPaths.length <= 1 || (allPaths.length <= 3 && graph.totalLines < 450 && !hasExplicitTarget)) {
     return {
       contextText: `CURRENT VIRTUAL CODEBASE:\n${formatVirtualFilesForPrompt(files)}`,
       isSurgical: false,
       fullFiles: allPaths,
       summaryOnlyFiles: [],
+      symbolGraph: graph,
     };
   }
 
-  if (allPaths.length <= 1) {
-    return {
-      contextText: `CURRENT VIRTUAL CODEBASE:\n${formatVirtualFilesForPrompt(files)}`,
-      isSurgical: false,
-      fullFiles: allPaths,
-      summaryOnlyFiles: [],
-    };
-  }
+  const scores = new Map<string, number>();
+  for (const p of allPaths) scores.set(p, 0);
+  const bump = (p: string, amount: number) => {
+    if (files[p]) scores.set(p, (scores.get(p) || 0) + amount);
+  };
 
-  const chosen = new Set<string>();
+  if (activeFilePath && files[activeFilePath]) bump(activeFilePath, 25);
+
   const targetTokens = cleanTarget
     .split(/[.#\s:>+[\]=()"']+/)
     .map(t => t.trim())
     .filter(t => t.length >= 2);
-
   if (targetTokens.length > 0) {
     for (const p of allPaths) {
       const content = files[p] || '';
-      if (targetTokens.some(tok => content.includes(tok))) {
-        chosen.add(p);
-        if (chosen.size >= 2) break;
+      for (const tok of targetTokens) {
+        if (content.includes(tok)) bump(p, 20);
       }
     }
   }
 
-  if (chosen.size < 2 && activeFilePath && files[activeFilePath]) {
-    chosen.add(activeFilePath);
+  // Score against prompt keywords using the AST Symbol & Dependency Map
+  const promptTokens = [
+    ...new Set(
+      prompt
+        .toLowerCase()
+        .split(/[^a-z0-9_#-]+/)
+        .filter(t => t.length >= 3 && !/^(the|and|for|with|this|that|from|add|fix|make|update|change|into|use|your|please|have|will)$/.test(t))
+    ),
+  ].slice(0, 24);
+
+  for (const p of allPaths) {
+    const e = graph.files[p];
+    const pLower = p.toLowerCase();
+    for (const tok of promptTokens) {
+      if (pLower.includes(tok)) bump(p, 10);
+      if (e.exports.some(x => x.toLowerCase().includes(tok))) bump(p, 8);
+      if (e.globals.some(x => x.toLowerCase().includes(tok))) bump(p, 8);
+      if (e.functions.some(f => f.name.toLowerCase().includes(tok))) bump(p, 7);
+      if (e.stateKeys.some(s => s.toLowerCase().includes(tok))) bump(p, 6);
+      if (e.eventListeners.some(ev => ev.toLowerCase().includes(tok)) || e.eventEmits.some(ev => ev.toLowerCase().includes(tok))) {
+        bump(p, 5);
+      }
+      if (e.domIdsDeclared.some(id => id.toLowerCase().includes(tok)) || e.domIdsReferenced.some(id => id.toLowerCase().includes(tok))) {
+        bump(p, 5);
+      }
+    }
   }
 
-  if (chosen.size < 2) {
-    if (/\b(css|style|styles|font|color|theme|border|radius|layout|gradient|spacing|padding|dark\s*mode)\b/i.test(prompt)) {
-      const cssFile = allPaths.find(p => /\.css$/i.test(p));
-      if (cssFile) chosen.add(cssFile);
-    }
-    if (/\b(html|meta|viewport|header|navbar|title|seo|head|tag)\b/i.test(prompt)) {
-      const htmlFile = allPaths.find(p => /^index\.html?$/i.test(p));
-      if (htmlFile) chosen.add(htmlFile);
-    }
+  if (/\b(css|style|styles|font|color|theme|border|radius|layout|gradient|spacing|padding|dark\s*mode)\b/i.test(prompt)) {
+    const cssFile = allPaths.find(p => /\.css$/i.test(p));
+    if (cssFile) bump(cssFile, 14);
+  }
+  if (/\b(html|meta|viewport|header|navbar|title|seo|head|tag)\b/i.test(prompt)) {
+    const htmlFile = allPaths.find(p => /^index\.html?$/i.test(p));
+    if (htmlFile) bump(htmlFile, 14);
   }
 
+  // Pick top file first, then boost its 1-hop directly connected dependencies/consumers for the 2nd slot
+  const rankedInitial = [...allPaths].sort((a, b) => (scores.get(b) || 0) - (scores.get(a) || 0));
   const fallbackOrder = [
+    'gameplay.js',
+    'entities.js',
     'app.js',
+    'views.js',
+    'store.js',
     'App.tsx',
     'src/App.tsx',
     'components.js',
@@ -3782,17 +5363,31 @@ export function buildSurgicalFileContext(
     'index.html',
     ...allPaths,
   ];
-  for (const candidate of fallbackOrder) {
-    if (chosen.size >= 2) break;
-    if (files[candidate]) chosen.add(candidate);
+  const primary =
+    (scores.get(rankedInitial[0]) || 0) > 0
+      ? rankedInitial[0]
+      : fallbackOrder.find(p => Boolean(files[p])) || allPaths[0];
+
+  const primaryEntry = graph.files[primary];
+  if (primaryEntry) {
+    for (const dep of primaryEntry.dependsOn) bump(dep, 6);
+    for (const usr of primaryEntry.usedBy) bump(usr, 5);
   }
 
-  const fullFiles = [...chosen].slice(0, 2);
+  const rankedFinal = [...allPaths].sort((a, b) => (scores.get(b) || 0) - (scores.get(a) || 0));
+  const chosen = [primary];
+  for (const candidate of [...rankedFinal, ...fallbackOrder]) {
+    if (chosen.length >= 2) break;
+    if (files[candidate] && !chosen.includes(candidate)) chosen.push(candidate);
+  }
+
+  const fullFiles = chosen.slice(0, 2);
   const summaryOnlyFiles = allPaths.filter(p => !fullFiles.includes(p));
 
   const treeLines = allPaths.map(p => {
-    const marker = fullFiles.includes(p) ? '[FULL CODE BELOW]' : '[SUMMARY]';
-    return `- ${p} ${marker} — ${summarizeVirtualFileOneLine(p, files[p] || '')}`;
+    const marker = fullFiles.includes(p) ? '[FULL CODE BELOW]' : '[SIGNATURE]';
+    const sig = graph.files[p]?.oneLineSignature || summarizeVirtualFileOneLine(p, files[p] || '');
+    return `- ${p} ${marker} — ${sig}`;
   });
 
   const fullFilesBlock = fullFiles
@@ -3800,13 +5395,14 @@ export function buildSurgicalFileContext(
     .join('\n\n');
 
   const targetBanner = cleanTarget ? `SELECTED ELEMENT / MESH TARGET: "${cleanTarget}"\n` : '';
-  const contextText = `${targetBanner}COMPACT PROJECT FILE TREE MAP (${allPaths.length} files total):\n${treeLines.join('\n')}\n\nTARGETED FULL FILE(S) TO EDIT:\n${fullFilesBlock}`;
+  const contextText = `${targetBanner}AST SYMBOL & DEPENDENCY MAP (${allPaths.length} files, ${graph.totalLines} lines total):\n${treeLines.join('\n')}\n\nTARGETED CONNECTED FILE(S) TO EDIT:\n${fullFilesBlock}`;
 
   return {
     contextText,
     isSurgical: summaryOnlyFiles.length > 0,
     fullFiles,
     summaryOnlyFiles,
+    symbolGraph: graph,
   };
 }
 
@@ -4542,10 +6138,15 @@ DIFF-BASED PATCH FORMAT (DEFAULT — 5X FASTER):
         }
 
         if (!diffMatchFailed && (changedPaths.length > 0 || parsed.deleted.length > 0)) {
-          callbacks?.onStepPhase?.('verify', 'Sanitizing & bundling project');
-          const cleanFiles = finalizeExtractedFiles(
+          callbacks?.onStepPhase?.('verify', 'Assembling & verifying symbols');
+          const sanitizedMerged = finalizeExtractedFiles(
             applyReactHookAutoImports(sanitizeVirtualFiles(merged, effectiveEditType), callbacks)
           );
+          const assembled = assembleProjectFiles(sanitizedMerged, {
+            callbacks,
+            creationType: effectiveEditType,
+          });
+          const cleanFiles = assembled.files;
           const rawBundled = bundleVirtualFiles(cleanFiles, effectiveEditType);
           const bundled =
             !isReactVirtualProject(cleanFiles) ? preFlightSanitizeHtml(rawBundled) : rawBundled;
@@ -5021,15 +6622,14 @@ Emit a concise 3-bullet <blueprint3d> block labeled 📐 3D Blueprint analyzing 
         });
       }
 
-      // Instant local verifier (auto-patches missing DOM IDs / symbol stubs without extra AI calls)
-      callbacks?.onStepPhase?.('verify', 'Verifying DOM IDs & script syntax');
-      const verifiedResult = verifyAndRepairCrossFileSymbolsAndDomIds(
-        workingFiles,
-        null,
-        callbacks
-      );
-      if (verifiedResult.fixesApplied.length > 0) {
-        workingFiles = verifiedResult.files;
+      // Dedicated Assembler Tool (cross-checks imports, exports, signatures & DOM IDs via Symbol Graph)
+      callbacks?.onStepPhase?.('verify', 'Assembling & cross-checking symbols');
+      const assembled = assembleProjectFiles(workingFiles, {
+        callbacks,
+        creationType: effectiveType,
+      });
+      if (assembled.fixesApplied.length > 0 || assembled.repairedFiles.length > 0) {
+        workingFiles = assembled.files;
         workingBundled = !isReactVirtualProject(workingFiles)
           ? preFlightSanitizeHtml(bundleVirtualFiles(workingFiles, effectiveType))
           : bundleVirtualFiles(workingFiles, effectiveType);
@@ -5177,9 +6777,19 @@ export async function repairGameError(
   callbacks?: AiRequestCallbacks,
   files?: VirtualFiles,
   creationType: CreationType = 'app'
-): Promise<{ code?: string; files?: VirtualFiles; error?: string }> {
+): Promise<{ code?: string; files?: VirtualFiles; error?: string; diagnosis?: RootCauseDiagnosis }> {
   try {
+    // Fast Root-Cause Diagnostician step before invoking the patcher
+    const diagFiles: VirtualFiles =
+      files && Object.keys(files).length > 0 ? files : { 'index.html': code };
+    const diagnosis = diagnoseRootCause(errorMessage, diagFiles);
+    callbacks?.onActivity?.({
+      kind: 'plan',
+      text: `🩺 Diagnosis: ${diagnosis.file} — ${diagnosis.rootCause.slice(0, 110)}`,
+    });
+
     if (files && Object.keys(files).length > 0 && !files['index.html']) {
+      const diagContext = buildSurgicalFileContext(files, errorMessage, diagnosis.file);
       const { text: raw } = await callServerChatProxy(
         [
           {
@@ -5190,7 +6800,7 @@ CRITICAL: ALWAYS output the COMPLETE, FULL fixed file content from start to fini
           },
           {
             role: 'user',
-            content: `Compile/runtime error:\n${errorMessage}\n\nCURRENT VIRTUAL CODEBASE:\n${formatVirtualFilesForPrompt(files)}`,
+            content: `ROOT-CAUSE DIAGNOSIS (3-LINE):\n${diagnosis.formatted}\n\nExact error:\n${errorMessage}\n\n${diagContext.contextText}`,
           },
         ],
         callbacks,
@@ -5218,13 +6828,14 @@ CRITICAL: ALWAYS output the COMPLETE, FULL fixed file content from start to fini
           }
         }
         if (changed && !Object.values(merged).some(v => containsDiffMarkers(v))) {
-          const cleanMerged = applyReactHookAutoImports(
-            sanitizeVirtualFiles(merged, creationType),
-            callbacks
+          const assembled = assembleProjectFiles(
+            applyReactHookAutoImports(sanitizeVirtualFiles(merged, creationType), callbacks),
+            { callbacks, creationType }
           );
           return {
-            files: cleanMerged,
-            code: bundleVirtualFiles(cleanMerged, creationType),
+            files: assembled.files,
+            code: bundleVirtualFiles(assembled.files, creationType),
+            diagnosis,
           };
         }
       }
@@ -5235,17 +6846,18 @@ CRITICAL: ALWAYS output the COMPLETE, FULL fixed file content from start to fini
         !Object.values(fallbackParsed.files).some(v => containsDiffMarkers(v))
       ) {
         const merged = { ...files, ...fallbackParsed.files };
-        const cleanMerged = applyReactHookAutoImports(
-          sanitizeVirtualFiles(merged, creationType),
-          callbacks
+        const assembled = assembleProjectFiles(
+          applyReactHookAutoImports(sanitizeVirtualFiles(merged, creationType), callbacks),
+          { callbacks, creationType }
         );
         return {
-          files: cleanMerged,
-          code: bundleVirtualFiles(cleanMerged, creationType),
+          files: assembled.files,
+          code: bundleVirtualFiles(assembled.files, creationType),
+          diagnosis,
         };
       }
 
-      return { error: 'Could not auto-repair project.' };
+      return { error: 'Could not auto-repair project.', diagnosis };
     }
 
     const { text: raw } = await callServerChatProxy(
@@ -5257,7 +6869,7 @@ CRITICAL: ALWAYS output the COMPLETE, FULL fixed file content from start to fini
         },
         {
           role: 'user',
-          content: `Runtime error: ${errorMessage}\n\nHTML CODE:\n${code}`,
+          content: `ROOT-CAUSE DIAGNOSIS (3-LINE):\n${diagnosis.formatted}\n\nRuntime error: ${errorMessage}\n\nHTML CODE:\n${code}`,
         },
       ],
       callbacks,

@@ -33,6 +33,7 @@ import {
 import type { BrandVibeId } from '@/utils/brandVibes';
 import { getCreatorSecretKeyNames } from '@/utils/creatorSecrets';
 import { LANGUAGES, useLanguage } from '@/i18n/LanguageContext';
+import type { LanguageCode } from '@/i18n/translations';
 import { TOUR_TRANSLATIONS } from '@/i18n/tourTranslations';
 import { useProjects } from '@/hooks/useProjects';
 import { useCreatorChannel } from '@/hooks/useCreatorChannel';
@@ -65,8 +66,12 @@ import {
   buildUnstoppableEvolvePrompt,
   bundleUnstoppableGame,
   createDailyChallengeForDate,
+  generateStoryScript,
   getLocalDateKey,
+  matchReferenceVaultPreset,
+  REFERENCE_VAULT_PRESETS,
   runUnstoppablePipeline,
+  shouldOfferStoryCoWriter,
   UNSTOPPABLE_FILES,
   UNSTOPPABLE_GENRE_PRESETS,
   UNSTOPPABLE_SEVEN_ENGINES,
@@ -74,8 +79,11 @@ import {
   type FileVerificationMeta,
   type PipelineStageState,
   type QALoopReport,
+  type ReferenceVaultPreset,
+  type StoryScript,
   type UnstoppableFileName,
 } from '@/services/unstoppableEngine';
+import humanAssetsRaw from '@/data/humanAssets.json';
 import {
   addBuildCredits,
   calculatePromptCost,
@@ -427,6 +435,647 @@ function saveAbuseReport(entry: { appTitle: string; reason: string; details: str
   }
 }
 
+// =============================================================================
+// 7-Tier Creator Rank & Progression System + 100% 11-Language Parity Dictionary
+// =============================================================================
+
+export type CreatorRankId =
+  | 'rookie'
+  | 'builder'
+  | 'architect'
+  | 'pro_creator'
+  | 'master_studio'
+  | 'legend'
+  | 'grandmaster';
+
+export interface CreatorRankTier {
+  id: CreatorRankId;
+  order: number;
+  emoji: string;
+  colorHex: string;
+  buildsMin: number;
+  playsMin: number;
+  remixesMin: number;
+  requiresPublishedOrAdvanced?: boolean;
+  requiresTopFeatured?: boolean;
+  rewardCredits: number;
+  badgeClass: string;
+  avatarFrameClass: string;
+  isFeaturedPlacement: boolean;
+}
+
+export const CREATOR_RANK_TIERS: CreatorRankTier[] = [
+  {
+    id: 'rookie',
+    order: 0,
+    emoji: '🛡️',
+    colorHex: '#94A3B8',
+    buildsMin: 0,
+    playsMin: 0,
+    remixesMin: 0,
+    rewardCredits: 0,
+    badgeClass: 'border-slate-400/70 bg-slate-500/20 text-slate-200 shadow-none',
+    avatarFrameClass: 'ring-1 ring-slate-400/60',
+    isFeaturedPlacement: false,
+  },
+  {
+    id: 'builder',
+    order: 1,
+    emoji: '🌿',
+    colorHex: '#10B981',
+    buildsMin: 2,
+    playsMin: 0,
+    remixesMin: 0,
+    rewardCredits: 3,
+    badgeClass: 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100 shadow-[0_0_12px_rgba(16,185,129,0.45)]',
+    avatarFrameClass: 'ring-2 ring-emerald-400/80 shadow-[0_0_10px_rgba(16,185,129,0.4)]',
+    isFeaturedPlacement: false,
+  },
+  {
+    id: 'architect',
+    order: 2,
+    emoji: '💠',
+    colorHex: '#3B82F6',
+    buildsMin: 5,
+    playsMin: 0,
+    remixesMin: 0,
+    requiresPublishedOrAdvanced: true,
+    rewardCredits: 6,
+    badgeClass: 'border-blue-400/90 bg-blue-500/20 text-blue-100 ring-1 ring-inset ring-sky-200/40 shadow-[0_0_14px_rgba(59,130,246,0.5)]',
+    avatarFrameClass: 'ring-2 ring-blue-400 shadow-[0_0_12px_rgba(59,130,246,0.5)]',
+    isFeaturedPlacement: false,
+  },
+  {
+    id: 'pro_creator',
+    order: 3,
+    emoji: '⚡',
+    colorHex: '#8B5CF6',
+    buildsMin: 12,
+    playsMin: 25,
+    remixesMin: 0,
+    rewardCredits: 10,
+    badgeClass: 'border-violet-400/90 bg-violet-500/25 text-violet-100 shadow-[0_0_16px_rgba(139,92,246,0.65)]',
+    avatarFrameClass: 'ring-2 ring-violet-400 shadow-[0_0_14px_rgba(139,92,246,0.6)]',
+    isFeaturedPlacement: false,
+  },
+  {
+    id: 'master_studio',
+    order: 4,
+    emoji: '👑',
+    colorHex: '#F59E0B',
+    buildsMin: 25,
+    playsMin: 100,
+    remixesMin: 5,
+    rewardCredits: 15,
+    badgeClass: 'border-yellow-300/90 bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 text-slate-950 font-black shadow-[0_0_18px_rgba(245,158,11,0.75)]',
+    avatarFrameClass: 'ring-2 ring-yellow-300 shadow-[0_0_16px_rgba(250,204,21,0.75)]',
+    isFeaturedPlacement: true,
+  },
+  {
+    id: 'legend',
+    order: 5,
+    emoji: '🔥',
+    colorHex: '#EF4444',
+    buildsMin: 50,
+    playsMin: 500,
+    remixesMin: 0,
+    rewardCredits: 25,
+    badgeClass: 'border-orange-400 bg-gradient-to-r from-red-600 via-orange-500 to-red-600 text-white font-black animate-pulse shadow-[0_0_20px_rgba(239,68,68,0.85)]',
+    avatarFrameClass: 'ring-2 ring-orange-400 animate-pulse shadow-[0_0_18px_rgba(249,115,22,0.85)]',
+    isFeaturedPlacement: true,
+  },
+  {
+    id: 'grandmaster',
+    order: 6,
+    emoji: '💎',
+    colorHex: '#06B6D4',
+    buildsMin: 50,
+    playsMin: 500,
+    remixesMin: 0,
+    requiresTopFeatured: true,
+    rewardCredits: 40,
+    badgeClass: 'border-cyan-200 bg-gradient-to-r from-cyan-400 via-pink-500 to-yellow-300 text-slate-950 font-black shadow-[0_0_22px_rgba(6,182,212,0.75),0_0_12px_rgba(236,72,153,0.65)]',
+    avatarFrameClass: 'ring-2 ring-cyan-300 shadow-[0_0_18px_rgba(6,182,212,0.8),0_0_10px_rgba(236,72,153,0.6)]',
+    isFeaturedPlacement: true,
+  },
+];
+
+export interface CreatorProgressionState {
+  buildsCount: number;
+  totalPlays: number;
+  remixesCount: number;
+  isTopFeatured: boolean;
+  hasPublishedOrAdvanced: boolean;
+  claimedRankRewards: CreatorRankId[];
+  updatedAt: number;
+  signature: string;
+}
+
+const CREATOR_PROGRESSION_STORAGE_KEY = 'endlock_creator_progression_v1';
+const CREATOR_PROGRESSION_KV_KEY = 'endlock_creator_progression_v1';
+
+function defaultCreatorProgression(): CreatorProgressionState {
+  return {
+    buildsCount: 0,
+    totalPlays: 0,
+    remixesCount: 0,
+    isTopFeatured: false,
+    hasPublishedOrAdvanced: false,
+    claimedRankRewards: ['rookie'],
+    updatedAt: 0,
+    signature: '',
+  };
+}
+
+function readCreatorProgressionLocal(): CreatorProgressionState {
+  try {
+    const raw = localStorage.getItem(CREATOR_PROGRESSION_STORAGE_KEY);
+    if (!raw) return defaultCreatorProgression();
+    const parsed = JSON.parse(raw) as Partial<CreatorProgressionState>;
+    const claimed = Array.isArray(parsed.claimedRankRewards)
+      ? (Array.from(new Set(['rookie', ...parsed.claimedRankRewards])) as CreatorRankId[])
+      : (['rookie'] as CreatorRankId[]);
+    return {
+      buildsCount: Math.max(0, Number(parsed.buildsCount) || 0),
+      totalPlays: Math.max(0, Number(parsed.totalPlays) || 0),
+      remixesCount: Math.max(0, Number(parsed.remixesCount) || 0),
+      isTopFeatured: Boolean(parsed.isTopFeatured),
+      hasPublishedOrAdvanced: Boolean(parsed.hasPublishedOrAdvanced),
+      claimedRankRewards: claimed,
+      updatedAt: Number(parsed.updatedAt) || 0,
+      signature: typeof parsed.signature === 'string' ? parsed.signature : '',
+    };
+  } catch {
+    return defaultCreatorProgression();
+  }
+}
+
+async function signCreatorProgression(state: Omit<CreatorProgressionState, 'signature'>): Promise<string> {
+  const canonical = `endlock-rank-v1|${state.buildsCount}|${state.totalPlays}|${state.remixesCount}|${state.isTopFeatured ? 1 : 0}|${state.hasPublishedOrAdvanced ? 1 : 0}|${state.claimedRankRewards.slice().sort().join(',')}`;
+  try {
+    const shield = (window as unknown as { ZeroTrustShield?: { hash?: (s: string) => Promise<string> | string } }).ZeroTrustShield;
+    if (shield && typeof shield.hash === 'function') {
+      const h = await Promise.resolve(shield.hash(canonical));
+      if (h) return String(h);
+    }
+  } catch {
+    // fallback to Web Crypto SHA-256
+  }
+  return computeSha256Hex(canonical);
+}
+
+async function writeCreatorProgressionSigned(next: Omit<CreatorProgressionState, 'signature'>): Promise<CreatorProgressionState> {
+  const signature = await signCreatorProgression(next);
+  const signed: CreatorProgressionState = { ...next, signature, updatedAt: Date.now() };
+  try {
+    localStorage.setItem(CREATOR_PROGRESSION_STORAGE_KEY, JSON.stringify(signed));
+  } catch {
+    // ignore storage quota errors
+  }
+  try {
+    const kv = (window as unknown as { puter?: { kv?: { set?: (k: string, v: string) => Promise<unknown> } } }).puter?.kv;
+    if (kv && typeof kv.set === 'function') {
+      await kv.set(CREATOR_PROGRESSION_KV_KEY, JSON.stringify(signed));
+    }
+  } catch {
+    // ignore offline Puter KV failures
+  }
+  return signed;
+}
+
+export function evaluateCreatorRank(stats: {
+  buildsCount: number;
+  totalPlays: number;
+  remixesCount: number;
+  isTopFeatured?: boolean;
+  hasPublishedOrAdvanced?: boolean;
+}): {
+  tier: CreatorRankTier;
+  nextTier: CreatorRankTier | null;
+  progressPct: number;
+  buildsTarget: number;
+} {
+  const builds = Math.max(0, Number(stats.buildsCount) || 0);
+  const plays = Math.max(0, Number(stats.totalPlays) || 0);
+  const remixes = Math.max(0, Number(stats.remixesCount) || 0);
+  const hasPubAdv = Boolean(stats.hasPublishedOrAdvanced);
+  const topFeatured = Boolean(stats.isTopFeatured);
+
+  let tier = CREATOR_RANK_TIERS[0];
+  if (builds >= 2) tier = CREATOR_RANK_TIERS[1];
+  if (builds >= 5 && hasPubAdv) tier = CREATOR_RANK_TIERS[2];
+  if (builds >= 12 && plays >= 25) tier = CREATOR_RANK_TIERS[3];
+  if (builds >= 25 && (plays >= 100 || remixes >= 5)) tier = CREATOR_RANK_TIERS[4];
+  if (builds >= 50 && plays >= 500) tier = CREATOR_RANK_TIERS[5];
+  if (topFeatured) tier = CREATOR_RANK_TIERS[6];
+
+  const nextIdx = tier.order + 1;
+  const nextTier = nextIdx < CREATOR_RANK_TIERS.length ? CREATOR_RANK_TIERS[nextIdx] : null;
+  if (!nextTier) {
+    return { tier, nextTier: null, progressPct: 100, buildsTarget: tier.buildsMin };
+  }
+
+  let progressPct = 0;
+  if (nextTier.id === 'grandmaster') {
+    progressPct = topFeatured ? 100 : Math.min(95, Math.round((plays / 1000) * 100));
+  } else {
+    const buildRatio = nextTier.buildsMin > 0 ? Math.min(1, builds / nextTier.buildsMin) : 1;
+    const playRatio =
+      nextTier.id === 'master_studio'
+        ? Math.min(1, Math.max(plays / 100, remixes / 5))
+        : nextTier.playsMin > 0
+          ? Math.min(1, plays / nextTier.playsMin)
+          : 1;
+    progressPct = Math.round(((buildRatio + playRatio) / 2) * 100);
+  }
+  return { tier, nextTier, progressPct: Math.max(0, Math.min(100, progressPct)), buildsTarget: nextTier.buildsMin };
+}
+
+interface TourStepTranslation {
+  title: string;
+  sectionLabel: string;
+  description: string;
+  whatToDo: [string, string, string];
+}
+
+interface StudioParityBundle {
+  ranks: Record<CreatorRankId, string>;
+  rankUpToast: string;
+  rankProgress: string;
+  rankMax: string;
+  featuredArcade: string;
+  playAndFeelLike: string;
+  storyCoWriterPrompt: string;
+  storyExpandBtn: string;
+  storyWriting: string;
+  changePuterEmail: string;
+  watchFastAd: string;
+  watchFastAdShort: string;
+  dailyChallengeTitle: string;
+  dailyChallengeArena: string;
+  verifiedBalanced: string;
+  tourLabel: string;
+  tourNext: string;
+  tourBack: string;
+  tourSkip: string;
+  tourFinish: string;
+  tourWhatToDo: string;
+  tourSteps: Record<string, TourStepTranslation>;
+}
+
+const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = {
+  en: {
+    ranks: { rookie: 'Rookie', builder: 'Builder', architect: 'Architect', pro_creator: 'Pro Creator', master_studio: 'Master Studio', legend: 'Legend', grandmaster: 'Grandmaster' },
+    rankUpToast: 'Rank Up! You reached {rank} (+{credits} Credits)',
+    rankProgress: '{pct}% to {next}',
+    rankMax: 'Top 1% Featured Creator',
+    featuredArcade: 'Featured',
+    playAndFeelLike: 'Play & Feel Like...',
+    storyCoWriterPrompt: 'Want me to expand this into a full 3-Act Hollywood-style script with rival characters, plot twists, and branching dialogue?',
+    storyExpandBtn: 'Expand 3-Act Script',
+    storyWriting: 'Writing 3 Acts…',
+    changePuterEmail: 'Change Puter Email',
+    watchFastAd: 'Watch a Fast Ad (+3.0 Credits)',
+    watchFastAdShort: 'Watch Ad +3.0',
+    dailyChallengeTitle: 'Daily Challenge & Vote',
+    dailyChallengeArena: 'Daily Challenge & Vote Arena',
+    verifiedBalanced: 'Verified & Balanced',
+    tourLabel: 'Tour', tourNext: 'Next', tourBack: 'Back', tourSkip: 'Skip', tourFinish: 'Finish Tour', tourWhatToDo: 'What to do here',
+    tourSteps: {
+      'app-builder': { title: 'App Builder & Creation Lobby', sectionLabel: '💻 App Builder', description: 'Your starting studio for websites, dashboards, shops, and 2D games — no coding needed.', whatToDo: ['Type what you want to build in plain everyday words.', 'Pick a style and features you like, then click Start Building.', 'Send follow-up edits anytime while your live preview stays open.'] },
+      unstoppable: { title: 'Unstoppable Engine (Game Builder)', sectionLabel: '🔥 Unstoppable Engine', description: 'Build full 3D games with realistic lighting, smooth movement, physics, and smart AI players.', whatToDo: ['Pick a game starter preset or write your own 3D game idea.', 'Click Enhance to sharpen your idea, then press Launch Build.', 'Use Tweak Physics, Evolve Game, or AI Test to refine your game.'] },
+      challenge: { title: 'Daily Challenge & Vote Arena', sectionLabel: '🏆 Challenge & Vote', description: 'A brand-new creative challenge starts automatically every midnight (12:00 AM).', whatToDo: ["Open Today's Challenge & Build and click Start Challenge.", 'Play community entries and vote for your favorites in Tab 2.', 'Check the Leaderboard in Tab 3 to claim rank rewards (+6 / +4 / +2 / +1).'] },
+      credits: { title: 'Shared Credit Wallet', sectionLabel: '⚡ Shared Wallet', description: 'One shared balance powers both App Builder and Unstoppable Engine.', whatToDo: ['Small edits cost fewer credits (1–2); bigger new builds cost 3–6.', 'Your Puter.js account keeps AI access running with no token cap.', 'If your credits ever reach 0, watch a quick ad for +3 extra credits.'] },
+      'ai-test': { title: 'Automatic AI Test', sectionLabel: '🤖 AI Test', description: 'Let the studio inspect your buttons, screens, game controls, and layout before you share.', whatToDo: ['Build any app or 3D game, then click AI Test above the preview.', 'Watch it check every screen, button, and canvas interaction.', 'If it spots a bug, click Auto-Fix to repair it in one step.'] },
+      export: { title: 'Save, Share & Export', sectionLabel: '🚀 Export & Share', description: 'Your work is safely auto-saved as you create. Share or download whenever you are ready.', whatToDo: ['Copy a safe live play link or push your code to GitHub.', 'Download a ZIP copy to keep or host anywhere you like.', 'Click Publish to showcase your project in the community arena.'] },
+    },
+  },
+  ar: {
+    ranks: { rookie: 'مبتدئ', builder: 'بنّاء', architect: 'معماري', pro_creator: 'مبدع محترف', master_studio: 'أستاذ الاستوديو', legend: 'أسطورة', grandmaster: 'جراند ماستر' },
+    rankUpToast: 'ترقية! وصلت إلى رتبة {rank} (+{credits} رصيد)',
+    rankProgress: '{pct}% نحو {next}',
+    rankMax: 'ضمن أفضل 1% من المبدعين المميزين',
+    featuredArcade: 'مميز',
+    playAndFeelLike: 'العب واشعر وكأنك...',
+    storyCoWriterPrompt: 'هل تريد توسيع الفكرة إلى سيناريو هوليوودي كامل من 3 فصول مع منافسين ومنعطفات وحوار متفرع؟',
+    storyExpandBtn: 'توسيع سيناريو 3 فصول',
+    storyWriting: 'جاري كتابة 3 فصول…',
+    changePuterEmail: 'تغيير بريد Puter',
+    watchFastAd: 'شاهد إعلانًا سريعًا (+3.0 رصيد)',
+    watchFastAdShort: 'إعلان +3.0',
+    dailyChallengeTitle: 'التحدي اليومي والتصويت',
+    dailyChallengeArena: 'ساحة التحدي اليومي والتصويت',
+    verifiedBalanced: 'تم التحقق والتوازن',
+    tourLabel: 'الجولة', tourNext: 'التالي', tourBack: 'السابق', tourSkip: 'تخطي', tourFinish: 'إنهاء الجولة', tourWhatToDo: 'ماذا تفعل هنا',
+    tourSteps: {
+      'app-builder': { title: 'منشئ التطبيقات', sectionLabel: '💻 منشئ التطبيقات', description: 'الاستوديو الأساسي للمواقع ولوحات التحكم والمتاجر وألعاب 2D بدون برمجة.', whatToDo: ['اكتب ما تريد بناءه بكلمات بسيطة.', 'اختر التصميم والميزات ثم اضغط ابدأ البناء.', 'أرسل تعديلات فورية بينما المعاينة مفتوحة.'] },
+      unstoppable: { title: 'المحرك الذي لا يُقهر (ألعاب 3D)', sectionLabel: '🔥 المحرك الذي لا يُقهر', description: 'ابنِ ألعاب 3D كاملة بإضاءة واقعية وحركة سلسة وفيزياء وذكاء اصطناعي.', whatToDo: ['اختر قالبًا جاهزًا أو اكتب فكرة لعبتك.', 'اضغط تحسين ثم إطلاق البناء.', 'استخدم تعديل الفيزياء أو اختبار AI لتطوير اللعبة.'] },
+      challenge: { title: 'التحدي اليومي والتصويت', sectionLabel: '🏆 التحدي والتصويت', description: 'تحدٍ إبداعي جديد يبدأ يوميًا عند منتصف الليل.', whatToDo: ['افتح تحدي اليوم واضغط ابدأ التحدي.', 'العب مشاركات المجتمع وصوّت للمفضلة.', 'تابع لوحة المتصدرين لاستلام المكافآت (+6/+4/+2/+1).'] },
+      credits: { title: 'محفظة الرصيد الموحدة', sectionLabel: '⚡ المحفظة الموحدة', description: 'رصيد واحد مشترك لمنشئ التطبيقات ومحرك الألعاب.', whatToDo: ['التعديلات الصغيرة تكلف 1–2 والمشاريع الجديدة 3–6.', 'حساب Puter.js يوفر وصول AI مستمرًا.', 'عند وصول الرصيد إلى 0 شاهد إعلانًا سريعًا للحصول على +3 رصيد.'] },
+      'ai-test': { title: 'اختبار AI التلقائي', sectionLabel: '🤖 اختبار AI', description: 'يفحص الأزرار والشاشات وتحكم اللعبة والتصميم قبل المشاركة.', whatToDo: ['ابنِ أي تطبيق أو لعبة ثم اضغط اختبار AI.', 'شاهد فحص كل شاشة وزر وتفاعل.', 'عند وجود خطأ اضغط إصلاح تلقائي في خطوة واحدة.'] },
+      export: { title: 'الحفظ والمشاركة والتصدير', sectionLabel: '🚀 التصدير والمشاركة', description: 'يتم حفظ عملك تلقائيًا بأمان. شاركه أو نزّله في أي وقت.', whatToDo: ['انسخ رابط لعب آمن أو ارفع الكود إلى GitHub.', 'نزّل نسخة ZIP للاستضافة أينما شئت.', 'اضغط نشر لعرض مشروعك في ساحة المجتمع.'] },
+    },
+  },
+  es: {
+    ranks: { rookie: 'Novato', builder: 'Constructor', architect: 'Arquitecto', pro_creator: 'Creador Pro', master_studio: 'Estudio Maestro', legend: 'Leyenda', grandmaster: 'Gran Maestro' },
+    rankUpToast: '¡Subiste de rango! Alcanzaste {rank} (+{credits} Créditos)',
+    rankProgress: '{pct}% hacia {next}',
+    rankMax: 'Top 1% Creadores Destacados',
+    featuredArcade: 'Destacado',
+    playAndFeelLike: 'Juega y Siéntete Como...',
+    storyCoWriterPrompt: '¿Quieres expandir esto en un guion completo de 3 actos estilo Hollywood con rivales, giros y diálogos ramificados?',
+    storyExpandBtn: 'Expandir Guion de 3 Actos',
+    storyWriting: 'Escribiendo 3 Actos…',
+    changePuterEmail: 'Cambiar Correo de Puter',
+    watchFastAd: 'Ver Anuncio Rápido (+3.0 Créditos)',
+    watchFastAdShort: 'Ver Anuncio +3.0',
+    dailyChallengeTitle: 'Desafío Diario y Votación',
+    dailyChallengeArena: 'Arena de Desafío Diario y Votación',
+    verifiedBalanced: 'Verificado y Equilibrado',
+    tourLabel: 'Tour', tourNext: 'Siguiente', tourBack: 'Atrás', tourSkip: 'Omitir', tourFinish: 'Finalizar Tour', tourWhatToDo: 'Qué hacer aquí',
+    tourSteps: {
+      'app-builder': { title: 'Constructor de Apps', sectionLabel: '💻 App Builder', description: 'Tu estudio para webs, paneles, tiendas y juegos 2D sin programar.', whatToDo: ['Describe lo que quieres crear con tus propias palabras.', 'Elige un estilo y haz clic en Empezar a Construir.', 'Envía cambios en vivo mientras la vista previa sigue abierta.'] },
+      unstoppable: { title: 'Motor Imparable (Juegos 3D)', sectionLabel: '🔥 Motor Imparable', description: 'Crea juegos 3D completos con física, iluminación realista e IA.', whatToDo: ['Elige una plantilla o escribe tu idea 3D.', 'Pulsa Mejorar y luego Lanzar Build.', 'Refina con Ajustar Física, Evolucionar o Test IA.'] },
+      challenge: { title: 'Desafío Diario y Votación', sectionLabel: '🏆 Desafío y Votos', description: 'Un nuevo desafío creativo comienza cada medianoche.', whatToDo: ['Abre el desafío de hoy y empieza.', 'Juega y vota por tus favoritos en la comunidad.', 'Reclama recompensas en la clasificación (+6/+4/+2/+1).'] },
+      credits: { title: 'Billetera Compartida', sectionLabel: '⚡ Billetera', description: 'Un único saldo compartido para ambos constructores.', whatToDo: ['Cambios pequeños cuestan 1–2; builds nuevos 3–6.', 'Tu cuenta Puter.js mantiene el acceso IA activo.', 'Si llegas a 0, mira un anuncio rápido para +3 créditos.'] },
+      'ai-test': { title: 'Test IA Automático', sectionLabel: '🤖 Test IA', description: 'Inspecciona botones, pantallas, controles y diseño antes de compartir.', whatToDo: ['Crea una app o juego y pulsa Test IA.', 'Observa la revisión automática de cada interacción.', 'Usa Auto-Corregir si aparece algún problema.'] },
+      export: { title: 'Guardar, Compartir y Exportar', sectionLabel: '🚀 Exportar', description: 'Tu trabajo se guarda automáticamente. Comparte o descarga cuando quieras.', whatToDo: ['Copia un enlace en vivo o súbelo a GitHub.', 'Descarga un ZIP para alojar donde prefieras.', 'Pulsa Publicar para aparecer en la comunidad.'] },
+    },
+  },
+  fr: {
+    ranks: { rookie: 'Recrue', builder: 'Bâtisseur', architect: 'Architecte', pro_creator: 'Créateur Pro', master_studio: 'Studio Maître', legend: 'Légende', grandmaster: 'Grand Maître' },
+    rankUpToast: 'Promotion ! Rang {rank} atteint (+{credits} Crédits)',
+    rankProgress: '{pct}% vers {next}',
+    rankMax: 'Top 1% Créateurs Vedettes',
+    featuredArcade: 'En vedette',
+    playAndFeelLike: 'Jouez & Ressentez Comme...',
+    storyCoWriterPrompt: 'Voulez-vous développer ceci en scénario hollywoodien en 3 actes avec rivaux, rebondissements et dialogues ?',
+    storyExpandBtn: 'Écrire le Scénario 3 Actes',
+    storyWriting: 'Écriture des 3 Actes…',
+    changePuterEmail: 'Changer l’Email Puter',
+    watchFastAd: 'Voir une Pub Rapide (+3.0 Crédits)',
+    watchFastAdShort: 'Pub +3.0',
+    dailyChallengeTitle: 'Défi Quotidien & Vote',
+    dailyChallengeArena: 'Arène Défi Quotidien & Vote',
+    verifiedBalanced: 'Vérifié et Équilibré',
+    tourLabel: 'Visite', tourNext: 'Suivant', tourBack: 'Retour', tourSkip: 'Passer', tourFinish: 'Terminer', tourWhatToDo: 'À faire ici',
+    tourSteps: {
+      'app-builder': { title: 'Créateur d’Apps', sectionLabel: '💻 App Builder', description: 'Votre studio pour sites, tableaux de bord, boutiques et jeux 2D sans code.', whatToDo: ['Décrivez votre projet en mots simples.', 'Choisissez un style et lancez la création.', 'Modifiez en direct dans l’aperçu.'] },
+      unstoppable: { title: 'Moteur Inarrêtable (Jeux 3D)', sectionLabel: '🔥 Moteur Inarrêtable', description: 'Créez des jeux 3D complets avec éclairage réaliste, physique et IA.', whatToDo: ['Choisissez un modèle ou écrivez votre idée.', 'Cliquez sur Améliorer puis Lancer.', 'Utilisez Test IA et Physique pour peaufiner.'] },
+      challenge: { title: 'Défi Quotidien & Vote', sectionLabel: '🏆 Défi & Vote', description: 'Un nouveau défi créatif démarre chaque minuit.', whatToDo: ['Lancez le défi du jour.', 'Jouez et votez pour les créations de la communauté.', 'Réclamez vos récompenses au classement (+6/+4/+2/+1).'] },
+      credits: { title: 'Portefeuille Partagé', sectionLabel: '⚡ Portefeuille', description: 'Un seul solde pour App Builder et le moteur 3D.', whatToDo: ['Petits changements : 1–2 crédits ; nouveaux builds : 3–6.', 'Votre compte Puter.js assure l’accès IA.', 'À 0 crédit, regardez une pub rapide pour +3 crédits.'] },
+      'ai-test': { title: 'Test IA Automatique', sectionLabel: '🤖 Test IA', description: 'Vérifie boutons, écrans, contrôles et mise en page avant le partage.', whatToDo: ['Créez un projet puis cliquez sur Test IA.', 'Suivez l’inspection automatique.', 'Corrigez en un clic avec Auto-Fix.'] },
+      export: { title: 'Sauvegarder & Exporter', sectionLabel: '🚀 Exporter', description: 'Sauvegarde automatique continue. Partagez à tout moment.', whatToDo: ['Copiez un lien live ou poussez vers GitHub.', 'Téléchargez le ZIP.', 'Publiez dans l’arène communautaire.'] },
+    },
+  },
+  it: {
+    ranks: { rookie: 'Principiante', builder: 'Costruttore', architect: 'Architetto', pro_creator: 'Creatore Pro', master_studio: 'Studio Maestro', legend: 'Leggenda', grandmaster: 'Gran Maestro' },
+    rankUpToast: 'Salito di grado! Hai raggiunto {rank} (+{credits} Crediti)',
+    rankProgress: '{pct}% verso {next}',
+    rankMax: 'Top 1% Creatori in Evidenza',
+    featuredArcade: 'In evidenza',
+    playAndFeelLike: 'Gioca e Sentiti Come...',
+    storyCoWriterPrompt: 'Vuoi espandere questa idea in una sceneggiatura in 3 atti stile Hollywood con rivali, colpi di scena e dialoghi?',
+    storyExpandBtn: 'Espandi Script 3 Atti',
+    storyWriting: 'Scrittura 3 Atti…',
+    changePuterEmail: 'Cambia Email Puter',
+    watchFastAd: 'Guarda un Annuncio Veloce (+3.0 Crediti)',
+    watchFastAdShort: 'Annuncio +3.0',
+    dailyChallengeTitle: 'Sfida Giornaliera e Voto',
+    dailyChallengeArena: 'Arena Sfida Giornaliera e Voto',
+    verifiedBalanced: 'Verificato e Bilanciato',
+    tourLabel: 'Tour', tourNext: 'Avanti', tourBack: 'Indietro', tourSkip: 'Salta', tourFinish: 'Fine Tour', tourWhatToDo: 'Cosa fare qui',
+    tourSteps: {
+      'app-builder': { title: 'Costruttore di App', sectionLabel: '💻 App Builder', description: 'Il tuo studio per siti, dashboard, negozi e giochi 2D senza codice.', whatToDo: ['Descrivi cosa vuoi creare con parole semplici.', 'Scegli lo stile e avvia la creazione.', 'Invia modifiche live con anteprima attiva.'] },
+      unstoppable: { title: 'Motore Inarrestabile (3D)', sectionLabel: '🔥 Motore 3D', description: 'Crea giochi 3D completi con fisica, luci realistiche e IA.', whatToDo: ['Scegli un preset o scrivi la tua idea 3D.', 'Clicca Migliora e poi Avvia Build.', 'Affina con Fisica, Evolvi o Test IA.'] },
+      challenge: { title: 'Sfida Giornaliera e Voto', sectionLabel: '🏆 Sfida e Voto', description: 'Una nuova sfida creativa inizia ogni mezzanotte.', whatToDo: ['Apri la sfida di oggi e inizia.', 'Gioca e vota i progetti della community.', 'Riscuoti i premi in classifica (+6/+4/+2/+1).'] },
+      credits: { title: 'Portafoglio Condiviso', sectionLabel: '⚡ Portafoglio', description: 'Un unico saldo per entrambi gli editor.', whatToDo: ['Modifiche rapide: 1–2; nuovi progetti: 3–6.', 'Puter.js mantiene attivo l’accesso IA.', 'A 0 crediti guarda un annuncio per +3 crediti.'] },
+      'ai-test': { title: 'Test IA Automatico', sectionLabel: '🤖 Test IA', description: 'Controlla pulsanti, schermate, comandi e layout.', whatToDo: ['Crea un progetto e premi Test IA.', 'Segui la verifica automatica.', 'Correggi eventuali bug con Auto-Fix.'] },
+      export: { title: 'Salva, Condividi ed Esporta', sectionLabel: '🚀 Esporta', description: 'Salvataggio automatico continuo e condivisione sicura.', whatToDo: ['Copia un link live o invia a GitHub.', 'Scarica uno ZIP.', 'Pubblica nella community.'] },
+    },
+  },
+  ru: {
+    ranks: { rookie: 'Новичок', builder: 'Строитель', architect: 'Архитектор', pro_creator: 'Про-Автор', master_studio: 'Мастер Студии', legend: 'Легенда', grandmaster: 'Грандмастер' },
+    rankUpToast: 'Повышение! Достигнут ранг {rank} (+{credits} кредитов)',
+    rankProgress: '{pct}% до {next}',
+    rankMax: 'Топ-1% Избранных Авторов',
+    featuredArcade: 'Рекомендуемое',
+    playAndFeelLike: 'Играй в стиле...',
+    storyCoWriterPrompt: 'Расширить идею в полноценный 3-актный голливудский сценарий с соперниками, поворотами и ветвящимися диалогами?',
+    storyExpandBtn: 'Создать сценарий (3 акта)',
+    storyWriting: 'Пишем 3 акта…',
+    changePuterEmail: 'Сменить Email Puter',
+    watchFastAd: 'Смотреть рекламу (+3.0 кредита)',
+    watchFastAdShort: 'Реклама +3.0',
+    dailyChallengeTitle: 'Ежедневный челлендж и голосование',
+    dailyChallengeArena: 'Арена челленджа и голосования',
+    verifiedBalanced: 'Проверено и Сбалансировано',
+    tourLabel: 'Тур', tourNext: 'Далее', tourBack: 'Назад', tourSkip: 'Пропустить', tourFinish: 'Завершить', tourWhatToDo: 'Что здесь делать',
+    tourSteps: {
+      'app-builder': { title: 'Конструктор приложений', sectionLabel: '💻 App Builder', description: 'Студия для сайтов, дашбордов, магазинов и 2D-игр без кода.', whatToDo: ['Опишите идею обычными словами.', 'Выберите стиль и нажмите Начать.', 'Вносите правки в реальном времени.'] },
+      unstoppable: { title: 'Неудержимый движок (3D)', sectionLabel: '🔥 Движок 3D', description: 'Создавайте 3D-игры с реалистичным светом, физикой и ИИ.', whatToDo: ['Выберите пресет или опишите свою 3D-игру.', 'Нажмите Улучшить, затем Запустить.', 'Дорабатывайте через Физику и ИИ-Тест.'] },
+      challenge: { title: 'Челлендж и голосование', sectionLabel: '🏆 Челлендж', description: 'Новый творческий челлендж стартует каждый день в полночь.', whatToDo: ['Откройте задание дня и начните.', 'Играйте и голосуйте за работы сообщества.', 'Забирайте награды рейтинга (+6/+4/+2/+1).'] },
+      credits: { title: 'Общий кошелек кредитов', sectionLabel: '⚡ Кошелек', description: 'Единый баланс для конструктора приложений и 3D-движка.', whatToDo: ['Мелкие правки: 1–2; новые проекты: 3–6.', 'Аккаунт Puter.js поддерживает доступ к ИИ.', 'При 0 кредитов посмотрите рекламу за +3 кредита.'] },
+      'ai-test': { title: 'Автоматический ИИ-Тест', sectionLabel: '🤖 ИИ-Тест', description: 'Проверяет кнопки, экраны, управление и верстку перед публикацией.', whatToDo: ['Создайте проект и нажмите ИИ-Тест.', 'Дождитесь проверки всех взаимодействий.', 'Исправьте ошибки в один клик.'] },
+      export: { title: 'Сохранение и экспорт', sectionLabel: '🚀 Экспорт', description: 'Автосохранение работает постоянно. Делитесь в любой момент.', whatToDo: ['Скопируйте ссылку или отправьте в GitHub.', 'Скачайте ZIP-архив.', 'Опубликуйте проект в сообществе.'] },
+    },
+  },
+  'pt-BR': {
+    ranks: { rookie: 'Iniciante', builder: 'Construtor', architect: 'Arquiteto', pro_creator: 'Criador Pro', master_studio: 'Estúdio Mestre', legend: 'Lenda', grandmaster: 'Grão-Mestre' },
+    rankUpToast: 'Subiu de rank! Você alcançou {rank} (+{credits} Créditos)',
+    rankProgress: '{pct}% para {next}',
+    rankMax: 'Top 1% Criadores em Destaque',
+    featuredArcade: 'Destaque',
+    playAndFeelLike: 'Jogue e Sinta Como...',
+    storyCoWriterPrompt: 'Quer expandir isso para um roteiro completo em 3 atos estilo Hollywood com rivais, reviravoltas e diálogos?',
+    storyExpandBtn: 'Expandir Roteiro (3 Atos)',
+    storyWriting: 'Escrevendo 3 Atos…',
+    changePuterEmail: 'Alterar E-mail Puter',
+    watchFastAd: 'Ver Anúncio Rápido (+3.0 Créditos)',
+    watchFastAdShort: 'Anúncio +3.0',
+    dailyChallengeTitle: 'Desafio Diário e Votação',
+    dailyChallengeArena: 'Arena de Desafio Diário e Votação',
+    verifiedBalanced: 'Verificado e Balanceado',
+    tourLabel: 'Tour', tourNext: 'Próximo', tourBack: 'Voltar', tourSkip: 'Pular', tourFinish: 'Concluir', tourWhatToDo: 'O que fazer aqui',
+    tourSteps: {
+      'app-builder': { title: 'Construtor de Apps', sectionLabel: '💻 App Builder', description: 'Seu estúdio para sites, painéis, lojas e jogos 2D sem código.', whatToDo: ['Descreva o que deseja criar.', 'Escolha o estilo e clique em Começar.', 'Envie edições com prévia ao vivo.'] },
+      unstoppable: { title: 'Motor Imparável (3D)', sectionLabel: '🔥 Motor 3D', description: 'Crie jogos 3D com iluminação realista, física e IA.', whatToDo: ['Escolha um modelo ou escreva sua ideia.', 'Clique em Melhorar e depois Lançar.', 'Refine com Física e Teste IA.'] },
+      challenge: { title: 'Desafio Diário e Votação', sectionLabel: '🏆 Desafio', description: 'Um novo desafio criativo começa toda meia-noite.', whatToDo: ['Inicie o desafio de hoje.', 'Jogue e vote nas criações da comunidade.', 'Resgate prêmios no ranking (+6/+4/+2/+1).'] },
+      credits: { title: 'Carteira Compartilhada', sectionLabel: '⚡ Carteira', description: 'Um saldo único para os dois construtores.', whatToDo: ['Ajustes pequenos: 1–2; novos builds: 3–6.', 'Sua conta Puter.js mantém a IA ativa.', 'Com 0 créditos, veja um anúncio para +3.'] },
+      'ai-test': { title: 'Teste IA Automático', sectionLabel: '🤖 Teste IA', description: 'Inspeciona botões, telas, controles e layout.', whatToDo: ['Crie algo e clique em Teste IA.', 'Acompanhe a checagem automática.', 'Corrija erros com Auto-Fix.'] },
+      export: { title: 'Salvar e Exportar', sectionLabel: '🚀 Exportar', description: 'Auto-save contínuo e compartilhamento rápido.', whatToDo: ['Copie o link ao vivo ou envie ao GitHub.', 'Baixe o ZIP.', 'Publique na arena da comunidade.'] },
+    },
+  },
+  ja: {
+    ranks: { rookie: 'ルーキー', builder: 'ビルダー', architect: 'アーキテクト', pro_creator: 'プロクリエイター', master_studio: 'マスタースタジオ', legend: 'レジェンド', grandmaster: 'グランドマスター' },
+    rankUpToast: 'ランクアップ！{rank} に到達 (+{credits} クレジット)',
+    rankProgress: '{next} まで {pct}%',
+    rankMax: 'トップ1% 注目クリエイター',
+    featuredArcade: '注目',
+    playAndFeelLike: 'プレイ感覚を選択...',
+    storyCoWriterPrompt: 'ライバル、どんでん返し、分岐セリフ付きの本格的な3幕脚本に拡張しますか？',
+    storyExpandBtn: '3幕脚本を作成',
+    storyWriting: '3幕を執筆中…',
+    changePuterEmail: 'Puter メールを変更',
+    watchFastAd: '短い広告を見る (+3.0 クレジット)',
+    watchFastAdShort: '広告 +3.0',
+    dailyChallengeTitle: 'デイリーチャレンジ & 投票',
+    dailyChallengeArena: 'デイリーチャレンジ & 投票アリーナ',
+    verifiedBalanced: '検証済み・バランス調整済',
+    tourLabel: 'ツアー', tourNext: '次へ', tourBack: '戻る', tourSkip: 'スキップ', tourFinish: '完了', tourWhatToDo: 'ここでできること',
+    tourSteps: {
+      'app-builder': { title: 'アプリビルダー', sectionLabel: '💻 アプリビルダー', description: 'Webサイト、ダッシュボード、ショップ、2Dゲームをノーコードで作成。', whatToDo: ['作りたいものを普段の言葉で入力。', 'スタイルを選んで作成開始。', 'ライブプレビューを見ながら修正を送信。'] },
+      unstoppable: { title: 'アンストッパブルエンジン (3D)', sectionLabel: '🔥 3Dエンジン', description: 'リアルなライティング、物理演算、AIを備えた3Dゲームを作成。', whatToDo: ['プリセットを選ぶか3Dのアイデアを入力。', '強化を押してからビルド開始。', '物理調整やAIテストで仕上げ。'] },
+      challenge: { title: 'デイリーチャレンジ & 投票', sectionLabel: '🏆 チャレンジ', description: '毎日0時に新しいクリエイティブチャレンジが開始されます。', whatToDo: ['今日のチャレンジを開始。', 'コミュニティ作品を遊んで投票。', 'ランキング報酬 (+6/+4/+2/+1) を獲得。'] },
+      credits: { title: '共通クレジットウォレット', sectionLabel: '⚡ ウォレット', description: 'アプリビルダーと3Dエンジンで共有される残高です。', whatToDo: ['小さな修正は1–2、新規作成は3–6消費。', 'Puter.jsアカウントでAIアクセスを維持。', '0になったら短い広告で+3獲得。'] },
+      'ai-test': { title: '自動AIテスト', sectionLabel: '🤖 AIテスト', description: '共有前にボタン、画面、操作性、レイアウトを自動点検します。', whatToDo: ['作成後にAIテストをクリック。', '各画面と操作の検査を確認。', '不具合があればワンクリックで自動修正。'] },
+      export: { title: '保存・共有・エクスポート', sectionLabel: '🚀 エクスポート', description: '作業は常に自動保存されます。いつでも共有・ダウンロード可能。', whatToDo: ['共有リンクをコピーするかGitHubへ送信。', 'ZIPをダウンロードして保管。', '公開ボタンでコミュニティに投稿。'] },
+    },
+  },
+  zh: {
+    ranks: { rookie: '新手', builder: '建造者', architect: '架构师', pro_creator: '专业创作者', master_studio: '大师工作室', legend: '传奇', grandmaster: '宗师' },
+    rankUpToast: '段位晋升！达成 {rank} (+{credits} 积分)',
+    rankProgress: '距离 {next} 还差 ({pct}%)',
+    rankMax: '前 1% 精选创作者',
+    featuredArcade: '精选',
+    playAndFeelLike: '体验类似手感...',
+    storyCoWriterPrompt: '是否将此创意扩展为包含对手角色、剧情反转和分支对话的好莱坞式三幕剧本？',
+    storyExpandBtn: '扩展三幕剧本',
+    storyWriting: '正在撰写三幕…',
+    changePuterEmail: '更改 Puter 邮箱',
+    watchFastAd: '观看快速广告 (+3.0 积分)',
+    watchFastAdShort: '看广告 +3.0',
+    dailyChallengeTitle: '每日挑战与投票',
+    dailyChallengeArena: '每日挑战与投票竞技场',
+    verifiedBalanced: '已验证且已平衡',
+    tourLabel: '导览', tourNext: '下一步', tourBack: '上一步', tourSkip: '跳过', tourFinish: '完成导览', tourWhatToDo: '这里可以做什么',
+    tourSteps: {
+      'app-builder': { title: '应用构建器', sectionLabel: '💻 应用构建器', description: '无需编码即可创建网站、仪表盘、商店和 2D 游戏。', whatToDo: ['用日常语言描述你想做的项目。', '选择风格并点击开始构建。', '实时预览同时随时发送修改。'] },
+      unstoppable: { title: '势不可挡引擎 (3D)', sectionLabel: '🔥 3D 引擎', description: '打造具有逼真光影、物理与智能 AI 的完整 3D 游戏。', whatToDo: ['选择预设或输入你的 3D 创意。', '点击优化后启动构建。', '使用物理调优或 AI 测试完善游戏。'] },
+      challenge: { title: '每日挑战与投票', sectionLabel: '🏆 挑战与投票', description: '每天午夜自动开启全新创意挑战。', whatToDo: ['打开今日挑战并开始构建。', '试玩社区作品并为喜欢的投票。', '在排行榜领取奖励 (+6/+4/+2/+1)。'] },
+      credits: { title: '共享积分钱包', sectionLabel: '⚡ 共享钱包', description: '应用构建器与 3D 引擎共用同一余额。', whatToDo: ['小修改消耗 1–2，新建项目消耗 3–6。', 'Puter.js 账号保持 AI 持续可用。', '积分归零时看个短广告即可 +3。'] },
+      'ai-test': { title: '自动 AI 测试', sectionLabel: '🤖 AI 测试', description: '在分享前自动检查按钮、页面、操作与布局。', whatToDo: ['构建完成后点击 AI 测试。', '查看各项交互自动检测结果。', '发现问题时一键自动修复。'] },
+      export: { title: '保存、分享与导出', sectionLabel: '🚀 导出与分享', description: '作品自动安全保存，随时可分享或下载。', whatToDo: ['复制实时链接或推送至 GitHub。', '下载 ZIP 压缩包自由部署。', '点击发布展示到社区竞技场。'] },
+    },
+  },
+  de: {
+    ranks: { rookie: 'Neuling', builder: 'Erbauer', architect: 'Architekt', pro_creator: 'Profi-Creator', master_studio: 'Meister-Studio', legend: 'Legende', grandmaster: 'Großmeister' },
+    rankUpToast: 'Rangaufstieg! Du hast {rank} erreicht (+{credits} Credits)',
+    rankProgress: '{pct}% bis {next}',
+    rankMax: 'Top 1% Featured Creator',
+    featuredArcade: 'Featured',
+    playAndFeelLike: 'Spielen wie...',
+    storyCoWriterPrompt: 'Soll dies zu einem vollständigen 3-Akt-Hollywood-Skript mit Rivalen, Wendungen und verzweigten Dialogen ausgebaut werden?',
+    storyExpandBtn: '3-Akt-Skript erweitern',
+    storyWriting: 'Schreibe 3 Akte…',
+    changePuterEmail: 'Puter-E-Mail ändern',
+    watchFastAd: 'Kurze Werbung ansehen (+3.0 Credits)',
+    watchFastAdShort: 'Werbung +3.0',
+    dailyChallengeTitle: 'Tägliche Challenge & Voting',
+    dailyChallengeArena: 'Tägliche Challenge & Voting-Arena',
+    verifiedBalanced: 'Geprüft & Ausbalanciert',
+    tourLabel: 'Tour', tourNext: 'Weiter', tourBack: 'Zurück', tourSkip: 'Überspringen', tourFinish: 'Fertig', tourWhatToDo: 'Was du hier tun kannst',
+    tourSteps: {
+      'app-builder': { title: 'App-Builder', sectionLabel: '💻 App-Builder', description: 'Dein Studio für Websites, Dashboards, Shops und 2D-Spiele ohne Code.', whatToDo: ['Beschreibe deine Idee in einfachen Worten.', 'Wähle einen Stil und starte den Build.', 'Sende Live-Änderungen bei offener Vorschau.'] },
+      unstoppable: { title: 'Unstoppable Engine (3D)', sectionLabel: '🔥 3D-Engine', description: 'Erstelle komplette 3D-Spiele mit Licht, Physik und smarter KI.', whatToDo: ['Wähle ein Preset oder beschreibe dein 3D-Spiel.', 'Klicke Verbessern und starte den Build.', 'Verfeinere mit Physik-Feintuning oder KI-Test.'] },
+      challenge: { title: 'Tägliche Challenge & Voting', sectionLabel: '🏆 Challenge', description: 'Jede Nacht um 0:00 Uhr startet eine neue kreative Aufgabe.', whatToDo: ['Starte die heutige Challenge.', 'Spiele und stimme für Community-Einträge.', 'Sichere dir Belohnungen (+6/+4/+2/+1).'] },
+      credits: { title: 'Gemeinsame Credit-Wallet', sectionLabel: '⚡ Wallet', description: 'Ein gemeinsames Guthaben für beide Builder.', whatToDo: ['Kleine Änderungen: 1–2; neue Builds: 3–6.', 'Puter.js hält den KI-Zugang aktiv.', 'Bei 0 Credits bringt eine kurze Werbung +3.'] },
+      'ai-test': { title: 'Automatischer KI-Test', sectionLabel: '🤖 KI-Test', description: 'Prüft Buttons, Screens, Steuerung und Layout vor dem Teilen.', whatToDo: ['Erstelle ein Projekt und starte den KI-Test.', 'Verfolge die automatische Prüfung.', 'Behebe Fehler per Auto-Fix.'] },
+      export: { title: 'Speichern & Exportieren', sectionLabel: '🚀 Export', description: 'Automatisch gesichert. Jederzeit teilen oder herunterladen.', whatToDo: ['Live-Link kopieren oder nach GitHub pushen.', 'ZIP herunterladen.', 'In der Community veröffentlichen.'] },
+    },
+  },
+  nl: {
+    ranks: { rookie: 'Rookie', builder: 'Bouwer', architect: 'Architect', pro_creator: 'Pro Creator', master_studio: 'Master Studio', legend: 'Legende', grandmaster: 'Grootmeester' },
+    rankUpToast: 'Rang omhoog! Je bereikte {rank} (+{credits} Credits)',
+    rankProgress: '{pct}% naar {next}',
+    rankMax: 'Top 1% Uitgelichte Creator',
+    featuredArcade: 'Uitgelicht',
+    playAndFeelLike: 'Speel & Voel Als...',
+    storyCoWriterPrompt: 'Wil je dit uitbreiden tot een volledig 3-akten Hollywood-script met rivalen, twists en vertakkende dialogen?',
+    storyExpandBtn: '3-Akten Script uitbreiden',
+    storyWriting: '3 Akten schrijven…',
+    changePuterEmail: 'Puter-e-mail wijzigen',
+    watchFastAd: 'Korte advertentie bekijken (+3.0 Credits)',
+    watchFastAdShort: 'Advertentie +3.0',
+    dailyChallengeTitle: 'Dagelijkse Uitdaging & Stemmen',
+    dailyChallengeArena: 'Dagelijkse Uitdaging & Stemarena',
+    verifiedBalanced: 'Geverifieerd & Gebalanceerd',
+    tourLabel: 'Tour', tourNext: 'Volgende', tourBack: 'Terug', tourSkip: 'Overslaan', tourFinish: 'Voltooien', tourWhatToDo: 'Wat je hier kunt doen',
+    tourSteps: {
+      'app-builder': { title: 'App Builder', sectionLabel: '💻 App Builder', description: 'Jouw studio voor websites, dashboards, winkels en 2D-games zonder code.', whatToDo: ['Beschrijf wat je wilt bouwen in gewone taal.', 'Kies een stijl en klik op Starten.', 'Stuur live aanpassingen terwijl de preview open blijft.'] },
+      unstoppable: { title: 'Unstoppable Engine (3D)', sectionLabel: '🔥 3D Engine', description: 'Bouw complete 3D-games met realistisch licht, fysica en slimme AI.', whatToDo: ['Kies een preset of schrijf je 3D-idee.', 'Klik Verbeteren en start de build.', 'Verfijn met Fysica of AI-test.'] },
+      challenge: { title: 'Dagelijkse Uitdaging & Stemmen', sectionLabel: '🏆 Uitdaging', description: 'Elke nacht om 00:00 uur start een nieuwe uitdaging.', whatToDo: ['Open de uitdaging van vandaag.', 'Speel en stem op community-inzendingen.', 'Claim rangbeloningen (+6/+4/+2/+1).'] },
+      credits: { title: 'Gedeelde Credit Wallet', sectionLabel: '⚡ Wallet', description: 'Eén gedeeld saldo voor beide bouwers.', whatToDo: ['Kleine edits: 1–2; nieuwe builds: 3–6.', 'Puter.js houdt AI-toegang actief.', 'Bij 0 credits levert een korte advertentie +3 op.'] },
+      'ai-test': { title: 'Automatische AI-test', sectionLabel: '🤖 AI-test', description: 'Controleert knoppen, schermen, besturing en lay-out.', whatToDo: ['Bouw iets en klik op AI-test.', 'Bekijk de automatische inspectie.', 'Los fouten op met Auto-Fix.'] },
+      export: { title: 'Opslaan & Exporteren', sectionLabel: '🚀 Export', description: 'Altijd automatisch opgeslagen. Deel wanneer je wilt.', whatToDo: ['Kopieer een live link of push naar GitHub.', 'Download een ZIP.', 'Publiceer in de community.'] },
+    },
+  },
+};
+
+function getStudioParity(language: LanguageCode): StudioParityBundle {
+  return STUDIO_UI_PARITY_TRANSLATIONS[language] || STUDIO_UI_PARITY_TRANSLATIONS.en;
+}
+
+const RANK_ROADMAP_I18N: Record<LanguageCode, {
+  roadmapTitle: string;
+  nextRankGift: string;
+  builds: string;
+  plays: string;
+  remixes: string;
+  unlocked: string;
+  current: string;
+  locked: string;
+  remaining: string;
+  publishReq: string;
+  featuredReq: string;
+  creditsWord: string;
+}> = {
+  en: { roadmapTitle: '7-Tier Creator Roadmap', nextRankGift: 'Next gift', builds: 'Builds', plays: 'Plays', remixes: 'Remixes', unlocked: 'Unlocked', current: 'Current', locked: 'Locked', remaining: '{n} left', publishReq: 'Publish 1 or use MP/Atoms', featuredReq: 'Top 1% Featured Creator', creditsWord: 'Credits' },
+  ar: { roadmapTitle: 'خارطة الرتب السبع للمبدعين', nextRankGift: 'المكافأة القادمة', builds: 'المشاريع', plays: 'المشاهدات', remixes: 'الإعادات', unlocked: 'مفتوحة', current: 'الحالية', locked: 'مقفلة', remaining: 'متبقٍ {n}', publishReq: 'انشر مشروعًا أو استخدم MP/Atoms', featuredReq: 'ضمن أفضل 1% مميز', creditsWord: 'رصيد' },
+  es: { roadmapTitle: 'Hoja de Ruta (7 Rangos)', nextRankGift: 'Próximo regalo', builds: 'Builds', plays: 'Partidas', remixes: 'Remixes', unlocked: 'Desbloqueado', current: 'Actual', locked: 'Bloqueado', remaining: 'Faltan {n}', publishReq: 'Publica 1 o usa MP/Atoms', featuredReq: 'Top 1% Destacado', creditsWord: 'Créditos' },
+  fr: { roadmapTitle: 'Feuille de route (7 Rangs)', nextRankGift: 'Cadeau suivant', builds: 'Builds', plays: 'Parties', remixes: 'Remixes', unlocked: 'Débloqué', current: 'Actuel', locked: 'Verrouillé', remaining: '{n} restants', publishReq: 'Publiez 1 ou MP/Atoms', featuredReq: 'Top 1% Vedette', creditsWord: 'Crédits' },
+  it: { roadmapTitle: 'Percorso Creatori (7 Gradi)', nextRankGift: 'Prossimo premio', builds: 'Build', plays: 'Partite', remixes: 'Remix', unlocked: 'Sbloccato', current: 'Attuale', locked: 'Bloccato', remaining: '{n} mancanti', publishReq: 'Pubblica 1 o MP/Atoms', featuredReq: 'Top 1% in Evidenza', creditsWord: 'Crediti' },
+  ru: { roadmapTitle: 'Путь Автора (7 Рангов)', nextRankGift: 'Награда', builds: 'Билды', plays: 'Запуски', remixes: 'Ремиксы', unlocked: 'Открыто', current: 'Текущий', locked: 'Закрыто', remaining: 'Осталось {n}', publishReq: 'Опубликуйте 1 или MP/Atoms', featuredReq: 'Топ-1% Избранных', creditsWord: 'Кредитов' },
+  'pt-BR': { roadmapTitle: 'Roteiro de Criador (7 Níveis)', nextRankGift: 'Próximo prêmio', builds: 'Builds', plays: 'Jogos', remixes: 'Remixes', unlocked: 'Liberado', current: 'Atual', locked: 'Bloqueado', remaining: 'Faltam {n}', publishReq: 'Publique 1 ou MP/Atoms', featuredReq: 'Top 1% Destaque', creditsWord: 'Créditos' },
+  ja: { roadmapTitle: '7段階クリエイターロードマップ', nextRankGift: '次の報酬', builds: '作成数', plays: 'プレイ数', remixes: 'リミックス', unlocked: '解放済', current: '現在', locked: 'ロック中', remaining: 'あと {n}', publishReq: '1件公開またはMP/Atoms使用', featuredReq: 'トップ1% 注目', creditsWord: 'クレジット' },
+  zh: { roadmapTitle: '7级创作者晋升路线', nextRankGift: '下一奖励', builds: '构建数', plays: '游玩数', remixes: '改编数', unlocked: '已解锁', current: '当前', locked: '未解锁', remaining: '还差 {n}', publishReq: '发布1个或使用联机/原子', featuredReq: '前1%精选创作者', creditsWord: '积分' },
+  de: { roadmapTitle: '7-Stufen Creator-Roadmap', nextRankGift: 'Nächstes Geschenk', builds: 'Builds', plays: 'Plays', remixes: 'Remixes', unlocked: 'Frei', current: 'Aktuell', locked: 'Gesperrt', remaining: 'Noch {n}', publishReq: '1 veröffentlichen oder MP/Atoms', featuredReq: 'Top 1% Featured', creditsWord: 'Credits' },
+  nl: { roadmapTitle: '7-Stappen Creator Roadmap', nextRankGift: 'Volgend cadeau', builds: 'Builds', plays: 'Plays', remixes: 'Remixes', unlocked: 'Vrij', current: 'Huidig', locked: 'Op slot', remaining: 'Nog {n}', publishReq: 'Publiceer 1 of MP/Atoms', featuredReq: 'Top 1% Uitgelicht', creditsWord: 'Credits' },
+};
+
+function CreatorRankBadge({
+  tier,
+  language,
+  compact = false,
+  showFeatured = false,
+}: {
+  tier: CreatorRankTier;
+  language: LanguageCode;
+  compact?: boolean;
+  showFeatured?: boolean;
+}) {
+  const parity = getStudioParity(language);
+  const rankLabel = parity.ranks[tier.id] || tier.id;
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <span
+        title={`${rankLabel} (${tier.colorHex})`}
+        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border font-bold tracking-tight ${
+          compact ? 'px-1.5 py-0.5 text-[9.5px] leading-none' : 'px-2 py-0.5 text-[10.5px] leading-tight'
+        } ${tier.badgeClass}`}
+      >
+        <span aria-hidden="true">{tier.emoji}</span>
+        <span>{rankLabel}</span>
+      </span>
+      {showFeatured && tier.isFeaturedPlacement && (
+        <span className="inline-flex shrink-0 items-center rounded-full border border-amber-300/80 bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-700">
+          ★ {parity.featuredArcade}
+        </span>
+      )}
+    </span>
+  );
+}
+
 interface StudioTourStep {
   id: string;
   target: string;
@@ -544,8 +1193,10 @@ function StudioGuidedTour({
   studioSection,
   onSwitchSection,
   onComplete,
+  language,
 }: {
   active: boolean;
+  language: LanguageCode;
   replayNonce: number;
   studioSection: 'fast' | 'unstoppable' | 'challenge';
   onSwitchSection: (next: 'fast' | 'unstoppable' | 'challenge') => void;
@@ -653,12 +1304,20 @@ function StudioGuidedTour({
     };
   }
 
+  const parity = getStudioParity(language);
+  const isRtl = language === 'ar';
+  const locStep = parity.tourSteps[step.id];
+  const stepTitle = locStep?.title || step.title;
+  const stepSectionLabel = locStep?.sectionLabel || step.sectionLabel;
+  const stepDescription = locStep?.description || step.description;
+  const stepWhatToDo = locStep?.whatToDo || step.whatToDo;
+
   const StepIcon = step.Icon;
   const isLast = stepIndex === STUDIO_TOUR_STEPS.length - 1;
   const progressPct = Math.round(((stepIndex + 1) / STUDIO_TOUR_STEPS.length) * 100);
 
   return (
-    <div className="fixed inset-0 z-[120]" role="dialog" aria-modal="true" aria-labelledby="studio-tour-title">
+    <div dir={isRtl ? 'rtl' : 'ltr'} className="fixed inset-0 z-[120]" role="dialog" aria-modal="true" aria-labelledby="studio-tour-title">
       <div className="fixed inset-0 bg-slate-950/65 backdrop-blur-[2px]" onClick={finishTour} />
 
       {rect && (
@@ -693,10 +1352,10 @@ function StudioGuidedTour({
               </span>
               <div className="min-w-0">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
-                  {step.sectionLabel} · <span className="tabular-nums">{stepIndex + 1} / {STUDIO_TOUR_STEPS.length}</span>
+                  {stepSectionLabel} · <span className="tabular-nums">{stepIndex + 1} / {STUDIO_TOUR_STEPS.length}</span>
                 </div>
                 <h2 id="studio-tour-title" className="text-sm font-extrabold tracking-tight text-white">
-                  {step.title}
+                  {stepTitle}
                 </h2>
               </div>
             </div>
@@ -710,15 +1369,15 @@ function StudioGuidedTour({
             </button>
           </div>
 
-          <p className="mt-3 text-xs leading-relaxed text-slate-300">{step.description}</p>
+          <p className="mt-3 text-xs leading-relaxed text-slate-300">{stepDescription}</p>
 
-          {step.whatToDo.length > 0 && (
+          {stepWhatToDo.length > 0 && (
             <div className="mt-3 rounded-xl border border-slate-800/90 bg-slate-950/70 px-3 py-2.5">
               <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                What to do here
+                {parity.tourWhatToDo}
               </div>
               <ol className="mt-1.5 space-y-1 text-[11px] leading-snug text-slate-200">
-                {step.whatToDo.map((line, i) => (
+                {stepWhatToDo.map((line, i) => (
                   <li key={`${step.id}-do-${i}`} className="flex items-start gap-2">
                     <span className="mt-px shrink-0 font-bold text-cyan-300 tabular-nums">{i + 1}.</span>
                     <span>{line}</span>
@@ -759,7 +1418,7 @@ function StudioGuidedTour({
                 onClick={finishTour}
                 className="rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-400 transition-colors hover:text-white"
               >
-                Skip
+                {parity.tourSkip}
               </button>
               {stepIndex > 0 && (
                 <button
@@ -768,7 +1427,7 @@ function StudioGuidedTour({
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:text-white"
                 >
                   <ArrowLeft size={11} />
-                  <span>Back</span>
+                  <span>{parity.tourBack}</span>
                 </button>
               )}
               <button
@@ -776,7 +1435,7 @@ function StudioGuidedTour({
                 onClick={() => (isLast ? finishTour() : goToStep(stepIndex + 1))}
                 className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 transition-all hover:brightness-110"
               >
-                <span>{isLast ? 'Finish Tour' : 'Next'}</span>
+                <span>{isLast ? parity.tourFinish : parity.tourNext}</span>
                 {!isLast && <ArrowRight size={11} />}
               </button>
             </div>
@@ -973,6 +1632,12 @@ export default function App() {
   // Dedicated Unstoppable Engine (6-stage AAA 3D Game Studio) state
   const [unstoppablePrompt, setUnstoppablePrompt] = useState<string>(UNSTOPPABLE_GENRE_PRESETS[0].prompt);
   const [unstoppablePresetId, setUnstoppablePresetId] = useState<string>(UNSTOPPABLE_GENRE_PRESETS[0].id);
+  const [unstoppableVaultId, setUnstoppableVaultId] = useState<string>('');
+  const [storyScript, setStoryScript] = useState<StoryScript | null>(null);
+  const [storyScriptJson, setStoryScriptJson] = useState<string>('');
+  const [storyGenerating, setStoryGenerating] = useState(false);
+  const [storyExpanded, setStoryExpanded] = useState(false);
+  const [storyDismissedForPrompt, setStoryDismissedForPrompt] = useState('');
   const [unstoppableRunning, setUnstoppableRunning] = useState(false);
   const [unstoppableElapsedMs, setUnstoppableElapsedMs] = useState(0);
   const [unstoppableStages, setUnstoppableStages] = useState<PipelineStageState[]>(() =>
@@ -994,6 +1659,84 @@ export default function App() {
   const unstoppableAbortRef = useRef<AbortController | null>(null);
   const unstoppableStartRef = useRef<number>(0);
   const unstoppablePreviewWrapRef = useRef<HTMLDivElement>(null);
+
+  // Silent background homepage asset pre-warmer (Babylon.js, Havok WASM & safe CC0 archetypes)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const assets = humanAssetsRaw as {
+      coreRuntime?: Array<{ url: string; priority?: number }>;
+      archetypes?: Array<{ url: string; priority?: number }>;
+    };
+    const urls = [
+      ...(assets.coreRuntime || []),
+      ...(assets.archetypes || []),
+    ]
+      .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))
+      .map(item => item.url)
+      .filter(u => /^https:\/\//i.test(u));
+
+    let cancelled = false;
+    const runPrewarm = () => {
+      if (cancelled) return;
+      const cacheKey = '__endlock_assets_prewarmed_v1';
+      if ((window as unknown as Record<string, unknown>)[cacheKey]) return;
+      (window as unknown as Record<string, unknown>)[cacheKey] = true;
+      for (const url of urls) {
+        try {
+          if (typeof document !== 'undefined' && !document.querySelector(`link[rel="prefetch"][href="${url}"]`)) {
+            const link = document.createElement('link');
+            link.rel = 'prefetch';
+            link.href = url;
+            link.crossOrigin = 'anonymous';
+            document.head.appendChild(link);
+          }
+          // Non-blocking low-priority cache warm
+          void fetch(url, { mode: 'no-cors', cache: 'force-cache' }).catch(() => {});
+        } catch {
+          // ignore offline / CORS prefetch errors silently
+        }
+      }
+      // Pre-warm App Builder kernel libs (Turf.js, Day.js, Decimal.js, jsPDF, SheetJS) into Cache API
+      const appUrls = [
+        'https://cdn.jsdelivr.net/npm/@turf/turf@7/turf.min.js',
+        'https://cdn.jsdelivr.net/npm/dayjs@1/dayjs.min.js',
+        'https://cdn.jsdelivr.net/npm/decimal.js@10.4.3/decimal.min.js',
+        'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
+        'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+      ];
+      for (const url of appUrls) {
+        try {
+          if (typeof document !== 'undefined' && !document.querySelector(`link[rel="prefetch"][href="${url}"]`)) {
+            const link = document.createElement('link');
+            link.rel = 'prefetch';
+            link.href = url;
+            link.crossOrigin = 'anonymous';
+            document.head.appendChild(link);
+          }
+          void fetch(url, { mode: 'no-cors', cache: 'force-cache' }).catch(() => {});
+        } catch {
+          // ignore offline / CORS prefetch errors silently
+        }
+      }
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(runPrewarm, { timeout: 2500 });
+      return () => {
+        cancelled = true;
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timerId = window.setTimeout(runPrewarm, 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+    };
+  }, []);
   const [challengeDateKey, setChallengeDateKey] = useState<string>(() => getLocalDateKey());
   const challengeDateKeyRef = useRef<string>(challengeDateKey);
   challengeDateKeyRef.current = challengeDateKey;
@@ -1054,6 +1797,8 @@ export default function App() {
   const deviceMenuRef = useRef<HTMLDivElement>(null);
   const [showCreditsMenu, setShowCreditsMenu] = useState(false);
   const creditsMenuRef = useRef<HTMLDivElement>(null);
+  const [showRankMenu, setShowRankMenu] = useState(false);
+  const rankMenuRef = useRef<HTMLDivElement>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLiveLink, setCopiedLiveLink] = useState(false);
@@ -1208,6 +1953,166 @@ export default function App() {
     },
     [channelProfile.name]
   );
+
+  const parity = getStudioParity(language);
+  const [creatorProgression, setCreatorProgression] = useState<CreatorProgressionState>(() =>
+    readCreatorProgressionLocal()
+  );
+  const rankRewardInFlightRef = useRef<boolean>(false);
+
+  // Hydrate signed progression from Puter.kv on mount (keeping max verified counts)
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const kv = (window as unknown as { puter?: { kv?: { get?: (k: string) => Promise<string | null> } } }).puter?.kv;
+        if (!kv || typeof kv.get !== 'function') return;
+        const raw = await kv.get(CREATOR_PROGRESSION_KV_KEY);
+        if (!raw || cancelled) return;
+        const remote = JSON.parse(raw) as Partial<CreatorProgressionState>;
+        setCreatorProgression(prev => ({
+          buildsCount: Math.max(prev.buildsCount, Number(remote.buildsCount) || 0),
+          totalPlays: Math.max(prev.totalPlays, Number(remote.totalPlays) || 0),
+          remixesCount: Math.max(prev.remixesCount, Number(remote.remixesCount) || 0),
+          isTopFeatured: prev.isTopFeatured || Boolean(remote.isTopFeatured),
+          hasPublishedOrAdvanced: prev.hasPublishedOrAdvanced || Boolean(remote.hasPublishedOrAdvanced),
+          claimedRankRewards: Array.from(
+            new Set([
+              'rookie',
+              ...prev.claimedRankRewards,
+              ...(Array.isArray(remote.claimedRankRewards) ? remote.claimedRankRewards : []),
+            ])
+          ) as CreatorRankId[],
+          updatedAt: Math.max(prev.updatedAt, Number(remote.updatedAt) || 0),
+          signature: remote.signature || prev.signature,
+        }));
+      } catch {
+        // ignore offline Puter KV read errors
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const recordVerifiedBuild = useCallback(
+    (isAdvancedOrMultiplayer = false) => {
+      setCreatorProgression(prev => {
+        const nextPayload: Omit<CreatorProgressionState, 'signature'> = {
+          ...prev,
+          buildsCount: prev.buildsCount + 1,
+          hasPublishedOrAdvanced: prev.hasPublishedOrAdvanced || isAdvancedOrMultiplayer,
+          updatedAt: Date.now(),
+        };
+        void writeCreatorProgressionSigned(nextPayload);
+        return { ...nextPayload, signature: prev.signature };
+      });
+    },
+    []
+  );
+
+  const ownPublishedStats = useMemo(() => {
+    const mine = publishedProjects.filter(p => isOwnPublishedProject(p));
+    const plays = mine.reduce((sum, p) => sum + (Number(p.views) || 0), 0);
+    return {
+      count: mine.length,
+      plays,
+      isFeatured: mine.some(p => (p.likes || 0) >= 50 || (p.views || 0) >= 1000),
+    };
+  }, [publishedProjects, isOwnPublishedProject]);
+
+  const effectiveCreatorStats = useMemo(() => ({
+    buildsCount: Math.max(creatorProgression.buildsCount, projects.length, ownPublishedStats.count),
+    totalPlays: Math.max(creatorProgression.totalPlays, ownPublishedStats.plays),
+    remixesCount: creatorProgression.remixesCount,
+    isTopFeatured: creatorProgression.isTopFeatured || ownPublishedStats.isFeatured,
+    hasPublishedOrAdvanced: creatorProgression.hasPublishedOrAdvanced || ownPublishedStats.count > 0,
+  }), [creatorProgression, projects.length, ownPublishedStats]);
+
+  const creatorRankEval = useMemo(
+    () => evaluateCreatorRank(effectiveCreatorStats),
+    [effectiveCreatorStats]
+  );
+
+  const activeCreatorRankPayload = useMemo(() => ({
+    id: creatorRankEval.tier.id,
+    label: parity.ranks[creatorRankEval.tier.id] || creatorRankEval.tier.id,
+    colorHex: creatorRankEval.tier.colorHex,
+    playerName: channelProfile.name || puterUser?.username || 'Creator',
+    isMasterOrHigher: creatorRankEval.tier.isFeaturedPlacement,
+  }), [creatorRankEval.tier, parity.ranks, channelProfile.name, puterUser?.username]);
+
+  const resolveEntryCreatorRank = useCallback(
+    (creatorName: string): CreatorRankTier => {
+      const key = (creatorName || '').trim().toLowerCase();
+      if (key && key === (channelProfile.name || '').trim().toLowerCase()) {
+        return creatorRankEval.tier;
+      }
+      const authored = publishedProjects.filter(p => (p.creator || '').trim().toLowerCase() === key);
+      const plays = authored.reduce((sum, p) => sum + (Number(p.views) || 0), 0);
+      const topFeatured = authored.some(p => (p.likes || 0) >= 50 || (p.views || 0) >= 1000);
+      return evaluateCreatorRank({
+        buildsCount: authored.length,
+        totalPlays: plays,
+        remixesCount: 0,
+        hasPublishedOrAdvanced: authored.length > 0,
+        isTopFeatured: topFeatured,
+      }).tier;
+    },
+    [channelProfile.name, creatorRankEval.tier, publishedProjects]
+  );
+
+  // One-time rank-up unified credit rewards (claimed once per rank via ZeroTrustShield-signed state)
+  useEffect(() => {
+    if (rankRewardInFlightRef.current) return;
+    const eligibleToClaim = CREATOR_RANK_TIERS.filter(
+      tier =>
+        tier.order > 0 &&
+        tier.order <= creatorRankEval.tier.order &&
+        !creatorProgression.claimedRankRewards.includes(tier.id)
+    );
+    if (eligibleToClaim.length === 0) return;
+
+    rankRewardInFlightRef.current = true;
+    const totalBonus = eligibleToClaim.reduce((sum, t) => sum + t.rewardCredits, 0);
+    const highestClaimed = eligibleToClaim[eligibleToClaim.length - 1];
+    const nextClaimed = Array.from(
+      new Set([...creatorProgression.claimedRankRewards, ...eligibleToClaim.map(t => t.id)])
+    ) as CreatorRankId[];
+
+    (async () => {
+      try {
+        const nextPayload: Omit<CreatorProgressionState, 'signature'> = {
+          buildsCount: effectiveCreatorStats.buildsCount,
+          totalPlays: effectiveCreatorStats.totalPlays,
+          remixesCount: effectiveCreatorStats.remixesCount,
+          isTopFeatured: effectiveCreatorStats.isTopFeatured,
+          hasPublishedOrAdvanced: effectiveCreatorStats.hasPublishedOrAdvanced,
+          claimedRankRewards: nextClaimed,
+          updatedAt: Date.now(),
+        };
+        const signed = await writeCreatorProgressionSigned(nextPayload);
+        setCreatorProgression(signed);
+        if (totalBonus > 0) {
+          addBuildCredits(totalBonus);
+          const rankName = parity.ranks[highestClaimed.id] || highestClaimed.id;
+          const toastMsg = `${highestClaimed.emoji} ${parity.rankUpToast
+            .replace('{rank}', rankName)
+            .replace('{credits}', String(totalBonus))}`;
+          setRewardToast(toastMsg);
+          if (rewardToastTimerRef.current !== null) {
+            window.clearTimeout(rewardToastTimerRef.current);
+          }
+          rewardToastTimerRef.current = window.setTimeout(() => {
+            setRewardToast(null);
+            rewardToastTimerRef.current = null;
+          }, 5200);
+        }
+      } finally {
+        rankRewardInFlightRef.current = false;
+      }
+    })();
+  }, [creatorRankEval.tier.order, creatorProgression.claimedRankRewards, effectiveCreatorStats, parity]);
 
   const rankedChallengeEntries = useMemo(() => {
     return [...publishedProjects].sort((a, b) => {
@@ -1617,6 +2522,24 @@ export default function App() {
       document.removeEventListener('keydown', handleEsc);
     };
   }, [showCreditsMenu]);
+
+  useEffect(() => {
+    if (!showRankMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (rankMenuRef.current && !rankMenuRef.current.contains(e.target as Node)) {
+        setShowRankMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowRankMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showRankMenu]);
 
   useEffect(() => {
     let active = true;
@@ -4091,6 +5014,8 @@ export default function App() {
         const result = await runUnstoppablePipeline({
           prompt: vision,
           presetId: unstoppablePresetId,
+          referenceVaultId: unstoppableVaultId || undefined,
+          storyScriptJson: storyScriptJson || undefined,
           signal: controller.signal,
           cooldownMs: isRetry ? 600 : 3500,
           enableAiQaLoops: !isRetry,
@@ -4132,6 +5057,9 @@ export default function App() {
         const hasExtByokNow = Boolean(storedByokNow && storedByokNow.provider !== 'kilo');
         if (!isRetry && !hasExtByokNow && buildCost > 0 && result.bundledHtml) {
           deductBuildCredits(buildCost);
+        }
+        if (result.bundledHtml) {
+          recordVerifiedBuild(/\b(multiplayer|gun\.js|netSync|atoms|BabylonAAAKernel)\b/i.test(result.bundledHtml));
         }
         setUnstoppableElapsedMs(result.elapsedMs);
         saveUnstoppableSprintCheckpoint(3, result.files, result.bundledHtml);
@@ -4184,6 +5112,8 @@ export default function App() {
     [
       unstoppablePrompt,
       unstoppablePresetId,
+      unstoppableVaultId,
+      storyScriptJson,
       unstoppableRunning,
       unstoppableBundledHtml,
       syncUnstoppableToStudio,
@@ -4191,6 +5121,32 @@ export default function App() {
       consumeActiveChallengePrompt,
     ]
   );
+
+  const handleSelectReferenceVault = useCallback((vault: ReferenceVaultPreset) => {
+    setUnstoppableVaultId(vault.id);
+    const matchedGenre = UNSTOPPABLE_GENRE_PRESETS.find(p => p.id === vault.genre);
+    if (matchedGenre) setUnstoppablePresetId(matchedGenre.id);
+    setUnstoppablePrompt(vault.prompt);
+    setStoryScript(null);
+    setStoryScriptJson('');
+    setStoryExpanded(false);
+  }, []);
+
+  const handleExpandStoryScript = useCallback(async () => {
+    if (storyGenerating || !unstoppablePrompt.trim()) return;
+    setStoryGenerating(true);
+    try {
+      const res = await generateStoryScript(unstoppablePrompt, {
+        referenceVaultId: unstoppableVaultId || undefined,
+        onProviderChange: label => setUnstoppableProvider(label),
+      });
+      setStoryScript(res.script);
+      setStoryScriptJson(res.json);
+      setStoryExpanded(true);
+    } finally {
+      setStoryGenerating(false);
+    }
+  }, [storyGenerating, unstoppablePrompt, unstoppableVaultId]);
 
   const handleEnhanceUnstoppablePrompt = useCallback(() => {
     setUnstoppablePrompt(prev =>
@@ -4621,7 +5577,7 @@ export default function App() {
               </span>
               <div>
                 <h2 id="change-puter-email-title" className="text-base font-extrabold text-slate-900">
-                  Change Puter Email
+                  {parity.changePuterEmail}
                 </h2>
                 <p className="text-xs text-slate-500">
                   Update your email or switch Puter.js accounts without losing your current work.
@@ -4631,7 +5587,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => !changeEmailBusy && setChangePuterEmailOpen(false)}
-              aria-label="Close Change Puter Email dialog"
+              aria-label={parity.changePuterEmail}
               className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
               <X size={15} />
@@ -4737,7 +5693,7 @@ export default function App() {
             [
               { id: 'fast', label: '💻 App Builder', subtitle: '', tour: 'nav-app-builder' },
               { id: 'unstoppable', label: '🔥 Unstoppable Engine', subtitle: '(Game Builder)', tour: 'nav-unstoppable' },
-              { id: 'challenge', label: '🏆 Challenge & Vote', subtitle: '', tour: 'nav-challenge' },
+              { id: 'challenge', label: `🏆 ${parity.dailyChallengeTitle}`, subtitle: '', tour: 'nav-challenge' },
             ] as const
           ).map(tab => {
             const isActive = studioSection === tab.id;
@@ -4804,7 +5760,7 @@ export default function App() {
             <span>{hasExternalByokKey ? 'BYOK · ∞' : `⚡ ${formatCredits(buildCredits)}`}</span>
             {!hasExternalByokKey && buildCredits < 3 && (
               <span className="text-[10.5px] font-bold">
-                <span className="hidden lg:inline">· 🎬 Watch Ad +3.0</span>
+                <span className="hidden lg:inline">· 🎬 {parity.watchFastAdShort}</span>
                 <span className="lg:hidden">· 🎬 +3</span>
               </span>
             )}
@@ -4822,8 +5778,234 @@ export default function App() {
             }`}
           >
             <Compass size={13} />
-            <span className="hidden xl:inline">Tour</span>
+            <span className="hidden xl:inline">{parity.tourLabel}</span>
           </button>
+
+          {/* Interactive Creator 7-Tier Rank Dropdown Pill & Roadmap Popover */}
+          <div ref={rankMenuRef} className="relative hidden shrink-0 md:block">
+            <button
+              type="button"
+              onClick={() => {
+                setShowRankMenu(v => !v);
+                if (showCreditsMenu) setShowCreditsMenu(false);
+              }}
+              aria-expanded={showRankMenu}
+              aria-haspopup="menu"
+              title={
+                creatorRankEval.nextTier
+                  ? parity.rankProgress
+                      .replace('{pct}', String(creatorRankEval.progressPct))
+                      .replace('{next}', parity.ranks[creatorRankEval.nextTier.id])
+                  : parity.rankMax
+              }
+              className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-2 py-1 transition-all hover:brightness-105 ${
+                isDarkNav
+                  ? 'border-slate-800 bg-slate-900/90 hover:border-slate-600'
+                  : 'border-slate-200 bg-white hover:border-slate-300'
+              } ${creatorRankEval.tier.avatarFrameClass}`}
+            >
+              <CreatorRankBadge tier={creatorRankEval.tier} language={language} compact />
+              <div className="hidden w-14 flex-col gap-0.5 lg:flex">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-700/40">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${creatorRankEval.progressPct}%`,
+                      backgroundColor: creatorRankEval.tier.colorHex,
+                    }}
+                  />
+                </div>
+                <span className={`text-start text-[8.5px] font-bold tabular-nums leading-none ${isDarkNav ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {effectiveCreatorStats.buildsCount} · {creatorRankEval.progressPct}%
+                </span>
+              </div>
+              <ChevronDown
+                size={12}
+                className={`shrink-0 transition-transform duration-200 ${
+                  isDarkNav ? 'text-slate-300' : 'text-slate-500'
+                } ${showRankMenu ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {showRankMenu && (() => {
+              const rm = RANK_ROADMAP_I18N[language] || RANK_ROADMAP_I18N.en;
+              const nextTier = creatorRankEval.nextTier;
+              const buildsLeft = nextTier ? Math.max(0, nextTier.buildsMin - effectiveCreatorStats.buildsCount) : 0;
+              const playsLeft = nextTier ? Math.max(0, nextTier.playsMin - effectiveCreatorStats.totalPlays) : 0;
+              const remixesLeft = nextTier ? Math.max(0, nextTier.remixesMin - effectiveCreatorStats.remixesCount) : 0;
+              return (
+                <div
+                  role="menu"
+                  dir={language === 'ar' ? 'rtl' : 'ltr'}
+                  className={`absolute end-0 top-full z-[95] mt-2 w-80 overflow-hidden rounded-2xl border p-3.5 shadow-2xl backdrop-blur-xl ${
+                    isDarkNav
+                      ? 'border-slate-700/80 bg-slate-950/92 text-slate-100 shadow-black/60'
+                      : 'border-slate-200/90 bg-white/95 text-slate-900 shadow-slate-900/15'
+                  }`}
+                >
+                  {/* Header */}
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-500/20">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider opacity-70">
+                        {rm.roadmapTitle}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <CreatorRankBadge tier={creatorRankEval.tier} language={language} compact />
+                        {nextTier && (
+                          <span className="text-[10.5px] font-bold text-emerald-500 tabular-nums">
+                            {rm.nextRankGift}: +{nextTier.rewardCredits} ⚡
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <span className="text-sm font-black tabular-nums" style={{ color: creatorRankEval.tier.colorHex }}>
+                      {creatorRankEval.progressPct}%
+                    </span>
+                  </div>
+
+                  {/* Next-Rank Progress & Checklist */}
+                  <div className={`mt-3 rounded-xl border p-2.5 ${isDarkNav ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-slate-50/90'}`}>
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                      <span>
+                        {nextTier
+                          ? parity.rankProgress
+                              .replace('{pct}', String(creatorRankEval.progressPct))
+                              .replace('{next}', parity.ranks[nextTier.id])
+                          : parity.rankMax}
+                      </span>
+                      {nextTier && (
+                        <span className="text-[10px] font-extrabold text-amber-500 tabular-nums">
+                          +{nextTier.rewardCredits} {rm.creditsWord}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-500/20">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${creatorRankEval.progressPct}%`,
+                          background: nextTier
+                            ? `linear-gradient(90deg, ${creatorRankEval.tier.colorHex}, ${nextTier.colorHex})`
+                            : creatorRankEval.tier.colorHex,
+                        }}
+                      />
+                    </div>
+                    {nextTier && (
+                      <ul className="mt-2.5 space-y-1 text-[10.5px]">
+                        <li className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5">
+                            {buildsLeft === 0 ? <CheckCircle2 size={12} className="text-emerald-500" /> : <Lock size={11} className="opacity-50" />}
+                            <span>{rm.builds}: <strong className="tabular-nums">{effectiveCreatorStats.buildsCount}/{nextTier.buildsMin}</strong></span>
+                          </span>
+                          <span className={`font-semibold tabular-nums ${buildsLeft === 0 ? 'text-emerald-500' : 'opacity-65'}`}>
+                            {buildsLeft === 0 ? rm.unlocked : rm.remaining.replace('{n}', String(buildsLeft))}
+                          </span>
+                        </li>
+                        {nextTier.playsMin > 0 && (
+                          <li className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5">
+                              {playsLeft === 0 ? <CheckCircle2 size={12} className="text-emerald-500" /> : <Lock size={11} className="opacity-50" />}
+                              <span>{rm.plays}: <strong className="tabular-nums">{effectiveCreatorStats.totalPlays}/{nextTier.playsMin}</strong></span>
+                            </span>
+                            <span className={`font-semibold tabular-nums ${playsLeft === 0 ? 'text-emerald-500' : 'opacity-65'}`}>
+                              {playsLeft === 0 ? rm.unlocked : rm.remaining.replace('{n}', String(playsLeft))}
+                            </span>
+                          </li>
+                        )}
+                        {nextTier.remixesMin > 0 && (
+                          <li className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5">
+                              {remixesLeft === 0 ? <CheckCircle2 size={12} className="text-emerald-500" /> : <Lock size={11} className="opacity-50" />}
+                              <span>{rm.remixes}: <strong className="tabular-nums">{effectiveCreatorStats.remixesCount}/{nextTier.remixesMin}</strong></span>
+                            </span>
+                            <span className={`font-semibold tabular-nums ${remixesLeft === 0 ? 'text-emerald-500' : 'opacity-65'}`}>
+                              {remixesLeft === 0 ? rm.unlocked : rm.remaining.replace('{n}', String(remixesLeft))}
+                            </span>
+                          </li>
+                        )}
+                        {nextTier.requiresPublishedOrAdvanced && (
+                          <li className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5">
+                              {effectiveCreatorStats.hasPublishedOrAdvanced ? <CheckCircle2 size={12} className="text-emerald-500" /> : <Lock size={11} className="opacity-50" />}
+                              <span>{rm.publishReq}</span>
+                            </span>
+                            <span className={`font-semibold ${effectiveCreatorStats.hasPublishedOrAdvanced ? 'text-emerald-500' : 'opacity-65'}`}>
+                              {effectiveCreatorStats.hasPublishedOrAdvanced ? rm.unlocked : rm.locked}
+                            </span>
+                          </li>
+                        )}
+                        {nextTier.requiresTopFeatured && (
+                          <li className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5">
+                              {effectiveCreatorStats.isTopFeatured ? <CheckCircle2 size={12} className="text-emerald-500" /> : <Lock size={11} className="opacity-50" />}
+                              <span>{rm.featuredReq}</span>
+                            </span>
+                            <span className={`font-semibold ${effectiveCreatorStats.isTopFeatured ? 'text-emerald-500' : 'opacity-65'}`}>
+                              {effectiveCreatorStats.isTopFeatured ? rm.unlocked : rm.locked}
+                            </span>
+                          </li>
+                        )}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* Full 7-Tier Roadmap */}
+                  <ul className="mt-3 space-y-1">
+                    {CREATOR_RANK_TIERS.map(tier => {
+                      const isUnlocked = tier.order <= creatorRankEval.tier.order;
+                      const isCurrent = tier.id === creatorRankEval.tier.id;
+                      return (
+                        <li
+                          key={tier.id}
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-[11px] transition-colors ${
+                            isCurrent
+                              ? isDarkNav
+                                ? 'border-cyan-400/50 bg-slate-800/90'
+                                : 'border-indigo-300 bg-indigo-50/90'
+                              : isUnlocked
+                                ? isDarkNav
+                                  ? 'border-slate-800/80 bg-slate-900/50'
+                                  : 'border-slate-100 bg-slate-50/70'
+                                : isDarkNav
+                                  ? 'border-transparent opacity-60'
+                                  : 'border-transparent opacity-65'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            {isUnlocked ? (
+                              <CheckCircle2 size={12} className="shrink-0 text-emerald-500" />
+                            ) : (
+                              <Lock size={11} className="shrink-0 opacity-55" />
+                            )}
+                            <span
+                              aria-hidden="true"
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: tier.colorHex }}
+                            />
+                            <span className="truncate font-bold">
+                              {tier.emoji} {parity.ranks[tier.id]}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {isCurrent && (
+                              <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-extrabold uppercase text-emerald-500">
+                                {rm.current}
+                              </span>
+                            )}
+                            {tier.rewardCredits > 0 && (
+                              <span className={`font-extrabold tabular-nums text-[10px] ${isUnlocked ? 'text-emerald-500' : 'text-amber-500'}`}>
+                                +{tier.rewardCredits} ⚡
+                              </span>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            })()}
+          </div>
 
           {isPuterAccountVerified ? (
             <div className="hidden shrink-0 items-center gap-1 sm:flex">
@@ -4840,8 +6022,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={openChangePuterEmailModal}
-                title={`Change Puter Email (${puterEmail})`}
-                aria-label="Change Puter Email"
+                title={`${parity.changePuterEmail} (${puterEmail})`}
+                aria-label={parity.changePuterEmail}
                 className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors ${
                   isDarkNav
                     ? 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-amber-400/45 hover:text-white'
@@ -4849,7 +6031,7 @@ export default function App() {
                 }`}
               >
                 <Mail size={12} className={isDarkNav ? 'text-amber-300' : 'text-indigo-600'} />
-                <span className="hidden 2xl:inline">Change Puter Email</span>
+                <span className="hidden 2xl:inline">{parity.changePuterEmail}</span>
               </button>
               <button
                 type="button"
@@ -5042,6 +6224,7 @@ export default function App() {
           studioSection={studioSection}
           onSwitchSection={handleSwitchStudioSection}
           onComplete={() => setTourOpen(false)}
+          language={language}
         />
         <OfflineIndicator />
         {rewardToast && (
@@ -5247,6 +6430,130 @@ export default function App() {
                 placeholder="Describe your AAA 3D game world, camera feel, mechanics, AI tactics, progression, and HUD..."
                 className="w-full resize-none rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 focus:outline-none focus:ring-2 focus:ring-cyan-400/20 disabled:cursor-not-allowed disabled:border-amber-500/30 disabled:opacity-60"
               />
+
+              {/* Compact 🎮 Play & Feel Like... Pill Picker (15 Pre-Warmed Reference Vault Configs) */}
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-amber-200">🎮 {parity.playAndFeelLike}</span>
+                  {(() => {
+                    const activeVault = matchReferenceVaultPreset(unstoppablePrompt, unstoppableVaultId || undefined);
+                    return activeVault ? (
+                      <span className="truncate text-[10px] font-medium text-emerald-300 tabular-nums">
+                        FOV {activeVault.cameraFOV} · Dist {activeVault.cameraDistance} · HitStop {activeVault.hitStopMs}ms
+                      </span>
+                    ) : null;
+                  })()}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {REFERENCE_VAULT_PRESETS.map(vault => {
+                    const active = unstoppableVaultId === vault.id;
+                    return (
+                      <button
+                        key={vault.id}
+                        type="button"
+                        disabled={unstoppableRunning || isUnstoppableChallengeLocked}
+                        onClick={() => handleSelectReferenceVault(vault)}
+                        title={`${vault.name} — ${vault.summary}`}
+                        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[10px] font-semibold transition-colors disabled:opacity-45 ${
+                          active
+                            ? 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100 shadow-xs shadow-emerald-500/20'
+                            : 'border-slate-700/80 bg-slate-900/80 text-slate-300 hover:border-amber-400/50 hover:text-white'
+                        }`}
+                      >
+                        <span>{vault.emoji}</span>
+                        <span>{vault.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Non-Blocking 📖 3-Act Story Co-Writer Card (STORY_SCRIPT.json + Prosody Tags) */}
+              {(storyScript || (shouldOfferStoryCoWriter(unstoppablePrompt) && storyDismissedForPrompt !== unstoppablePrompt.trim())) && (
+                <div className="rounded-xl border border-amber-400/35 bg-gradient-to-br from-amber-500/10 via-slate-950/90 to-rose-500/10 p-3 text-xs">
+                  {!storyScript ? (
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <p className="leading-snug text-amber-100">
+                        📖 {parity.storyCoWriterPrompt}
+                      </p>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={storyGenerating || unstoppableRunning}
+                          onClick={() => void handleExpandStoryScript()}
+                          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-400/60 bg-amber-400/20 px-2.5 py-1 text-[11px] font-bold text-amber-100 transition-colors hover:bg-amber-400/30 disabled:opacity-50"
+                        >
+                          {storyGenerating ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
+                          <span>{storyGenerating ? parity.storyWriting : parity.storyExpandBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStoryDismissedForPrompt(unstoppablePrompt.trim())}
+                          className="rounded-lg border border-slate-700/80 px-1.5 py-1 text-slate-400 hover:text-white"
+                          aria-label="Dismiss story co-writer"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate font-bold text-amber-200">📖 {storyScript.title} · STORY_SCRIPT.json attached</div>
+                          <div className="truncate text-[10px] text-slate-400">
+                            Hero: {storyScript.hero.name} vs Rival: {storyScript.rival.name}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setStoryExpanded(prev => !prev)}
+                            className="rounded-lg border border-slate-700 px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:border-amber-400/50"
+                          >
+                            {storyExpanded ? 'Hide' : 'View Acts'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStoryScript(null);
+                              setStoryScriptJson('');
+                              setStoryExpanded(false);
+                            }}
+                            className="rounded-lg border border-slate-700 px-1.5 py-0.5 text-slate-400 hover:text-rose-300"
+                            aria-label="Remove story script"
+                          >
+                            <X size={11} />
+                          </button>
+                        </div>
+                      </div>
+                      {storyExpanded && (
+                        <div className="max-h-48 space-y-2 overflow-y-auto rounded-lg border border-slate-800/80 bg-slate-950/80 p-2.5 text-[11px]">
+                          <p className="italic text-slate-300">{storyScript.logline}</p>
+                          <div className="rounded border border-rose-500/25 bg-rose-500/10 p-1.5 text-rose-100">
+                            <span className="font-bold">Rival ({storyScript.rival.name}):</span> {storyScript.rival.backstory}{' '}
+                            <span className="font-mono text-[10px] text-amber-300">{storyScript.rival.catchphraseTag}</span>{' '}
+                            “{storyScript.rival.catchphrase}”
+                          </div>
+                          {storyScript.acts.map(act => (
+                            <div key={act.act} className="space-y-1 border-t border-slate-800 pt-1.5">
+                              <div className="font-bold text-cyan-200">Act {act.act}: {act.title}</div>
+                              <div className="text-[10px] text-amber-300">Twist: {act.twist}</div>
+                              {act.beats.map(beat => (
+                                <div key={beat.id} className="pl-2 text-[10px] text-slate-300">
+                                  <span className="font-semibold text-white">{beat.speaker}</span>{' '}
+                                  <span className="font-mono text-emerald-300">{beat.prosodyTag}</span>: “{beat.dialogue}”
+                                  <span className="ml-1 text-slate-500">[{beat.cameraCue}]</span>
+                                </div>
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -5299,7 +6606,7 @@ export default function App() {
                     onClick={handleOpenRewardModal}
                     className="whitespace-nowrap shrink-0 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
                   >
-                    🎬 Watch a Fast Ad for +3 Extra Credits
+                    🎬 {parity.watchFastAd}
                   </button>
                 )}
               </div>
@@ -5380,7 +6687,7 @@ export default function App() {
                     onClick={handleOpenRewardModal}
                     className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-400 to-emerald-400 px-3 py-2 text-xs font-extrabold text-slate-950 transition-all hover:brightness-110"
                   >
-                    <span>🎬 Watch a Fast Ad for +3.0 Credits</span>
+                    <span>🎬 {parity.watchFastAd}</span>
                   </button>
                 )}
               </div>
@@ -5634,6 +6941,7 @@ export default function App() {
                     hasError={false}
                     prompt={unstoppablePrompt}
                     projectId={unstoppableProjectId ?? currentProjectId}
+                    creatorRank={activeCreatorRankPayload}
                     showStudioTools={unstoppableShowTools}
                     onToggleStudioTools={() => setUnstoppableShowTools(v => !v)}
                     onFixConsoleIssues={async errs => {
@@ -5794,7 +7102,7 @@ export default function App() {
                 </div>
                 <div>
                   <h1 className="text-balance text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-                    Daily Challenge &amp; Vote Arena
+                    {parity.dailyChallengeArena}
                   </h1>
                   <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
                     <span className="font-semibold text-indigo-600">{dailyChallenge.dateKey}</span>
@@ -6018,7 +7326,10 @@ export default function App() {
                                   <span className="mr-1.5 text-amber-600 tabular-nums">#{idx + 1}</span>
                                   {entry.title}
                                 </div>
-                                <div className="truncate text-[11px] text-slate-500">by {entry.creator}</div>
+                                <div className="flex items-center gap-1.5 truncate text-[11px] text-slate-500">
+                                  <span className="truncate">by {entry.creator}</span>
+                                  <CreatorRankBadge tier={resolveEntryCreatorRank(entry.creator)} language={language} compact />
+                                </div>
                               </div>
                               <span className="shrink-0 text-xs font-bold text-emerald-700 tabular-nums">
                                 {net} votes
@@ -6108,10 +7419,15 @@ export default function App() {
                               ? 'bg-violet-50 text-violet-800 border-violet-200/80'
                               : 'bg-slate-50 text-slate-700 border-slate-200/80';
                       const RankIcon = rank === 1 ? Crown : rank === 2 ? Medal : rank === 3 ? Award : Trophy;
+                      const creatorTier = resolveEntryCreatorRank(project.creator);
                       return (
                         <article
                           key={project.id}
-                          className={`group flex flex-col overflow-hidden rounded-2xl border bg-white transition-all duration-200 hover:-translate-y-0.5 ${frameClass}`}
+                          className={`group flex flex-col overflow-hidden rounded-2xl border bg-white transition-all duration-200 hover:-translate-y-0.5 ${
+                            creatorTier.isFeaturedPlacement
+                              ? 'border-amber-400 ring-1 ring-amber-300/70 shadow-md shadow-amber-500/20'
+                              : frameClass
+                          }`}
                         >
                           <div className={`flex items-center justify-between gap-2 border-b px-4 py-2.5 text-xs ${crestAccent}`}>
                             <span className="inline-flex items-center gap-1.5 font-extrabold tabular-nums">
@@ -6157,12 +7473,15 @@ export default function App() {
                             <h3 className="line-clamp-1 text-base font-bold tracking-tight text-slate-900">
                               {project.title}
                             </h3>
-                            <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-                              by <span className="font-medium text-slate-700">{project.creator}</span>
-                              {own && <span className="ml-1 font-semibold text-emerald-700">(You)</span>}
-                              <span aria-hidden="true"> · </span>
-                              {project.views || 0} plays
-                            </p>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 tabular-nums">
+                              <span>
+                                by <span className="font-medium text-slate-700">{project.creator}</span>
+                                {own && <span className="ml-1 font-semibold text-emerald-700">(You)</span>}
+                              </span>
+                              <CreatorRankBadge tier={creatorTier} language={language} compact showFeatured />
+                              <span aria-hidden="true">·</span>
+                              <span>{project.views || 0} plays</span>
+                            </div>
                             <p className="mt-2 line-clamp-2 flex-1 text-xs leading-relaxed text-slate-600">
                               {project.desc || 'Built in Endlock Studio.'}
                             </p>
@@ -6265,9 +7584,11 @@ export default function App() {
                           {e ? (
                             <>
                               <h3 className="mt-3 line-clamp-1 text-base font-bold text-slate-900">{e.title}</h3>
-                              <p className="mt-0.5 text-xs text-slate-500">
-                                by {e.creator} · <span className="font-bold text-slate-900 tabular-nums">{net} votes</span>
-                              </p>
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                                <span>by {e.creator}</span>
+                                <CreatorRankBadge tier={resolveEntryCreatorRank(e.creator)} language={language} compact />
+                                <span>· <span className="font-bold text-slate-900 tabular-nums">{net} votes</span></span>
+                              </div>
                               <div className="mt-4 flex items-center gap-2">
                                 <button
                                   type="button"
@@ -6342,8 +7663,13 @@ export default function App() {
                                   </div>
                                 </td>
                                 <td className="px-4 py-3 text-slate-700">
-                                  {entry.creator}
-                                  {own && <span className="ml-1.5 font-semibold text-emerald-700">(You)</span>}
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span>
+                                      {entry.creator}
+                                      {own && <span className="ml-1.5 font-semibold text-emerald-700">(You)</span>}
+                                    </span>
+                                    <CreatorRankBadge tier={resolveEntryCreatorRank(entry.creator)} language={language} compact />
+                                  </div>
                                 </td>
                                 <td className="px-4 py-3 text-right font-bold tabular-nums text-slate-900">{net}</td>
                                 <td className="px-4 py-3 text-right font-extrabold tabular-nums text-emerald-700">+{reward}.0 ⚡</td>
@@ -6649,7 +7975,7 @@ export default function App() {
                         }}
                         className="inline-flex w-full items-center justify-center gap-1 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-2.5 py-2 text-[11px] font-bold text-white transition-all hover:brightness-110"
                       >
-                        <span>🎬 Watch a Fast Ad for +3.0 Credits</span>
+                        <span>🎬 {parity.watchFastAd}</span>
                       </button>
                     )}
                   </div>
@@ -6703,6 +8029,28 @@ export default function App() {
                         </button>
                       )}
                     </div>
+                    {/* Creator Rank Progression Card */}
+                    <div className={`rounded-lg border border-slate-200 bg-white px-2.5 py-2 ${creatorRankEval.tier.avatarFrameClass}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <CreatorRankBadge tier={creatorRankEval.tier} language={language} compact />
+                        <span className="text-[10px] font-bold text-slate-500 tabular-nums">
+                          {effectiveCreatorStats.buildsCount} · {effectiveCreatorStats.totalPlays} ▶
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{ width: `${creatorRankEval.progressPct}%`, backgroundColor: creatorRankEval.tier.colorHex }}
+                        />
+                      </div>
+                      <div className="mt-1 text-[10px] font-medium text-slate-600">
+                        {creatorRankEval.nextTier
+                          ? parity.rankProgress
+                              .replace('{pct}', String(creatorRankEval.progressPct))
+                              .replace('{next}', `${parity.ranks[creatorRankEval.nextTier.id]} (+${creatorRankEval.nextTier.rewardCredits} ⚡)`)
+                          : parity.rankMax}
+                      </div>
+                    </div>
                     {isPuterAccountVerified && (
                       <button
                         type="button"
@@ -6710,7 +8058,7 @@ export default function App() {
                         className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50"
                       >
                         <Mail size={11} />
-                        <span>✉️ Change Puter Email</span>
+                        <span>✉️ {parity.changePuterEmail}</span>
                       </button>
                     )}
                   </div>
@@ -6853,7 +8201,7 @@ export default function App() {
                   onClick={handleOpenRewardModal}
                   className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition-all hover:brightness-110"
                 >
-                  <span>🎬 Watch a Fast Ad for +3.0 Credits</span>
+                  <span>🎬 {parity.watchFastAd}</span>
                 </button>
               )}
               {isTokenErrorBanner && (
@@ -7117,6 +8465,7 @@ export default function App() {
                         hasError={!!error}
                         prompt={prompt || lastPrompt}
                         projectId={currentProjectId}
+                        creatorRank={activeCreatorRankPayload}
                         onOptimizePrompt={(optPrompt) =>
                           void runGeneration(optPrompt, undefined, { skipClarification: true })
                         }
@@ -7493,6 +8842,7 @@ export default function App() {
         studioSection={studioSection}
         onSwitchSection={handleSwitchStudioSection}
         onComplete={() => setTourOpen(false)}
+        language={language}
       />
       <OfflineIndicator />
       {rewardToast && (

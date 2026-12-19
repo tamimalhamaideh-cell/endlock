@@ -1,0 +1,313 @@
+{
+  "version": "1.0.0",
+  "kernelCacheName": "endlock-app-kernel-v1",
+  "preloadAssets": [
+    "https://cdn.jsdelivr.net/npm/@turf/turf@7/turf.min.js",
+    "https://cdn.jsdelivr.net/npm/dayjs@1/dayjs.min.js",
+    "https://cdn.jsdelivr.net/npm/decimal.js@10.4.3/decimal.min.js",
+    "https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js",
+    "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"
+  ],
+  "presets": [
+    {
+      "id": "saas-crm",
+      "title": "SaaS CRM & Client Portal",
+      "tagline": "Deals, client timelines, invoices & SLA tracking",
+      "domain": "saas",
+      "designPreset": "high_contrast_dark_pro",
+      "accentColor": "#6366f1",
+      "currency": "USD",
+      "paymentMode": "hybrid",
+      "defaultLocale": "en",
+      "keywords": ["crm", "client portal", "deals", "sales pipeline", "saas"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "analyticsAtom", "aiWorkflowAtom", "socialLiveAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Overview" },
+        { "path": "/records", "label": "Clients & Deals" },
+        { "path": "/payments", "label": "Billing" },
+        { "path": "/workflows", "label": "Automations" },
+        { "path": "/security", "label": "Security", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "ecommerce-storefront",
+      "title": "E-Commerce & Digital Storefront",
+      "tagline": "Product catalog, promo codes, cart & MoR checkout",
+      "domain": "commerce",
+      "designPreset": "high_contrast_dark_pro",
+      "accentColor": "#8b5cf6",
+      "currency": "USD",
+      "paymentMode": "external",
+      "defaultLocale": "en",
+      "keywords": ["ecommerce", "e-commerce", "storefront", "digital store", "shop", "online store"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "commerceAtom", "analyticsAtom", "aiWorkflowAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Storefront" },
+        { "path": "/records", "label": "Products" },
+        { "path": "/payments", "label": "Checkout" },
+        { "path": "/workflows", "label": "Order Rules" },
+        { "path": "/security", "label": "Admin", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "saudi-restaurant-dispatch",
+      "title": "Saudi Restaurant & Delivery Dispatch",
+      "tagline": "Menu orders, Riyadh zone routing, Mada & STC Pay",
+      "domain": "commerce",
+      "designPreset": "warm_glassmorphic",
+      "accentColor": "#ea580c",
+      "currency": "SAR",
+      "paymentMode": "hybrid",
+      "defaultLocale": "ar",
+      "keywords": ["saudi", "restaurant", "delivery", "dispatch", "mada", "stc pay", "food", "مطعم", "توصيل"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "commerceAtom", "analyticsAtom", "aiWorkflowAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Live Kitchen" },
+        { "path": "/records", "label": "Menu & Drivers" },
+        { "path": "/payments", "label": "Mada & Orders" },
+        { "path": "/workflows", "label": "Dispatch Rules" },
+        { "path": "/security", "label": "Branch Admin", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "clinic-salon-booking",
+      "title": "Clinic & Salon Booking System",
+      "tagline": "Conflict-free time slots, reminders & patient queue",
+      "domain": "clinic",
+      "designPreset": "executive_minimal",
+      "accentColor": "#0f766e",
+      "currency": "USD",
+      "paymentMode": "wallet",
+      "defaultLocale": "en",
+      "keywords": ["clinic", "salon", "booking", "appointment", "dental", "medical", "spa"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "bookingAtom", "analyticsAtom", "commerceAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Today" },
+        { "path": "/records", "label": "Services & Staff" },
+        { "path": "/payments", "label": "Invoices" },
+        { "path": "/workflows", "label": "Reminders" },
+        { "path": "/security", "label": "Access", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "freelance-invoice-escrow",
+      "title": "Freelance Invoice & Escrow Ledger",
+      "tagline": "Milestones, escrow holds, PDF invoices & tax math",
+      "domain": "finance",
+      "designPreset": "executive_minimal",
+      "accentColor": "#0284c7",
+      "currency": "USD",
+      "paymentMode": "escrow",
+      "defaultLocale": "en",
+      "keywords": ["freelance", "invoice", "escrow", "ledger", "billing", "contract"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "commerceAtom", "analyticsAtom", "mediaDocAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Ledger" },
+        { "path": "/records", "label": "Invoices" },
+        { "path": "/payments", "label": "Escrow Vault" },
+        { "path": "/workflows", "label": "Auto-Chase" },
+        { "path": "/security", "label": "Audit Log", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "inventory-warehouse",
+      "title": "Inventory & Warehouse Manager",
+      "tagline": "Stock levels, SKU allocation, reorder alerts & CSV",
+      "domain": "commerce",
+      "designPreset": "high_contrast_dark_pro",
+      "accentColor": "#0ea5e9",
+      "currency": "USD",
+      "paymentMode": "wallet",
+      "defaultLocale": "en",
+      "keywords": ["inventory", "warehouse", "stock", "sku", "logistics", "allocation"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "analyticsAtom", "aiWorkflowAtom", "mediaDocAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Warehouse" },
+        { "path": "/records", "label": "SKU Catalog" },
+        { "path": "/payments", "label": "PO Ledger" },
+        { "path": "/workflows", "label": "Reorder Rules" },
+        { "path": "/security", "label": "Roles", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "real-estate-hub",
+      "title": "Real Estate Listing & Rental Hub",
+      "tagline": "Property listings, tours, lease contracts & rent ledger",
+      "domain": "finance",
+      "designPreset": "executive_minimal",
+      "accentColor": "#059669",
+      "currency": "SAR",
+      "paymentMode": "escrow",
+      "defaultLocale": "en",
+      "keywords": ["real estate", "property", "rental", "listing", "apartment", "lease", "broker"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "bookingAtom", "commerceAtom", "analyticsAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Portfolio" },
+        { "path": "/records", "label": "Properties" },
+        { "path": "/payments", "label": "Rent Escrow" },
+        { "path": "/workflows", "label": "Tour Alerts" },
+        { "path": "/security", "label": "Agents", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "edtech-course-quiz",
+      "title": "EdTech Course & Quiz Platform",
+      "tagline": "Lessons, cohorts, certificates & live quiz feed",
+      "domain": "education",
+      "designPreset": "vibrant_consumer_social",
+      "accentColor": "#e11d48",
+      "currency": "USD",
+      "paymentMode": "external",
+      "defaultLocale": "en",
+      "keywords": ["edtech", "course", "quiz", "lms", "school", "academy", "learning", "student"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "analyticsAtom", "socialLiveAtom", "mediaDocAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Campus" },
+        { "path": "/records", "label": "Courses" },
+        { "path": "/payments", "label": "Tuition" },
+        { "path": "/workflows", "label": "Certificates" },
+        { "path": "/security", "label": "Faculty", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "project-kanban-chat",
+      "title": "Project Kanban & Team Chat",
+      "tagline": "Sprint boards, live WebRTC team chat & file vault",
+      "domain": "saas",
+      "designPreset": "high_contrast_dark_pro",
+      "accentColor": "#4f46e5",
+      "currency": "USD",
+      "paymentMode": "wallet",
+      "defaultLocale": "en",
+      "keywords": ["kanban", "project", "team chat", "sprint", "tasks", "collaboration", "board"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "mediaDocAtom", "socialLiveAtom", "analyticsAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Board" },
+        { "path": "/records", "label": "Backlog" },
+        { "path": "/payments", "label": "Budgets" },
+        { "path": "/workflows", "label": "Sprints" },
+        { "path": "/security", "label": "Workspace", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "gym-fitness-coaching",
+      "title": "Gym & Fitness Coaching App",
+      "tagline": "Workout plans, class slots, memberships & progress",
+      "domain": "clinic",
+      "designPreset": "vibrant_consumer_social",
+      "accentColor": "#f43f5e",
+      "currency": "USD",
+      "paymentMode": "external",
+      "defaultLocale": "en",
+      "keywords": ["gym", "fitness", "coaching", "workout", "trainer", "membership"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "bookingAtom", "analyticsAtom", "commerceAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Coach Hub" },
+        { "path": "/records", "label": "Programs" },
+        { "path": "/payments", "label": "Memberships" },
+        { "path": "/workflows", "label": "Check-Ins" },
+        { "path": "/security", "label": "Staff", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "event-ticketing-qr",
+      "title": "Event Ticketing & QR Pass",
+      "tagline": "Instant QR badges, guest check-in & tier sales",
+      "domain": "commerce",
+      "designPreset": "vibrant_consumer_social",
+      "accentColor": "#ec4899",
+      "currency": "USD",
+      "paymentMode": "external",
+      "defaultLocale": "en",
+      "keywords": ["event", "ticket", "ticketing", "qr", "pass", "badge", "conference", "festival"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "mediaDocAtom", "commerceAtom", "analyticsAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Box Office" },
+        { "path": "/records", "label": "Tickets & QR" },
+        { "path": "/payments", "label": "Sales" },
+        { "path": "/workflows", "label": "Check-In" },
+        { "path": "/security", "label": "Organizers", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "multi-vendor-marketplace",
+      "title": "Multi-Vendor Marketplace",
+      "tagline": "Seller storefronts, escrow payouts & approval queue",
+      "domain": "commerce",
+      "designPreset": "high_contrast_dark_pro",
+      "accentColor": "#14b8a6",
+      "currency": "USD",
+      "paymentMode": "escrow",
+      "defaultLocale": "en",
+      "keywords": ["multi-vendor", "multivendor", "marketplace", "vendors", "sellers", "payout"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "commerceAtom", "analyticsAtom", "socialLiveAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Marketplace" },
+        { "path": "/records", "label": "Listings" },
+        { "path": "/payments", "label": "Escrow & Payouts" },
+        { "path": "/workflows", "label": "Approvals" },
+        { "path": "/security", "label": "Trust & Safety", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "hr-shift-payroll",
+      "title": "HR Shift Scheduler & Payroll",
+      "tagline": "Recurring shifts, conflict alerts & decimal payroll",
+      "domain": "finance",
+      "designPreset": "executive_minimal",
+      "accentColor": "#2563eb",
+      "currency": "USD",
+      "paymentMode": "wallet",
+      "defaultLocale": "en",
+      "keywords": ["hr", "shift", "scheduler", "payroll", "employee", "roster", "staff"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "bookingAtom", "analyticsAtom", "aiWorkflowAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Roster" },
+        { "path": "/records", "label": "Employees" },
+        { "path": "/payments", "label": "Payroll" },
+        { "path": "/workflows", "label": "Shift Rules" },
+        { "path": "/security", "label": "HR Access", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "fintech-expense-forecast",
+      "title": "Fintech Expense & Forecast Tracker",
+      "tagline": "Zero-rounding ledger, cashflow trend & Excel export",
+      "domain": "finance",
+      "designPreset": "high_contrast_dark_pro",
+      "accentColor": "#10b981",
+      "currency": "USD",
+      "paymentMode": "wallet",
+      "defaultLocale": "en",
+      "keywords": ["fintech", "expense", "forecast", "budget", "cashflow", "accounting", "tax"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "analyticsAtom", "commerceAtom", "aiWorkflowAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Treasury" },
+        { "path": "/records", "label": "Expenses" },
+        { "path": "/payments", "label": "Approvals" },
+        { "path": "/workflows", "label": "Forecast AI" },
+        { "path": "/security", "label": "Controls", "roles": ["Admin", "Moderator"] }
+      ]
+    },
+    {
+      "id": "ai-support-kb",
+      "title": "AI Customer Support & Knowledge Base",
+      "tagline": "Live Co-Pilot triage, docs hub & team ticket feed",
+      "domain": "saas",
+      "designPreset": "executive_minimal",
+      "accentColor": "#7c3aed",
+      "currency": "USD",
+      "paymentMode": "external",
+      "defaultLocale": "en",
+      "keywords": ["support", "helpdesk", "knowledge base", "tickets", "customer support", "faq", "ai support"],
+      "atoms": ["authVaultAtom", "dataStoreAtom", "aiWorkflowAtom", "socialLiveAtom", "mediaDocAtom"],
+      "routes": [
+        { "path": "/overview", "label": "Inbox" },
+        { "path": "/records", "label": "Tickets & Docs" },
+        { "path": "/payments", "label": "Plans" },
+        { "path": "/workflows", "label": "AI Triage" },
+        { "path": "/security", "label": "Agents", "roles": ["Admin", "Moderator"] }
+      ]
+    }
+  ]
+}

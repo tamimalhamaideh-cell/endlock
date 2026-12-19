@@ -65,6 +65,13 @@ export interface Env {
   ENDLOCK_KV?: KVNamespaceLike;
   DB?: D1DatabaseLike;
   ADMIN_PIN?: string;
+  PAYMENT_WEBHOOK_SECRET?: string;
+  NEON_SQL_URL?: string;
+  SUPABASE_SQL_URL?: string;
+  RESEND_API_KEY?: string;
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_CHAT_ID?: string;
+  DISCORD_WEBHOOK_URL?: string;
 }
 
 const MAX_DB_VALUE_BYTES = 256 * 1024;
@@ -1710,10 +1717,162 @@ interface MultiplayerScoreRecord {
   updatedAt: number;
 }
 
+const MP_MAX_SPEED_UNITS_PER_SEC = 55;
+const MP_MIN_FIRE_INTERVAL_MS = 60;
+const MP_MAX_SCORE_JUMP = 50000;
+const MP_MAX_SCORE_RATE_PER_SEC = 2500;
+const MP_MAX_HP_VALUE = 10000;
+const MP_MAX_HP_REGEN_PER_SEC = 250;
+const MP_MAX_ANTICHEAT_BUCKETS = 4000;
+
+interface MultiplayerAntiCheatState {
+  lastX?: number;
+  lastY?: number;
+  lastZ?: number;
+  lastPosAt?: number;
+  lastFireAt?: number;
+  lastFireCount?: number;
+  lastHp?: number;
+  lastHpAt?: number;
+  lastScore?: number;
+  lastScoreAt?: number;
+  flags: number;
+}
+
 const memoryMpRooms = new Map<string, MultiplayerPlayerRecord[]>();
 const memoryMpLeaderboards = new Map<string, MultiplayerScoreRecord[]>();
 const mpRateBuckets = new Map<string, { count: number; resetAt: number }>();
+const mpAntiCheatMap = new Map<string, MultiplayerAntiCheatState>();
 const d1TableReady = new WeakSet<object>();
+
+function getMpAntiCheat(key: string): MultiplayerAntiCheatState {
+  let rec = mpAntiCheatMap.get(key);
+  if (!rec) {
+    rec = { flags: 0 };
+    setCappedMap(mpAntiCheatMap, key, rec, MP_MAX_ANTICHEAT_BUCKETS);
+  }
+  return rec;
+}
+
+function validateMpSyncAntiCheat(
+  key: string,
+  state: unknown,
+  now: number
+): { ok: boolean; code?: string; reason?: string; sanitizedState: unknown; flags: number } {
+  const rec = getMpAntiCheat(key);
+  if (!state || typeof state !== 'object' || Array.isArray(state)) {
+    return { ok: true, sanitizedState: state, flags: rec.flags };
+  }
+  const s: Record<string, unknown> = { ...(state as Record<string, unknown>) };
+
+  // 1) Speed-hack check
+  const hasPos = typeof s.x === 'number' && typeof s.z === 'number' && Number.isFinite(s.x) && Number.isFinite(s.z);
+  const py = typeof s.y === 'number' && Number.isFinite(s.y) ? s.y : 0;
+  if (hasPos) {
+    const px = s.x as number;
+    const pz = s.z as number;
+    if (
+      rec.lastPosAt !== undefined &&
+      rec.lastX !== undefined &&
+      rec.lastZ !== undefined &&
+      s.teleportAllowed !== true
+    ) {
+      const dtSec = Math.max(0.1, (now - rec.lastPosAt) / 1000);
+      if (dtSec <= 5) {
+        const dx = px - rec.lastX;
+        const dy = py - (rec.lastY ?? 0);
+        const dz = pz - rec.lastZ;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        const maxDist = MP_MAX_SPEED_UNITS_PER_SEC * dtSec + 4;
+        if (dist > maxDist) {
+          rec.flags += 1;
+          return {
+            ok: false,
+            code: 'ANTI_CHEAT_SPEED_HACK',
+            reason: `Movement delta (${dist.toFixed(1)}u) exceeded authoritative max (${maxDist.toFixed(1)}u).`,
+            sanitizedState: s,
+            flags: rec.flags,
+          };
+        }
+      }
+    }
+    rec.lastX = px;
+    rec.lastY = py;
+    rec.lastZ = pz;
+    rec.lastPosAt = now;
+  }
+
+  // 2) Fire-rate cooldown check
+  if (typeof s.fireCount === 'number' && Number.isFinite(s.fireCount)) {
+    const fc = Math.max(0, Math.floor(s.fireCount));
+    if (rec.lastFireCount !== undefined && rec.lastFireAt !== undefined && fc > rec.lastFireCount) {
+      const shots = fc - rec.lastFireCount;
+      const elapsedMs = Math.max(1, now - rec.lastFireAt);
+      const minRequiredMs = shots * MP_MIN_FIRE_INTERVAL_MS;
+      if (elapsedMs + 80 < minRequiredMs) {
+        rec.flags += 1;
+        return {
+          ok: false,
+          code: 'ANTI_CHEAT_FIRE_RATE',
+          reason: `Fire rate (${shots} shots in ${elapsedMs}ms) violated weapon cooldown.`,
+          sanitizedState: s,
+          flags: rec.flags,
+        };
+      }
+    }
+    rec.lastFireCount = fc;
+    rec.lastFireAt = now;
+    s.fireCount = fc;
+  }
+
+  // 3) Server-authoritative HP clamping & regeneration check
+  if (typeof s.hp === 'number' && Number.isFinite(s.hp)) {
+    const maxHp =
+      typeof s.maxHp === 'number' && Number.isFinite(s.maxHp)
+        ? Math.max(1, Math.min(MP_MAX_HP_VALUE, s.maxHp))
+        : 100;
+    let nextHp = Math.max(0, Math.min(maxHp, s.hp));
+    if (rec.lastHp !== undefined && rec.lastHpAt !== undefined && nextHp > rec.lastHp) {
+      const dtSec = Math.max(0.25, (now - rec.lastHpAt) / 1000);
+      const maxAllowed = rec.lastHp + MP_MAX_HP_REGEN_PER_SEC * dtSec;
+      if (dtSec <= 10 && nextHp > maxAllowed && s.respawned !== true) {
+        nextHp = Math.min(maxHp, maxAllowed);
+        rec.flags += 1;
+      }
+    }
+    s.hp = Math.round(nextHp * 100) / 100;
+    s.maxHp = maxHp;
+    rec.lastHp = s.hp as number;
+    rec.lastHpAt = now;
+  }
+
+  return { ok: true, sanitizedState: s, flags: rec.flags };
+}
+
+function validateMpScoreAntiCheat(
+  key: string,
+  score: number,
+  now: number
+): { ok: boolean; code?: string; reason?: string; flags: number } {
+  const rec = getMpAntiCheat(key);
+  if (rec.lastScore !== undefined && rec.lastScoreAt !== undefined && score > rec.lastScore) {
+    const dtSec = Math.max(1, (now - rec.lastScoreAt) / 1000);
+    const delta = score - rec.lastScore;
+    const allowed = Math.max(MP_MAX_SCORE_JUMP, MP_MAX_SCORE_RATE_PER_SEC * dtSec);
+    if (delta > allowed) {
+      rec.flags += 1;
+      return {
+        ok: false,
+        code: 'ANTI_CHEAT_SCORE_JUMP',
+        reason: `Score jump (+${Math.round(delta)}) exceeded server-authoritative cap (+${Math.round(allowed)}).`,
+        flags: rec.flags,
+      };
+    }
+  }
+  rec.lastScore = score;
+  rec.lastScoreAt = now;
+  return { ok: true, flags: rec.flags };
+}
 
 function checkMpRateLimit(clientKey: string): { limited: boolean; retryAfterSec: number } {
   const now = Date.now();
@@ -1957,7 +2116,20 @@ export async function handleMultiplayerRequest(
       if (typeof body.score !== 'number' || !Number.isFinite(body.score)) {
         return jsonResponse(400, { ok: false, error: 'Score must be a finite number.' }, noStore);
       }
-      const score = Math.max(-1e12, Math.min(1e12, body.score));
+      const score = Math.max(-1e9, Math.min(1e9, body.score));
+      const acScore = validateMpScoreAntiCheat(`score:${gameId}:${playerId}`, score, now);
+      if (!acScore.ok) {
+        return jsonResponse(
+          422,
+          {
+            ok: false,
+            code: acScore.code,
+            error: acScore.reason,
+            antiCheat: { status: 'rejected', edge: 'ME-RIYADH-EDGE', flagged: acScore.flags },
+          },
+          noStore
+        );
+      }
       const name = sanitizeMpName(body.name);
       const current = await readMpLeaderboard(env, gameId);
       const next: MultiplayerScoreRecord[] = [];
@@ -1976,7 +2148,16 @@ export async function handleMultiplayerRequest(
       next.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.updatedAt - b.updatedAt));
       const topTen = next.slice(0, 10);
       await writeMpLeaderboard(env, gameId, topTen);
-      return jsonResponse(200, { ok: true, gameId, scores: topTen }, noStore);
+      return jsonResponse(
+        200,
+        {
+          ok: true,
+          gameId,
+          scores: topTen,
+          antiCheat: { status: 'ok', edge: 'ME-RIYADH-EDGE', flagged: acScore.flags },
+        },
+        noStore
+      );
     }
 
     if (action === 'join' || action === 'sync') {
@@ -1988,10 +2169,24 @@ export async function handleMultiplayerRequest(
       if (!MP_ID_REGEX.test(playerId)) {
         return jsonResponse(400, { ok: false, error: 'Invalid playerId.' }, noStore);
       }
-      const cleanState = sanitizeMpStateValue(body.state ?? {});
-      if (new TextEncoder().encode(JSON.stringify(cleanState)).byteLength > MP_MAX_STATE_BYTES) {
+      const rawCleanState = sanitizeMpStateValue(body.state ?? {});
+      if (new TextEncoder().encode(JSON.stringify(rawCleanState)).byteLength > MP_MAX_STATE_BYTES) {
         return jsonResponse(413, { ok: false, error: 'Player state exceeds 8KB limit.' }, noStore);
       }
+      const acSync = validateMpSyncAntiCheat(`${roomCode}:${playerId}`, rawCleanState, now);
+      if (!acSync.ok) {
+        return jsonResponse(
+          422,
+          {
+            ok: false,
+            code: acSync.code,
+            error: acSync.reason,
+            antiCheat: { status: 'rejected', edge: 'ME-RIYADH-EDGE', flagged: acSync.flags },
+          },
+          noStore
+        );
+      }
+      const cleanState = acSync.sanitizedState;
       const name = sanitizeMpName(body.name);
       const active = (await readMpRoom(env, roomCode)).filter(
         p => p && typeof p.lastSeen === 'number' && now - p.lastSeen <= MP_PLAYER_IDLE_MS
@@ -2006,7 +2201,17 @@ export async function handleMultiplayerRequest(
         active[idx] = { id: playerId, name, state: cleanState, lastSeen: now };
       }
       await writeMpRoom(env, roomCode, active);
-      return jsonResponse(200, { ok: true, roomCode, players: active, serverTime: now }, noStore);
+      return jsonResponse(
+        200,
+        {
+          ok: true,
+          roomCode,
+          players: active,
+          serverTime: now,
+          antiCheat: { status: 'ok', edge: 'ME-RIYADH-EDGE', flagged: acSync.flags },
+        },
+        noStore
+      );
     }
 
     if (action === 'leave') {
@@ -2032,8 +2237,263 @@ export async function handleMultiplayerRequest(
   );
 }
 
+// ---------------------------------------------------------------------------
+// Commercial MoR & Gulf/Saudi Webhook Fulfillment (/api/webhooks/payment)
+// ACID SQL Bridge (/api/db/query), Alert Dispatcher (/api/notify), Cron & SWR
+// ---------------------------------------------------------------------------
+const SUPPORTED_PAYMENT_PROVIDERS = new Set([
+  'lemon_squeezy',
+  'polar',
+  'gumroad',
+  'moyasar',
+  'tap',
+  'paylink',
+]);
+const memoryFulfilledOrders = new Map<string, Record<string, unknown>>();
+const memoryAtomicLocks = new Map<string, { holder: string; expiresAt: number }>();
+const memoryNotifyLog: Array<{ channel: string; message: string; at: number }> = [];
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  const cleanA = a.trim().toLowerCase();
+  const cleanB = b.trim().toLowerCase();
+  if (!cleanA || cleanA.length !== cleanB.length) return false;
+  let diff = 0;
+  for (let i = 0; i < cleanA.length; i++) {
+    diff |= cleanA.charCodeAt(i) ^ cleanB.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function computeHmacSha256Hex(secret: string, payload: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(payload));
+  return Array.from(new Uint8Array(sig))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function handlePaymentWebhookRequest(
+  request: Request,
+  env: Env
+): Promise<Response> {
+  const noStore = { 'Cache-Control': 'no-store' };
+  if (request.method.toUpperCase() !== 'POST') {
+    return jsonResponse(405, { ok: false, error: 'Method not allowed' }, noStore);
+  }
+  const rawBody = await request.text();
+  if (new TextEncoder().encode(rawBody).byteLength > 65536) {
+    return jsonResponse(413, { ok: false, error: 'Webhook payload too large' }, noStore);
+  }
+
+  const secret = (env.PAYMENT_WEBHOOK_SECRET || '').trim();
+  const incomingSig =
+    request.headers.get('x-signature') ||
+    request.headers.get('x-webhook-signature') ||
+    request.headers.get('x-moyasar-signature') ||
+    '';
+
+  if (secret) {
+    const expected = await computeHmacSha256Hex(secret, rawBody);
+    const normalizedIncoming = incomingSig.replace(/^sha256=/i, '').trim();
+    if (!normalizedIncoming || !timingSafeEqualHex(expected, normalizedIncoming)) {
+      return jsonResponse(401, { ok: false, error: 'Invalid HMAC webhook signature' }, noStore);
+    }
+  } else if (!incomingSig) {
+    return jsonResponse(401, { ok: false, error: 'Missing webhook signature header' }, noStore);
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    const json = JSON.parse(rawBody || '{}');
+    if (!json || typeof json !== 'object' || Array.isArray(json)) {
+      return jsonResponse(400, { ok: false, error: 'Invalid JSON payload' }, noStore);
+    }
+    parsed = json as Record<string, unknown>;
+  } catch {
+    return jsonResponse(400, { ok: false, error: 'Malformed JSON payload' }, noStore);
+  }
+
+  const provider = String(parsed.provider || 'lemon_squeezy').trim().toLowerCase();
+  if (!SUPPORTED_PAYMENT_PROVIDERS.has(provider)) {
+    return jsonResponse(400, { ok: false, error: 'Unsupported payment provider' }, noStore);
+  }
+  const orderId = String(parsed.orderId || parsed.id || `ord_${Date.now()}`).replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 64);
+  const amount = typeof parsed.amount === 'number' && Number.isFinite(parsed.amount) ? Math.max(0, parsed.amount) : 0;
+  const currency = String(parsed.currency || (provider === 'moyasar' || provider === 'paylink' ? 'SAR' : 'USD')).slice(0, 6).toUpperCase();
+  const record = {
+    orderId,
+    provider,
+    amount,
+    currency,
+    status: 'fulfilled',
+    zeroCustody: true,
+    verifiedAt: Date.now(),
+  };
+
+  setCappedMap(memoryFulfilledOrders, orderId, record, 1000);
+  if (env.ENDLOCK_KV) {
+    try {
+      await env.ENDLOCK_KV.put(`webhook:order:${orderId}`, JSON.stringify(record), { expirationTtl: 86400 * 30 });
+    } catch {
+      // non-fatal
+    }
+  }
+  return jsonResponse(200, { ok: true, fulfillment: record }, noStore);
+}
+
+const DISALLOWED_SQL_RE = /\b(?:DROP\s+DATABASE|DROP\s+TABLE|TRUNCATE\s+TABLE|ALTER\s+SYSTEM|GRANT\s+|REVOKE\s+)\b/i;
+
+export async function handleDbQueryRequest(
+  request: Request,
+  env: Env
+): Promise<Response> {
+  const noStore = { 'Cache-Control': 'no-store' };
+  if (request.method.toUpperCase() !== 'POST') {
+    return jsonResponse(405, { ok: false, error: 'Method not allowed' }, noStore);
+  }
+  let body: Record<string, unknown>;
+  try {
+    const parsed = await request.json();
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return jsonResponse(400, { ok: false, error: 'Invalid JSON body' }, noStore);
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return jsonResponse(400, { ok: false, error: 'Invalid JSON body' }, noStore);
+  }
+
+  const sql = typeof body.sql === 'string' ? body.sql.trim() : '';
+  const lockKey = typeof body.lockKey === 'string' ? body.lockKey.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 64) : '';
+  const params = Array.isArray(body.params) ? body.params.slice(0, 32) : [];
+
+  if (!sql && !lockKey) {
+    return jsonResponse(400, { ok: false, error: 'Provide sql or lockKey.' }, noStore);
+  }
+  if (sql && DISALLOWED_SQL_RE.test(sql)) {
+    return jsonResponse(403, { ok: false, error: 'Destructive DDL statement blocked.' }, noStore);
+  }
+
+  const pgUrl = (env.NEON_SQL_URL || env.SUPABASE_SQL_URL || '').trim();
+  if (pgUrl && sql) {
+    try {
+      const pgRes = await fetch(pgUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: sql, params }),
+      });
+      const data = await pgRes.json();
+      return jsonResponse(pgRes.ok ? 200 : 502, { ok: pgRes.ok, engine: 'postgres-http', data }, noStore);
+    } catch {
+      // fall through to atomic KV lock fallback
+    }
+  }
+
+  // Cloudflare KV / Memory atomic lock fallback (supports SELECT ... FOR UPDATE semantics)
+  const now = Date.now();
+  const effectiveLock = lockKey || (/\bFOR\s+UPDATE\b/i.test(sql) ? 'sql_row_lock' : '');
+  if (effectiveLock) {
+    const existing = memoryAtomicLocks.get(effectiveLock);
+    const holder = String(body.holder || `req_${now.toString(36)}`).slice(0, 48);
+    if (existing && existing.expiresAt > now && existing.holder !== holder) {
+      return jsonResponse(409, { ok: false, locked: true, lockKey: effectiveLock, retryAfterMs: existing.expiresAt - now }, noStore);
+    }
+    memoryAtomicLocks.set(effectiveLock, { holder, expiresAt: now + 5000 });
+    if (env.ENDLOCK_KV) {
+      try {
+        await env.ENDLOCK_KV.put(`lock:${effectiveLock}`, JSON.stringify({ holder, expiresAt: now + 5000 }), { expirationTtl: 15 });
+      } catch {
+        // non-fatal
+      }
+    }
+    return jsonResponse(200, { ok: true, engine: 'kv-atomic-lock', lockKey: effectiveLock, holder, rows: [] }, noStore);
+  }
+
+  return jsonResponse(200, { ok: true, engine: 'kv-fallback', rows: [], acidNote: 'Configure NEON_SQL_URL or SUPABASE_SQL_URL for direct Postgres.' }, noStore);
+}
+
+export async function handleNotifyRequest(
+  request: Request,
+  env: Env
+): Promise<Response> {
+  const noStore = { 'Cache-Control': 'no-store' };
+  if (request.method.toUpperCase() !== 'POST') {
+    return jsonResponse(405, { ok: false, error: 'Method not allowed' }, noStore);
+  }
+  let body: Record<string, unknown>;
+  try {
+    const parsed = await request.json();
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return jsonResponse(400, { ok: false, error: 'Invalid JSON body' }, noStore);
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return jsonResponse(400, { ok: false, error: 'Invalid JSON body' }, noStore);
+  }
+
+  const channel = String(body.channel || 'discord').toLowerCase();
+  const message = String(body.message || '').trim().slice(0, 1000);
+  if (!message) {
+    return jsonResponse(400, { ok: false, error: 'Message is required' }, noStore);
+  }
+
+  if (channel === 'discord' && env.DISCORD_WEBHOOK_URL) {
+    try {
+      const r = await fetch(env.DISCORD_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: message }),
+      });
+      return jsonResponse(r.ok ? 200 : 502, { ok: r.ok, channel: 'discord', delivered: r.ok }, noStore);
+    } catch {
+      return jsonResponse(502, { ok: false, channel: 'discord', delivered: false }, noStore);
+    }
+  }
+  if (channel === 'telegram' && env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: message }),
+      });
+      return jsonResponse(r.ok ? 200 : 502, { ok: r.ok, channel: 'telegram', delivered: r.ok }, noStore);
+    } catch {
+      return jsonResponse(502, { ok: false, channel: 'telegram', delivered: false }, noStore);
+    }
+  }
+  if (channel === 'resend' && env.RESEND_API_KEY && typeof body.to === 'string') {
+    try {
+      const r = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.RESEND_API_KEY}` },
+        body: JSON.stringify({
+          from: String(body.from || 'alerts@endlock.app'),
+          to: [body.to],
+          subject: String(body.subject || 'Endlock Studio Alert').slice(0, 120),
+          text: message,
+        }),
+      });
+      return jsonResponse(r.ok ? 200 : 502, { ok: r.ok, channel: 'resend', delivered: r.ok }, noStore);
+    } catch {
+      return jsonResponse(502, { ok: false, channel: 'resend', delivered: false }, noStore);
+    }
+  }
+
+  memoryNotifyLog.unshift({ channel, message, at: Date.now() });
+  if (memoryNotifyLog.length > 50) memoryNotifyLog.pop();
+  return jsonResponse(200, { ok: true, channel, delivered: false, queuedLocal: true }, noStore);
+}
+
+const SWR_CACHE_HEADER = 'public, s-maxage=60, stale-while-revalidate=300';
+
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: { waitUntil?: (p: Promise<unknown>) => void }): Promise<Response> {
     if (request.method.toUpperCase() === 'OPTIONS') {
       return new Response(null, {
         status: 204,
@@ -2047,6 +2507,15 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/api/multiplayer' || url.pathname === '/api/multiplayer/') {
       return handleMultiplayerRequest(request, env, url);
+    }
+    if (url.pathname === '/api/webhooks/payment' || url.pathname === '/api/webhooks/payment/') {
+      return handlePaymentWebhookRequest(request, env);
+    }
+    if (url.pathname === '/api/db/query' || url.pathname === '/api/db/query/') {
+      return handleDbQueryRequest(request, env);
+    }
+    if (url.pathname === '/api/notify' || url.pathname === '/api/notify/') {
+      return handleNotifyRequest(request, env);
     }
     if (url.pathname === '/api/db' || url.pathname === '/api/db/') {
       return handleDbRequest(request, env, url);
@@ -2067,7 +2536,45 @@ export default {
       return handleApiRequest(request);
     }
 
-    const assetRes = await env.ASSETS.fetch(request);
-    return withSecurityHeaders(assetRes);
+    const edgeCache =
+      typeof caches !== 'undefined' && (caches as unknown as { default?: Cache }).default
+        ? (caches as unknown as { default: Cache }).default
+        : null;
+    if (edgeCache && request.method.toUpperCase() === 'GET') {
+      try {
+        const hit = await edgeCache.match(request);
+        if (hit) return hit;
+      } catch {
+        // ignore cache read errors
+      }
+    }
+
+    const assetRes = withSecurityHeaders(await env.ASSETS.fetch(request));
+    if (edgeCache && request.method.toUpperCase() === 'GET' && assetRes.ok) {
+      try {
+        const cachedCopy = new Response(assetRes.clone().body, assetRes);
+        cachedCopy.headers.set('Cache-Control', SWR_CACHE_HEADER);
+        const putP = edgeCache.put(request, cachedCopy.clone());
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(putP);
+        return cachedCopy;
+      } catch {
+        return assetRes;
+      }
+    }
+    return assetRes;
+  },
+
+  async scheduled(_event: { cron?: string; scheduledTime?: number }, env: Env): Promise<void> {
+    const now = Date.now();
+    for (const [key, rec] of memoryAtomicLocks.entries()) {
+      if (rec.expiresAt <= now) memoryAtomicLocks.delete(key);
+    }
+    if (env.ENDLOCK_KV) {
+      try {
+        await env.ENDLOCK_KV.put('cron:last_run', String(now), { expirationTtl: 86400 * 7 });
+      } catch {
+        // non-fatal
+      }
+    }
   },
 };
