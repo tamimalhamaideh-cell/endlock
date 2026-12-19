@@ -23,7 +23,7 @@ import {
   User,
   Plus,
 } from 'lucide-react';
-import { buildLiveAppShareUrl, copyTextToClipboard } from '@/utils/shareLink';
+import { buildLiveAppShareUrl, copyTextToClipboard, prepareStandalonePlayHtml, ZERO_TRUST_IFRAME_SANDBOX } from '@/utils/shareLink';
 import {
   AVATAR_PRESETS,
   countProjectComments,
@@ -249,8 +249,8 @@ function ChannelPlayerModal({
               key={`${project.id}-${replayNonce}`}
               title={project.title}
               className="h-full w-full border-0 bg-white"
-              sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-popups allow-modals allow-presentation"
-              srcDoc={project.code}
+              sandbox={ZERO_TRUST_IFRAME_SANDBOX}
+              srcDoc={prepareStandalonePlayHtml({ appId: project.id, title: project.title, code: project.code })}
             />
           </div>
 

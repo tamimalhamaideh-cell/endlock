@@ -365,3 +365,126 @@ export function calculatePromptCost(
   };
 }
 
+export const PUTER_ECONOMY_KV_KEY = 'endlock_economy_v1';
+
+export interface PuterEconomySnapshot {
+  credits: number;
+  lastResetDate: string;
+  buildsCount: number;
+  totalPlays: number;
+  remixesCount: number;
+  isTopFeatured: boolean;
+  hasPublishedOrAdvanced: boolean;
+  claimedRankRewards: string[];
+  updatedAt: number;
+  signature?: string;
+}
+
+interface PuterKvGlobal {
+  auth?: { isSignedIn?: () => boolean };
+  kv?: {
+    get?: (key: string) => Promise<unknown>;
+    set?: (key: string, value: string) => Promise<unknown>;
+  };
+}
+
+function getSignedInPuterKv(): NonNullable<PuterKvGlobal['kv']> | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const puter = (window as unknown as { puter?: PuterKvGlobal }).puter;
+    if (!puter?.auth?.isSignedIn || puter.auth.isSignedIn() !== true) return null;
+    if (!puter.kv || typeof puter.kv.get !== 'function' || typeof puter.kv.set !== 'function') {
+      return null;
+    }
+    return puter.kv;
+  } catch {
+    return null;
+  }
+}
+
+function clampNonNegInt(value: unknown, max = 1_000_000): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(max, Math.floor(n));
+}
+
+function sanitizeEconomySnapshot(raw: unknown): PuterEconomySnapshot | null {
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    if (!raw || raw.length > 8192) return null;
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const rec = obj as Record<string, unknown>;
+  const rawCredits = Number(rec.credits);
+  if (!Number.isFinite(rawCredits)) return null;
+  const credits = roundCredits(Math.max(0, Math.min(999, rawCredits)));
+  const lastResetDate =
+    typeof rec.lastResetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.lastResetDate)
+      ? rec.lastResetDate
+      : getLocalDateString();
+  const claimed = Array.isArray(rec.claimedRankRewards)
+    ? Array.from(
+        new Set(
+          rec.claimedRankRewards
+            .filter((item): item is string => typeof item === 'string' && /^[a-z0-9_-]{1,32}$/i.test(item))
+            .slice(0, 20)
+        )
+      )
+    : ['rookie'];
+  const signature =
+    typeof rec.signature === 'string' && /^[a-f0-9]{16,128}$/i.test(rec.signature)
+      ? rec.signature
+      : undefined;
+  return {
+    credits,
+    lastResetDate,
+    buildsCount: clampNonNegInt(rec.buildsCount),
+    totalPlays: clampNonNegInt(rec.totalPlays, 100_000_000),
+    remixesCount: clampNonNegInt(rec.remixesCount),
+    isTopFeatured: Boolean(rec.isTopFeatured),
+    hasPublishedOrAdvanced: Boolean(rec.hasPublishedOrAdvanced),
+    claimedRankRewards: claimed.length > 0 ? claimed : ['rookie'],
+    updatedAt: clampNonNegInt(rec.updatedAt, Number.MAX_SAFE_INTEGER),
+    ...(signature ? { signature } : {}),
+  };
+}
+
+/**
+ * Reads credits & 7-tier creator progression from Puter.js KV strictly when the user is
+ * already signed in. Never triggers a sign-in popup or consumes AI tokens.
+ */
+export async function syncPuterEconomyRead(): Promise<PuterEconomySnapshot | null> {
+  const kv = getSignedInPuterKv();
+  if (!kv?.get) return null;
+  try {
+    const value = await kv.get(PUTER_ECONOMY_KV_KEY);
+    if (value == null) return null;
+    return sanitizeEconomySnapshot(value);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Writes validated credits & 7-tier creator progression to Puter.js KV strictly when the
+ * user is already signed in. Never triggers a sign-in popup or consumes AI tokens.
+ */
+export async function syncPuterEconomyWrite(snapshot: PuterEconomySnapshot): Promise<boolean> {
+  const kv = getSignedInPuterKv();
+  if (!kv?.set) return false;
+  const clean = sanitizeEconomySnapshot(snapshot);
+  if (!clean) return false;
+  try {
+    await kv.set(PUTER_ECONOMY_KV_KEY, JSON.stringify(clean));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+

@@ -2,7 +2,7 @@ import { useState, useRef } from 'react';
 import { Gamepad2, Layers, TrendingUp, Heart, Eye, Download, X, Send, MessageCircle, User, ThumbsUp, ThumbsDown, Share2, Check } from 'lucide-react';
 import type { CreationType, ProjectVote, PublishedProject } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
-import { buildLiveAppShareUrl, copyTextToClipboard } from '@/utils/shareLink';
+import { buildLiveAppShareUrl, copyTextToClipboard, prepareStandalonePlayHtml, ZERO_TRUST_IFRAME_SANDBOX } from '@/utils/shareLink';
 
 interface SocialFeedProps {
   creationType: CreationType;
@@ -200,8 +200,8 @@ function ProjectModal({ project, vote, onClose, onAddComment, onRate, onShare }:
               ref={iframeRef}
               title={project.title}
               className="h-full w-full border-0"
-              sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-popups allow-modals allow-presentation"
-              srcDoc={project.code}
+              sandbox={ZERO_TRUST_IFRAME_SANDBOX}
+              srcDoc={prepareStandalonePlayHtml({ appId: project.id, title: project.title, code: project.code })}
             />
           </div>
 

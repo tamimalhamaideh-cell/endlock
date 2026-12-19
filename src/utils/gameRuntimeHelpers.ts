@@ -226,33 +226,313 @@ const ZERO_TRUST_SHIELD_RUNTIME_BODY = String.raw`
     }
   } catch (e) { hostPost = null; }
 
-  // Layer 1 companion: Opaque-sandbox storage shim (prevents SecurityError without allow-same-origin)
-  function createMemoryStorage() {
-    var map = Object.create(null);
-    return {
-      get length() { return Object.keys(map).length; },
-      key: function(i) { var ks = Object.keys(map); return i >= 0 && i < ks.length ? ks[i] : null; },
-      getItem: function(k) { var s = String(k); return Object.prototype.hasOwnProperty.call(map, s) ? map[s] : null; },
-      setItem: function(k, v) { map[String(k)] = String(v); },
-      removeItem: function(k) { delete map[String(k)]; },
-      clear: function() { map = Object.create(null); }
+  // Layer 1 companion: Safe Sandbox Storage & Cache Shim (Map()-backed, strictly without allow-same-origin)
+  if (!window.__ENDLOCK_SAFE_STORAGE_SHIM__) {
+    window.__ENDLOCK_SAFE_STORAGE_SHIM__ = true;
+    var isOpaqueOrigin = false;
+    try {
+      isOpaqueOrigin = (window.origin === 'null') ||
+        (typeof location !== 'undefined' && (location.protocol === 'about:' || location.origin === 'null'));
+    } catch (e) { isOpaqueOrigin = true; }
+
+    function createMemoryStorage() {
+      var store = new Map();
+      return {
+        get length() { return store.size; },
+        key: function(i) {
+          var idx = Number(i);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= store.size) return null;
+          var cur = 0;
+          var found = null;
+          store.forEach(function(_v, k) { if (cur++ === idx) found = k; });
+          return found;
+        },
+        getItem: function(k) { var s = String(k); return store.has(s) ? store.get(s) : null; },
+        setItem: function(k, v) { store.set(String(k), String(v)); },
+        removeItem: function(k) { store.delete(String(k)); },
+        clear: function() { store.clear(); }
+      };
+    }
+
+    ['localStorage', 'sessionStorage'].forEach(function(prop) {
+      var ok = false;
+      try {
+        var st = window[prop];
+        if (st && typeof st.setItem === 'function' && typeof st.getItem === 'function') {
+          st.setItem('__zt_probe__', '1');
+          st.removeItem('__zt_probe__');
+          ok = true;
+        }
+      } catch (e) { ok = false; }
+      if (!ok) {
+        var mem = createMemoryStorage();
+        try {
+          Object.defineProperty(window, prop, { value: mem, configurable: true, enumerable: true, writable: true });
+        } catch (e2) {}
+      }
+    });
+
+    function createMemoryCacheStorage() {
+      var buckets = new Map();
+      function normKey(req) {
+        if (typeof req === 'string') return req;
+        if (req && typeof req.url === 'string') return req.url;
+        return String(req || '');
+      }
+      function cloneRes(res) {
+        if (!res) return undefined;
+        try { return typeof res.clone === 'function' ? res.clone() : res; } catch (e) { return res; }
+      }
+      function makeCache(bucket) {
+        return {
+          match: function(req) {
+            return Promise.resolve(cloneRes(bucket.get(normKey(req))));
+          },
+          matchAll: function(req) {
+            if (req !== undefined) {
+              var hit = cloneRes(bucket.get(normKey(req)));
+              return Promise.resolve(hit ? [hit] : []);
+            }
+            var out = [];
+            bucket.forEach(function(v) { out.push(cloneRes(v)); });
+            return Promise.resolve(out);
+          },
+          put: function(req, res) {
+            bucket.set(normKey(req), cloneRes(res));
+            return Promise.resolve();
+          },
+          add: function(req) {
+            return fetch(req).then(function(res) {
+              if (!res || !res.ok) throw new TypeError('Request failed');
+              bucket.set(normKey(req), cloneRes(res));
+            });
+          },
+          addAll: function(reqs) {
+            var list = Array.isArray(reqs) ? reqs : [];
+            return Promise.all(list.map(function(r) {
+              return fetch(r).then(function(res) {
+                if (res && res.ok) bucket.set(normKey(r), cloneRes(res));
+              }).catch(function() {});
+            })).then(function() {});
+          },
+          delete: function(req) { return Promise.resolve(bucket.delete(normKey(req))); },
+          keys: function() {
+            var out = [];
+            bucket.forEach(function(_v, k) {
+              try { out.push(typeof Request === 'function' ? new Request(k) : { url: k }); } catch (e) { out.push({ url: k }); }
+            });
+            return Promise.resolve(out);
+          }
+        };
+      }
+      var cs = {
+        __isMemoryFallback: true,
+        open: function(name) {
+          var key = String(name || 'default');
+          if (!buckets.has(key)) buckets.set(key, new Map());
+          return Promise.resolve(makeCache(buckets.get(key)));
+        },
+        has: function(name) { return Promise.resolve(buckets.has(String(name || 'default'))); },
+        delete: function(name) { return Promise.resolve(buckets.delete(String(name || 'default'))); },
+        keys: function() { return Promise.resolve(Array.from(buckets.keys())); },
+        match: function(req) {
+          var k = normKey(req);
+          var hit;
+          buckets.forEach(function(b) { if (!hit && b.has(k)) hit = cloneRes(b.get(k)); });
+          return Promise.resolve(hit);
+        }
+      };
+      return cs;
+    }
+
+    var cachesOk = false;
+    if (!isOpaqueOrigin) {
+      try {
+        var c = window.caches;
+        if (c && typeof c.open === 'function') cachesOk = true;
+      } catch (e) { cachesOk = false; }
+    }
+    if (!cachesOk) {
+      var memCaches = createMemoryCacheStorage();
+      try {
+        Object.defineProperty(window, 'caches', { value: memCaches, configurable: true, enumerable: true, writable: true });
+      } catch (e) {}
+    }
+
+    function createMemoryIndexedDB() {
+      var dbs = new Map();
+      function makeReq(executor) {
+        var req = { result: undefined, error: null, readyState: 'pending', onsuccess: null, onerror: null, onupgradeneeded: null };
+        setTimeout(function() {
+          try {
+            req.result = executor(req);
+            req.readyState = 'done';
+            if (typeof req.onsuccess === 'function') req.onsuccess({ target: req });
+          } catch (err) {
+            req.error = err;
+            req.readyState = 'done';
+            if (typeof req.onerror === 'function') req.onerror({ target: req });
+          }
+        }, 0);
+        return req;
+      }
+      function makeDb(record) {
+        return {
+          name: record.name,
+          version: record.version,
+          objectStoreNames: {
+            contains: function(n) { return record.stores.has(String(n)); }
+          },
+          createObjectStore: function(n, opts) {
+            var key = String(n);
+            if (!record.stores.has(key)) record.stores.set(key, { keyPath: opts && opts.keyPath ? String(opts.keyPath) : null, data: new Map() });
+            return { name: key };
+          },
+          transaction: function(names) {
+            var tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore: function(n) {
+                var key = String(n);
+                if (!record.stores.has(key)) record.stores.set(key, { keyPath: null, data: new Map() });
+                var st = record.stores.get(key);
+                return {
+                  get: function(k) { return makeReq(function() { return st.data.get(String(k)); }); },
+                  getAll: function() { return makeReq(function() { return Array.from(st.data.values()); }); },
+                  put: function(val, k) {
+                    return makeReq(function() {
+                      var id = k !== undefined ? k : (st.keyPath && val && typeof val === 'object' ? val[st.keyPath] : ('k_' + st.data.size));
+                      st.data.set(String(id), val);
+                      return id;
+                    });
+                  },
+                  add: function(val, k) {
+                    return makeReq(function() {
+                      var id = k !== undefined ? k : (st.keyPath && val && typeof val === 'object' ? val[st.keyPath] : ('k_' + st.data.size));
+                      st.data.set(String(id), val);
+                      return id;
+                    });
+                  },
+                  delete: function(k) { return makeReq(function() { st.data.delete(String(k)); return undefined; }); },
+                  clear: function() { return makeReq(function() { st.data.clear(); return undefined; }); }
+                };
+              }
+            };
+            void names;
+            setTimeout(function() { if (typeof tx.oncomplete === 'function') tx.oncomplete({ target: tx }); }, 2);
+            return tx;
+          },
+          close: function() {}
+        };
+      }
+      return {
+        __isMemoryFallback: true,
+        open: function(name, version) {
+          var key = String(name || 'default');
+          var ver = Number(version) || 1;
+          var existed = dbs.has(key);
+          var rec = existed ? dbs.get(key) : { name: key, version: ver, stores: new Map() };
+          var needsUpgrade = !existed || rec.version < ver;
+          rec.version = Math.max(rec.version, ver);
+          dbs.set(key, rec);
+          var db = makeDb(rec);
+          return makeReq(function(req) {
+            req.result = db;
+            if (needsUpgrade && typeof req.onupgradeneeded === 'function') {
+              req.onupgradeneeded({ target: req });
+            }
+            return db;
+          });
+        },
+        deleteDatabase: function(name) {
+          return makeReq(function() { dbs.delete(String(name || 'default')); return undefined; });
+        }
+      };
+    }
+
+    var idbOk = false;
+    if (!isOpaqueOrigin) {
+      try {
+        var idb = window.indexedDB;
+        if (idb && typeof idb.open === 'function') idbOk = true;
+      } catch (e) { idbOk = false; }
+    }
+    if (!idbOk) {
+      try {
+        Object.defineProperty(window, 'indexedDB', { value: createMemoryIndexedDB(), configurable: true, enumerable: true, writable: true });
+      } catch (e) {}
+    }
+  }
+
+  // Safe coordinate conversion guard for .toGlobal() across mounted display objects / GUI controls
+  if (typeof window.__endlockSafeToGlobal !== 'function') {
+    window.__endlockSafeToGlobal = function(target, position, point, skipUpdate) {
+      var fallback = (point && typeof point === 'object') ? point : { x: 0, y: 0 };
+      try {
+        if (target && target.parent && typeof target.toGlobal === 'function') {
+          if (typeof window.__endlockStageMounted === 'undefined' || window.__endlockStageMounted) {
+            var pos = (position && typeof position === 'object') ? position : { x: 0, y: 0 };
+            return target.toGlobal(pos, point, skipUpdate);
+          }
+        }
+      } catch (e) {}
+      if (typeof fallback.x !== 'number') fallback.x = 0;
+      if (typeof fallback.y !== 'number') fallback.y = 0;
+      return fallback;
     };
   }
-  ['localStorage', 'sessionStorage'].forEach(function(prop) {
-    try {
-      var st = window[prop];
-      st.setItem('__zt_probe__', '1');
-      st.removeItem('__zt_probe__');
-    } catch (e) {
+
+  // Unified score helper: updates internal state + visible HUD (#hud-score / [data-hud="score"] / [data-score])
+  if (typeof window.addScore !== 'function') {
+    window.__endlockScore = Number(window.score) || 0;
+    function syncScoreDom(nextScore) {
+      var txt = String(nextScore);
       try {
-        Object.defineProperty(window, prop, {
-          value: createMemoryStorage(),
-          configurable: true,
-          enumerable: true
-        });
-      } catch (e2) {}
+        var primary = document.getElementById('hud-score');
+        if (primary) {
+          primary.textContent = txt;
+          primary.setAttribute('data-score-ts', String(Date.now()));
+        }
+        var nodes = document.querySelectorAll ? document.querySelectorAll('[data-hud="score"], [data-score]') : [];
+        for (var i = 0; i < nodes.length; i++) {
+          if (nodes[i] && nodes[i] !== primary) nodes[i].textContent = txt;
+        }
+      } catch (e) {}
     }
-  });
+    window.getScore = function() {
+      return Number(window.__endlockScore) || 0;
+    };
+    window.setScore = function(value, opts) {
+      var n = Number(value);
+      var next = Number.isFinite(n) ? Math.max(0, Math.round(n * 100) / 100) : 0;
+      var prev = Number(window.__endlockScore) || 0;
+      window.__endlockScore = next;
+      try { window.score = next; } catch (e) {}
+      syncScoreDom(next);
+      if (!(opts && opts.silent)) {
+        try {
+          if (typeof window.__endlockOnScoreSync === 'function') window.__endlockOnScoreSync(next, next - prev);
+        } catch (e) {}
+        try {
+          if (window.GameHelper && typeof window.GameHelper._syncInternalScore === 'function') {
+            window.GameHelper._syncInternalScore(next);
+          }
+        } catch (e) {}
+        try {
+          if (typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('endlock:score', { detail: { score: next, delta: next - prev } }));
+          }
+        } catch (e) {}
+      }
+      return next;
+    };
+    window.addScore = function(points) {
+      var delta = Number(points);
+      if (!Number.isFinite(delta)) return Number(window.__endlockScore) || 0;
+      return window.setScore((Number(window.__endlockScore) || 0) + delta);
+    };
+  }
 
   // Compact pure-JS SHA-256 fallback (used only when crypto.subtle is unavailable in opaque contexts)
   var K256 = [
@@ -4365,10 +4645,13 @@ export function buildPreviewRuntimeHelpersScript(
   var currentScore = 0;
 
   window.__ENDLOCK_GET_METRICS__ = function() {
+    var unifiedScore = typeof window.__endlockScore === 'number' && Number.isFinite(window.__endlockScore)
+      ? window.__endlockScore
+      : currentScore;
     return {
       fps: Math.round(currentFps),
       userRafCalls: userRafCalls,
-      score: currentScore,
+      score: Math.max(currentScore, unifiedScore),
       watchdogPaused: watchdogPaused
     };
   };
@@ -4382,6 +4665,10 @@ export function buildPreviewRuntimeHelpersScript(
   }
 
   window.GameHelper = {
+    _syncInternalScore: function(val) {
+      currentScore = Number(val) || 0;
+      if (scoreValEl) scoreValEl.textContent = String(currentScore);
+    },
     setScore: function(val) {
       currentScore = Number(val) || 0;
       ensureHud();
@@ -4392,12 +4679,24 @@ export function buildPreviewRuntimeHelpersScript(
         lbl.textContent = 'Score';
         lbl.style.color = '#94a3b8';
         scoreValEl = document.createElement('span');
+        scoreValEl.setAttribute('data-hud', 'score');
         scoreValEl.style.fontVariantNumeric = 'tabular-nums';
         card.appendChild(lbl);
         card.appendChild(scoreValEl);
         hudRoot.appendChild(card);
       }
       scoreValEl.textContent = String(currentScore);
+      if (typeof window.setScore === 'function' && window.__endlockScore !== currentScore) {
+        try { window.setScore(currentScore); } catch (e) {}
+      }
+    },
+    addScore: function(points) {
+      var delta = Number(points);
+      if (!Number.isFinite(delta)) return currentScore;
+      var next = typeof window.addScore === 'function' ? window.addScore(delta) : (currentScore + delta);
+      currentScore = next;
+      if (scoreValEl) scoreValEl.textContent = String(currentScore);
+      return next;
     },
 
     setHealth: function(hp, maxHp) {

@@ -544,11 +544,13 @@ export function buildDefaultRulesJs(
         : []
     )};`,
     `  function syncHudScore(score) {`,
-    `    var txt = String(Math.max(0, Math.round(score || 0)));`,
+    `    var n = Math.max(0, Math.round(Number(score) || 0));`,
+    `    var txt = String(n);`,
     `    var el = document.getElementById('hud-score');`,
     `    if (el) el.textContent = txt;`,
-    `    var nodes = document.querySelectorAll ? document.querySelectorAll('[data-score]') : [];`,
+    `    var nodes = document.querySelectorAll ? document.querySelectorAll('[data-hud="score"], [data-score]') : [];`,
     `    for (var i = 0; i < nodes.length; i++) nodes[i].textContent = txt;`,
+    `    if (typeof window.setScore === 'function') { try { window.setScore(n, { silent: true }); } catch (e) {} }`,
     `  }`,
     `  function showCue(text) {`,
     `    if (!text) return;`,
@@ -599,7 +601,7 @@ export function buildDefaultRulesJs(
     `    });`,
     `    window.EventBus.on(window.GameEvents.MATCH_START, function() { storyAct = 0; applyCameraFeel(); if (storyBeats[0]) showCue('Act 1: ' + storyBeats[0].title + ' — ' + storyBeats[0].tag + ' ' + storyBeats[0].cue); });`,
     `    window.EventBus.on(window.GameEvents.SCORE_CHANGED, function(p) { var sc = typeof p === 'number' ? p : (p && p.score) || 0; window.GameRules.onScore(sc); try { var K = window.BabylonAAAKernel; if (K && K.livingAI) K.livingAI.recordAction('score', { score: sc }); } catch (e) {} });`,
-    `    window.EventBus.on(window.GameEvents.GOAL_SCORED, function(p) { window.GameRules.onScore((p && p.score) || 1); try { var K = window.BabylonAAAKernel; if (K && K.livingAI) K.livingAI.reactCrowd('goal'); } catch (e) {} });`,
+    `    window.EventBus.on(window.GameEvents.GOAL_SCORED, function(p) { if (!window.Gameplay) { var pts = (p && (p.points || p.score)) || 100; if (typeof window.addScore === 'function') window.addScore(pts); else window.GameRules.onScore(pts); } try { var K = window.BabylonAAAKernel; if (K && K.livingAI) K.livingAI.reactCrowd('goal'); } catch (e) {} });`,
     `    window.EventBus.on(window.GameEvents.MATCH_END, function(p) { try { var K = window.BabylonAAAKernel; if (K && K.progression) K.progression.awardXp(100, Boolean(!p || p.won !== false)); } catch (e) {} });`,
     `  }`,
     `})();`,
@@ -913,8 +915,10 @@ export function runFastPathQaCheck(
 
   const hasRenderCanvas = /id\s*=\s*["']renderCanvas["']/i.test(html);
   const hasPlayButton = /id\s*=\s*["']btn-play["']|data-play-btn/i.test(html);
-  const hasHudScore = /id\s*=\s*["']hud-score["']/i.test(html);
-  const hasActiveScoreUpdate = /hud-score/.test(allJs) && /(textContent|innerText|syncHudScore|SCORE_CHANGED|GOAL_SCORED)/.test(allJs);
+  const hasHudScore = /id\s*=\s*["']hud-score["']|data-hud\s*=\s*["']score["']/i.test(html);
+  const hasActiveScoreUpdate =
+    /(hud-score|data-hud\s*=\s*["']score["']|\baddScore\s*\()/.test(allJs) &&
+    /(textContent|innerText|syncHudScore|addScore|SCORE_CHANGED|GOAL_SCORED)/.test(allJs);
   const hasPhysicsWiring = /(GamePhysics|createProCharacterController|Havok|resolveCircleSeparation|clampToArena)/.test(allJs);
   const hasKernelRef = /(BabylonAAAKernel|AAAKernel)/.test(allJs);
 
@@ -2001,8 +2005,11 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
         }
       } catch (e) {}
 
-      // 2) ColorEngine: Filmic ColorCurves grading & linear PBR
+      // 2) ColorEngine: Genre-synced curated palette + Filmic ColorCurves grading & linear PBR
       try {
+        if (k.color && typeof k.color.applyPalette === 'function') {
+          k.color.applyPalette(cfg.graphicsPreset || ${JSON.stringify(`${gdd.title} ${gdd.genre} ${gdd.tagline}`).replace(/<\/script/gi, '<\\/script')});
+        }
         if (k.color && typeof k.color.applyColorGrade === 'function') {
           k.color.applyColorGrade(cfg.colorGrade || state.colorGrade);
         }
@@ -2390,6 +2397,9 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
   var orb = null;
   var orbVel = { x: 0, y: 0, z: 0 };
   var orbSpin = { x: 0, y: 0, z: 0 };
+  var orbTouchCooldown = 0;
+  var pickups = [];
+  var pickupClock = 0;
   var skinListenerBound = false;
 
   function triggerJuice(pos, intensity, colorHex) {
@@ -2472,7 +2482,7 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
 
     // Dynamic physics orb / objective target with linear PBR + Fresnel rim-glow
     var sphere = B.MeshBuilder.CreateSphere('objectiveOrb', { diameter: 1.5, segments: 20 }, scene);
-    sphere.position.set(0, 1.2, 12);
+    sphere.position.set(0, 1.2, 8.5);
     sphere.material = window.GameEngine.createProMaterial
       ? window.GameEngine.createProMaterial('orbMat', accent, {
           emissive: accent,
@@ -2490,6 +2500,40 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
     window.GameEngine.addShadowCaster(sphere);
     var orbBody = window.GamePhysics.addSphere(sphere, { mass: 0.8, restitution: 0.72, friction: 0.35 });
     orb = { mesh: sphere, body: orbBody };
+
+    // Reachable glowing score pickups placed along the player's starting path & near flanks
+    var pickupCoords = [[0, 3.0], [0, 6.0], [2.4, 4.5], [-2.4, 4.5], [0, -3.5], [4.0, 8.0]];
+    var pickupMat = window.GameEngine.createProMaterial
+      ? window.GameEngine.createProMaterial('scorePickupMat', '#fbbf24', {
+          emissive: '#f59e0b',
+          roughness: 0.2,
+          metallic: 0.7,
+          rimColor: accent,
+          rimIntensity: 0.65
+        })
+      : window.GameEngine.createPBRMaterial('scorePickupMat', {
+          color: '#fbbf24',
+          emissive: '#f59e0b',
+          roughness: 0.2,
+          metallic: 0.7
+        });
+    pickups = [];
+    for (var pi = 0; pi < pickupCoords.length; pi++) {
+      var pMesh = typeof B.MeshBuilder.CreatePolyhedron === 'function'
+        ? B.MeshBuilder.CreatePolyhedron('scorePickup_' + pi, { type: 1, size: 0.42 }, scene)
+        : B.MeshBuilder.CreateSphere('scorePickup_' + pi, { diameter: 0.82, segments: 12 }, scene);
+      pMesh.position.set(pickupCoords[pi][0], 1.1, pickupCoords[pi][1]);
+      pMesh.material = pickupMat;
+      pMesh.isPickable = false;
+      pickups.push({
+        mesh: pMesh,
+        homeX: pickupCoords[pi][0],
+        homeZ: pickupCoords[pi][1],
+        phase: pi * 0.9,
+        active: true,
+        respawnAt: 0
+      });
+    }
 
     var botCount = Math.max(2, Math.min(10, Number(cfg.botCount) || ${gdd.config.botCount}));
     var botPromises = [];
@@ -2592,6 +2636,48 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
 
     if (player.cooldown > 0) player.cooldown -= dt;
     if (player.invuln > 0) player.invuln -= dt;
+    if (orbTouchCooldown > 0) orbTouchCooldown -= dt;
+    pickupClock += dt;
+
+    // Animate & auto-collect glowing pickups on walk-through
+    for (var pi = 0; pi < pickups.length; pi++) {
+      var pk = pickups[pi];
+      if (!pk || !pk.mesh) continue;
+      if (!pk.active) {
+        if (pickupClock >= pk.respawnAt) {
+          var rAng = Math.random() * Math.PI * 2;
+          var rDist = 6 + Math.random() * 14;
+          pk.mesh.position.set(
+            player.root.position.x + Math.cos(rAng) * rDist,
+            1.1,
+            player.root.position.z + Math.sin(rAng) * rDist
+          );
+          window.GamePhysics.clampToArena(pk.mesh.position, 4);
+          pk.active = true;
+          if (typeof pk.mesh.setEnabled === 'function') pk.mesh.setEnabled(true);
+          else pk.mesh.isVisible = true;
+        }
+        continue;
+      }
+      pk.mesh.rotation.y += dt * 2.4;
+      pk.mesh.position.y = 1.05 + Math.sin(pickupClock * 3.6 + pk.phase) * 0.22;
+      if (window.GamePhysics.distanceXZ(player.root.position, pk.mesh.position) < 2.4) {
+        pk.active = false;
+        pk.respawnAt = pickupClock + 3.5;
+        var hitPos = { x: pk.mesh.position.x, y: pk.mesh.position.y, z: pk.mesh.position.z };
+        if (typeof pk.mesh.setEnabled === 'function') pk.mesh.setEnabled(false);
+        else pk.mesh.isVisible = false;
+        if (window.EventBus && window.GameEvents) {
+          window.EventBus.emit(window.GameEvents.VFX_BURST, { position: hitPos, color: '#fbbf24', count: 16 });
+          window.EventBus.emit(window.GameEvents.SFX_PLAY, 'pickup');
+        }
+        if (typeof window.addScore === 'function') {
+          window.addScore(25);
+        } else if (window.EventBus && window.GameEvents) {
+          window.EventBus.emit(window.GameEvents.GOAL_SCORED, { points: 25, position: hitPos });
+        }
+      }
+    }
 
     if ((spacePressed || window.GameInput.isActionDown()) && player.cooldown <= 0) {
       player.cooldown = player.loadout === 'heavy' ? 0.55 : 0.35;
@@ -2604,7 +2690,7 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
       });
       if (orb && orb.mesh) {
         var dOrb = window.GamePhysics.distanceXZ(player.root.position, orb.mesh.position);
-        if (dOrb < 5.5) {
+        if (dOrb < 6.5) {
           var power = player.loadout === 'heavy' ? 28 : 22;
           if (orb.body) window.GamePhysics.applyImpulse(orb.body, dirX * power, 6, dirZ * power);
           else { orbVel.x = dirX * (power + 2); orbVel.y = 4.5; orbVel.z = dirZ * (power + 2); }
@@ -2613,6 +2699,7 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
           orbSpin.x = 0;
           orbSpin.y = curveSign * (sprinting ? 14 : 9);
           orbSpin.z = 0;
+          orbTouchCooldown = 0.65;
           triggerJuice(orb.mesh.position, 0.95, accent);
           window.EventBus.emit(window.GameEvents.GOAL_SCORED, { points: 100, position: orb.mesh.position });
         }
@@ -2631,6 +2718,27 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
             b.root.position.set(Math.cos(ang) * 32, 0, Math.sin(ang) * 32);
             window.EventBus.emit(window.GameEvents.BOT_ELIMINATED, { bot: b, points: 50 });
           }
+        }
+      }
+    }
+
+    // Walk-through objective orb touch rewards +50 with a gentle forward nudge
+    if (orb && orb.mesh && orbTouchCooldown <= 0) {
+      var touchDist = window.GamePhysics.distanceXZ(player.root.position, orb.mesh.position);
+      if (touchDist < 2.8) {
+        orbTouchCooldown = 0.7;
+        var ndx = orb.mesh.position.x - player.root.position.x;
+        var ndz = orb.mesh.position.z - player.root.position.z;
+        var nLen = Math.hypot(ndx, ndz) || 1;
+        ndx /= nLen;
+        ndz /= nLen;
+        if (orb.body) window.GamePhysics.applyImpulse(orb.body, ndx * 11, 2.2, ndz * 11);
+        else { orbVel.x = ndx * 10; orbVel.y = 2.0; orbVel.z = ndz * 10; }
+        triggerJuice(orb.mesh.position, 0.65, accent);
+        if (window.EventBus && window.GameEvents) {
+          window.EventBus.emit(window.GameEvents.GOAL_SCORED, { points: 50, position: orb.mesh.position });
+        } else if (typeof window.addScore === 'function') {
+          window.addScore(50);
         }
       }
     }
@@ -2677,10 +2785,20 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
       player.invuln = 1.5;
     }
     if (orb && orb.mesh) {
-      orb.mesh.position.set(0, 1.2, 12);
+      orb.mesh.position.set(0, 1.2, 8.5);
       orbVel.x = 0; orbVel.y = 0; orbVel.z = 0;
       orbSpin.x = 0; orbSpin.y = 0; orbSpin.z = 0;
+      orbTouchCooldown = 0;
       if (orb.body) window.GamePhysics.setLinearVelocity(orb.body, 0, 0, 0);
+    }
+    for (var pi = 0; pi < pickups.length; pi++) {
+      var pk = pickups[pi];
+      if (!pk || !pk.mesh) continue;
+      pk.active = true;
+      pk.respawnAt = 0;
+      pk.mesh.position.set(pk.homeX, 1.1, pk.homeZ);
+      if (typeof pk.mesh.setEnabled === 'function') pk.mesh.setEnabled(true);
+      else pk.mesh.isVisible = true;
     }
   }
 
@@ -2711,6 +2829,43 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
   var pendingStart = false;
   var engineBooted = false;
   var uiBound = false;
+  var syncingScore = false;
+
+  function addMatchScore(pts) {
+    var delta = Math.round(Number(pts) || 0);
+    if (!delta) return score;
+    syncingScore = true;
+    try {
+      if (typeof window.addScore === 'function') {
+        score = Math.max(0, Math.round(Number(window.addScore(delta)) || 0));
+      } else {
+        score = Math.max(0, score + delta);
+      }
+    } finally {
+      syncingScore = false;
+    }
+    if (score > bestScore) bestScore = score;
+    wave = Math.max(wave, 1 + Math.floor(score / 250));
+    try {
+      if (window.EventBus && window.GameEvents) window.EventBus.emit(window.GameEvents.SCORE_CHANGED, score);
+    } catch (e) {}
+    updateHud();
+    return score;
+  }
+
+  window.__endlockOnScoreSync = function(next) {
+    if (syncingScore) return;
+    var n = Math.max(0, Math.round(Number(next) || 0));
+    if (n !== score) {
+      score = n;
+      if (score > bestScore) bestScore = score;
+      wave = Math.max(wave, 1 + Math.floor(score / 250));
+      try {
+        if (window.EventBus && window.GameEvents) window.EventBus.emit(window.GameEvents.SCORE_CHANGED, score);
+      } catch (e) {}
+      updateHud();
+    }
+  };
 
   function loadSave() {
     try {
@@ -2835,6 +2990,10 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
     var hpBar = document.getElementById('hud-hp-bar');
     var stamBar = document.getElementById('hud-stamina-bar');
     if (scoreEl) scoreEl.textContent = String(score);
+    var dataScoreEls = document.querySelectorAll ? document.querySelectorAll('[data-hud="score"]') : [];
+    for (var si = 0; si < dataScoreEls.length; si++) {
+      if (dataScoreEls[si] !== scoreEl) dataScoreEls[si].textContent = String(score);
+    }
     if (timerEl) timerEl.textContent = formatClock(timeLeft);
     if (waveEl) waveEl.textContent = 'Wave ' + wave;
     if (bestEl) bestEl.textContent = 'Best ' + Math.max(bestScore, score);
@@ -2879,6 +3038,9 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
         K2.hub.open({
           title: ${JSON.stringify(gdd.title).replace(/<\/script/gi, '<\\/script')},
           tagline: ${JSON.stringify(gdd.tagline).replace(/<\/script/gi, '<\\/script')},
+          genre: ${JSON.stringify(gdd.genre).replace(/<\/script/gi, '<\\/script')},
+          theme: cfg.graphicsPreset || ${JSON.stringify(gdd.config.graphicsPreset || gdd.genre).replace(/<\/script/gi, '<\\/script')},
+          bestScore: Math.max(bestScore, score),
           accent: cfg.accentColor || ${JSON.stringify(gdd.config.accentColor)},
           heroModel: cfg.heroModel || ${JSON.stringify(gdd.config.heroModel)},
           onPlay: startMatch
@@ -2891,6 +3053,8 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
     phase = 'playing';
     pendingStart = true;
     score = 0;
+    window.__ENDLOCK_PENDING_START__ = false;
+    if (typeof window.setScore === 'function') { try { window.setScore(0, { silent: true }); } catch (e) {} }
     eliminated = 0;
     wave = 1;
     timeLeft = (window.GameConfig && window.GameConfig.matchDurationSec) || 180;
@@ -3038,11 +3202,18 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
     }
     window.addEventListener('keydown', function(ev) {
       if (phase !== 'menu' && phase !== 'end') return;
-      if (isSubEngineModalOpen()) return;
+      if (isSubEngineModalOpen() || document.getElementById('endlock-squad-ui')) return;
       var tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-      if (ev.key === 'Enter' || ev.code === 'Space' || ev.key === ' ') {
-        if (ev.preventDefault) ev.preventDefault();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (ev.target && ev.target.isContentEditable)) return;
+      var isStartKey = ev.key === 'Enter' || ev.code === 'Space' || ev.key === ' ';
+      var kCode = ev.code || '';
+      var kVal = ev.key || '';
+      var isMoveKey = phase === 'menu' && (
+        /^(?:KeyW|KeyA|KeyS|KeyD|ArrowUp|ArrowDown|ArrowLeft|ArrowRight)$/.test(kCode) ||
+        /^(?:w|a|s|d|W|A|S|D|ArrowUp|ArrowDown|ArrowLeft|ArrowRight)$/.test(kVal)
+      );
+      if (isStartKey || isMoveKey) {
+        if (isStartKey && ev.preventDefault) ev.preventDefault();
         startMatch();
       }
     });
@@ -3121,15 +3292,20 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
           ? window.GameEntities.spawnAll()
           : undefined;
       }).then(function() {
-        if (pendingStart || phase === 'playing') {
-          try {
-            var p = window.GameEntities && window.GameEntities.getPlayer ? window.GameEntities.getPlayer() : null;
-            if (p) p.loadout = selectedLoadout;
-            if (window.GameEngine && window.GameEngine.setPaused) window.GameEngine.setPaused(false);
-            setVisible('screen-start', false);
-            setVisible('hud-layer', true);
-            focusGameCanvas();
-          } catch (e) {}
+        if (pendingStart || window.__ENDLOCK_PENDING_START__ || phase === 'playing') {
+          if (phase !== 'playing') {
+            startMatch();
+          } else {
+            try {
+              var p = window.GameEntities && window.GameEntities.getPlayer ? window.GameEntities.getPlayer() : null;
+              if (p) p.loadout = selectedLoadout;
+              if (window.GameEngine && window.GameEngine.setPaused) window.GameEngine.setPaused(false);
+              setVisible('screen-start', false);
+              setVisible('hud-layer', true);
+              window.__ENDLOCK_PENDING_START__ = false;
+              focusGameCanvas();
+            } catch (e) {}
+          }
         } else if (phase === 'menu') {
           openHubLobby();
         }
@@ -3153,18 +3329,13 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
   if (window.EventBus && window.GameEvents) {
     window.EventBus.on(window.GameEvents.GOAL_SCORED, function(p) {
       if (phase !== 'playing') return;
-      score += (p && p.points) || 100;
-      wave = Math.max(wave, 1 + Math.floor(score / 250));
-      window.EventBus.emit(window.GameEvents.SCORE_CHANGED, score);
-      updateHud();
+      addMatchScore((p && p.points) || 100);
     });
     window.EventBus.on(window.GameEvents.BOT_ELIMINATED, function(p) {
       if (phase !== 'playing') return;
       eliminated += 1;
-      score += (p && p.points) || 50;
       wave = Math.max(wave, 1 + Math.floor(eliminated / 4));
-      window.EventBus.emit(window.GameEvents.SCORE_CHANGED, score);
-      updateHud();
+      addMatchScore((p && p.points) || 50);
     });
     window.EventBus.on(window.GameEvents.PLAYER_HIT, function(p) {
       if (phase !== 'playing') return;
@@ -3189,6 +3360,7 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
     togglePause: togglePause,
     end: endMatch,
     openHub: openHubLobby,
+    addScore: function(pts) { return addMatchScore(pts); },
     getState: function() { return { phase: phase, score: score, bestScore: bestScore, timeLeft: timeLeft, wave: wave }; }
   };
 })();
@@ -3322,7 +3494,7 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
           <span aria-hidden="true">·</span>
           <span id="hud-best" class="tabular-nums">Best 0</span>
         </div>
-        <div class="mt-0.5 text-2xl font-extrabold tabular-nums tracking-tight" id="hud-score">0</div>
+        <div class="mt-0.5 text-2xl font-extrabold tabular-nums tracking-tight" id="hud-score" data-hud="score">0</div>
       </div>
 
       <div class="rounded-2xl border border-white/15 bg-slate-950/70 px-4 py-2 text-center text-white backdrop-blur-md">
@@ -3366,7 +3538,7 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
   <!-- Live 3D Interactive Party Hub Overlay (transparent center showcases live 3D hero & forged world) -->
   <div id="screen-start" data-screen="hub" data-display="flex" class="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-5 sm:p-7">
     <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="pointer-events-auto max-w-md rounded-2xl border border-white/15 bg-slate-950/45 px-5 py-4 text-white shadow-xl backdrop-blur-md">
+      <div class="pointer-events-auto max-w-md rounded-2xl border border-white/15 bg-slate-950/45 px-5 py-4 text-white shadow-xl backdrop-blur-md" style="border-color:color-mix(in srgb, ${accent} 45%, rgba(255,255,255,0.18));box-shadow:0 14px 36px rgba(2,6,23,0.48),0 0 24px color-mix(in srgb, ${accent} 22%, transparent)">
         <div class="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-300">
           <span id="hub-squad-status">Squad 1/5 · Ready</span>
           <span aria-hidden="true">·</span>
@@ -4044,8 +4216,8 @@ export async function runUnstoppablePipeline(
     onPreviewReady?.(instantBundle, false);
     onLog?.(`⚡ 0s Semantic Vault Hit: Mounted "${matchedVault.name}" immediately.`);
 
-    // 5s fast AI customizer: compact gameConfig.json (~50 lines) + short rules.js (<=100 lines)
-    setStage(6, 'running', '5s Fast AI Customizer (gameConfig.json + rules.js)...');
+    // ~1s fast Kado customizer: compact GAME_RECIPE.json (~50 lines) + short rules.js (<=100 lines)
+    setStage(6, 'running', '~1s Kado Recipe Customizer (GAME_RECIPE.json + rules.js)...');
     let finalCfg = baseCfg;
     let finalRules = baseRules;
     let customProvider = `Reference Vault · ${matchedVault.name}`;
@@ -4053,6 +4225,7 @@ export async function runUnstoppablePipeline(
     const customizerPrompt =
       `PRE-BUNDLED BABYLONAAAKERNEL FORCE MULTIPLIER (5x-10x Token Efficiency): Customize this pre-warmed "${matchedVault.name}" 3D game.\n` +
       `Wire directly to BabylonAAAKernel (8 Game Atoms: ballisticsCombat, vehicleDrift, ballSport, gridBuildCraft, economyTycoon, puzzleLogic, stealthHorror, parkourPlatformer + KTX2/Draco + Security Shield).\n` +
+      `Route all pickups, goals, hits, and objectives through window.addScore(points) (updating #hud-score and [data-hud="score"]), and guard any .toGlobal( call with if (target && target.parent && typeof target.toGlobal === 'function').\n` +
       `User prompt: ${prompt}\n` +
       (directorContextBlock ? `${directorContextBlock}\n` : '') +
       `Base GAME_RECIPE.json (~50 lines):\n${JSON.stringify(baseCfg, null, 2)}\n` +
@@ -4067,7 +4240,7 @@ export async function runUnstoppablePipeline(
     let customRes: WaterfallCallResult | null = null;
     try {
       customRes = await generateWithZeroKeyWaterfall(customizerPrompt, {
-        systemPrompt: 'You are StudioKernel Architect. Output ONLY compact GAME_RECIPE.json (~50 lines) and short rules.js (<=100 lines) wired to BabylonAAAKernel.',
+        systemPrompt: 'You are Kado StudioKernel Architect. Output ONLY compact GAME_RECIPE.json (~50 lines) and short rules.js (<=100 lines) wired to BabylonAAAKernel.',
         signal: customCtrl.signal,
         skipCooldown: true,
         maxTokens: 1400,

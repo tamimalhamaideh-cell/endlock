@@ -1399,7 +1399,7 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
     ProAudioEngine: { playSound: 'play', playSfx: 'play', sfx: 'play', trigger: 'play', setMood: 'setMusicMood', mood: 'setMusicMood', startMusic: 'setMusicMood', playMusic: 'setMusicMood', mute: 'setMuted', setVolume: 'setSfxVolume' },
     AssetHelper: { createTerrain: 'createLowPolyTerrain', createPlayer: 'createCharacter', createHero: 'createCharacter', createEnemy: 'createCharacter', createSky: 'setSkybox', setSky: 'setSkybox', createGround: 'createArena', createFloor: 'createArena', createMap: 'createArena', createVehicle: 'createCar', loadModel: 'loadGLB', loadGltf: 'loadGLB', loadGLTF: 'loadGLB', load3DModel: 'loadGLB' },
     EffectsHelper: { particles: 'spawnParticles', createParticles: 'spawnParticles', burst: 'spawnParticles', explode: 'spawnParticles', spawn: 'spawnParticles', bloom: 'addBloom', studioLighting: 'applyStudioLighting', setupLighting: 'applyStudioLighting', lighting: 'applyStudioLighting', applyLighting: 'applyStudioLighting' },
-    GameHelper: { updateScore: 'setScore', addScore: 'setScore', score: 'setScore', updateHealth: 'setHealth', setHP: 'setHealth', toast: 'showToast', notify: 'showToast', createMiniMap: 'initMiniMap', endGame: 'gameOver', titleOverlay: 'initTitleOverlay', createTitleOverlay: 'initTitleOverlay', showTitleOverlay: 'initTitleOverlay', startOverlay: 'initTitleOverlay' },
+    GameHelper: { updateScore: 'setScore', score: 'setScore', updateHealth: 'setHealth', setHP: 'setHealth', toast: 'showToast', notify: 'showToast', createMiniMap: 'initMiniMap', endGame: 'gameOver', titleOverlay: 'initTitleOverlay', createTitleOverlay: 'initTitleOverlay', showTitleOverlay: 'initTitleOverlay', startOverlay: 'initTitleOverlay' },
     SportsHelper: { createMatch: 'createCompleteMatch', startMatch: 'createCompleteMatch', createPitch: 'createStadium', createField: 'createStadium' },
     ControlHelper: { attachCamera: 'attachThirdPerson', attach: 'attachThirdPerson', createThirdPerson: 'attachThirdPerson', createFirstPerson: 'attachFirstPerson' },
     UIHelper: { showToast: 'toast', notify: 'toast', alert: 'toast', showModal: 'modal', openModal: 'modal', createChart: 'chart', renderChart: 'chart', downloadCSV: 'exportCSV' },
@@ -1593,15 +1593,67 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
     for (var i = 0; i < HELPER_NAMES.length; i++) wrapHelper(HELPER_NAMES[i]);
   }
 
+  function wrapToGlobalProto(proto) {
+    try {
+      if (!proto || typeof proto.toGlobal !== 'function' || proto.toGlobal.__endlockSafe__) return;
+      var orig = proto.toGlobal;
+      var safeFn = function(position, point, skipUpdate) {
+        var fb = (point && typeof point === 'object') ? point : { x: 0, y: 0 };
+        try {
+          if (this && this.parent && typeof orig === 'function') {
+            var pos = (position && typeof position === 'object') ? position : { x: 0, y: 0 };
+            return orig.call(this, pos, point, skipUpdate);
+          }
+        } catch (e) {}
+        if (typeof fb.x !== 'number') fb.x = 0;
+        if (typeof fb.y !== 'number') fb.y = 0;
+        return fb;
+      };
+      safeFn.__endlockSafe__ = true;
+      proto.toGlobal = safeFn;
+    } catch (e) {}
+  }
+
+  function patchToGlobalPrototypes() {
+    var patched = false;
+    try {
+      var P = window.PIXI;
+      if (P) {
+        if (P.DisplayObject && P.DisplayObject.prototype) { wrapToGlobalProto(P.DisplayObject.prototype); patched = true; }
+        if (P.Container && P.Container.prototype) { wrapToGlobalProto(P.Container.prototype); patched = true; }
+        if (P.Application && P.Application.prototype && !P.Application.__endlockStagePatched__) {
+          P.Application.__endlockStagePatched__ = true;
+          var origInit = P.Application.prototype.init;
+          if (typeof origInit === 'function') {
+            P.Application.prototype.init = function() {
+              var res = origInit.apply(this, arguments);
+              return Promise.resolve(res).then(function(v) { window.__endlockStageMounted = true; return v; });
+            };
+          } else {
+            window.__endlockStageMounted = true;
+          }
+        }
+      }
+      var B = window.BABYLON;
+      if (B && B.GUI && B.GUI.Control && B.GUI.Control.prototype) {
+        wrapToGlobalProto(B.GUI.Control.prototype);
+        patched = true;
+      }
+    } catch (e) {}
+    return patched;
+  }
+
+  patchToGlobalPrototypes();
   if (!patchThreeR128()) {
     var ticks = 0;
     var tId = setInterval(function() {
+      patchToGlobalPrototypes();
       if (patchThreeR128() || ++ticks >= 160) clearInterval(tId);
     }, 50);
   }
   wrapAllHelpers();
-  window.addEventListener('DOMContentLoaded', function() { patchThreeR128(); wrapAllHelpers(); }, { once: true });
-  window.addEventListener('load', function() { patchThreeR128(); wrapAllHelpers(); }, { once: true });
+  window.addEventListener('DOMContentLoaded', function() { patchThreeR128(); patchToGlobalPrototypes(); wrapAllHelpers(); }, { once: true });
+  window.addEventListener('load', function() { patchThreeR128(); patchToGlobalPrototypes(); wrapAllHelpers(); window.__endlockStageMounted = true; }, { once: true });
 })();
 <\/script>\n`;
 
@@ -1609,6 +1661,31 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
 // Engines: graphics, color, movement, fx, locker, forge, hub
 const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
 (function() {
+  if (!window.__ENDLOCK_SAFE_STORAGE_SHIM__) {
+    window.__ENDLOCK_SAFE_STORAGE_SHIM__ = true;
+    var opaque = false;
+    try { opaque = window.origin === 'null' || (typeof location !== 'undefined' && location.protocol === 'about:'); } catch (e) { opaque = true; }
+    var mkStore = function() {
+      var m = new Map();
+      return { get length() { return m.size; }, key: function(i) { return Array.from(m.keys())[i] || null; }, getItem: function(k) { var s = String(k); return m.has(s) ? m.get(s) : null; }, setItem: function(k, v) { m.set(String(k), String(v)); }, removeItem: function(k) { m.delete(String(k)); }, clear: function() { m.clear(); } };
+    };
+    ['localStorage', 'sessionStorage'].forEach(function(p) {
+      try { window[p].setItem('__p', '1'); window[p].removeItem('__p'); } catch (e) { try { Object.defineProperty(window, p, { value: mkStore(), configurable: true, writable: true }); } catch (e2) {} }
+    });
+    var cOk = false;
+    if (!opaque) { try { cOk = Boolean(window.caches && typeof window.caches.open === 'function'); } catch (e) { cOk = false; } }
+    if (!cOk) {
+      var bs = new Map();
+      var memCs = { __isMemoryFallback: true, open: function(n) { var k = String(n || 'default'); if (!bs.has(k)) bs.set(k, new Map()); var b = bs.get(k); return Promise.resolve({ match: function(r) { var u = typeof r === 'string' ? r : (r && r.url) || ''; var v = b.get(u); return Promise.resolve(v && v.clone ? v.clone() : v); }, put: function(r, res) { var u = typeof r === 'string' ? r : (r && r.url) || ''; b.set(u, res && res.clone ? res.clone() : res); return Promise.resolve(); }, delete: function(r) { return Promise.resolve(b.delete(typeof r === 'string' ? r : (r && r.url) || '')); }, keys: function() { return Promise.resolve(Array.from(b.keys())); } }); }, has: function(n) { return Promise.resolve(bs.has(String(n || 'default'))); }, delete: function(n) { return Promise.resolve(bs.delete(String(n || 'default'))); }, keys: function() { return Promise.resolve(Array.from(bs.keys())); }, match: function() { return Promise.resolve(undefined); } };
+      try { Object.defineProperty(window, 'caches', { value: memCs, configurable: true, writable: true }); } catch (e) {}
+    }
+    var iOk = false;
+    if (!opaque) { try { iOk = Boolean(window.indexedDB && typeof window.indexedDB.open === 'function'); } catch (e) { iOk = false; } }
+    if (!iOk) {
+      var memIdb = { __isMemoryFallback: true, open: function() { var r = { result: null, error: null, onsuccess: null, onerror: null, onupgradeneeded: null }; setTimeout(function() { if (typeof r.onerror === 'function') r.onerror({ target: r }); }, 0); return r; } };
+      try { Object.defineProperty(window, 'indexedDB', { value: memIdb, configurable: true, writable: true }); } catch (e) {}
+    }
+  }
   if (window.__ENDLOCK_BABYLON_KERNEL_INSTALLED__) return;
   window.__ENDLOCK_BABYLON_KERNEL_INSTALLED__ = true;
 
@@ -1969,6 +2046,103 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       exposure: 1.1, contrast: 1.14
     }
   };
+
+  var CURATED_PALETTES = {
+    stadium_night: {
+      id: 'stadium_night',
+      label: 'Stadium Night Floodlights',
+      bg: '#0B1120',
+      primary: '#10B981',
+      accent: '#F59E0B',
+      rim: '#38BDF8',
+      key: '#FEF3C7',
+      fog: '#0B1120',
+      pedestal: '#0F172A',
+      graphicsPreset: 'stadium_night',
+      colorGrade: 'champions_night',
+      backdrop: 'stadium_tunnel'
+    },
+    cyber_arena: {
+      id: 'cyber_arena',
+      label: 'Cyber Arena',
+      bg: '#090D16',
+      primary: '#06B6D4',
+      accent: '#EC4899',
+      rim: '#06B6D4',
+      key: '#E0F2FE',
+      fog: '#090D16',
+      pedestal: '#0C1222',
+      graphicsPreset: 'cyberpunk_neon',
+      colorGrade: 'cyber_neon',
+      backdrop: 'rooftop_skyline'
+    },
+    sunset_world: {
+      id: 'sunset_world',
+      label: 'Sunset Open-World',
+      bg: '#1E1B4B',
+      primary: '#F97316',
+      accent: '#FB7185',
+      rim: '#38BDF8',
+      key: '#FED7AA',
+      fog: '#261D4D',
+      pedestal: '#17153B',
+      graphicsPreset: 'golden_hour',
+      colorGrade: 'sunset_royale',
+      backdrop: 'rooftop_skyline'
+    },
+    dropship_hangar: {
+      id: 'dropship_hangar',
+      label: 'Dropship Hangar',
+      bg: '#0B1120',
+      primary: '#F59E0B',
+      accent: '#38BDF8',
+      rim: '#38BDF8',
+      key: '#FDE68A',
+      fog: '#0F172A',
+      pedestal: '#111827',
+      graphicsPreset: 'stadium_night',
+      colorGrade: 'champions_night',
+      backdrop: 'dropship_hangar'
+    },
+    emerald_wilds: {
+      id: 'emerald_wilds',
+      label: 'Twilight Wilderness',
+      bg: '#0A1612',
+      primary: '#10B981',
+      accent: '#F97316',
+      rim: '#2DD4BF',
+      key: '#FDE68A',
+      fog: '#0D211B',
+      pedestal: '#0F241D',
+      graphicsPreset: 'golden_hour',
+      colorGrade: 'sunset_royale',
+      backdrop: 'dropship_hangar'
+    }
+  };
+
+  function resolveCuratedPalette(hint) {
+    if (hint && typeof hint === 'object' && hint.id && CURATED_PALETTES[hint.id]) {
+      return Object.assign({}, CURATED_PALETTES[hint.id]);
+    }
+    var q = String(hint || '').toLowerCase();
+    if (CURATED_PALETTES[q]) return Object.assign({}, CURATED_PALETTES[q]);
+    if (/cyber|sci[- ]?fi|neon|space|laser|mech|hacker|tron|future|robot|synth|pixel|cyberpunk/.test(q)) {
+      return Object.assign({}, CURATED_PALETTES.cyber_arena);
+    }
+    if (/soccer|football|stadium|goal|pitch|fc\\b|fifa|sport|basket|tennis|cricket|hockey|rugby|champions/.test(q)) {
+      return Object.assign({}, CURATED_PALETTES.stadium_night);
+    }
+    if (/sunset|open[- ]?world|city|race|racing|drift|car|chase|desert|canyon|golden|gta|highway/.test(q)) {
+      return Object.assign({}, CURATED_PALETTES.sunset_world);
+    }
+    if (/shoot|fps|tps|battle|royale|fortnite|dropship|tactical|army|war|brawl|combat|strike|arena/.test(q)) {
+      return Object.assign({}, CURATED_PALETTES.dropship_hangar);
+    }
+    if (/surviv|craft|voxel|forest|island|rpg|fantasy|dungeon|jungle|zombie|castle|nature/.test(q)) {
+      return Object.assign({}, CURATED_PALETTES.emerald_wilds);
+    }
+    return Object.assign({}, CURATED_PALETTES.cyber_arena);
+  }
 
   function createProMaterialOnScene(scene, name, hex, opts) {
     var B = window.BABYLON;
@@ -2362,7 +2536,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     function enableAutoFPS(targetFps) {
       if (graphicsState.autoFpsActive || !B.SceneOptimizer || !B.SceneOptimizerOptions) return ctx.optimizer;
       try {
-        var fps = Number(targetFps) || 55;
+        var fps = Number(targetFps) || 60;
         var opt = B.SceneOptimizerOptions.ModerateDegradationAllowed
           ? B.SceneOptimizerOptions.ModerateDegradationAllowed(fps)
           : new B.SceneOptimizerOptions(fps, 2000);
@@ -2478,7 +2652,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           if (ctx.sunLight) ctx.sunLight.shadowEnabled = false;
         }
         ensureSSAO2(ctx.camera);
-        enableAutoFPS(55);
+        enableAutoFPS(60);
       } catch (e) {}
       return graphicsState;
     }
@@ -2488,11 +2662,24 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       registerShadowCaster: registerShadowCaster,
       enableAutoFPS: enableAutoFPS,
       ensureSSAO2: ensureSSAO2,
+      getPerformanceProfile: function() {
+        return {
+          rendererType: ctx.rendererType || 'webgl2',
+          isMobile: Boolean(ctx.isMobile),
+          isHighTierGpu: Boolean(ctx.isHighTierGpu),
+          targetFps: ctx.targetFps || 60,
+          maxObservedFps: Math.round(ctx.maxObservedFps || 60),
+          qualityTier: ctx.qualityTier || 0,
+          hardwareScaling: (ctx.engine && typeof ctx.engine.getHardwareScalingLevel === 'function') ? ctx.engine.getHardwareScalingLevel() : 1,
+          fps: (ctx.engine && typeof ctx.engine.getFps === 'function') ? Math.round(ctx.engine.getFps()) : 60
+        };
+      },
       getState: function() { return Object.assign({}, graphicsState); }
     };
 
     // 2) ColorEngine
     var activeGrade = 'champions_night';
+    var activePalette = resolveCuratedPalette('stadium_night');
     function applyColorGrade(gradeName) {
       var key = String(gradeName || 'champions_night').toLowerCase().trim();
       var g = COLOR_GRADES[key] || COLOR_GRADES.champions_night;
@@ -2528,11 +2715,31 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       return activeGrade;
     }
 
+    function applyPalette(themeOrPrompt) {
+      activePalette = resolveCuratedPalette(themeOrPrompt);
+      try {
+        var bgC = B.Color3.FromHexString(activePalette.bg);
+        var fgC = B.Color3.FromHexString(activePalette.fog);
+        scene.clearColor = new B.Color4(bgC.r, bgC.g, bgC.b, 1.0);
+        if (B.Scene && B.Scene.FOGMODE_EXP2 !== undefined) {
+          scene.fogMode = B.Scene.FOGMODE_EXP2;
+          scene.fogColor = fgC;
+          if (!scene.fogDensity) scene.fogDensity = 0.006;
+        }
+        applyColorGrade(activePalette.colorGrade);
+      } catch (e) {}
+      return Object.assign({}, activePalette);
+    }
+
     var color = {
       applyColorGrade: applyColorGrade,
+      applyPalette: applyPalette,
+      selectPalette: resolveCuratedPalette,
+      getPalette: function() { return Object.assign({}, activePalette); },
       createProMaterial: function(name, hex, opts) { return createProMaterialOnScene(scene, name, hex, opts); },
       getGrade: function() { return activeGrade; },
-      GRADES: Object.keys(COLOR_GRADES)
+      GRADES: Object.keys(COLOR_GRADES),
+      PALETTES: CURATED_PALETTES
     };
 
     // 3) MovementPhysicsEngine
@@ -3861,6 +4068,19 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       open: false,
       stageMesh: null,
       stageRing: null,
+      stageInnerRing: null,
+      stageSkirt: null,
+      stageGlowDisc: null,
+      lights: [],
+      backdropMeshes: [],
+      backdropBeams: [],
+      backdropHoverMesh: null,
+      backdropKind: '',
+      particles: null,
+      holoBoard: null,
+      readyMarkers: {},
+      palette: null,
+      savedScene: null,
       heroCtrl: null,
       squad: {},
       squadUi: null,
@@ -3868,6 +4088,11 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       squadStatus: 'Solo',
       roomCode: '',
       peerWired: false,
+      emoteWired: false,
+      dragBound: false,
+      draggingUntil: 0,
+      emoteAnim: { kind: '', until: 0, started: 0 },
+      time: 0,
       fallbackUi: null,
       onPlay: null,
       opts: {}
@@ -3904,7 +4129,29 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         if (!hubState.open && ctrl.root && typeof ctrl.root.setEnabled === 'function') {
           ctrl.root.setEnabled(false);
         }
-        hubState.squad[id] = { id: id, ctrl: ctrl, slot: slot };
+        var readyMark = null;
+        try {
+          if (B.DynamicTexture && B.StandardMaterial) {
+            readyMark = B.MeshBuilder.CreatePlane('squad_ready_' + id, { width: 0.72, height: 0.72 }, scene);
+            readyMark.position.set(slot.x, 2.55, slot.z);
+            readyMark.billboardMode = B.Mesh ? B.Mesh.BILLBOARDMODE_ALL : 7;
+            var rdt = new B.DynamicTexture('squad_ready_tex_' + id, 128, scene, true);
+            var rc = rdt.getContext();
+            rc.clearRect(0, 0, 128, 128);
+            rc.beginPath(); rc.arc(64, 64, 52, 0, Math.PI * 2); rc.fillStyle = 'rgba(16,185,129,0.22)'; rc.fill();
+            rc.lineWidth = 6; rc.strokeStyle = '#34d399'; rc.stroke();
+            rc.beginPath(); rc.moveTo(38, 66); rc.lineTo(56, 84); rc.lineTo(90, 46);
+            rc.lineWidth = 10; rc.lineCap = 'round'; rc.lineJoin = 'round'; rc.strokeStyle = '#6ee7b7'; rc.stroke();
+            rdt.hasAlpha = true; rdt.update();
+            var rmat = new B.StandardMaterial('squad_ready_mat_' + id, scene);
+            rmat.emissiveTexture = rdt; rmat.diffuseTexture = rdt; rmat.useAlphaFromDiffuseTexture = true; rmat.disableLighting = true;
+            readyMark.material = rmat;
+            readyMark.setEnabled(Boolean(hubState.open));
+            hubState.readyMarkers[id] = readyMark;
+          }
+        } catch (e) {}
+        hubState.squad[id] = { id: id, ctrl: ctrl, slot: slot, ready: true, readyMark: readyMark };
+        try { socialHubEngine.setReady(id, true); } catch (e) {}
         refreshSquadCounter();
         return hubState.squad[id];
       });
@@ -3915,6 +4162,8 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       var entry = hubState.squad[id];
       if (!entry) return;
       try { if (entry.ctrl && entry.ctrl.root) entry.ctrl.root.dispose(false, false); } catch (e) {}
+      try { if (entry.readyMark) entry.readyMark.dispose(false, true); } catch (e) {}
+      delete hubState.readyMarkers[id];
       delete hubState.squad[id];
       refreshSquadCounter();
     }
@@ -4053,20 +4302,299 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       } catch (e) {}
     }
 
-    function ensureHubStage() {
-      if (hubState.stageMesh) return;
+    function disposeHubBackdrop() {
+      for (var i = 0; i < hubState.backdropMeshes.length; i++) {
+        try { hubState.backdropMeshes[i].dispose(false, false); } catch (e) {}
+      }
+      hubState.backdropMeshes = [];
+      hubState.backdropBeams = [];
+      hubState.backdropHoverMesh = null;
+      hubState.backdropKind = '';
+    }
+
+    function buildHubBackdrop(palette) {
+      var kind = palette.backdrop || 'rooftop_skyline';
+      if (hubState.backdropKind === kind && hubState.backdropMeshes.length) return;
+      disposeHubBackdrop();
+      hubState.backdropKind = kind;
       try {
-        var stage = B.MeshBuilder.CreateCylinder('hubStage', { diameterTop: 6.2, diameterBottom: 7.0, height: 0.22, tessellation: 48 }, scene);
-        stage.position.set(0, -0.09, 0);
-        stage.receiveShadows = true;
-        stage.material = createProMaterialOnScene(scene, 'hubStageMat', '#0f172a', { roughness: 0.26, metallic: 0.78, rimColor: '#38bdf8', rimIntensity: 0.55 });
-        var ring = B.MeshBuilder.CreateTorus('hubStageRing', { diameter: 6.25, thickness: 0.08, tessellation: 48 }, scene);
-        ring.position.set(0, 0.03, 0);
-        ring.material = createProMaterialOnScene(scene, 'hubStageRingMat', (hubState.opts && hubState.opts.accent) || '#38bdf8', {
-          roughness: 0.16, metallic: 0.6, emissive: (hubState.opts && hubState.opts.accent) || '#38bdf8', emissiveIntensity: 1.5
-        });
-        hubState.stageMesh = stage;
-        hubState.stageRing = ring;
+        var darkMat = createProMaterialOnScene(scene, 'hubBdDark_' + kind, palette.pedestal, { roughness: 0.42, metallic: 0.72, rimColor: palette.rim, rimIntensity: 0.32 });
+        var primMat = createProMaterialOnScene(scene, 'hubBdPrim_' + kind, palette.primary, { roughness: 0.16, metallic: 0.5, emissive: palette.primary, emissiveIntensity: 1.6 });
+        var accMat = createProMaterialOnScene(scene, 'hubBdAcc_' + kind, palette.accent, { roughness: 0.16, metallic: 0.5, emissive: palette.accent, emissiveIntensity: 1.45 });
+        var addM = function(m) {
+          if (!m) return m;
+          m.isPickable = false;
+          hubState.backdropMeshes.push(m);
+          return m;
+        };
+
+        if (kind === 'stadium_tunnel') {
+          for (var a = 0; a < 4; a++) {
+            var arch = addM(B.MeshBuilder.CreateTorus('hubArch_' + a, { diameter: 11 + a * 1.4, thickness: 0.28, tessellation: 32 }, scene));
+            arch.rotation.x = Math.PI / 2;
+            arch.position.set(0, 2.2, 6.2 + a * 2.8);
+            arch.material = a % 2 === 0 ? primMat : darkMat;
+          }
+          var stripL = addM(B.MeshBuilder.CreateBox('hubTurfL', { width: 0.18, height: 0.05, depth: 18 }, scene));
+          stripL.position.set(-4.6, 0.02, 7.5); stripL.material = primMat;
+          var stripR = addM(B.MeshBuilder.CreateBox('hubTurfR', { width: 0.18, height: 0.05, depth: 18 }, scene));
+          stripR.position.set(4.6, 0.02, 7.5); stripR.material = primMat;
+          for (var b = 0; b < 4; b++) {
+            var beam = addM(B.MeshBuilder.CreateCylinder('hubBeam_' + b, { diameterTop: 0.22, diameterBottom: 2.9, height: 13, tessellation: 14 }, scene));
+            var bx = (b - 1.5) * 3.8;
+            beam.position.set(bx, 6.2, 9.8);
+            beam.rotation.z = (b < 2 ? 0.28 : -0.28);
+            var bMat = new B.StandardMaterial('hubBeamMat_' + b, scene);
+            bMat.emissiveColor = B.Color3.FromHexString(b % 2 === 0 ? palette.accent : palette.rim);
+            bMat.disableLighting = true;
+            bMat.alpha = 0.09;
+            beam.material = bMat;
+            hubState.backdropBeams.push(beam);
+          }
+        } else if (kind === 'dropship_hangar') {
+          for (var r = 0; r < 3; r++) {
+            var pillarL = addM(B.MeshBuilder.CreateBox('hubHPL_' + r, { width: 0.85, height: 9.5, depth: 0.85 }, scene));
+            pillarL.position.set(-7.6, 4.7, 4.2 + r * 4.2); pillarL.material = darkMat;
+            var pillarR = addM(B.MeshBuilder.CreateBox('hubHPR_' + r, { width: 0.85, height: 9.5, depth: 0.85 }, scene));
+            pillarR.position.set(7.6, 4.7, 4.2 + r * 4.2); pillarR.material = darkMat;
+            var beamTop = addM(B.MeshBuilder.CreateBox('hubHBT_' + r, { width: 16.0, height: 0.55, depth: 0.7 }, scene));
+            beamTop.position.set(0, 9.4, 4.2 + r * 4.2); beamTop.material = darkMat;
+            var lightStrip = addM(B.MeshBuilder.CreateBox('hubHLS_' + r, { width: 12.0, height: 0.14, depth: 0.24 }, scene));
+            lightStrip.position.set(0, 9.0, 4.2 + r * 4.2); lightStrip.material = primMat;
+          }
+          var shipRoot = new B.TransformNode('hubDropshipRoot', scene);
+          shipRoot.position.set(0, 4.6, 11.8);
+          var hull = addM(B.MeshBuilder.CreateBox('hubShipHull', { width: 7.4, height: 1.5, depth: 3.4 }, scene));
+          hull.parent = shipRoot; hull.material = darkMat;
+          var wingL = addM(B.MeshBuilder.CreateBox('hubShipWL', { width: 3.6, height: 0.24, depth: 1.9 }, scene));
+          wingL.parent = shipRoot; wingL.position.set(-5.0, 0.2, 0); wingL.rotation.z = 0.16; wingL.material = darkMat;
+          var wingR = addM(B.MeshBuilder.CreateBox('hubShipWR', { width: 3.6, height: 0.24, depth: 1.9 }, scene));
+          wingR.parent = shipRoot; wingR.position.set(5.0, 0.2, 0); wingR.rotation.z = -0.16; wingR.material = darkMat;
+          var thrL = addM(B.MeshBuilder.CreateTorus('hubShipTL', { diameter: 1.15, thickness: 0.18, tessellation: 20 }, scene));
+          thrL.parent = shipRoot; thrL.position.set(-2.3, -0.55, -1.3); thrL.material = accMat;
+          var thrR = addM(B.MeshBuilder.CreateTorus('hubShipTR', { diameter: 1.15, thickness: 0.18, tessellation: 20 }, scene));
+          thrR.parent = shipRoot; thrR.position.set(2.3, -0.55, -1.3); thrR.material = accMat;
+          hubState.backdropHoverMesh = shipRoot;
+        } else {
+          // rooftop_skyline: glowing helipad + distant neon city towers
+          var padH1 = addM(B.MeshBuilder.CreateBox('hubPadH1', { width: 0.28, height: 0.04, depth: 2.2 }, scene));
+          padH1.position.set(-0.75, 0.055, 0); padH1.material = accMat;
+          var padH2 = addM(B.MeshBuilder.CreateBox('hubPadH2', { width: 0.28, height: 0.04, depth: 2.2 }, scene));
+          padH2.position.set(0.75, 0.055, 0); padH2.material = accMat;
+          var padHC = addM(B.MeshBuilder.CreateBox('hubPadHC', { width: 1.6, height: 0.04, depth: 0.28 }, scene));
+          padHC.position.set(0, 0.055, 0); padHC.material = accMat;
+          var towerSpecs = [
+            [-14, 15, 22, 3.6], [-9.2, 22, 25, 3.2], [-4.4, 12, 21, 3.0],
+            [0.8, 25, 27, 3.8], [6.2, 17, 23, 3.2], [11.4, 21, 24, 3.6],
+            [16.2, 13, 22, 3.0], [-18.5, 19, 26, 3.5]
+          ];
+          for (var t = 0; t < towerSpecs.length; t++) {
+            var sp = towerSpecs[t];
+            var tw = addM(B.MeshBuilder.CreateBox('hubTower_' + t, { width: sp[3], height: sp[1], depth: sp[3] }, scene));
+            tw.position.set(sp[0], sp[1] * 0.5 - 2.0, sp[2]);
+            tw.material = darkMat;
+            var cap = addM(B.MeshBuilder.CreateBox('hubTowerCap_' + t, { width: sp[3] + 0.14, height: 0.22, depth: sp[3] + 0.14 }, scene));
+            cap.position.set(sp[0], sp[1] - 1.9, sp[2]);
+            cap.material = t % 2 === 0 ? primMat : accMat;
+            var win = addM(B.MeshBuilder.CreateBox('hubTowerWin_' + t, { width: 0.18, height: sp[1] * 0.72, depth: 0.12 }, scene));
+            win.position.set(sp[0], sp[1] * 0.48 - 2.0, sp[2] - sp[3] * 0.5 - 0.05);
+            win.material = t % 2 === 0 ? accMat : primMat;
+          }
+          var halo = addM(B.MeshBuilder.CreateTorus('hubSkyHalo', { diameter: 14.5, thickness: 0.1, tessellation: 48 }, scene));
+          halo.position.set(0, 6.2, 16.5); halo.rotation.x = 1.15; halo.material = primMat;
+          hubState.backdropHoverMesh = halo;
+        }
+      } catch (e) {}
+    }
+
+    function ensureHubStage(palette) {
+      var pal = palette || hubState.palette || resolveCuratedPalette('cyber_arena');
+      hubState.palette = pal;
+      try {
+        if (!hubState.stageMesh) {
+          // Hexagonal stadium/holographic pedestal
+          var stage = B.MeshBuilder.CreateCylinder('hubStage', { diameterTop: 5.4, diameterBottom: 6.4, height: 0.26, tessellation: 6 }, scene);
+          stage.position.set(0, -0.09, 0);
+          stage.receiveShadows = true;
+          stage.material = createProMaterialOnScene(scene, 'hubStageMat', pal.pedestal, { roughness: 0.22, metallic: 0.84, clearCoat: 0.55, rimColor: pal.rim, rimIntensity: 0.65 });
+          var innerRing = B.MeshBuilder.CreateCylinder('hubStageInner', { diameter: 4.5, height: 0.03, tessellation: 6 }, scene);
+          innerRing.position.set(0, 0.045, 0);
+          innerRing.material = createProMaterialOnScene(scene, 'hubStageInnerMat', pal.primary, { roughness: 0.18, metallic: 0.55, emissive: pal.primary, emissiveIntensity: 0.9, alpha: 0.72 });
+          var ring = B.MeshBuilder.CreateTorus('hubStageRing', { diameter: 5.65, thickness: 0.09, tessellation: 6 }, scene);
+          ring.position.set(0, 0.06, 0);
+          ring.material = createProMaterialOnScene(scene, 'hubStageRingMat', pal.primary, { roughness: 0.12, metallic: 0.6, emissive: pal.primary, emissiveIntensity: 1.9 });
+          var outerRing = B.MeshBuilder.CreateTorus('hubStageOuterRing', { diameter: 7.4, thickness: 0.045, tessellation: 48 }, scene);
+          outerRing.position.set(0, 0.02, 0);
+          outerRing.material = createProMaterialOnScene(scene, 'hubStageOuterMat', pal.accent, { roughness: 0.14, metallic: 0.5, emissive: pal.accent, emissiveIntensity: 1.45, alpha: 0.78 });
+          var skirt = B.MeshBuilder.CreateCylinder('hubStageSkirt', { diameterTop: 5.3, diameterBottom: 5.5, height: 1.35, tessellation: 6, sideOrientation: B.Mesh ? B.Mesh.DOUBLESIDE : 2 }, scene);
+          skirt.position.set(0, 0.7, 0);
+          skirt.isPickable = false;
+          var skirtMat = new B.StandardMaterial('hubSkirtMat', scene);
+          skirtMat.emissiveColor = B.Color3.FromHexString(pal.primary);
+          skirtMat.disableLighting = true;
+          skirtMat.alpha = 0.08;
+          skirt.material = skirtMat;
+          hubState.stageMesh = stage;
+          hubState.stageInnerRing = innerRing;
+          hubState.stageRing = ring;
+          hubState.stageGlowDisc = outerRing;
+          hubState.stageSkirt = skirt;
+        } else {
+          // Retint existing pedestal to active palette
+          try {
+            if (hubState.stageRing.material && hubState.stageRing.material.emissiveColor) {
+              hubState.stageRing.material.emissiveColor = hexToColor3(B, pal.primary, true);
+              hubState.stageRing.material.albedoColor = hexToColor3(B, pal.primary, true);
+            }
+            if (hubState.stageGlowDisc && hubState.stageGlowDisc.material && hubState.stageGlowDisc.material.emissiveColor) {
+              hubState.stageGlowDisc.material.emissiveColor = hexToColor3(B, pal.accent, true);
+            }
+            if (hubState.stageSkirt && hubState.stageSkirt.material) {
+              hubState.stageSkirt.material.emissiveColor = B.Color3.FromHexString(pal.primary);
+            }
+          } catch (e) {}
+        }
+
+        // 3-Point Hero Character Stage Lighting (warm key + cool rim + under-bounce)
+        if (!hubState.lights.length && B.SpotLight && B.PointLight) {
+          var keyLight = new B.SpotLight('hubKeyLight', new B.Vector3(4.5, 7.2, -5.2), new B.Vector3(-0.45, -0.78, 0.45).normalize(), Math.PI / 2.6, 8, scene);
+          keyLight.diffuse = hexToColor3(B, pal.key, true);
+          keyLight.intensity = 2.8;
+          var rimLight = new B.SpotLight('hubRimLight', new B.Vector3(-4.2, 5.6, 4.8), new B.Vector3(0.45, -0.62, -0.58).normalize(), Math.PI / 2.4, 6, scene);
+          rimLight.diffuse = hexToColor3(B, pal.rim, true);
+          rimLight.intensity = 3.2;
+          var bounceLight = new B.PointLight('hubBounceLight', new B.Vector3(0, 0.45, 0), scene);
+          bounceLight.diffuse = hexToColor3(B, pal.primary, true);
+          bounceLight.intensity = 1.1;
+          bounceLight.range = 8.5;
+          hubState.lights = [keyLight, rimLight, bounceLight];
+        } else if (hubState.lights.length === 3) {
+          hubState.lights[0].diffuse = hexToColor3(B, pal.key, true);
+          hubState.lights[1].diffuse = hexToColor3(B, pal.rim, true);
+          hubState.lights[2].diffuse = hexToColor3(B, pal.primary, true);
+        }
+
+        // Floating light particles around the pedestal
+        if (!hubState.particles && B.ParticleSystem) {
+          var ps = new B.ParticleSystem('hubFloatParticles', 110, scene);
+          var pTex = createParticleTexture(B, scene, 'flare');
+          if (pTex) ps.particleTexture = pTex;
+          ps.emitter = new B.Vector3(0, 0.25, 0);
+          ps.minEmitBox = new B.Vector3(-3.2, 0, -3.2);
+          ps.maxEmitBox = new B.Vector3(3.2, 0.2, 3.2);
+          var c1 = B.Color3.FromHexString(pal.primary);
+          var c2 = B.Color3.FromHexString(pal.accent);
+          ps.color1 = new B.Color4(c1.r, c1.g, c1.b, 0.85);
+          ps.color2 = new B.Color4(c2.r, c2.g, c2.b, 0.75);
+          ps.colorDead = new B.Color4(c1.r, c1.g, c1.b, 0);
+          ps.minSize = 0.06; ps.maxSize = 0.2;
+          ps.minLifeTime = 1.8; ps.maxLifeTime = 3.8;
+          ps.emitRate = 26;
+          ps.minEmitPower = 0.45; ps.maxEmitPower = 1.15;
+          ps.direction1 = new B.Vector3(-0.25, 1, -0.25);
+          ps.direction2 = new B.Vector3(0.25, 1.35, 0.25);
+          ps.gravity = new B.Vector3(0, 0.05, 0);
+          hubState.particles = ps;
+        }
+
+        buildHubBackdrop(pal);
+      } catch (e) {}
+    }
+
+    function wireHubEmoteEvents() {
+      if (hubState.emoteWired) return;
+      hubState.emoteWired = true;
+      try {
+        if (window.EventBus && typeof window.EventBus.on === 'function') {
+          window.EventBus.on('HUB_EMOTE', function(ev) {
+            if (!hubState.open) return;
+            var kind = (ev && ev.emote) || 'wave';
+            var now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+            hubState.emoteAnim = { kind: kind, started: now, until: now + 1150 };
+            if (kind === 'celebrate') {
+              try {
+                if (fx && typeof fx.triggerImpactJuice === 'function') {
+                  fx.triggerImpactJuice({ x: 0, y: 1.4, z: 0 }, 0.35, (hubState.palette && hubState.palette.accent) || '#F59E0B');
+                }
+              } catch (e) {}
+            }
+          });
+        }
+      } catch (e) {}
+    }
+
+    function bindHubCameraDrag() {
+      if (hubState.dragBound || !ctx.canvas) return;
+      hubState.dragBound = true;
+      var hold = function() {
+        if (!hubState.open) return;
+        hubState.draggingUntil = Date.now() + 2200;
+      };
+      try {
+        ctx.canvas.addEventListener('pointerdown', hold, { passive: true });
+        ctx.canvas.addEventListener('pointermove', function(ev) { if (ev && ev.buttons) hold(); }, { passive: true });
+        ctx.canvas.addEventListener('wheel', hold, { passive: true });
+      } catch (e) {}
+    }
+
+    function updateHubEffects(rawDt) {
+      if (!hubState.open) return;
+      hubState.time += rawDt;
+      var t = hubState.time;
+      try {
+        if (hubState.stageRing) {
+          hubState.stageRing.rotation.y += rawDt * 0.35;
+          var pulse = 1 + Math.sin(t * 2.8) * 0.025;
+          hubState.stageRing.scaling.set(pulse, 1, pulse);
+        }
+        if (hubState.stageGlowDisc) {
+          hubState.stageGlowDisc.rotation.y -= rawDt * 0.22;
+        }
+        for (var i = 0; i < hubState.backdropBeams.length; i++) {
+          var bm = hubState.backdropBeams[i];
+          bm.rotation.z = (i < 2 ? 0.26 : -0.26) + Math.sin(t * 1.15 + i * 1.4) * 0.14;
+        }
+        if (hubState.backdropHoverMesh) {
+          if (hubState.backdropKind === 'dropship_hangar') {
+            hubState.backdropHoverMesh.position.y = 4.6 + Math.sin(t * 1.4) * 0.32;
+          } else {
+            hubState.backdropHoverMesh.rotation.y += rawDt * 0.25;
+          }
+        }
+        // Subtle procedural 3D emote motion on hero root
+        var now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        var activeHero = hubState.heroCtrl;
+        if (!activeHero) {
+          try {
+            var p = window.GameEntities && window.GameEntities.getPlayer ? window.GameEntities.getPlayer() : null;
+            if (p && p.ctrl) activeHero = p.ctrl;
+          } catch (e) {}
+        }
+        if (activeHero && activeHero.root && now < hubState.emoteAnim.until) {
+          var prog = (now - hubState.emoteAnim.started) / Math.max(1, hubState.emoteAnim.until - hubState.emoteAnim.started);
+          var root = activeHero.root;
+          if (hubState.emoteAnim.kind === 'celebrate') {
+            root.position.y = Math.abs(Math.sin(prog * Math.PI * 3)) * 0.55;
+            root.rotationQuaternion = null;
+            root.rotation.y += rawDt * 4.2;
+          } else if (hubState.emoteAnim.kind === 'flex') {
+            var sc = 1 + Math.sin(prog * Math.PI) * 0.1;
+            root.scaling.set(sc, sc, sc);
+            root.position.y = Math.sin(prog * Math.PI) * 0.12;
+          } else {
+            root.position.y = Math.sin(prog * Math.PI * 2) * 0.1;
+            root.rotationQuaternion = null;
+            root.rotation.y = Math.sin(prog * Math.PI * 4) * 0.35;
+          }
+        } else if (activeHero && activeHero.root && hubState.emoteAnim.kind) {
+          hubState.emoteAnim.kind = '';
+          activeHero.root.position.y = 0;
+          activeHero.root.scaling.set(1, 1, 1);
+        }
+        // Gentle 360 orbit when user is not actively dragging
+        if (ctx.camera && typeof ctx.camera.alpha === 'number' && Date.now() > hubState.draggingUntil) {
+          ctx.camera.alpha += rawDt * 0.12;
+        }
       } catch (e) {}
     }
 
@@ -4089,7 +4617,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     function mountFallbackHubUi(opts) {
       if (hubState.fallbackUi || document.querySelector('[data-hub-action="locker"]')) return;
       try {
-        var accent = safeHex(opts && opts.accent, '#38bdf8');
+        var accent = safeHex((opts && opts.accent) || (hubState.palette && hubState.palette.primary), '#06B6D4');
         var bar = makeEl('div', {
           position: 'fixed', bottom: '22px', right: '22px', zIndex: '55',
           display: 'flex', flexWrap: 'wrap', gap: '8px', pointerEvents: 'auto',
@@ -4099,9 +4627,10 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         var mkBtn = function(label, primary, action) {
           var b = makeEl('button', {
             padding: '10px 14px', borderRadius: '12px', fontSize: '12px', fontWeight: '800', cursor: 'pointer',
-            border: primary ? 'none' : '1px solid rgba(255,255,255,0.2)',
-            background: primary ? accent : 'rgba(15,23,42,0.78)', backdropFilter: 'blur(14px)',
-            color: primary ? '#0f172a' : '#f8fafc', letterSpacing: '0.02em'
+            border: primary ? 'none' : ('1px solid ' + accent + '55'),
+            background: primary ? accent : 'rgba(9,13,22,0.72)', backdropFilter: 'blur(12px)',
+            boxShadow: primary ? ('0 10px 28px ' + accent + '55') : '0 8px 24px rgba(0,0,0,0.35)',
+            color: primary ? '#090D16' : '#f8fafc', letterSpacing: '0.02em'
           }, label);
           b.type = 'button';
           b.setAttribute('data-hub-action', action);
@@ -4129,16 +4658,58 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       opts = opts || {};
       hubState.opts = opts;
       hubState.onPlay = typeof opts.onPlay === 'function' ? opts.onPlay : hubState.onPlay;
+      if (!hubState.savedScene) {
+        try {
+          hubState.savedScene = {
+            clearColor: scene.clearColor ? scene.clearColor.clone() : null,
+            fogColor: scene.fogColor ? scene.fogColor.clone() : null,
+            fogDensity: scene.fogDensity || 0,
+            fogMode: scene.fogMode || 0,
+            lowerRadius: ctx.camera ? ctx.camera.lowerRadiusLimit : 3,
+            upperRadius: ctx.camera ? ctx.camera.upperRadiusLimit : 140
+          };
+        } catch (e) {}
+      }
       hubState.open = true;
+      var hint = opts.theme || opts.prompt || ((opts.title || '') + ' ' + (opts.tagline || '') + ' ' + (opts.genre || ''));
+      var pal = color.applyPalette(hint);
       wirePeerHelper();
-      ensureHubStage();
+      wireHubEmoteEvents();
+      bindHubCameraDrag();
+      ensureHubStage(pal);
       if (hubState.stageMesh) hubState.stageMesh.setEnabled(true);
+      if (hubState.stageInnerRing) hubState.stageInnerRing.setEnabled(true);
       if (hubState.stageRing) hubState.stageRing.setEnabled(true);
-      // Enable squad avatars
+      if (hubState.stageGlowDisc) hubState.stageGlowDisc.setEnabled(true);
+      if (hubState.stageSkirt) hubState.stageSkirt.setEnabled(true);
+      for (var li = 0; li < hubState.lights.length; li++) {
+        try { hubState.lights[li].setEnabled(true); } catch (e) {}
+      }
+      for (var bi = 0; bi < hubState.backdropMeshes.length; bi++) {
+        try { hubState.backdropMeshes[bi].setEnabled(true); } catch (e) {}
+      }
+      if (hubState.particles) {
+        try { hubState.particles.start(); } catch (e) {}
+      }
+      // Enable squad avatars + ready checkmarks
       Object.keys(hubState.squad).forEach(function(id) {
         var r = hubState.squad[id].ctrl && hubState.squad[id].ctrl.root;
         if (r && r.setEnabled) r.setEnabled(true);
+        var rm = hubState.squad[id].readyMark;
+        if (rm && rm.setEnabled) rm.setEnabled(Boolean(hubState.squad[id].ready));
       });
+      // Mount 3D Holographic Gun.js Leaderboard billboard
+      try {
+        var best = Number(opts.bestScore) || Number(window.getScore && window.getScore()) || 0;
+        var topScores = Array.isArray(opts.topScores) && opts.topScores.length
+          ? opts.topScores
+          : [{ name: (window.__ENDLOCK_CREATOR_RANK__ && window.__ENDLOCK_CREATOR_RANK__.playerName) || 'You', score: best, rankId: (window.__ENDLOCK_CREATOR_RANK__ && window.__ENDLOCK_CREATOR_RANK__.id) || 'rookie' }];
+        var holo = socialHubEngine.mountHologramBillboard(scene, topScores, [], pal.primary);
+        if (holo && holo.mesh) {
+          hubState.holoBoard = holo.mesh;
+          holo.mesh.setEnabled(true);
+        }
+      } catch (e) {}
       // Reuse existing player hero if present so no duplicate hero sits at origin
       var existingPlayer = null;
       try {
@@ -4165,12 +4736,18 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       if (ctx.camera && !lockerState.open) {
         try {
           scene.activeCamera = ctx.camera;
-          ctx.camera.radius = 6.2;
-          ctx.camera.beta = 1.28;
-          if (ctx.camera.target && ctx.camera.target.set) ctx.camera.target.set(0, 1.05, 0);
+          ctx.camera.radius = 6.6;
+          ctx.camera.beta = 1.24;
+          ctx.camera.alpha = -Math.PI / 2 + 0.18;
+          ctx.camera.lowerRadiusLimit = 4.2;
+          ctx.camera.upperRadiusLimit = 10.5;
+          ctx.camera.inertia = 0.88;
+          if (ctx.camera.target && ctx.camera.target.set) ctx.camera.target.set(0, 1.15, 0);
+          if (ctx.canvas && ctx.camera.attachControl) ctx.camera.attachControl(ctx.canvas, true);
         } catch (e) {}
       }
       mountFallbackHubUi(opts);
+      try { socialHubEngine.mountEmoteBar(document.body, pal.primary); } catch (e) {}
       refreshSquadCounter();
       return hubState;
     }
@@ -4186,16 +4763,42 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         hubState.fallbackUi.parentNode.removeChild(hubState.fallbackUi);
       }
       hubState.fallbackUi = null;
-      if (hubState.stageMesh) try { hubState.stageMesh.setEnabled(false); } catch (e) {}
-      if (hubState.stageRing) try { hubState.stageRing.setEnabled(false); } catch (e) {}
+      try {
+        var emBar = document.getElementById('hub-emote-bar');
+        if (emBar && emBar.parentNode) emBar.parentNode.removeChild(emBar);
+      } catch (e) {}
+      [hubState.stageMesh, hubState.stageInnerRing, hubState.stageRing, hubState.stageGlowDisc, hubState.stageSkirt, hubState.holoBoard].forEach(function(m) {
+        if (m) try { m.setEnabled(false); } catch (e) {}
+      });
+      for (var li = 0; li < hubState.lights.length; li++) {
+        try { hubState.lights[li].setEnabled(false); } catch (e) {}
+      }
+      for (var bi = 0; bi < hubState.backdropMeshes.length; bi++) {
+        try { hubState.backdropMeshes[bi].setEnabled(false); } catch (e) {}
+      }
+      if (hubState.particles) {
+        try { hubState.particles.stop(); } catch (e) {}
+      }
       if (hubState.heroCtrl && hubState.heroCtrl.root) {
         try { hubState.heroCtrl.root.dispose(false, false); } catch (e) {}
         hubState.heroCtrl = null;
       }
-      // Keep squad avatars hidden during solo match unless user manages them in gameplay
+      if (hubState.savedScene) {
+        try {
+          if (hubState.savedScene.clearColor) scene.clearColor = hubState.savedScene.clearColor.clone();
+          if (hubState.savedScene.fogColor) scene.fogColor = hubState.savedScene.fogColor.clone();
+          scene.fogDensity = hubState.savedScene.fogDensity;
+          if (ctx.camera) {
+            ctx.camera.lowerRadiusLimit = hubState.savedScene.lowerRadius;
+            ctx.camera.upperRadiusLimit = hubState.savedScene.upperRadius;
+          }
+        } catch (e) {}
+      }
       Object.keys(hubState.squad).forEach(function(id) {
         var r = hubState.squad[id].ctrl && hubState.squad[id].ctrl.root;
         if (r && r.setEnabled) r.setEnabled(false);
+        var rm = hubState.squad[id].readyMark;
+        if (rm && rm.setEnabled) rm.setEnabled(false);
       });
       var startEl = document.getElementById('screen-start');
       if (startEl && startEl.style) {
@@ -4223,7 +4826,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       }
     }
 
-    var hub = {
+    var hub = Object.assign({}, socialHubEngine, {
       open: openHub,
       dismiss: dismissHub,
       close: dismissHub,
@@ -4232,14 +4835,17 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       addSquadMember: addSquadMember,
       removeSquadMember: removeSquadMember,
       refreshHeroSkin: refreshHubHeroSkin,
+      getPalette: function() { return hubState.palette ? Object.assign({}, hubState.palette) : color.getPalette(); },
       getState: function() {
         return {
           open: hubState.open,
           roomCode: hubState.roomCode,
-          squadCount: 1 + Object.keys(hubState.squad).length
+          squadCount: 1 + Object.keys(hubState.squad).length,
+          palette: hubState.palette ? hubState.palette.id : 'cyber_arena',
+          backdrop: hubState.backdropKind || 'rooftop_skyline'
         };
       }
-    };
+    });
 
     // 8) CameraEngine (Camera-relative movement, dual mouse orbit, spring-arm raycast & mobile touch controls)
     var camCfg = {
@@ -4726,6 +5332,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
 
     ctx.lockerState = lockerState;
     ctx.hubState = hubState;
+    ctx.updateHub = updateHubEffects;
     ctx.cameraEngine = cameraEngine;
 
     return {
@@ -4794,13 +5401,23 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           });
         }
         var hwCores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) ? navigator.hardwareConcurrency : 4;
-        var isHighTierGpu = rendererType === 'webgpu' && hwCores >= 8;
-        if (!isHighTierGpu && typeof engine.setHardwareScalingLevel === 'function') {
-          try { engine.setHardwareScalingLevel(1.25); } catch (e) {}
+        var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+        var minScreen = (typeof screen !== 'undefined') ? Math.min(screen.width || 1024, screen.height || 768) : 1024;
+        var isMobile = /Mobi|Android|iPhone|iPod/i.test(ua) || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1 && minScreen < 768);
+        var isHighTierGpu = !isMobile && rendererType === 'webgpu' && hwCores >= 6;
+        var targetFps = isMobile ? 60 : (rendererType === 'webgpu' ? 120 : 60);
+        try { engine.enableOfflineSupport = false; } catch (e) {}
+        if (typeof engine.setHardwareScalingLevel === 'function') {
+          try {
+            var dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+            engine.setHardwareScalingLevel(isHighTierGpu ? Math.max(0.75, 1 / Math.min(dpr, 1.5)) : (isMobile ? 1.2 : 1.0));
+          } catch (e) {}
         }
         var scene = new B.Scene(engine);
-        scene.clearColor = new B.Color4(0.03, 0.05, 0.1, 1.0);
+        scene.clearColor = new B.Color4(0.035, 0.05, 0.09, 1.0);
         scene.collisionsEnabled = true;
+        scene.skipFrustumClipping = false;
+        scene.autoClearDepthAndStencil = true;
 
         var camera = null;
         if (opts.createDefaultCamera !== false) {
@@ -4963,7 +5580,11 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             shake: { intensity: 0, dx: 0, dy: 0, dz: 0 },
             physicsReady: physicsReady,
             rendererType: rendererType,
+            isMobile: isMobile,
             isHighTierGpu: isHighTierGpu,
+            targetFps: targetFps,
+            maxObservedFps: targetFps,
+            qualityTier: 0,
             lowFpsGuardTriggered: false,
             cameraEngine: null,
             attachPipeline: attachPipeline
@@ -4973,18 +5594,19 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           var engines = createSubEngines(ctx);
           ctx.cameraEngine = engines.camera;
           activeCtx = Object.assign(ctx, engines);
-          // Bind live engines directly onto global BabylonAAAKernel
+          // Bind live engines directly onto global BabylonAAAKernel (preserving socialHubEngine methods)
           kernel.graphics = engines.graphics;
           kernel.color = engines.color;
           kernel.movement = engines.movement;
           kernel.fx = engines.fx;
           kernel.locker = engines.locker;
           kernel.forge = engines.forge;
-          kernel.hub = engines.hub;
+          kernel.hub = Object.assign({}, socialHubEngine, engines.hub);
           kernel.camera = engines.camera;
 
           window.__ENDLOCK_BABYLON_ACTIVE__ = true;
           window.__ENDLOCK_BABYLON_SCENE__ = scene;
+          window.__endlockStageMounted = true;
 
           var onResize = function() {
             try { engine.resize(); } catch (e) {}
@@ -4995,37 +5617,58 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           var loopStartedAt = 0;
           var lastFpsCheckAt = 0;
           var lowFpsSamples = 0;
+          var highFpsSamples = 0;
+          function applyQualityTier(tier) {
+            ctx.qualityTier = tier;
+            ctx.lowFpsGuardTriggered = tier >= 2;
+            try {
+              var baseScale = isMobile ? 1.2 : 1.0;
+              var nextScale = tier === 0 ? baseScale : (tier === 1 ? baseScale * 1.25 : baseScale * 1.5);
+              if (typeof engine.setHardwareScalingLevel === 'function') engine.setHardwareScalingLevel(nextScale);
+              if (ctx.pipeline) {
+                ctx.pipeline.samples = tier === 0 ? (isHighTierGpu ? 4 : 2) : 1;
+                ctx.pipeline.sharpenEnabled = tier === 0 && isHighTierGpu;
+                ctx.pipeline.bloomEnabled = tier < 2;
+              }
+              scene.shadowsEnabled = tier < 2;
+              if (ctx.sunLight) ctx.sunLight.shadowEnabled = tier < 2;
+              if (ctx.shadowGenerator && typeof ctx.shadowGenerator.getShadowMap === 'function') {
+                var sm = ctx.shadowGenerator.getShadowMap();
+                if (sm && typeof sm.refreshRate !== 'undefined') sm.refreshRate = tier === 0 ? 1 : 2;
+              }
+              if (tier >= 2 && ctx.ssao2 && typeof ctx.ssao2.dispose === 'function') {
+                ctx.ssao2.dispose();
+                ctx.ssao2 = null;
+              }
+            } catch (e) {}
+          }
           function run(onTick) {
             loopStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
             engine.runRenderLoop(function() {
-              var rawDt = Math.min(0.033, Math.max(0.001, (engine.getDeltaTime() || 16.6) / 1000));
+              var rawDt = Math.min((engine.getDeltaTime() || 16.6) / 1000, 0.05);
+              if (rawDt < 0.001) rawDt = 0.001;
               var now = typeof performance !== 'undefined' ? performance.now() : Date.now();
               var dt = now < ctx.hitStopUntil ? rawDt * 0.04 : rawDt;
 
-              // Auto-disable bloom & shadows immediately if FPS dips below 42 FPS after warmup
-              if (!ctx.lowFpsGuardTriggered && now - loopStartedAt > 2500 && now - lastFpsCheckAt >= 500) {
+              // Adaptive Max-FPS scaler (uncapped 60-120+ FPS on PC/iPad, steady 60 FPS on mobile)
+              if (now - loopStartedAt > 2200 && now - lastFpsCheckAt >= 500) {
                 lastFpsCheckAt = now;
                 var curFps = typeof engine.getFps === 'function' ? engine.getFps() : 60;
-                if (curFps > 1 && curFps < 42) {
+                if (curFps > ctx.maxObservedFps && curFps <= 240) ctx.maxObservedFps = curFps;
+                var floorFps = isMobile ? 48 : 54;
+                if (curFps > 1 && curFps < floorFps) {
                   lowFpsSamples++;
-                  if (lowFpsSamples >= 2) {
-                    ctx.lowFpsGuardTriggered = true;
-                    try {
-                      if (ctx.pipeline) {
-                        ctx.pipeline.bloomEnabled = false;
-                        ctx.pipeline.sharpenEnabled = false;
-                        ctx.pipeline.samples = 1;
-                      }
-                      scene.shadowsEnabled = false;
-                      if (ctx.sunLight) ctx.sunLight.shadowEnabled = false;
-                      if (ctx.ssao2 && typeof ctx.ssao2.dispose === 'function') {
-                        ctx.ssao2.dispose();
-                        ctx.ssao2 = null;
-                      }
-                      if (typeof engine.setHardwareScalingLevel === 'function') {
-                        engine.setHardwareScalingLevel(1.5);
-                      }
-                    } catch (e) {}
+                  highFpsSamples = 0;
+                  if (lowFpsSamples >= 2 && ctx.qualityTier < 2) {
+                    applyQualityTier(ctx.qualityTier + 1);
+                    lowFpsSamples = 0;
+                  }
+                } else if (curFps > floorFps + 12 && ctx.qualityTier > 0) {
+                  highFpsSamples++;
+                  lowFpsSamples = 0;
+                  if (highFpsSamples >= 6) {
+                    applyQualityTier(ctx.qualityTier - 1);
+                    highFpsSamples = 0;
                   }
                 } else {
                   lowFpsSamples = 0;
@@ -5038,9 +5681,8 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
                   ctx.lockerState.heroCtrl.root.rotationQuaternion = null;
                   ctx.lockerState.heroCtrl.root.rotation.y += rawDt * 0.42;
                 } catch (e) {}
-              } else if (ctx.hubState && ctx.hubState.open && camera && typeof camera.alpha === 'number') {
-                // Subtle cinematic orbit in The Hub 3D party lobby
-                camera.alpha += rawDt * 0.14;
+              } else if (ctx.hubState && ctx.hubState.open) {
+                if (typeof ctx.updateHub === 'function') ctx.updateHub(rawDt);
               } else if (ctx.cameraEngine && typeof ctx.cameraEngine.update === 'function') {
                 try { ctx.cameraEngine.update(rawDt); } catch (e) {}
               }
@@ -5168,64 +5810,85 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
   var MICRO_SHADER_MEM = Object.create(null);
   var ACTIVE_CROWD_POOLS = [];
 
-  // 1) Cache-API Studio Kernel Loader (0.05s local boot)
+  // 1) Cache-API Studio Kernel Loader (0.05s local boot, safe Map() fallback in opaque about:srcdoc)
+  var KERNEL_SNAPSHOT_MEM = new Map();
+  function safeGetCaches() {
+    try {
+      var c = window.caches;
+      if (c && typeof c.open === 'function') return c;
+    } catch (e) {}
+    return null;
+  }
+
   function cacheKernelAssets(extraUrls) {
     var urls = [CDN.core, CDN.loaders, CDN.havok, CDN.havokWasm].concat(extraUrls || []);
-    if (typeof window.caches === 'undefined' || !window.caches || typeof window.caches.open !== 'function') {
+    var cacheApi = safeGetCaches();
+    if (!cacheApi || cacheApi.__isMemoryFallback) {
       return Promise.resolve({ cached: 0, cacheName: KERNEL_CACHE_NAME, mode: 'memory-fallback' });
     }
     var started = (window.performance && performance.now) ? performance.now() : Date.now();
-    return window.caches.open(KERNEL_CACHE_NAME).then(function(cache) {
-      var tasks = [];
-      for (var i = 0; i < urls.length; i++) {
-        (function(u) {
-          if (!u || typeof u !== 'string') return;
-          tasks.push(
-            cache.match(u).then(function(hit) {
-              if (hit) return true;
-              return fetch(u, { mode: 'cors', credentials: 'omit' }).then(function(resp) {
-                if (resp && resp.ok) {
-                  try { cache.put(u, resp.clone()); } catch (e) {}
-                  return true;
-                }
-                return false;
-              }).catch(function() { return false; });
-            }).catch(function() { return false; })
-          );
-        })(urls[i]);
-      }
-      return Promise.all(tasks).then(function(results) {
-        var count = 0;
-        for (var j = 0; j < results.length; j++) if (results[j]) count++;
-        var elapsed = ((window.performance && performance.now) ? performance.now() : Date.now()) - started;
-        return { cached: count, total: urls.length, cacheName: KERNEL_CACHE_NAME, elapsedMs: Math.round(elapsed), mode: 'cache-api' };
+    try {
+      return cacheApi.open(KERNEL_CACHE_NAME).then(function(cache) {
+        var tasks = [];
+        for (var i = 0; i < urls.length; i++) {
+          (function(u) {
+            if (!u || typeof u !== 'string') return;
+            tasks.push(
+              cache.match(u).then(function(hit) {
+                if (hit) return true;
+                return fetch(u, { mode: 'cors', credentials: 'omit' }).then(function(resp) {
+                  if (resp && resp.ok) {
+                    try { cache.put(u, resp.clone()); } catch (e) {}
+                    return true;
+                  }
+                  return false;
+                }).catch(function() { return false; });
+              }).catch(function() { return false; })
+            );
+          })(urls[i]);
+        }
+        return Promise.all(tasks).then(function(results) {
+          var count = 0;
+          for (var j = 0; j < results.length; j++) if (results[j]) count++;
+          var elapsed = ((window.performance && performance.now) ? performance.now() : Date.now()) - started;
+          return { cached: count, total: urls.length, cacheName: KERNEL_CACHE_NAME, elapsedMs: Math.round(elapsed), mode: 'cache-api' };
+        });
+      }).catch(function() {
+        return { cached: 0, cacheName: KERNEL_CACHE_NAME, mode: 'restricted-sandbox' };
       });
-    }).catch(function() {
-      return { cached: 0, cacheName: KERNEL_CACHE_NAME, mode: 'restricted-sandbox' };
-    });
+    } catch (e) {
+      return Promise.resolve({ cached: 0, cacheName: KERNEL_CACHE_NAME, mode: 'memory-fallback' });
+    }
   }
 
   function cacheKernelSnapshot(tag, sourceText) {
-    if (typeof window.caches === 'undefined' || !window.caches || !sourceText) {
-      return Promise.resolve(false);
-    }
-    var key = 'https://endlock.local/kernel/' + String(tag || 'babylon-aaa-v1') + '.js';
-    return window.caches.open(KERNEL_CACHE_NAME).then(function(cache) {
-      var resp = new Response(String(sourceText), { headers: { 'Content-Type': 'application/javascript' } });
-      return cache.put(key, resp).then(function() { return true; });
-    }).catch(function() { return false; });
+    if (!sourceText) return Promise.resolve(false);
+    var safeTag = String(tag || 'babylon-aaa-v1');
+    KERNEL_SNAPSHOT_MEM.set(safeTag, String(sourceText));
+    var cacheApi = safeGetCaches();
+    if (!cacheApi) return Promise.resolve(true);
+    var key = 'https://endlock.local/kernel/' + safeTag + '.js';
+    try {
+      return cacheApi.open(KERNEL_CACHE_NAME).then(function(cache) {
+        var resp = new Response(String(sourceText), { headers: { 'Content-Type': 'application/javascript' } });
+        return cache.put(key, resp).then(function() { return true; });
+      }).catch(function() { return true; });
+    } catch (e) { return Promise.resolve(true); }
   }
 
   function loadCachedKernel(tag) {
-    if (typeof window.caches === 'undefined' || !window.caches) {
-      return Promise.resolve(null);
-    }
-    var key = 'https://endlock.local/kernel/' + String(tag || 'babylon-aaa-v1') + '.js';
-    return window.caches.open(KERNEL_CACHE_NAME).then(function(cache) {
-      return cache.match(key).then(function(resp) {
-        return resp ? resp.text() : null;
-      });
-    }).catch(function() { return null; });
+    var safeTag = String(tag || 'babylon-aaa-v1');
+    if (KERNEL_SNAPSHOT_MEM.has(safeTag)) return Promise.resolve(KERNEL_SNAPSHOT_MEM.get(safeTag));
+    var cacheApi = safeGetCaches();
+    if (!cacheApi) return Promise.resolve(null);
+    var key = 'https://endlock.local/kernel/' + safeTag + '.js';
+    try {
+      return cacheApi.open(KERNEL_CACHE_NAME).then(function(cache) {
+        return cache.match(key).then(function(resp) {
+          return resp ? resp.text() : null;
+        });
+      }).catch(function() { return null; });
+    } catch (e) { return Promise.resolve(null); }
   }
 
   // 2) Multi-Core Web Worker Pool + Flat Float32Array ECS Store (10,000+ entities)
@@ -5497,13 +6160,15 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
 
     function openDb() {
       if (dbPromise) return dbPromise;
-      if (typeof indexedDB === 'undefined') {
+      var idb = null;
+      try { idb = window.indexedDB; } catch (e) { idb = null; }
+      if (!idb || typeof idb.open !== 'function' || idb.__isMemoryFallback) {
         dbPromise = Promise.resolve(null);
         return dbPromise;
       }
       dbPromise = new Promise(function(resolve) {
         try {
-          var req = indexedDB.open(CHUNK_DB_NAME, CHUNK_DB_VERSION);
+          var req = idb.open(CHUNK_DB_NAME, CHUNK_DB_VERSION);
           req.onupgradeneeded = function(ev) {
             var db = ev.target.result;
             if (!db.objectStoreNames.contains('chunks')) db.createObjectStore('chunks', { keyPath: 'key' });
@@ -5691,10 +6356,11 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     };
   })();
 
-  // 4) Heavy-Bake -> Ultra-Compress Pipeline (Draco + KTX2/Basis + <50KB GPU Micro-Surface Shaders)
+  // 4) Heavy-Bake -> Ultra-Compress Pipeline (Draco + KTX2/Basis + RAM Map() fallback + <50KB GPU Micro-Surface Shaders)
+  var DECODER_MEM_CACHE = new Map();
   function configureCompression(B) {
     var bab = B || window.BABYLON;
-    var status = { draco: false, ktx2: false };
+    var status = { draco: false, ktx2: false, ramFallback: true, cachedDecoders: DECODER_MEM_CACHE.size };
     if (!bab) return status;
     try {
       if (bab.DracoCompression && bab.DracoCompression.Configuration) {
@@ -5890,7 +6556,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
 
   function createAutoLODController(scene, opts) {
     var o = opts || {};
-    var minFps = Number(o.minFps) || 45;
+    var minFps = Number(o.minFps) || 54;
     var level = 0; // 0 = full, 1 = balanced, 2 = performance
     var sampleSum = 0;
     var sampleCount = 0;
@@ -5905,7 +6571,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         sampleCount = 0;
         var prev = level;
         if (avg < minFps && level < 2) level++;
-        else if (avg > 56 && level > 0) level--;
+        else if (avg > 64 && level > 0) level--;
         if (level !== prev) {
           var scale = level === 0 ? 1 : level === 1 ? 0.65 : 0.35;
           for (var i = 0; i < ACTIVE_CROWD_POOLS.length; i++) {
@@ -5913,7 +6579,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             p.setActiveCount(Math.round(p.count * scale));
           }
           if (activeCtx && activeCtx.engine && typeof activeCtx.engine.setHardwareScalingLevel === 'function') {
-            try { activeCtx.engine.setHardwareScalingLevel(level === 0 ? 1 : level === 1 ? 1.15 : 1.35); } catch (e) {}
+            try { activeCtx.engine.setHardwareScalingLevel(level === 0 ? 1 : level === 1 ? 1.2 : 1.45); } catch (e) {}
           }
           if (activeCtx && activeCtx.shadowGenerator) {
             try {
@@ -5931,6 +6597,23 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     };
   }
 
+  function createObjectPool(factory, reset, initialSize) {
+    var free = [];
+    var n = Math.max(0, Math.min(2000, Math.round(initialSize || 0)));
+    for (var i = 0; i < n; i++) {
+      try { if (typeof factory === 'function') free.push(factory()); } catch (e) {}
+    }
+    return {
+      acquire: function() { return free.length ? free.pop() : (typeof factory === 'function' ? factory() : {}); },
+      release: function(item) {
+        if (!item) return;
+        try { if (typeof reset === 'function') reset(item); } catch (e) {}
+        if (free.length < 4000) free.push(item);
+      },
+      size: function() { return free.length; }
+    };
+  }
+
   var coreRuntime = {
     KERNEL_CACHE_NAME: KERNEL_CACHE_NAME,
     MICRO_SHADERS: Object.keys(MICRO_SHADER_PRESETS),
@@ -5938,9 +6621,11 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     cacheKernelSnapshot: cacheKernelSnapshot,
     loadCachedKernel: loadCachedKernel,
     configureCompression: configureCompression,
+    decoderCache: DECODER_MEM_CACHE,
     bakeMicroShaderMaterial: createMicroShaderMaterial,
     createCrowdAndPropPool: createCrowdAndPropPool,
     createAutoLODController: createAutoLODController,
+    createObjectPool: createObjectPool,
     disposeCrowdPools: function() {
       for (var i = 0; i < ACTIVE_CROWD_POOLS.length; i++) ACTIVE_CROWD_POOLS[i].dispose();
       ACTIVE_CROWD_POOLS.length = 0;
@@ -7235,88 +7920,106 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       return { playerId: pid, ready: readyMap[pid], allReady: allReady, badge: readyMap[pid] ? '✅ READY' : '' };
     }
 
-    function mountEmoteBar(container) {
+    function mountEmoteBar(container, accentHex) {
       if (typeof document === 'undefined') return null;
       var host = container || document.body;
       if (!host) return null;
+      var accent = safeHex(accentHex, '#06B6D4');
       var old = document.getElementById('hub-emote-bar');
       if (old && old.parentNode) old.parentNode.removeChild(old);
       var bar = document.createElement('div');
       bar.id = 'hub-emote-bar';
-      bar.style.cssText = 'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:55;display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:12px;background:rgba(15,23,42,0.92);border:1px solid rgba(16,185,129,0.4);flex-wrap:wrap;justify-content:center;';
+      bar.style.cssText = 'position:fixed;top:18px;right:20px;z-index:55;display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:14px;background:rgba(9,13,22,0.72);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid ' + accent + '66;box-shadow:0 12px 32px rgba(0,0,0,0.4),0 0 18px ' + accent + '22;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 32px);pointer-events:auto;';
       var rInfo = resolveRankMeta(playerRankInfo);
+      var rankColor = safeHex(rInfo.colorHex, '#94A3B8');
       var rankPill = document.createElement('span');
       rankPill.id = 'hub-rank-local';
-      rankPill.style.cssText = 'display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:999px;border:1px solid ' + rInfo.colorHex + ';background:rgba(15,23,42,0.85);color:' + rInfo.colorHex + ';font:700 11px system-ui;box-shadow:0 0 10px ' + rInfo.colorHex + '55;';
+      rankPill.style.cssText = 'display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:8px;border:1px solid ' + rankColor + ';background:rgba(15,23,42,0.78);color:' + rankColor + ';font:700 11px system-ui;box-shadow:0 0 10px ' + rankColor + '44;';
       rankPill.textContent = rInfo.playerName + ' · [' + rInfo.label + ']';
       bar.appendChild(rankPill);
       EMOTES.forEach(function(em) {
         var b = document.createElement('button');
         b.type = 'button';
         b.textContent = em.label;
-        b.style.cssText = 'padding:6px 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.3);background:#1e293b;color:#f8fafc;font:600 12px system-ui;cursor:pointer;';
-        b.addEventListener('click', function() { setEmote(em.id); });
+        b.style.cssText = 'padding:5px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:rgba(30,41,59,0.72);color:#f8fafc;font:600 11.5px system-ui;cursor:pointer;transition:transform .12s,border-color .15s;';
+        b.addEventListener('click', function() {
+          b.style.borderColor = accent;
+          b.style.transform = 'scale(0.95)';
+          setTimeout(function() { b.style.transform = 'scale(1)'; b.style.borderColor = 'rgba(255,255,255,0.16)'; }, 180);
+          setEmote(em.id);
+        });
         bar.appendChild(b);
       });
-      var readyBadge = document.createElement('span');
-      readyBadge.id = 'hub-ready-local';
-      readyBadge.style.cssText = 'display:inline-flex;align-items:center;padding:0 8px;color:#34d399;font:700 11px system-ui;';
-      readyBadge.textContent = readyMap.local ? '✅ READY' : 'NOT READY';
-      bar.appendChild(readyBadge);
+      var readyBtn = document.createElement('button');
+      readyBtn.type = 'button';
+      readyBtn.id = 'hub-ready-local';
+      var syncReadyStyle = function() {
+        var isR = Boolean(readyMap.local);
+        readyBtn.textContent = isR ? '✅ READY' : 'Ready Up';
+        readyBtn.style.cssText = 'display:inline-flex;align-items:center;padding:5px 10px;border-radius:8px;cursor:pointer;font:700 11px system-ui;border:1px solid ' + (isR ? '#34d399' : accent + '66') + ';background:' + (isR ? 'rgba(16,185,129,0.2)' : 'rgba(15,23,42,0.75)') + ';color:' + (isR ? '#6ee7b7' : '#e2e8f0') + ';box-shadow:' + (isR ? '0 0 12px rgba(52,211,153,0.35)' : 'none') + ';';
+      };
+      syncReadyStyle();
+      readyBtn.addEventListener('click', function() {
+        setReady('local', !readyMap.local);
+        syncReadyStyle();
+      });
+      bar.appendChild(readyBtn);
       host.appendChild(bar);
       return bar;
     }
 
-    function mountHologramBillboard(scene, topScores, challenges) {
+    function mountHologramBillboard(scene, topScores, challenges, accentHex) {
       var scores = Array.isArray(topScores) ? topScores.slice(0, 5) : [];
       var ghostList = Array.isArray(challenges) ? challenges.slice(0, 3) : [];
+      var accent = safeHex(accentHex, '#38BDF8');
       var B = window.BABYLON;
       if (!scene || !B || !B.MeshBuilder) {
         return { ok: true, mode: 'data-only', topScores: scores, challenges: ghostList, playerRank: resolveRankMeta(playerRankInfo) };
       }
       var board = scene.getMeshByName && scene.getMeshByName('hub_hologram_billboard');
       if (!board) {
-        board = B.MeshBuilder.CreatePlane('hub_hologram_billboard', { width: 6.4, height: 3.6 }, scene);
-        board.position.y = 3.2;
-        board.position.z = 6.5;
+        board = B.MeshBuilder.CreatePlane('hub_hologram_billboard', { width: 4.8, height: 2.7, sideOrientation: B.Mesh ? B.Mesh.DOUBLESIDE : 2 }, scene);
+        board.isPickable = false;
       }
+      board.position.set(4.5, 2.55, 3.6);
+      board.rotation.set(0, 0.52, 0);
       try {
         if (B.DynamicTexture && B.StandardMaterial) {
           var dt = new B.DynamicTexture('hub_holo_tex', { width: 512, height: 288 }, scene, true);
-          var ctx = dt.getContext();
-          ctx.fillStyle = '#020617';
-          ctx.fillRect(0, 0, 512, 288);
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 4;
-          ctx.strokeRect(6, 6, 500, 276);
-          ctx.fillStyle = '#38bdf8';
-          ctx.font = 'bold 19px sans-serif';
-          ctx.fillText('TOP 5 GLOBAL GUN.JS SCORES', 24, 38);
+          var c2 = dt.getContext();
+          c2.fillStyle = 'rgba(9,13,22,0.92)';
+          c2.fillRect(0, 0, 512, 288);
+          c2.strokeStyle = accent;
+          c2.lineWidth = 4;
+          c2.strokeRect(6, 6, 500, 276);
+          c2.fillStyle = accent;
+          c2.font = 'bold 18px sans-serif';
+          c2.fillText('TOP 5 GLOBAL GUN.JS LEADERBOARD', 24, 38);
           for (var i = 0; i < Math.max(1, scores.length); i++) {
             var row = scores[i];
-            var rowY = 74 + i * 32;
+            var rowY = 76 + i * 32;
             var rm = resolveRankMeta((row && (row.rankId || row.rank)) || (i === 0 ? playerRankInfo : 'rookie'));
-            ctx.fillStyle = '#f8fafc';
-            ctx.font = '15px sans-serif';
-            var displayName = row ? (row.name || 'Player') : 'Open Slot';
-            ctx.fillText((i + 1) + '. ' + displayName, 24, rowY);
-            ctx.fillStyle = rm.colorHex;
-            ctx.fillRect(218, rowY - 14, 122, 18);
-            ctx.fillStyle = '#020617';
-            ctx.font = 'bold 11px sans-serif';
-            ctx.fillText(rm.label.toUpperCase().slice(0, 14), 225, rowY - 1);
-            ctx.fillStyle = '#e2e8f0';
-            ctx.font = 'bold 15px sans-serif';
-            ctx.fillText(String(row ? (row.score || 0) : 0), 360, rowY);
+            c2.fillStyle = '#f8fafc';
+            c2.font = '15px sans-serif';
+            var displayName = row ? String(row.name || 'Player').slice(0, 18) : 'Open Slot';
+            c2.fillText((i + 1) + '. ' + displayName, 24, rowY);
+            c2.fillStyle = safeHex(rm.colorHex, '#94A3B8');
+            c2.fillRect(218, rowY - 14, 122, 18);
+            c2.fillStyle = '#020617';
+            c2.font = 'bold 11px sans-serif';
+            c2.fillText(rm.label.toUpperCase().slice(0, 14), 225, rowY - 1);
+            c2.fillStyle = '#e2e8f0';
+            c2.font = 'bold 15px sans-serif';
+            c2.fillText(String(row ? (row.score || 0) : 0), 364, rowY);
           }
-          ctx.fillStyle = '#34d399';
-          ctx.font = 'bold 14px sans-serif';
-          ctx.fillText('FRIEND GHOSTS: ' + ghostList.length + ' ACTIVE', 24, 256);
+          c2.fillStyle = '#34d399';
+          c2.font = 'bold 13px sans-serif';
+          c2.fillText('SQUAD GHOSTS: ' + ghostList.length + ' · DRAG TO ORBIT 360°', 24, 258);
           dt.update(false);
           var mat = new B.StandardMaterial('hub_holo_mat', scene);
           mat.emissiveTexture = dt;
           mat.disableLighting = true;
-          mat.alpha = 0.92;
+          mat.alpha = 0.88;
           board.material = mat;
         }
       } catch (e) {}
@@ -7699,8 +8402,8 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     creatorEconomy: creatorEconomyEngine,
     netSync: netSyncEngine,
     balanceSim: balanceSimEngine,
-    graphics: { applyPreset: noop, registerShadowCaster: noop, enableAutoFPS: noop, getState: function() { return { preset: 'stadium_night', hasCascadedShadows: false, hasSSAO2: false, hasPipeline: false, autoFpsActive: false }; } },
-    color: { applyColorGrade: noop, createProMaterial: function(n, h, o) { return activeCtx ? createProMaterialOnScene(activeCtx.scene, n, h, o) : null; }, getGrade: function() { return 'champions_night'; }, GRADES: Object.keys(COLOR_GRADES) },
+    graphics: { applyPreset: noop, registerShadowCaster: noop, enableAutoFPS: noop, getState: function() { return { preset: 'stadium_night', hasCascadedShadows: false, hasSSAO2: false, hasPipeline: false, autoFpsActive: false }; }, getPerformanceProfile: function() { return { rendererType: 'webgl2', isMobile: false, isHighTierGpu: false, targetFps: 60, maxObservedFps: 60, qualityTier: 0, hardwareScaling: 1, fps: 60 }; } },
+    color: { applyColorGrade: noop, applyPalette: resolveCuratedPalette, selectPalette: resolveCuratedPalette, getPalette: function() { return resolveCuratedPalette('cyber_arena'); }, PALETTES: CURATED_PALETTES, createProMaterial: function(n, h, o) { return activeCtx ? createProMaterialOnScene(activeCtx.scene, n, h, o) : null; }, getGrade: function() { return 'champions_night'; }, GRADES: Object.keys(COLOR_GRADES) },
     movement: { createProCharacterController: noop, applyMagnusCurve: function() { return { x: 0, y: 0, z: 0 }; } },
     fx: { spawnWeather: noop, stopWeather: noop, triggerImpactJuice: function() { return { hitStopMs: 45, shake: 0 }; }, getWeather: function() { return 'none'; } },
     locker: { open: noop, close: noop, isOpen: function() { return false; }, loadSkin: loadSavedSkin, saveSkin: saveSkinData, exportSkinJson: function() { return JSON.stringify(loadSavedSkin(), null, 2); }, createSkinTexture: noop, applySkin: noop },
@@ -10799,13 +11502,14 @@ const AI_TEST_INSPECTOR_SCRIPT = `<script>/* __ENDLOCK_AI_TEST_INSPECTOR__ */
         }
         var mh = document.getElementById('__endlock_match_hud__');
         if (mh) parts.push('mh:' + (mh.textContent || '').trim());
-        var nodes = document.querySelectorAll('[id*="score" i],[class*="score" i],[id*="point" i],[id*="coin" i],[id*="kill" i],[id*="wave" i],[id*="level" i],[id*="goal" i],[data-score]');
+        var nodes = document.querySelectorAll('[id*="score" i],[class*="score" i],[id*="point" i],[id*="coin" i],[id*="kill" i],[id*="wave" i],[id*="level" i],[id*="goal" i],[data-score],[data-hud="score"]');
         for (var i = 0; i < Math.min(nodes.length, 16); i++) {
           var n = nodes[i];
           if (isEndlockOwnUi(n)) continue;
           var txt = (n.textContent || '').replace(/\\s+/g, ' ').trim();
           if (txt && txt.length <= 48) parts.push(txt);
         }
+        if (typeof window.__endlockScore === 'number') parts.push('es:' + window.__endlockScore);
         if (typeof window.score === 'number') parts.push('ws:' + window.score);
       } catch (e) {}
       return parts.join('|');
@@ -11465,6 +12169,82 @@ function buildDesignSystemHeadTags(existingHtml: string, alreadyHasLucide: boole
   return parts.length > 0 ? `${parts.join('\n')}\n` : '';
 }
 
+function guardToGlobalCalls(source: string): string {
+  if (!source || !source.includes('.toGlobal')) return source;
+  // Skip strings, template literals, and comments; rewrite `<member>.toGlobal(...)` calls safely.
+  let out = '';
+  let i = 0;
+  const len = source.length;
+  const isIdent = (ch: string) => /[A-Za-z0-9_$]/.test(ch);
+  while (i < len) {
+    const ch = source[i];
+    if (ch === '/' && source[i + 1] === '/') {
+      const end = source.indexOf('\n', i + 2);
+      const next = end === -1 ? len : end + 1;
+      out += source.slice(i, next);
+      i = next;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2);
+      const next = end === -1 ? len : end + 2;
+      out += source.slice(i, next);
+      i = next;
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < len) {
+        if (source[j] === '\\') { j += 2; continue; }
+        if (source[j] === quote) { j++; break; }
+        j++;
+      }
+      out += source.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === '.' && source.startsWith('toGlobal', i + 1) && !isIdent(source[i + 9] || '')) {
+      let after = i + 9;
+      while (after < len && /\s/.test(source[after])) after++;
+      if (source[after] === '(') {
+        // Walk backwards in `out` to capture the receiver member expression (e.g. `foo.bar[0]`)
+        let rEnd = out.length;
+        while (rEnd > 0 && /\s/.test(out[rEnd - 1])) rEnd--;
+        let rStart = rEnd;
+        let bracketDepth = 0;
+        while (rStart > 0) {
+          const c = out[rStart - 1];
+          if (c === ']') { bracketDepth++; rStart--; continue; }
+          if (c === '[') { if (bracketDepth === 0) break; bracketDepth--; rStart--; continue; }
+          if (bracketDepth > 0 || isIdent(c) || c === '.') { rStart--; continue; }
+          break;
+        }
+        const receiver = out.slice(rStart, rEnd).trim();
+        const before = out.slice(0, rStart);
+        const skipReceiver =
+          !receiver ||
+          receiver.endsWith('.prototype') ||
+          receiver === 'prototype' ||
+          receiver === 'super' ||
+          /\b(?:typeof|function|new)\s*$/.test(before) ||
+          /^\s*(?:return|case|throw|delete|void|in|of)$/.test(receiver);
+        if (!skipReceiver) {
+          let argPeek = after + 1;
+          while (argPeek < len && /\s/.test(source[argPeek])) argPeek++;
+          const emptyArgs = source[argPeek] === ')';
+          out = before + `window.__endlockSafeToGlobal(${receiver}${emptyArgs ? '' : ', '}`;
+          i = after + 1;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 function injectErrorHook(
   code: string,
   appId: string,
@@ -11492,7 +12272,6 @@ function injectErrorHook(
         /\bsrc\s*=/i.test(openTag) ||
         /\btype\s*=\s*["'](?:application\/json|importmap|ld\+json)["']/i.test(openTag) ||
         openTag.includes('peerjs') ||
-        /\bdata-unstoppable-(?:file|gate)\s*=/i.test(openTag) ||
         body.includes('__gameError') ||
         body.includes('__ENDLOCK_') ||
         body.includes('__ENDLOCK_THREE_POLYFILL__') ||
@@ -11501,8 +12280,13 @@ function injectErrorHook(
       ) {
         return m;
       }
+      if (/\bdata-unstoppable-(?:file|gate)\s*=/i.test(openTag)) {
+        return body.includes('.toGlobal') ? `${openTag}${guardToGlobalCalls(body)}${closeTag}` : m;
+      }
       const isModule = /\btype\s*=\s*["']module["']/i.test(openTag);
-      const cleanBody = verifyAndRepairJavaScriptSyntax(sanitizeScriptTypeScript(body), isModule);
+      const cleanBody = guardToGlobalCalls(
+        verifyAndRepairJavaScriptSyntax(sanitizeScriptTypeScript(body), isModule)
+      );
       const safeBody = cleanBody.replace(/<\/script/gi, '<\\/script');
       let guardedBody = safeBody;
       if (!isModule && !/^\s*(?:import|export)\s+/m.test(cleanBody) && !/^\s*try\s*\{/.test(cleanBody)) {
@@ -11561,10 +12345,11 @@ function injectErrorHook(
   function hide(el){if(!el||!el.style)return;try{el.classList.add('hidden');el.style.setProperty('display','none','important');el.style.visibility='hidden';el.style.pointerEvents='none';el.setAttribute('aria-hidden','true');}catch(e){}}
   function vis(el){if(!el||!el.style)return false;if(el.getAttribute('aria-hidden')==='true'||el.style.display==='none'||el.style.visibility==='hidden'||(el.classList&&el.classList.contains('hidden')))return false;try{var cs=window.getComputedStyle&&window.getComputedStyle(el);if(cs&&(cs.display==='none'||cs.visibility==='hidden'||cs.opacity==='0'))return false;}catch(e){}return true;}
   function focusC(){try{var c=document.getElementById('renderCanvas')||document.querySelector('canvas');if(c){if(!c.hasAttribute('tabindex'))c.setAttribute('tabindex','0');c.style.pointerEvents='auto';c.style.touchAction='none';if(c.focus){try{c.focus({preventScroll:true});}catch(e){c.focus();}}var st=window.GameEngine&&window.GameEngine.state;if(st&&st.camera&&st.camera.attachControl){try{st.camera.attachControl(c,true);}catch(e){}}}if(window.focus){try{window.focus();}catch(e){}}}catch(e){}}
-  function enter(ev){try{if(ev&&ev.preventDefault)ev.preventDefault();}catch(e){}try{var K=window.BabylonAAAKernel;if(K&&K.hub&&K.hub.dismiss)K.hub.dismiss({silent:true});if(K&&K.locker&&K.locker.close)K.locker.close();if(K&&K.forge&&K.forge.close)K.forge.close();}catch(e){}for(var i=0;i<SEL.length;i++){var ns=document.querySelectorAll(SEL[i]);for(var j=0;j<ns.length;j++)hide(ns[j]);}hide(document.getElementById('screen-pause'));hide(document.getElementById('screen-end'));var h=document.getElementById('hud-layer');if(h&&h.style){try{h.classList.remove('hidden');h.style.setProperty('display',h.getAttribute('data-display')||'flex','important');h.style.visibility='visible';h.style.pointerEvents='none';h.setAttribute('aria-hidden','false');}catch(e){}}focusC();var playing=false;try{playing=Boolean(window.Gameplay&&window.Gameplay.getState&&window.Gameplay.getState().phase==='playing');}catch(e){}if(!playing&&!busy){busy=true;try{if(window.Gameplay&&window.Gameplay.start)window.Gameplay.start();else{if(window.GameEngine&&window.GameEngine.setPaused)window.GameEngine.setPaused(false);if(window.EventBus&&window.EventBus.emit)window.EventBus.emit((window.GameEvents&&window.GameEvents.MATCH_START)||'MATCH_START',{});}}catch(e){}setTimeout(function(){busy=false;},120);}setTimeout(focusC,30);}
+  function enter(ev){try{if(ev&&ev.preventDefault)ev.preventDefault();}catch(e){}window.__ENDLOCK_PENDING_START__=true;try{var K=window.BabylonAAAKernel;if(K&&K.hub&&K.hub.dismiss)K.hub.dismiss({silent:true});if(K&&K.locker&&K.locker.close)K.locker.close();if(K&&K.forge&&K.forge.close)K.forge.close();}catch(e){}for(var i=0;i<SEL.length;i++){var ns=document.querySelectorAll(SEL[i]);for(var j=0;j<ns.length;j++)hide(ns[j]);}hide(document.getElementById('hub-emote-bar'));hide(document.getElementById('screen-pause'));hide(document.getElementById('screen-end'));var h=document.getElementById('hud-layer');if(h&&h.style){try{h.classList.remove('hidden');h.style.setProperty('display',h.getAttribute('data-display')||'flex','important');h.style.visibility='visible';h.style.pointerEvents='none';h.setAttribute('aria-hidden','false');}catch(e){}}focusC();var playing=false;try{playing=Boolean(window.Gameplay&&window.Gameplay.getState&&window.Gameplay.getState().phase==='playing');}catch(e){}if(!playing&&!busy){busy=true;try{if(window.Gameplay&&window.Gameplay.start)window.Gameplay.start();else{if(window.GameEngine&&window.GameEngine.setPaused)window.GameEngine.setPaused(false);if(window.EventBus&&window.EventBus.emit)window.EventBus.emit((window.GameEvents&&window.GameEvents.MATCH_START)||'MATCH_START',{});}}catch(e){}setTimeout(function(){busy=false;},120);}setTimeout(focusC,30);}
   window.__endlockEnterGame=enter;
   document.addEventListener('click',function(ev){var t=ev&&ev.target;if(!t||!t.closest)return;var b=t.closest('#btn-play,[data-play-btn],#screen-start button,[data-screen="start"] button,#title-screen button,#start-screen button');if(!b)return;if(b.id==='btn-play'||b.hasAttribute('data-play-btn')||RE.test((b.textContent||'').trim()))enter(ev);},false);
-  window.addEventListener('keydown',function(ev){if(!ev||(ev.key!=='Enter'&&ev.code!=='Space'&&ev.key!==' '))return;var tg=ev.target&&ev.target.tagName?ev.target.tagName.toLowerCase():'';if(tg==='input'||tg==='textarea'||tg==='select')return;for(var i=0;i<SEL.length;i++){if(vis(document.querySelector(SEL[i]))){enter(ev);return;}}},false);
+  var MOVE_RE=/^(?:Enter|Space| |KeyW|KeyA|KeyS|KeyD|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|w|a|s|d|W|A|S|D)$/;
+  window.addEventListener('keydown',function(ev){if(!ev||(!MOVE_RE.test(ev.key||'')&&!MOVE_RE.test(ev.code||'')))return;var tg=ev.target&&ev.target.tagName?ev.target.tagName.toLowerCase():'';if(tg==='input'||tg==='textarea'||tg==='select')return;try{var K=window.BabylonAAAKernel;if(K&&((K.locker&&K.locker.isOpen&&K.locker.isOpen())||(K.forge&&K.forge.isOpen&&K.forge.isOpen())))return;}catch(e){}if(document.getElementById('endlock-squad-ui'))return;for(var i=0;i<SEL.length;i++){if(vis(document.querySelector(SEL[i]))){enter(ev);return;}}},false);
   var prep=function(){var c=document.getElementById('renderCanvas')||document.querySelector('canvas');if(c){if(!c.hasAttribute('tabindex'))c.setAttribute('tabindex','0');c.style.touchAction='none';c.addEventListener('pointerdown',focusC,{passive:true});}var b=document.getElementById('btn-play');if(b&&b.style){b.style.pointerEvents='auto';b.style.cursor='pointer';}};
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',prep);else prep();
 })();
@@ -11640,14 +12425,14 @@ function buildImportMapPreviewHtml(
       if (/^(src\/)?App\.(tsx?|jsx?)$/i.test(cleanPath)) {
         nextCode = ensureDefaultExportInApp(nextCode);
       }
-      preparedFiles[cleanPath] = nextCode;
+      preparedFiles[cleanPath] = guardToGlobalCalls(nextCode);
     } else if (/\.(ts|js)$/i.test(cleanPath)) {
       if (/\.js$/i.test(cleanPath)) {
         const strippedJs = sanitizeScriptTypeScript(content);
         const isMod = /^\s*(?:import|export)\s+/m.test(strippedJs);
-        preparedFiles[cleanPath] = sanitizeGeneratedJS(strippedJs, isMod);
+        preparedFiles[cleanPath] = guardToGlobalCalls(sanitizeGeneratedJS(strippedJs, isMod));
       } else {
-        preparedFiles[cleanPath] = balanceTruncatedJavaScript(content);
+        preparedFiles[cleanPath] = guardToGlobalCalls(balanceTruncatedJavaScript(content));
       }
     } else {
       preparedFiles[cleanPath] = content;

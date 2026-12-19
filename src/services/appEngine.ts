@@ -206,10 +206,16 @@ export const APP_CACHE_PRESETS: AppCachePreset[] = appCacheVaultJson.presets as 
 export const APP_PRELOAD_ASSETS: string[] = appCacheVaultJson.preloadAssets || [];
 
 export async function cacheAppKernelAssets(): Promise<{ ok: boolean; cachedCount: number; cacheName: string }> {
-  if (typeof caches === 'undefined') return { ok: false, cachedCount: 0, cacheName: APP_KERNEL_CACHE_NAME };
+  let cacheApi: CacheStorage | null = null;
+  try {
+    cacheApi = typeof caches !== 'undefined' && caches && typeof caches.open === 'function' ? caches : null;
+  } catch {
+    cacheApi = null;
+  }
+  if (!cacheApi) return { ok: false, cachedCount: 0, cacheName: APP_KERNEL_CACHE_NAME };
   let cachedCount = 0;
   try {
-    const cache = await caches.open(APP_KERNEL_CACHE_NAME);
+    const cache = await cacheApi.open(APP_KERNEL_CACHE_NAME);
     const metaReq = new Request('/__endlock_app_kernel_meta__.json');
     await cache.put(
       metaReq,
@@ -1920,8 +1926,8 @@ export async function runAppPipeline(options: AppPipelineOptions): Promise<AppPi
   onPreviewReady?.(initialHtml, false);
   updateStage('shell', 'done', '0s instant live shell mounted');
 
-  // Fast 5s Kilo AI Tweak ONLY (outputs compact ~50-line APP_RECIPE.json wired to EnterpriseAppKernel)
-  updateStage('data', 'in_progress', matchedPreset ? 'Running 5s Kilo AI tweak (APP_RECIPE.json + rules.js)...' : 'Building APP_RECIPE.json via Kilo AI...');
+  // Fast ~1s Kado recipe tweak ONLY (outputs compact ~50-line APP_RECIPE.json wired to EnterpriseAppKernel)
+  updateStage('data', 'in_progress', matchedPreset ? 'Running ~1s Kado recipe tweak (APP_RECIPE.json + rules.js)...' : 'Building APP_RECIPE.json via Kado...');
   try {
     const kernelPromptHeader =
       'PRE-BUNDLED ENTERPRISEAPPKERNEL (5x-10x Token Efficiency): wire directly to 8 App Atoms (authVaultAtom, dataStoreAtom, commerceAtom Lemon Squeezy / Moyasar Checkout, analyticsAtom KPI + PDF/Excel, aiWorkflowAtom, socialLiveAtom Trystero/Gun Live Chat, bookingAtom, mediaDocAtom) + Arabic RTL / English LTR mirroring + 4-Layer Security Shield. Do NOT rewrite the shell or router.';
@@ -1929,7 +1935,7 @@ export async function runAppPipeline(options: AppPipelineOptions): Promise<AppPi
       ? `${kernelPromptHeader}\nCustomize ONLY title, tagline, and accentColor (#hex) in compact APP_RECIPE.json for: "${prompt}". Base: ${JSON.stringify({ title: blueprint.title, tagline: blueprint.tagline, accentColor: blueprint.accentColor })}. Output ONLY compact JSON.`
       : `${kernelPromptHeader}\nCreate compact APP_RECIPE.json (~50 lines) for: "${prompt}". Include title, tagline, domain, accentColor, currency, paymentMode, sampleRecords (15 items). Output ONLY JSON.`;
     const res = await generateWithZeroKeyWaterfall(tweakPrompt, {
-      systemPrompt: 'You are Kilo AI EnterpriseAppKernel Architect. Output ONLY compact APP_RECIPE.json (~50 lines) JSON.',
+      systemPrompt: 'You are Kado EnterpriseAppKernel Architect. Output ONLY compact APP_RECIPE.json (~50 lines) JSON.',
       signal,
       skipCooldown: true,
       purpose: 'build',

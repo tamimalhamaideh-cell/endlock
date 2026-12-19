@@ -90,7 +90,8 @@ export const STUDIO_KERNEL_FORCE_MULTIPLIER_PROMPT = [
   'Output ONLY a compact GAME_RECIPE.json (~50 lines) + short custom rules.js (<=100 lines).',
   'DO NOT rewrite the 3D engine, physics, shaders, or audio—wire directly to BabylonAAAKernel:',
   '- 8 Game Atoms: ballisticsCombat, vehicleDrift, ballSport, gridBuildCraft, economyTycoon, puzzleLogic, stealthHorror, parkourPlatformer',
-  '- Built-in KTX2/Draco loader compression + ZeroTrust Security Shield + EventBus + Adaptive Audio',
+  '- Built-in KTX2/Draco loader compression + ZeroTrust Security Shield + EventBus + Adaptive Audio + ColorEngine curated palettes + Adaptive 60-120+ FPS',
+  '- Route ALL pickups, hits, goals, and objectives through window.addScore(points) (updates #hud-score and [data-hud="score"]), place reachable score targets along the starting path, and guard any .toGlobal() call with if (target && target.parent && typeof target.toGlobal === "function").',
   'Return exact blocks: ===FILE: GAME_RECIPE.json=== ... ===END_FILE=== and ===FILE: rules.js=== ... ===END_FILE===.',
 ].join('\n');
 

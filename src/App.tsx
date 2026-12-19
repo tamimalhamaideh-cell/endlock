@@ -95,8 +95,12 @@ import {
   checkAndApplyDailyCreditReset,
   deductBuildCredits,
   formatCredits,
+  getLocalDateString,
   getStoredBuildCredits,
+  setStoredBuildCredits,
   subscribeBuildCreditUpdates,
+  syncPuterEconomyRead,
+  syncPuterEconomyWrite,
 } from '@/utils/buildCredits';
 import { ZERO_TRUST_IFRAME_SANDBOX } from '@/utils/gameRuntimeHelpers';
 import {
@@ -4734,6 +4738,45 @@ export default function App() {
         setPuterEmailInput(verifiedEmail);
         isPuterAccountVerifiedRef.current = true;
         setPuterAuthPrompted(false);
+        void (async () => {
+          try {
+            const remote = await syncPuterEconomyRead();
+            if (remote) {
+              const validRankIds = new Set<string>(CREATOR_RANK_TIERS.map(t => t.id));
+              const filteredClaimed = remote.claimedRankRewards.filter((id): id is CreatorRankId =>
+                validRankIds.has(id)
+              );
+              const localProg = creatorProgressionRef.current;
+              const today = getLocalDateString();
+              if (
+                remote.lastResetDate === today &&
+                (remote.updatedAt > localProg.updatedAt || localProg.updatedAt === 0)
+              ) {
+                const synced = setStoredBuildCredits(remote.credits);
+                setBuildCredits(synced);
+              }
+              setCreatorProgression(prev => {
+                const merged: Omit<CreatorProgressionState, 'signature'> = {
+                  buildsCount: Math.max(prev.buildsCount, remote.buildsCount),
+                  totalPlays: Math.max(prev.totalPlays, remote.totalPlays),
+                  remixesCount: Math.max(prev.remixesCount, remote.remixesCount),
+                  isTopFeatured: prev.isTopFeatured || remote.isTopFeatured,
+                  hasPublishedOrAdvanced: prev.hasPublishedOrAdvanced || remote.hasPublishedOrAdvanced,
+                  claimedRankRewards: Array.from(
+                    new Set<CreatorRankId>(['rookie', ...prev.claimedRankRewards, ...filteredClaimed])
+                  ),
+                  updatedAt: Math.max(prev.updatedAt, remote.updatedAt),
+                };
+                void writeCreatorProgressionSigned(merged);
+                return { ...merged, signature: prev.signature };
+              });
+            }
+          } catch {
+            // Keep localStorage credits as resilient default if Puter KV is unavailable
+          } finally {
+            puterEconomyHydratedRef.current = userKey;
+          }
+        })();
         const pending = pendingAfterAuthRef.current;
         pendingAfterAuthRef.current = null;
         if (pending) {
@@ -4760,6 +4803,45 @@ export default function App() {
     },
     [puterAuthBusy, puterEmailInput, waitForPuterAuthSdk, writeSavedPuterEmail]
   );
+
+  const creatorProgressionRef = useRef<CreatorProgressionState>(creatorProgression);
+  creatorProgressionRef.current = creatorProgression;
+  const puterEconomyHydratedRef = useRef<string | null>(null);
+
+  // Sync credits & 7-tier creator rank to Puter.js KV strictly after explicit sign-in (0 popups on load)
+  useEffect(() => {
+    const activeKey = puterUser && !puterUser.is_temp ? puterUser.uuid || puterUser.username : null;
+    if (!activeKey) {
+      puterEconomyHydratedRef.current = null;
+      return;
+    }
+    let timer: number | null = null;
+    const scheduleWrite = () => {
+      if (puterEconomyHydratedRef.current !== activeKey) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const prog = creatorProgressionRef.current;
+        void syncPuterEconomyWrite({
+          credits: getStoredBuildCredits(),
+          lastResetDate: getLocalDateString(),
+          buildsCount: prog.buildsCount,
+          totalPlays: prog.totalPlays,
+          remixesCount: prog.remixesCount,
+          isTopFeatured: prog.isTopFeatured,
+          hasPublishedOrAdvanced: prog.hasPublishedOrAdvanced,
+          claimedRankRewards: prog.claimedRankRewards,
+          updatedAt: Math.max(prog.updatedAt, Date.now()),
+          signature: prog.signature || undefined,
+        });
+      }, 800);
+    };
+    const unsubscribe = subscribeBuildCreditUpdates(scheduleWrite);
+    scheduleWrite();
+    return () => {
+      unsubscribe();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [puterUser, creatorProgression]);
 
   const openChangePuterEmailModal = useCallback(() => {
     setChangeEmailDraft(puterEmail || puterEmailInput || '');
