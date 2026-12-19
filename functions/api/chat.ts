@@ -585,227 +585,27 @@ async function handleApiRequest(request: Request): Promise<Response> {
   const method = request.method.toUpperCase();
 
   if (method === 'GET') {
-    return jsonResponse(200, { ok: true, provider: 'kilo', streaming: true });
-  }
-
-  if (method !== 'POST') {
-    return jsonResponse(
-      405,
-      { error: 'Method not allowed' },
-      { Allow: 'GET, POST, OPTIONS' }
-    );
-  }
-
-  let body: ChatRequestBody;
-  try {
-    const contentLengthHeader = request.headers.get('content-length');
-    if (contentLengthHeader) {
-      const len = Number.parseInt(contentLengthHeader, 10);
-      if (Number.isFinite(len) && len > MAX_BODY_BYTES) {
-        return jsonResponse(400, { error: 'Request payload too large' });
-      }
-    }
-    const rawText = (await request.text()).trim();
-    if (rawText.length > MAX_BODY_BYTES) {
-      return jsonResponse(400, { error: 'Request payload too large' });
-    }
-    body = rawText ? (JSON.parse(rawText) as ChatRequestBody) : {};
-  } catch {
-    return jsonResponse(400, { error: 'Invalid JSON request body.' });
-  }
-
-  if (!isValidMessagesArray(body.messages)) {
-    return jsonResponse(400, {
-      error: 'Request body must include a valid non-empty messages array.',
+    return jsonResponse(200, {
+      ok: true,
+      zeroServerAi: true,
+      provider: 'kilo-client-direct',
+      streaming: false,
+      connectUrl: 'https://kilo.ai',
     });
   }
 
-  const rawMessages = body.messages;
-  const mode = typeof body.mode === 'string' ? body.mode.toLowerCase() : '';
-  const purpose = typeof body.purpose === 'string' ? body.purpose.toLowerCase() : '';
-  const isPlanMode = mode === 'plan' || purpose === 'plan' || purpose === 'brainstorm';
-  const defaultMaxTokens = isPlanMode ? 650 : DEFAULT_BUILD_MAX_TOKENS;
-  const rawMaxTokens =
-    typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
-      ? Math.floor(body.max_tokens)
-      : defaultMaxTokens;
-  const maxTokens = isPlanMode
-    ? Math.min(650, Math.max(1, rawMaxTokens))
-    : Math.max(1, Math.min(DEFAULT_BUILD_MAX_TOKENS, rawMaxTokens));
-  const finalMessages = withGuardrailSystemMessage(rawMessages, isPlanMode);
-
-  const incomingAuthHeader = (request.headers.get('authorization') || '').trim();
-  const bearerMatch = incomingAuthHeader.match(/^Bearer\s+(.+)$/i);
-  const candidateToken = bearerMatch ? bearerMatch[1].trim() : '';
-  const hasUserKiloToken = Boolean(
-    candidateToken &&
-      candidateToken.toLowerCase() !== 'anonymous' &&
-      candidateToken.toLowerCase() !== 'null' &&
-      candidateToken.toLowerCase() !== 'undefined'
+  return jsonResponse(
+    410,
+    {
+      ok: false,
+      code: 'KILO_CLIENT_REQUIRED',
+      connectUrl: 'https://kilo.ai',
+      error:
+        'Central /api/chat AI proxy has been removed for zero-server-bill scaling. Connect your free Kilo AI account directly in the browser.',
+    },
+    { 'Cache-Control': 'no-store' }
   );
-  const upstreamBearerToken = hasUserKiloToken ? candidateToken : 'anonymous';
-  const authModeHeader = hasUserKiloToken ? 'user' : 'anonymous';
-
-  const rawRequestedModel = typeof body.model === 'string' ? body.model.trim() : '';
-  if (rawRequestedModel && !ALLOWED_FRONTIER_MODELS.has(rawRequestedModel)) {
-    return jsonResponse(400, { error: 'Unsupported model selection requested.' });
-  }
-  const isExplicitFrontierModel = Boolean(
-    rawRequestedModel && rawRequestedModel !== FALLBACK_AUTO_MODEL
-  );
-  if (isExplicitFrontierModel && !hasUserKiloToken) {
-    return jsonResponse(401, {
-      error: 'Connect your Kilo account or personal Kilo API key to use frontier models.',
-    });
-  }
-
-  let lastErrorStatus = 502;
-  let lastSafeErrorMessage = sanitizeUpstreamError(502);
-
-  try {
-    const candidateModels = isExplicitFrontierModel
-      ? [rawRequestedModel]
-      : await getPrioritizedFastModels();
-    const pipelineHeader = isPlanMode
-      ? 'plan-fast'
-      : isExplicitFrontierModel
-        ? 'frontier-user'
-        : 'single-pass-fast';
-
-    for (const model of candidateModels) {
-      if (request.signal.aborted) break;
-
-      const sendUpstream = (msgPayload: unknown, includeReasoningNone: boolean) =>
-        fetch(KILO_GATEWAY_URL, {
-          method: 'POST',
-          signal: request.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${upstreamBearerToken}`,
-            'HTTP-Referer': 'https://kilo.ai',
-            'X-Title': 'Endlock AI',
-          },
-          body: JSON.stringify({
-            model,
-            messages: msgPayload,
-            max_tokens: maxTokens,
-            stream: true,
-            ...(includeReasoningNone ? { reasoning: { enabled: false, effort: 'none' } } : {}),
-          }),
-        });
-
-      let upstreamRes = await sendUpstream(finalMessages, !isExplicitFrontierModel);
-
-      if (upstreamRes.status === 400 || upstreamRes.status === 422) {
-        const errBody = await upstreamRes.text().catch(() => '');
-        if (/reasoning is mandatory|requires a non-empty 'tools' array/i.test(errBody)) {
-          lastErrorStatus = upstreamRes.status;
-          lastSafeErrorMessage = sanitizeUpstreamError(upstreamRes.status, errBody);
-          continue;
-        }
-        upstreamRes = await sendUpstream(
-          hasImageContent(finalMessages) ? flattenMultimodalMessages(finalMessages) : finalMessages,
-          false
-        );
-      }
-
-      if (!upstreamRes.ok) {
-        lastErrorStatus = upstreamRes.status || 502;
-        const errBody = await upstreamRes.text().catch(() => '');
-        lastSafeErrorMessage = sanitizeUpstreamError(lastErrorStatus, errBody);
-        if (hasUserKiloToken && (lastErrorStatus === 401 || lastErrorStatus === 403)) {
-          break;
-        }
-        continue;
-      }
-
-      const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
-      if (contentType.includes('text/html')) {
-        lastErrorStatus = 502;
-        lastSafeErrorMessage = 'AI service returned an unexpected response format. Please try again.';
-        continue;
-      }
-
-      // Verify at least one real non-empty assistant content token before committing HTTP 200 SSE
-      if (upstreamRes.body && !contentType.includes('application/json')) {
-        const verified = await openVerifiedSseStream(upstreamRes, request.signal);
-        if (!verified.ok) {
-          lastErrorStatus = verified.status;
-          lastSafeErrorMessage = verified.errorMessage;
-          continue;
-        }
-        return new Response(verified.stream, {
-          status: 200,
-          headers: {
-            'Content-Type': 'text/event-stream; charset=utf-8',
-            'Cache-Control': 'no-cache, no-transform',
-            'X-Kilo-Model': model,
-            'X-Kilo-Auth-Mode': authModeHeader,
-            'X-Endlock-Pipeline': pipelineHeader,
-            ...SECURITY_HEADERS,
-            ...CORS_HEADERS,
-          },
-        });
-      }
-
-      // Non-streaming JSON fallback if upstream returned application/json
-      const rawJson = await upstreamRes.text();
-      const extracted = extractJsonAssistantContent(rawJson);
-      if (!extracted.content) {
-        lastErrorStatus = 502;
-        lastSafeErrorMessage = extracted.errorMessage
-          ? sanitizeUpstreamError(502, extracted.errorMessage)
-          : 'The AI model returned an empty response. Please try again.';
-        continue;
-      }
-      const content = extracted.content;
-
-      return jsonResponse(
-        200,
-        {
-          id: `chatcmpl-${Date.now()}`,
-          object: 'chat.completion',
-          content,
-          model,
-          choices: [
-            {
-              index: 0,
-              message: {
-                role: 'assistant',
-                content,
-              },
-              finish_reason: 'stop',
-            },
-          ],
-        },
-        {
-          'X-Kilo-Model': model,
-          'X-Kilo-Auth-Mode': authModeHeader,
-          'X-Endlock-Pipeline': pipelineHeader,
-          'Cache-Control': 'no-cache, no-transform',
-        }
-      );
-    }
-
-    return jsonResponse(lastErrorStatus >= 400 && lastErrorStatus < 600 ? lastErrorStatus : 502, {
-      error: lastSafeErrorMessage,
-    });
-  } catch {
-    if (request.signal.aborted) {
-      return new Response(null, {
-        status: 499,
-        headers: {
-          ...SECURITY_HEADERS,
-          ...CORS_HEADERS,
-        },
-      });
-    }
-    return jsonResponse(502, {
-      error: 'Unable to reach the AI gateway right now. Please try again.',
-    });
-  }
 }
-
 function sanitizeDbIdentifier(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();

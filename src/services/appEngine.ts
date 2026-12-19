@@ -1887,10 +1887,11 @@ export async function runAppPipeline(options: AppPipelineOptions): Promise<AppPi
   const activeAtoms = matchedPreset ? matchedPreset.atoms : dna.atoms;
   let appConfig = buildCompactAppConfig(blueprint, matchedPreset, activeAtoms);
   files['APP_BLUEPRINT.json'] = JSON.stringify(blueprint, null, 2);
+  files['APP_RECIPE.json'] = JSON.stringify(appConfig, null, 2);
   files['appConfig.json'] = JSON.stringify(appConfig, null, 2);
   files['APP_SPEC.json'] = JSON.stringify({ title: blueprint.title, domain: blueprint.domain, atoms: activeAtoms, defaultLocale: matchedPreset?.defaultLocale || dna.defaultLocale, routes: blueprint.routes }, null, 2);
   files['DESIGN_BIBLE.json'] = JSON.stringify({ preset: matchedPreset?.designPreset || dna.designPreset, ...dna.designSpec, fonts: { en: 'Inter', ar: 'Cairo' } }, null, 2);
-  updateStage('spec', 'done', matchedPreset ? `Instant base: ${matchedPreset.title} (${activeAtoms.length} atoms)` : `APP_SPEC ready (${activeAtoms.length} atoms)`);
+  updateStage('spec', 'done', matchedPreset ? `Instant base: ${matchedPreset.title} (${activeAtoms.length} atoms)` : `APP_RECIPE ready (${activeAtoms.length} atoms)`);
 
   // Stage 2: 0s Instant Shell + Cmd+K + AR/EN RTL toggle
   updateStage('shell', 'in_progress', 'Mounting instant Cache-API shell...');
@@ -1919,13 +1920,16 @@ export async function runAppPipeline(options: AppPipelineOptions): Promise<AppPi
   onPreviewReady?.(initialHtml, false);
   updateStage('shell', 'done', '0s instant live shell mounted');
 
-  // Fast 5s AI Tweak ONLY (outputs compact ~50-line appConfig.json JSON tweak)
-  updateStage('data', 'in_progress', matchedPreset ? 'Running 5s fast AI tweak for branding & copy...' : 'Customizing blueprint & seed data...');
+  // Fast 5s Kilo AI Tweak ONLY (outputs compact ~50-line APP_RECIPE.json wired to EnterpriseAppKernel)
+  updateStage('data', 'in_progress', matchedPreset ? 'Running 5s Kilo AI tweak (APP_RECIPE.json + rules.js)...' : 'Building APP_RECIPE.json via Kilo AI...');
   try {
+    const kernelPromptHeader =
+      'PRE-BUNDLED ENTERPRISEAPPKERNEL (5x-10x Token Efficiency): wire directly to 8 App Atoms (authVaultAtom, dataStoreAtom, commerceAtom Lemon Squeezy / Moyasar Checkout, analyticsAtom KPI + PDF/Excel, aiWorkflowAtom, socialLiveAtom Trystero/Gun Live Chat, bookingAtom, mediaDocAtom) + Arabic RTL / English LTR mirroring + 4-Layer Security Shield. Do NOT rewrite the shell or router.';
     const tweakPrompt = matchedPreset
-      ? `Customize ONLY title, tagline, and accentColor (#hex) for this app request: "${prompt}". Base config: ${JSON.stringify({ title: blueprint.title, tagline: blueprint.tagline, accentColor: blueprint.accentColor })}. Output ONLY compact JSON.`
-      : `Create APP_BLUEPRINT.json JSON for: "${prompt}". Include title, tagline, domain, accentColor, currency, paymentMode, sampleRecords (15 items). Output ONLY JSON.`;
+      ? `${kernelPromptHeader}\nCustomize ONLY title, tagline, and accentColor (#hex) in compact APP_RECIPE.json for: "${prompt}". Base: ${JSON.stringify({ title: blueprint.title, tagline: blueprint.tagline, accentColor: blueprint.accentColor })}. Output ONLY compact JSON.`
+      : `${kernelPromptHeader}\nCreate compact APP_RECIPE.json (~50 lines) for: "${prompt}". Include title, tagline, domain, accentColor, currency, paymentMode, sampleRecords (15 items). Output ONLY JSON.`;
     const res = await generateWithZeroKeyWaterfall(tweakPrompt, {
+      systemPrompt: 'You are Kilo AI EnterpriseAppKernel Architect. Output ONLY compact APP_RECIPE.json (~50 lines) JSON.',
       signal,
       skipCooldown: true,
       purpose: 'build',
@@ -1948,11 +1952,13 @@ export async function runAppPipeline(options: AppPipelineOptions): Promise<AppPi
 
   appConfig = buildCompactAppConfig(blueprint, matchedPreset, activeAtoms);
   files['APP_BLUEPRINT.json'] = JSON.stringify(blueprint, null, 2);
+  files['APP_RECIPE.json'] = JSON.stringify(appConfig, null, 2);
   files['appConfig.json'] = JSON.stringify(appConfig, null, 2);
   files['rules.js'] = buildCompactAppRulesJs(appConfig);
   files['store.js'] = buildStoreTemplate(blueprint);
   files['views.js'] = buildFallbackViewsJs(blueprint);
   files['index.html'] = buildInstantShellHtml(blueprint);
+  onFileUpdate?.({ name: 'APP_RECIPE.json', status: 'verified' }, files);
   onFileUpdate?.({ name: 'appConfig.json', status: 'verified' }, files);
   onFileUpdate?.({ name: 'rules.js', status: 'verified' }, files);
   updateStage('data', 'done', `Data ready (${blueprint.sampleRecords.length} seeded records)`);

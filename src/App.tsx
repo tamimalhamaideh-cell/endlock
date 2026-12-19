@@ -51,7 +51,10 @@ import {
   isGameBuildPrompt,
   isTransientRateLimitError,
   isValidRealEmail,
+  KILO_AUTH_REQUIRED_EVENT,
+  KILO_DIRECT_GATEWAY_URL,
   mergePlanBullets,
+  publishProjectToPuterHosting,
   setSelectedModelTier,
   subscribeQuotaUpdates,
   type BuildActivityInput,
@@ -62,6 +65,15 @@ import {
   type FrontierModelId,
   type ProjectMapBrain,
 } from '@/services/aiService';
+import {
+  clearStoredManualKiloKey,
+  getKiloAuthState,
+  setStoredManualKiloKey,
+  signInWithKiloOAuth,
+  signOutKiloOAuth,
+  subscribeKiloAuthUpdates,
+  type KiloAuthState,
+} from '@/services/kiloAuth';
 import {
   buildUnstoppableEvolvePrompt,
   bundleUnstoppableGame,
@@ -1019,6 +1031,9 @@ function getStudioParity(language: LanguageCode): StudioParityBundle {
 const RANK_ROADMAP_I18N: Record<LanguageCode, {
   roadmapTitle: string;
   nextRankGift: string;
+  starterRank: string;
+  giftSuffix: string;
+  cloudSyncBtn: string;
   builds: string;
   plays: string;
   remixes: string;
@@ -1029,18 +1044,162 @@ const RANK_ROADMAP_I18N: Record<LanguageCode, {
   publishReq: string;
   featuredReq: string;
   creditsWord: string;
+  howToReach: Record<CreatorRankId, string>;
 }> = {
-  en: { roadmapTitle: '7-Tier Creator Roadmap', nextRankGift: 'Next gift', builds: 'Builds', plays: 'Plays', remixes: 'Remixes', unlocked: 'Unlocked', current: 'Current', locked: 'Locked', remaining: '{n} left', publishReq: 'Publish 1 or use MP/Atoms', featuredReq: 'Top 1% Featured Creator', creditsWord: 'Credits' },
-  ar: { roadmapTitle: 'خارطة الرتب السبع للمبدعين', nextRankGift: 'المكافأة القادمة', builds: 'المشاريع', plays: 'المشاهدات', remixes: 'الإعادات', unlocked: 'مفتوحة', current: 'الحالية', locked: 'مقفلة', remaining: 'متبقٍ {n}', publishReq: 'انشر مشروعًا أو استخدم MP/Atoms', featuredReq: 'ضمن أفضل 1% مميز', creditsWord: 'رصيد' },
-  es: { roadmapTitle: 'Hoja de Ruta (7 Rangos)', nextRankGift: 'Próximo regalo', builds: 'Builds', plays: 'Partidas', remixes: 'Remixes', unlocked: 'Desbloqueado', current: 'Actual', locked: 'Bloqueado', remaining: 'Faltan {n}', publishReq: 'Publica 1 o usa MP/Atoms', featuredReq: 'Top 1% Destacado', creditsWord: 'Créditos' },
-  fr: { roadmapTitle: 'Feuille de route (7 Rangs)', nextRankGift: 'Cadeau suivant', builds: 'Builds', plays: 'Parties', remixes: 'Remixes', unlocked: 'Débloqué', current: 'Actuel', locked: 'Verrouillé', remaining: '{n} restants', publishReq: 'Publiez 1 ou MP/Atoms', featuredReq: 'Top 1% Vedette', creditsWord: 'Crédits' },
-  it: { roadmapTitle: 'Percorso Creatori (7 Gradi)', nextRankGift: 'Prossimo premio', builds: 'Build', plays: 'Partite', remixes: 'Remix', unlocked: 'Sbloccato', current: 'Attuale', locked: 'Bloccato', remaining: '{n} mancanti', publishReq: 'Pubblica 1 o MP/Atoms', featuredReq: 'Top 1% in Evidenza', creditsWord: 'Crediti' },
-  ru: { roadmapTitle: 'Путь Автора (7 Рангов)', nextRankGift: 'Награда', builds: 'Билды', plays: 'Запуски', remixes: 'Ремиксы', unlocked: 'Открыто', current: 'Текущий', locked: 'Закрыто', remaining: 'Осталось {n}', publishReq: 'Опубликуйте 1 или MP/Atoms', featuredReq: 'Топ-1% Избранных', creditsWord: 'Кредитов' },
-  'pt-BR': { roadmapTitle: 'Roteiro de Criador (7 Níveis)', nextRankGift: 'Próximo prêmio', builds: 'Builds', plays: 'Jogos', remixes: 'Remixes', unlocked: 'Liberado', current: 'Atual', locked: 'Bloqueado', remaining: 'Faltam {n}', publishReq: 'Publique 1 ou MP/Atoms', featuredReq: 'Top 1% Destaque', creditsWord: 'Créditos' },
-  ja: { roadmapTitle: '7段階クリエイターロードマップ', nextRankGift: '次の報酬', builds: '作成数', plays: 'プレイ数', remixes: 'リミックス', unlocked: '解放済', current: '現在', locked: 'ロック中', remaining: 'あと {n}', publishReq: '1件公開またはMP/Atoms使用', featuredReq: 'トップ1% 注目', creditsWord: 'クレジット' },
-  zh: { roadmapTitle: '7级创作者晋升路线', nextRankGift: '下一奖励', builds: '构建数', plays: '游玩数', remixes: '改编数', unlocked: '已解锁', current: '当前', locked: '未解锁', remaining: '还差 {n}', publishReq: '发布1个或使用联机/原子', featuredReq: '前1%精选创作者', creditsWord: '积分' },
-  de: { roadmapTitle: '7-Stufen Creator-Roadmap', nextRankGift: 'Nächstes Geschenk', builds: 'Builds', plays: 'Plays', remixes: 'Remixes', unlocked: 'Frei', current: 'Aktuell', locked: 'Gesperrt', remaining: 'Noch {n}', publishReq: '1 veröffentlichen oder MP/Atoms', featuredReq: 'Top 1% Featured', creditsWord: 'Credits' },
-  nl: { roadmapTitle: '7-Stappen Creator Roadmap', nextRankGift: 'Volgend cadeau', builds: 'Builds', plays: 'Plays', remixes: 'Remixes', unlocked: 'Vrij', current: 'Huidig', locked: 'Op slot', remaining: 'Nog {n}', publishReq: 'Publiceer 1 of MP/Atoms', featuredReq: 'Top 1% Uitgelicht', creditsWord: 'Credits' },
+  en: {
+    roadmapTitle: '7-Tier Creator Roadmap', nextRankGift: 'Next gift', starterRank: 'Starter Rank', giftSuffix: 'Credits Gift', cloudSyncBtn: 'Cloud Sync',
+    builds: 'Builds', plays: 'Plays', remixes: 'Remixes', unlocked: 'Unlocked', current: 'Current', locked: 'Locked', remaining: '{n} left',
+    publishReq: 'Publish 1 or use MP/Atoms', featuredReq: 'Top 1% Featured Creator', creditsWord: 'Credits',
+    howToReach: {
+      rookie: 'Sign up or create your first game/app (0–1 builds)',
+      builder: 'Ship 2–4 working games or apps and test them live',
+      architect: 'Reach 5–11 builds and publish to the Arcade or use multiplayer/advanced atoms',
+      pro_creator: 'Reach 12–24 builds and earn 25+ total plays/uses',
+      master_studio: 'Reach 25–49 builds and earn 100+ plays or 5+ remixes (unlocks Gold Avatar Frame & Featured slot)',
+      legend: 'Reach 50+ builds and 500+ total plays (unlocks Crimson Phoenix Lobby Badge)',
+      grandmaster: 'Reach Top 1% Featured Viral Creators on the platform',
+    },
+  },
+  ar: {
+    roadmapTitle: 'خارطة الرتب السبع للمبدعين', nextRankGift: 'المكافأة القادمة', starterRank: 'رتبة البداية', giftSuffix: 'هدية رصيد', cloudSyncBtn: 'المزامنة السحابية',
+    builds: 'المشاريع', plays: 'المشاهدات', remixes: 'الإعادات', unlocked: 'مفتوحة', current: 'الحالية', locked: 'مقفلة', remaining: 'متبقٍ {n}',
+    publishReq: 'انشر مشروعًا أو استخدم MP/Atoms', featuredReq: 'ضمن أفضل 1% مميز', creditsWord: 'رصيد',
+    howToReach: {
+      rookie: 'سجّل أو أنشئ أول لعبة/تطبيق (0–1 مشاريع)',
+      builder: 'أطلق 2–4 ألعاب أو تطبيقات فعّالة واختبرها مباشرة',
+      architect: 'صل إلى 5–11 مشروعًا وانشر في الساحة أو استخدم اللعب الجماعي/الذرات المتقدمة',
+      pro_creator: 'صل إلى 12–24 مشروعًا واحصد 25+ تشغيلًا/استخدامًا',
+      master_studio: 'صل إلى 25–49 مشروعًا و100+ تشغيل أو 5+ إعادات (يفتح الإطار الذهبي ومكان التميز)',
+      legend: 'صل إلى 50+ مشروعًا و500+ تشغيل (يفتح شارة العنقاء القرمزية في اللوبي)',
+      grandmaster: 'صل إلى أفضل 1% من المبدعين الفيروسيين المميزين على المنصة',
+    },
+  },
+  es: {
+    roadmapTitle: 'Hoja de Ruta (7 Rangos)', nextRankGift: 'Próximo regalo', starterRank: 'Rango Inicial', giftSuffix: 'Créditos de Regalo', cloudSyncBtn: 'Sinc. en Nube',
+    builds: 'Builds', plays: 'Partidas', remixes: 'Remixes', unlocked: 'Desbloqueado', current: 'Actual', locked: 'Bloqueado', remaining: 'Faltan {n}',
+    publishReq: 'Publica 1 o usa MP/Atoms', featuredReq: 'Top 1% Destacado', creditsWord: 'Créditos',
+    howToReach: {
+      rookie: 'Regístrate o crea tu primer juego/app (0–1 builds)',
+      builder: 'Lanza 2–4 juegos o apps funcionales y pruébalos en vivo',
+      architect: 'Alcanza 5–11 builds y publica en el Arcade o usa multijugador/átomos avanzados',
+      pro_creator: 'Alcanza 12–24 builds y logra 25+ partidas/usos totales',
+      master_studio: 'Alcanza 25–49 builds y 100+ partidas o 5+ remixes (desbloquea Marco Dorado y Destacado)',
+      legend: 'Alcanza 50+ builds y 500+ partidas totales (desbloquea Insignia Fénix Carmesí)',
+      grandmaster: 'Entra al Top 1% de Creadores Virales Destacados de la plataforma',
+    },
+  },
+  fr: {
+    roadmapTitle: 'Feuille de route (7 Rangs)', nextRankGift: 'Cadeau suivant', starterRank: 'Rang Initial', giftSuffix: 'Crédits Offerts', cloudSyncBtn: 'Sync Cloud',
+    builds: 'Builds', plays: 'Parties', remixes: 'Remixes', unlocked: 'Débloqué', current: 'Actuel', locked: 'Verrouillé', remaining: '{n} restants',
+    publishReq: 'Publiez 1 ou MP/Atoms', featuredReq: 'Top 1% Vedette', creditsWord: 'Crédits',
+    howToReach: {
+      rookie: 'Inscrivez-vous ou créez votre premier jeu/app (0–1 builds)',
+      builder: 'Livrez 2–4 jeux ou apps fonctionnels et testez-les en direct',
+      architect: 'Atteignez 5–11 builds et publiez dans l’Arcade ou utilisez multijoueur/atomes avancés',
+      pro_creator: 'Atteignez 12–24 builds et obtenez 25+ parties/utilisations',
+      master_studio: 'Atteignez 25–49 builds et 100+ parties ou 5+ remixes (Cadre Or & Vedette)',
+      legend: 'Atteignez 50+ builds et 500+ parties totales (Badge Phénix Pourpre)',
+      grandmaster: 'Rejoignez le Top 1% des Créateurs Viraux en Vedette',
+    },
+  },
+  it: {
+    roadmapTitle: 'Percorso Creatori (7 Gradi)', nextRankGift: 'Prossimo premio', starterRank: 'Grado Iniziale', giftSuffix: 'Crediti Regalo', cloudSyncBtn: 'Sync Cloud',
+    builds: 'Build', plays: 'Partite', remixes: 'Remix', unlocked: 'Sbloccato', current: 'Attuale', locked: 'Bloccato', remaining: '{n} mancanti',
+    publishReq: 'Pubblica 1 o MP/Atoms', featuredReq: 'Top 1% in Evidenza', creditsWord: 'Crediti',
+    howToReach: {
+      rookie: 'Registrati o crea il tuo primo gioco/app (0–1 build)',
+      builder: 'Rilascia 2–4 giochi o app funzionanti e testali dal vivo',
+      architect: 'Raggiungi 5–11 build e pubblica in Arcade o usa multigiocatore/atomi avanzati',
+      pro_creator: 'Raggiungi 12–24 build e ottieni 25+ partite/utilizzi',
+      master_studio: 'Raggiungi 25–49 build e 100+ partite o 5+ remix (Cornice Oro & Evidenza)',
+      legend: 'Raggiungi 50+ build e 500+ partite totali (Badge Fenice Cremisi)',
+      grandmaster: 'Entra nella Top 1% dei Creatori Virali in Evidenza',
+    },
+  },
+  ru: {
+    roadmapTitle: 'Путь Автора (7 Рангов)', nextRankGift: 'Награда', starterRank: 'Стартовый ранг', giftSuffix: 'Кредитов в подарок', cloudSyncBtn: 'Облако',
+    builds: 'Билды', plays: 'Запуски', remixes: 'Ремиксы', unlocked: 'Открыто', current: 'Текущий', locked: 'Закрыто', remaining: 'Осталось {n}',
+    publishReq: 'Опубликуйте 1 или MP/Atoms', featuredReq: 'Топ-1% Избранных', creditsWord: 'Кредитов',
+    howToReach: {
+      rookie: 'Зарегистрируйтесь или создайте первую игру/приложение (0–1 билдов)',
+      builder: 'Выпустите 2–4 рабочих игры или приложения и проверьте их вживую',
+      architect: 'Достигните 5–11 билдов и опубликуйте в Аркаде или используйте мультиплеер/атомы',
+      pro_creator: 'Достигните 12–24 билдов и наберите 25+ запусков',
+      master_studio: 'Достигните 25–49 билдов и 100+ запусков или 5+ ремиксов (Золотая рамка и Витрина)',
+      legend: 'Достигните 50+ билдов и 500+ запусков (Значок Алого Феникса)',
+      grandmaster: 'Войдите в Топ-1% виральных избранных авторов платформы',
+    },
+  },
+  'pt-BR': {
+    roadmapTitle: 'Roteiro de Criador (7 Níveis)', nextRankGift: 'Próximo prêmio', starterRank: 'Nível Inicial', giftSuffix: 'Créditos de Bônus', cloudSyncBtn: 'Sync Nuvem',
+    builds: 'Builds', plays: 'Jogos', remixes: 'Remixes', unlocked: 'Liberado', current: 'Atual', locked: 'Bloqueado', remaining: 'Faltam {n}',
+    publishReq: 'Publique 1 ou MP/Atoms', featuredReq: 'Top 1% Destaque', creditsWord: 'Créditos',
+    howToReach: {
+      rookie: 'Cadastre-se ou crie seu primeiro jogo/app (0–1 builds)',
+      builder: 'Entregue 2–4 jogos ou apps funcionando e teste ao vivo',
+      architect: 'Alcance 5–11 builds e publique no Arcade ou use multiplayer/átomos avançados',
+      pro_creator: 'Alcance 12–24 builds e conquiste 25+ jogadas/usos totais',
+      master_studio: 'Alcance 25–49 builds e 100+ jogadas ou 5+ remixes (Moldura Dourada e Destaque)',
+      legend: 'Alcance 50+ builds e 500+ jogadas totais (Insígnia Fênix Carmesim)',
+      grandmaster: 'Entre no Top 1% de Criadores Virais em Destaque na plataforma',
+    },
+  },
+  ja: {
+    roadmapTitle: '7段階クリエイターロードマップ', nextRankGift: '次の報酬', starterRank: 'スターター', giftSuffix: 'クレジット贈呈', cloudSyncBtn: 'クラウド同期',
+    builds: '作成数', plays: 'プレイ数', remixes: 'リミックス', unlocked: '解放済', current: '現在', locked: 'ロック中', remaining: 'あと {n}',
+    publishReq: '1件公開またはMP/Atoms使用', featuredReq: 'トップ1% 注目', creditsWord: 'クレジット',
+    howToReach: {
+      rookie: '登録するか最初のゲーム/アプリを作成 (0–1件)',
+      builder: '動作するゲーム/アプリを2–4件公開しライブテスト',
+      architect: '5–11件作成しアーケード公開またはマルチ/高度アトムを使用',
+      pro_creator: '12–24件作成し合計25回以上のプレイ/利用を獲得',
+      master_studio: '25–49件作成し100回以上のプレイまたは5件以上のリミックス (金枠＆注目枠解放)',
+      legend: '50件以上作成し合計500回以上のプレイを獲得 (真紅の不死鳥バッジ解放)',
+      grandmaster: 'プラットフォームのトップ1%注目バイラルクリエイターに到達',
+    },
+  },
+  zh: {
+    roadmapTitle: '7级创作者晋升路线', nextRankGift: '下一奖励', starterRank: '初始段位', giftSuffix: '积分奖励', cloudSyncBtn: '云同步',
+    builds: '构建数', plays: '游玩数', remixes: '改编数', unlocked: '已解锁', current: '当前', locked: '未解锁', remaining: '还差 {n}',
+    publishReq: '发布1个或使用联机/原子', featuredReq: '前1%精选创作者', creditsWord: '积分',
+    howToReach: {
+      rookie: '注册或创建你的第一个游戏/应用（0–1个构建）',
+      builder: '发布2–4个可运行的游戏或应用并在线测试',
+      architect: '达成5–11个构建并发布到街机或使用联机/高级原子',
+      pro_creator: '达成12–24个构建并获得25+总游玩/使用量',
+      master_studio: '达成25–49个构建并获得100+游玩或5+改编（解锁黄金头像框与精选位）',
+      legend: '达成50+构建并获得500+总游玩（解锁绯红凤凰大厅徽章）',
+      grandmaster: '跻身平台前1%精选热门创作者',
+    },
+  },
+  de: {
+    roadmapTitle: '7-Stufen Creator-Roadmap', nextRankGift: 'Nächstes Geschenk', starterRank: 'Start-Rang', giftSuffix: 'Credits Geschenk', cloudSyncBtn: 'Cloud-Sync',
+    builds: 'Builds', plays: 'Plays', remixes: 'Remixes', unlocked: 'Frei', current: 'Aktuell', locked: 'Gesperrt', remaining: 'Noch {n}',
+    publishReq: '1 veröffentlichen oder MP/Atoms', featuredReq: 'Top 1% Featured', creditsWord: 'Credits',
+    howToReach: {
+      rookie: 'Registrieren oder erstes Spiel/App erstellen (0–1 Builds)',
+      builder: '2–4 funktionierende Spiele oder Apps veröffentlichen & live testen',
+      architect: '5–11 Builds erreichen und im Arcade veröffentlichen oder MP/Atoms nutzen',
+      pro_creator: '12–24 Builds erreichen und 25+ Plays/Nutzungen erzielen',
+      master_studio: '25–49 Builds und 100+ Plays oder 5+ Remixes (Gold-Rahmen & Featured-Slot)',
+      legend: '50+ Builds und 500+ Plays erreichen (Crimson-Phoenix Lobby-Badge)',
+      grandmaster: 'Top 1% der Featured Viral Creators auf der Plattform erreichen',
+    },
+  },
+  nl: {
+    roadmapTitle: '7-Stappen Creator Roadmap', nextRankGift: 'Volgend cadeau', starterRank: 'Start-rang', giftSuffix: 'Credits Cadeau', cloudSyncBtn: 'Cloud Sync',
+    builds: 'Builds', plays: 'Plays', remixes: 'Remixes', unlocked: 'Vrij', current: 'Huidig', locked: 'Op slot', remaining: 'Nog {n}',
+    publishReq: 'Publiceer 1 of MP/Atoms', featuredReq: 'Top 1% Uitgelicht', creditsWord: 'Credits',
+    howToReach: {
+      rookie: 'Meld je aan of maak je eerste game/app (0–1 builds)',
+      builder: 'Lanceer 2–4 werkende games of apps en test ze live',
+      architect: 'Bereik 5–11 builds en publiceer in de Arcade of gebruik MP/geavanceerde atoms',
+      pro_creator: 'Bereik 12–24 builds en verdien 25+ totale plays/uses',
+      master_studio: 'Bereik 25–49 builds en 100+ plays of 5+ remixes (Gouden kader & Featured-plek)',
+      legend: 'Bereik 50+ builds en 500+ plays (Crimson Phoenix Lobby-badge)',
+      grandmaster: 'Bereik Top 1% Featured Viral Creators op het platform',
+    },
+  },
 };
 
 function CreatorRankBadge({
@@ -1833,6 +1992,15 @@ export default function App() {
   const [puterAuthBusy, setPuterAuthBusy] = useState<boolean>(false);
   const [puterAuthError, setPuterAuthError] = useState<string>('');
   const [puterAuthPrompted, setPuterAuthPrompted] = useState<boolean>(false);
+  const [kiloAuth, setKiloAuth] = useState<KiloAuthState>(() => getKiloAuthState());
+  const [showKiloModal, setShowKiloModal] = useState<boolean>(false);
+  const [kiloKeyInput, setKiloKeyInput] = useState<string>('');
+  const [kiloBusy, setKiloBusy] = useState<boolean>(false);
+  const [kiloError, setKiloError] = useState<string>('');
+  const [kiloBannerDismissed, setKiloBannerDismissed] = useState<boolean>(false);
+  const [puterHostingBusy, setPuterHostingBusy] = useState<boolean>(false);
+  const [puterHostedUrl, setPuterHostedUrl] = useState<string>('');
+  const [puterHostedError, setPuterHostedError] = useState<string>('');
   const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
@@ -2757,11 +2925,8 @@ export default function App() {
 
   // Homepage prompt box: route to app by default, or game when requested
   const handleBuildFromLanding = (landingPrompt: string, attachments?: PromptAttachment[]) => {
-    if (!isPuterAccountVerifiedRef.current) {
-      pendingAfterAuthRef.current = { kind: 'landing', prompt: landingPrompt, attachments };
-      setPuterAuthPrompted(true);
-      return;
-    }
+    // Guest-first frictionless Day-1 builds powered by daily-resetting Cloudflare /api/chat.
+    // Puter.js sign-in is strictly optional (top bar Cloud Sync button).
     const storedByok = getStoredByokConfig();
     const hasPersonalExternalKey = Boolean(storedByok && storedByok.provider !== 'kilo');
     const landingCost = calculatePromptCost(landingPrompt, {
@@ -3014,11 +3179,6 @@ export default function App() {
       options?: RunGenerationOptions
     ): Promise<RunGenerationResult> => {
       if (!creationType || generationAbortRef.current) return { ok: false, error: 'Builder is busy.' };
-      if (!isPuterAccountVerifiedRef.current) {
-        pendingAfterAuthRef.current = { kind: 'build', prompt: genPrompt, attachments, options };
-        setPuterAuthPrompted(true);
-        return { ok: false, error: 'Sign in with Puter.js required.' };
-      }
 
       const storedByok = getStoredByokConfig();
       const hasExternalByok = Boolean(storedByok && storedByok.provider !== 'kilo');
@@ -3491,11 +3651,6 @@ export default function App() {
       existingMission?: DirectorMissionState
     ) => {
       const mode: 'app' | 'game' = creationType === 'game' ? 'game' : 'app';
-      if (!isPuterAccountVerifiedRef.current) {
-        pendingAfterAuthRef.current = { kind: 'build', prompt: fullPrompt, attachments };
-        setPuterAuthPrompted(true);
-        return;
-      }
 
       const storedByok = getStoredByokConfig();
       const hasExternalByok = Boolean(storedByok && storedByok.provider !== 'kilo');
@@ -3918,11 +4073,6 @@ export default function App() {
     async (planPrompt: string) => {
       const trimmed = planPrompt.trim();
       if (!trimmed || !creationType || planAbortRef.current) return;
-      if (!isPuterAccountVerifiedRef.current) {
-        pendingAfterAuthRef.current = { kind: 'plan', prompt: trimmed };
-        setPuterAuthPrompted(true);
-        return;
-      }
 
       const controller = new AbortController();
       planAbortRef.current = controller;
@@ -4764,11 +4914,13 @@ export default function App() {
     typeof window !== 'undefined' &&
     window.self === window.top &&
     !window.location.hostname.includes('scf.usercontent.goog');
+  void isOutsideAiStudioIframe;
+  // Optional Cloud Sync modal: NEVER block Day-1 entry or building; open only when explicitly clicked in top bar.
   const showMandatoryPuterGate =
     !isPuterAccountVerified &&
     !resolvingSharedApp &&
     !fullScreenPlayerApp &&
-    (isOutsideAiStudioIframe || puterAuthPrompted);
+    puterAuthPrompted;
 
   const unstoppableCostEstimate = useMemo(
     () =>
@@ -4784,6 +4936,36 @@ export default function App() {
     const onChange = () => setIsFullscreen(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  useEffect(() => {
+    const syncKilo = () => {
+      const next = getKiloAuthState();
+      setKiloAuth(next);
+      // Persist non-secret session metadata per user in puter.kv (0 AI tokens)
+      const pw = (typeof window !== 'undefined' ? window : undefined) as
+        | { puter?: { kv?: { set?: (k: string, v: string) => Promise<unknown> } } }
+        | undefined;
+      if (pw?.puter?.kv?.set) {
+        const meta = JSON.stringify({
+          mode: next.mode,
+          accountLabel: next.accountLabel || '',
+          connected: next.mode !== 'anonymous',
+          updatedAt: Date.now(),
+        });
+        void pw.puter.kv.set('endlock_kilo_status_v1', meta).catch(() => {});
+      }
+    };
+    const unsub = subscribeKiloAuthUpdates(syncKilo);
+    const onAuthRequired = () => {
+      setKiloError('Connect your free Kilo AI account to generate games & apps on your own Kilo token bucket.');
+      setShowKiloModal(true);
+    };
+    window.addEventListener(KILO_AUTH_REQUIRED_EVENT, onAuthRequired);
+    return () => {
+      unsub();
+      window.removeEventListener(KILO_AUTH_REQUIRED_EVENT, onAuthRequired);
+    };
   }, []);
 
   // Live elapsed timer for Unstoppable Engine builds
@@ -4877,11 +5059,6 @@ export default function App() {
           setUnstoppableError(ruleViolation);
           return;
         }
-      }
-      if (!isPuterAccountVerifiedRef.current) {
-        pendingAfterAuthRef.current = { kind: 'unstoppable' };
-        setPuterAuthPrompted(true);
-        return;
       }
 
       const storedByok = getStoredByokConfig();
@@ -5428,6 +5605,216 @@ export default function App() {
     );
   }
 
+  const isKiloConnected = kiloAuth.mode !== 'anonymous' && Boolean(kiloAuth.token);
+
+  const handleKiloOAuthConnect = async () => {
+    if (kiloBusy) return;
+    setKiloError('');
+    setKiloBusy(true);
+    try {
+      const next = await signInWithKiloOAuth();
+      setKiloAuth(next);
+      setShowKiloModal(false);
+    } catch (err) {
+      setKiloError(err instanceof Error ? err.message : 'Could not complete Kilo AI sign-in.');
+    } finally {
+      setKiloBusy(false);
+    }
+  };
+
+  const handleKiloManualKeySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (kiloBusy) return;
+    const trimmed = kiloKeyInput.trim();
+    if (!trimmed || trimmed.toLowerCase() === 'anonymous') {
+      setKiloError('Please paste a valid personal Kilo AI API key from https://kilo.ai.');
+      return;
+    }
+    setKiloError('');
+    setKiloBusy(true);
+    try {
+      // Verify directly against Kilo AI Gateway from the browser (zero server AI load)
+      const res = await fetch(KILO_DIRECT_GATEWAY_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${trimmed}`,
+          'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://endlock.ai',
+          'X-Title': 'Endlock AI Studio',
+        },
+        body: JSON.stringify({
+          model: 'kilo-auto/free',
+          messages: [{ role: 'user', content: 'ok' }],
+          max_tokens: 1,
+          stream: false,
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(
+          res.status === 401 || res.status === 403
+            ? 'Invalid or revoked Kilo AI key. Please check your key at https://kilo.ai.'
+            : `Kilo AI returned HTTP ${res.status}. Please check your account at https://kilo.ai.`
+        );
+      }
+      setStoredManualKiloKey(trimmed);
+      setKiloKeyInput('');
+      setKiloAuth(getKiloAuthState());
+      setShowKiloModal(false);
+    } catch (err) {
+      setKiloError(err instanceof Error ? err.message : 'Could not verify Kilo AI key.');
+    } finally {
+      setKiloBusy(false);
+    }
+  };
+
+  const handleKiloDisconnect = async () => {
+    setKiloError('');
+    clearStoredManualKiloKey();
+    await signOutKiloOAuth().catch(() => {});
+    setKiloAuth(getKiloAuthState());
+  };
+
+  const handleHostLiveOnPuter = async () => {
+    if (puterHostingBusy || !gameCode.trim()) return;
+    setPuterHostedError('');
+    setPuterHostingBusy(true);
+    try {
+      const slug = (prompt || 'endlock-project').slice(0, 32);
+      const res = await publishProjectToPuterHosting(gameCode, slug);
+      if (res.ok && res.url) {
+        setPuterHostedUrl(res.url);
+      } else {
+        setPuterHostedError(res.error || 'Could not publish via Puter Hosting.');
+      }
+    } finally {
+      setPuterHostingBusy(false);
+    }
+  };
+
+  const renderKiloConnectModal = () => {
+    if (!showKiloModal) return null;
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="kilo-direct-connect-title"
+        className="fixed inset-0 z-[96] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
+      >
+        <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl shadow-slate-950/25 sm:p-7">
+          <div className="mb-4 flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 shadow-md shadow-amber-500/25">
+                <Zap size={20} className="text-white" fill="currentColor" />
+              </div>
+              <div className="min-w-0">
+                <h2 id="kilo-direct-connect-title" className="text-base font-extrabold tracking-tight text-slate-900">
+                  {isKiloConnected ? '⚡ Kilo AI Connected' : '⚡ Connect Your Free Kilo AI Account'}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                  Every creator runs on their own Kilo AI token bucket (GLM-5, DeepSeek V4.1, Qwen-Coder, Kimi K2) directly from the browser. Zero server AI bill.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowKiloModal(false)}
+              aria-label="Close Kilo AI dialog"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          {isKiloConnected && (
+            <div className="mb-4 flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs">
+              <div className="min-w-0">
+                <div className="font-bold text-emerald-900">
+                  {kiloAuth.mode === 'oauth' ? 'OAuth Connected' : 'Personal Key Connected'}
+                </div>
+                <div className="truncate text-[11px] text-emerald-700">
+                  {kiloAuth.accountLabel || 'Kilo Account'} {kiloAuth.maskedKey ? `(${kiloAuth.maskedKey})` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleKiloDisconnect()}
+                className="shrink-0 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+              >
+                Disconnect
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={kiloBusy}
+            onClick={() => void handleKiloOAuthConnect()}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-sm font-bold text-white shadow-md transition-all hover:bg-slate-800 disabled:opacity-60"
+          >
+            {kiloBusy ? <Loader2 size={15} className="animate-spin" /> : <Zap size={15} className="text-amber-400" fill="currentColor" />}
+            <span>{isKiloConnected ? 'Switch Kilo AI Account (OAuth)' : 'Continue with Free Kilo AI'}</span>
+          </button>
+
+          <div className="my-4 flex items-center gap-3">
+            <div className="h-px flex-1 bg-slate-200" />
+            <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+              or paste personal kilo key
+            </span>
+            <div className="h-px flex-1 bg-slate-200" />
+          </div>
+
+          <form onSubmit={e => void handleKiloManualKeySubmit(e)} className="space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="kilo-direct-api-key" className="font-bold text-slate-800">
+                Personal Kilo AI Key
+              </label>
+              <a
+                href="https://kilo.ai"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-indigo-600 hover:underline"
+              >
+                Get free key at kilo.ai ↗
+              </a>
+            </div>
+            <input
+              id="kilo-direct-api-key"
+              type="password"
+              value={kiloKeyInput}
+              onChange={e => {
+                setKiloKeyInput(e.target.value);
+                if (kiloError) setKiloError('');
+              }}
+              placeholder="Paste Kilo AI API key..."
+              autoComplete="off"
+              spellCheck={false}
+              disabled={kiloBusy}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-amber-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-400/20"
+            />
+            <button
+              type="submit"
+              disabled={kiloBusy}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-all hover:brightness-110 disabled:opacity-60"
+            >
+              {kiloBusy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+              <span>{kiloBusy ? 'Verifying directly with Kilo AI...' : 'Verify & Connect Directly'}</span>
+            </button>
+          </form>
+
+          {kiloError && (
+            <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+              {kiloError}
+            </p>
+          )}
+
+          <p className="mt-3.5 text-center text-[11px] leading-relaxed text-slate-500">
+            Stored only in your browser &amp; optional private Puter.kv vault. Never sent to our server.
+          </p>
+        </div>
+      </div>
+    );
+  };
+
   const renderPuterAuthGate = () => {
     if (!showMandatoryPuterGate) return null;
     const isEmailValid = isValidRealEmail(puterEmailInput);
@@ -5440,23 +5827,31 @@ export default function App() {
         className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm"
       >
         <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl shadow-slate-900/15 sm:p-8">
-          <div className="mb-5 flex items-start gap-3.5">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 via-violet-600 to-cyan-500 shadow-md shadow-indigo-500/20">
-              <ShieldCheck size={22} className="text-white" />
+          <div className="mb-5 flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 via-violet-600 to-cyan-500 shadow-md shadow-indigo-500/20">
+                <ShieldCheck size={22} className="text-white" />
+              </div>
+              <div className="min-w-0">
+                <h2
+                  id="puter-mandatory-signin-title"
+                  className="text-lg font-extrabold tracking-tight text-slate-900"
+                >
+                  ☁️ Optional Cloud Sync (Puter.js)
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                  Kilo AI builds directly from your own browser session (0 AI tokens used on Puter). Connect Puter.js anytime for cloud saves (puter.kv), file uploads (puter.fs), and live hosted game/app URLs (puter.hosting).
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h2
-                id="puter-mandatory-signin-title"
-                className="text-lg font-extrabold tracking-tight text-slate-900"
-              >
-                {isFirstDayOnboarding ? 'Welcome to Endlock AI' : 'Sign in with Puter.js to Build'}
-              </h2>
-              <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                {isFirstDayOnboarding
-                  ? 'One-time setup: choose your language and connect your Puter.js account with a real email. We will remember this on every future visit.'
-                  : 'Enter your real email address and connect your Puter.js account to unlock App Builder and Unstoppable Engine.'}
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={() => setPuterAuthPrompted(false)}
+              aria-label="Close Cloud Sync dialog"
+              className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X size={16} />
+            </button>
           </div>
 
           <form onSubmit={e => void handlePuterSignIn(e)} className="space-y-4">
@@ -5548,7 +5943,7 @@ export default function App() {
           <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] font-medium text-emerald-800">
             <Zap size={14} className="shrink-0 text-emerald-600" fill="currentColor" />
             <span>
-              Powered by Puter.js AI. Account verification is required before generating projects.
+              Optional Puter.js cloud storage &amp; textures. Guests can close this dialog and build right away.
             </span>
           </div>
         </div>
@@ -5949,15 +6344,15 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Full 7-Tier Roadmap */}
-                  <ul className="mt-3 space-y-1">
+                  {/* Full 7-Tier Roadmap with Credit Gift Badges & How-to-Reach Subtitles */}
+                  <ul className="mt-3 max-h-80 space-y-1.5 overflow-y-auto pe-0.5">
                     {CREATOR_RANK_TIERS.map(tier => {
                       const isUnlocked = tier.order <= creatorRankEval.tier.order;
                       const isCurrent = tier.id === creatorRankEval.tier.id;
                       return (
                         <li
                           key={tier.id}
-                          className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-[11px] transition-colors ${
+                          className={`rounded-lg border px-2.5 py-2 text-[11px] transition-colors ${
                             isCurrent
                               ? isDarkNav
                                 ? 'border-cyan-400/50 bg-slate-800/90'
@@ -5967,37 +6362,46 @@ export default function App() {
                                   ? 'border-slate-800/80 bg-slate-900/50'
                                   : 'border-slate-100 bg-slate-50/70'
                                 : isDarkNav
-                                  ? 'border-transparent opacity-60'
-                                  : 'border-transparent opacity-65'
+                                  ? 'border-slate-800/40 bg-slate-900/25 opacity-75'
+                                  : 'border-slate-100/80 bg-white/60 opacity-80'
                           }`}
                         >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            {isUnlocked ? (
-                              <CheckCircle2 size={12} className="shrink-0 text-emerald-500" />
-                            ) : (
-                              <Lock size={11} className="shrink-0 opacity-55" />
-                            )}
-                            <span
-                              aria-hidden="true"
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: tier.colorHex }}
-                            />
-                            <span className="truncate font-bold">
-                              {tier.emoji} {parity.ranks[tier.id]}
-                            </span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {isCurrent && (
-                              <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-extrabold uppercase text-emerald-500">
-                                {rm.current}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {isUnlocked ? (
+                                <CheckCircle2 size={12} className="shrink-0 text-emerald-500" />
+                              ) : (
+                                <Lock size={11} className="shrink-0 opacity-55" />
+                              )}
+                              <span
+                                aria-hidden="true"
+                                className="h-2 w-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: tier.colorHex }}
+                              />
+                              <span className="truncate font-bold">
+                                {tier.order + 1}. {tier.emoji} {parity.ranks[tier.id]}
                               </span>
-                            )}
-                            {tier.rewardCredits > 0 && (
-                              <span className={`font-extrabold tabular-nums text-[10px] ${isUnlocked ? 'text-emerald-500' : 'text-amber-500'}`}>
-                                +{tier.rewardCredits} ⚡
-                              </span>
-                            )}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {isCurrent && (
+                                <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[8.5px] font-extrabold uppercase text-emerald-500">
+                                  {rm.current}
+                                </span>
+                              )}
+                              {tier.rewardCredits > 0 ? (
+                                <span className={`rounded-full px-1.5 py-0.5 font-extrabold tabular-nums text-[9.5px] ${isUnlocked ? 'bg-emerald-500/15 text-emerald-500' : 'bg-amber-500/15 text-amber-500'}`}>
+                                  +{tier.rewardCredits} {rm.giftSuffix}
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-slate-500/15 px-1.5 py-0.5 text-[9.5px] font-bold opacity-80">
+                                  {rm.starterRank}
+                                </span>
+                              )}
+                            </div>
                           </div>
+                          <p className={`mt-1 ps-5 text-[10px] leading-snug ${isDarkNav ? 'text-slate-400' : 'text-slate-500'}`}>
+                            {rm.howToReach[tier.id]}
+                          </p>
                         </li>
                       );
                     })}
@@ -6051,16 +6455,43 @@ export default function App() {
             <button
               type="button"
               onClick={() => setPuterAuthPrompted(true)}
+              title="Optional Puter.js cloud sync & cross-device saves"
               className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-bold transition-all hover:brightness-110 ${
                 isDarkNav
                   ? 'bg-gradient-to-r from-rose-500 via-amber-500 to-emerald-500 text-slate-950'
                   : 'bg-indigo-600 text-white hover:bg-indigo-700'
               }`}
             >
-              <LogIn size={12} />
-              <span>Sign In</span>
+              <span>☁️ {(RANK_ROADMAP_I18N[language] || RANK_ROADMAP_I18N.en).cloudSyncBtn}</span>
             </button>
           )}
+
+          {/* Persistent Kilo AI Connected / Switch Account Pill */}
+          <button
+            type="button"
+            onClick={() => setShowKiloModal(true)}
+            title={
+              isKiloConnected
+                ? `Kilo AI connected (${kiloAuth.accountLabel || 'Kilo Account'}) — click to switch account`
+                : 'Connect your free Kilo AI account to generate games & apps'
+            }
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-all ${
+              isKiloConnected
+                ? isDarkNav
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                : isDarkNav
+                  ? 'border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                  : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+            }`}
+          >
+            <Zap size={12} className={isKiloConnected ? 'text-emerald-500' : 'text-amber-500'} fill="currentColor" />
+            <span>
+              {isKiloConnected
+                ? 'Kilo AI Connected'
+                : 'Connect Free Kilo AI'}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -6212,6 +6643,7 @@ export default function App() {
             }}
           />
         </div>
+        {renderKiloConnectModal()}
         {renderPuterAuthGate()}
         {renderChangePuterEmailModal()}
         <WelcomeModal
@@ -7843,6 +8275,74 @@ export default function App() {
 
         {/* Workspace — right 65% */}
         <main ref={workspaceRef} className="flex h-full w-[65%] flex-col overflow-hidden bg-[#F8FAFC] text-slate-900">
+          {/* Prominent Kilo AI Entry Banner inside Live Studio Workspace */}
+          {!isKiloConnected && !kiloBannerDismissed && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-gradient-to-r from-amber-50 via-orange-50 to-rose-50 px-3.5 py-2 text-xs text-amber-950">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-white">
+                  <Zap size={13} fill="currentColor" />
+                </span>
+                <span className="font-semibold">
+                  Connect Your Free Kilo AI Account (GLM-5, DeepSeek, Qwen-Coder, Kimi) — runs directly on your own token bucket with zero server bill.
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowKiloModal(true)}
+                  className="rounded-lg bg-slate-900 px-3 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
+                >
+                  ⚡ Connect Kilo AI
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setKiloBannerDismissed(true)}
+                  aria-label="Dismiss Kilo AI banner"
+                  className="rounded-lg p-1 text-amber-700 hover:bg-amber-100"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {puterHostedUrl && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs text-emerald-900">
+              <span className="truncate font-semibold">
+                Live Puter Hosting URL:{' '}
+                <a href={puterHostedUrl} target="_blank" rel="noopener noreferrer" className="underline">
+                  {puterHostedUrl}
+                </a>
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void navigator.clipboard?.writeText(puterHostedUrl)}
+                  className="rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                >
+                  Copy URL
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPuterHostedUrl('')}
+                  aria-label="Dismiss hosted URL"
+                  className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {puterHostedError && (
+            <div className="flex items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-3.5 py-1.5 text-xs text-red-800">
+              <span className="truncate">{puterHostedError}</span>
+              <button type="button" onClick={() => setPuterHostedError('')} className="rounded p-0.5 hover:bg-red-100">
+                <X size={12} />
+              </button>
+            </div>
+          )}
+
           {/* Workspace toolbar */}
           <div className="relative z-20 flex flex-wrap shrink-0 items-center gap-2 border-b border-slate-200 bg-white/95 px-3 py-2 backdrop-blur-md">
             <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 p-0.5">
@@ -7871,6 +8371,19 @@ export default function App() {
                 )}
               </button>
             </div>
+
+            {hasGenerated && gameCode.trim().length > 0 && (
+              <button
+                type="button"
+                disabled={puterHostingBusy}
+                onClick={() => void handleHostLiveOnPuter()}
+                title="Publish live shareable URL via Puter.js Hosting (0 AI tokens)"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-cyan-200 bg-cyan-50 px-2.5 py-1.5 text-xs font-bold text-cyan-800 transition-colors hover:bg-cyan-100 disabled:opacity-60"
+              >
+                {puterHostingBusy ? <Loader2 size={12} className="animate-spin" /> : <Globe size={12} />}
+                <span className="hidden md:inline">{puterHostingBusy ? 'Hosting...' : 'Host Live'}</span>
+              </button>
+            )}
 
             {activeTab === 'build' && workspaceView === 'preview' && (
               <div ref={deviceMenuRef} className="relative">
@@ -8826,10 +9339,11 @@ export default function App() {
         onFixAll={handleFixAllBuildIssues}
         fixSummary={buildHealthFixSummary}
       />
+      {renderKiloConnectModal()}
       {renderPuterAuthGate()}
       {renderChangePuterEmailModal()}
       <WelcomeModal
-        open={showWelcome && !hasCompletedOnboarding && !showMandatoryPuterGate && isPuterAccountVerified && !resolvingSharedApp && !fullScreenPlayerApp}
+        open={showWelcome && !hasCompletedOnboarding && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp}
         onLaunchDemo={handleLaunchDemoShowreel}
       />
       <InfoSafetyModal
@@ -8837,7 +9351,7 @@ export default function App() {
         onClose={() => setShowInfoSafetyModal(false)}
       />
       <StudioGuidedTour
-        active={isPuterAccountVerified && !showMandatoryPuterGate && (!showWelcome || hasCompletedOnboarding) && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
+        active={!showMandatoryPuterGate && (!showWelcome || hasCompletedOnboarding) && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
         replayNonce={tourReplayNonce}
         studioSection={studioSection}
         onSwitchSection={handleSwitchStudioSection}

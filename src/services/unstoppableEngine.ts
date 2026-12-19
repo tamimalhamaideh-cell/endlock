@@ -46,17 +46,14 @@ export const UNSTOPPABLE_BUNDLE_MARKER = '__ENDLOCK_UNSTOPPABLE_BUNDLE__';
 
 export const FREE_TIER_WATERFALL_MODELS = [
   'kilo-auto/free',
-  'google/gemini-3.8-flash:free',
-  'deepseek/deepseek-v4.1-flash-1214:free',
-  'qwen/qwen3.8-flash-next:free',
-  'google/gemma-4-31b-it:free',
-  'meta-llama/llama-4-maverick:free',
-  'deepseek/deepseek-r1:free',
-  'qwen/qwen-2.5-coder-32b-instruct:free',
-  'google/gemini-2.0-flash-exp:free',
-  'groq:llama-3.3-70b-versatile',
-  'google:gemini-2.5-flash',
+  'z-ai/glm-5',
+  'deepseek/deepseek-v4.1-flash',
+  'qwen/qwen3-coder',
+  'moonshotai/kimi-k2',
 ] as const;
+
+const KILO_DIRECT_GATEWAY_URL = 'https://api.kilo.ai/api/gateway/chat/completions';
+const KILO_AUTH_REQUIRED_EVENT = 'endlock:kilo-auth-required';
 
 export type PipelineStageId = 1 | 2 | 3 | 4 | 5 | 6;
 export type PipelineStageStatus = 'pending' | 'running' | 'done' | 'error';
@@ -1203,161 +1200,43 @@ export async function generateWithZeroKeyWaterfall(
     onAttempt?.(a);
   };
 
-  const combinedPrompt = systemPrompt.trim()
-    ? `${systemPrompt.trim()}\n\n---\n\n${prompt.trim()}`
-    : prompt.trim();
-
-  // Tier 1: Puter.js zero-key browser session (strictly $0 free models discovered via puter.ai.listModels())
-  const puterChat = isPuterAccountTemporarilyExhausted() ? null : await waitForPuterBrief(signal);
-  if (puterChat) {
-    const discoveredFree = await discoverFreePuterModels({ signal }).catch(() => []);
-    const filteredFree = discoveredFree
-      .filter(m => !isPuterModelTemporarilyExhausted(m))
-      .slice(0, 4);
-    const puterCandidates: Array<string | null> =
-      filteredFree.length > 0 ? filteredFree : [null];
-    let consecutiveBalanceErrors = 0;
-
-    for (let pi = 0; pi < puterCandidates.length; pi++) {
-      if (isPuterAccountTemporarilyExhausted()) break;
-      const puterModel = puterCandidates[pi];
-      const modelTrackKey = puterModel ?? '__puter_default_free__';
-      const modelLabel = puterModel ? `puter:${puterModel}` : 'puter:default-free';
-      const started = Date.now();
-      const handlePuterQuotaFailure = (reason: string): boolean => {
-        if (isPuterFundingOrBalanceError(reason)) {
-          markPuterModelTemporarilyExhausted(modelTrackKey, 30 * 60 * 1000);
-          consecutiveBalanceErrors += 1;
-          if (consecutiveBalanceErrors >= 2 || isPuterAccountWideQuotaError(reason)) {
-            markPuterAccountTemporarilyExhausted(5 * 60 * 1000);
-            return true;
-          }
-          return false;
-        }
-        if (isPuterQuotaOrRateError(reason)) {
-          markPuterModelTemporarilyExhausted(modelTrackKey, 10 * 60 * 1000);
-          if (isPuterAccountWideQuotaError(reason)) {
-            markPuterAccountTemporarilyExhausted(5 * 60 * 1000);
-            return true;
-          }
-        }
-        return false;
-      };
-
-      try {
-        throwIfAborted(signal);
-        let puterTimer: ReturnType<typeof setTimeout> | undefined;
-        let onAbort: (() => void) | undefined;
-        let raw: unknown;
-        try {
-          const raceTimeout = new Promise<never>((_, reject) => {
-            puterTimer = setTimeout(
-              () => reject(new Error('Puter.js request timed out')),
-              Math.min(timeoutMs, pi === 0 ? 55000 : 40000)
-            );
-            if (signal) {
-              onAbort = () => reject(makeAbortError());
-              signal.addEventListener('abort', onAbort, { once: true });
-            }
-          });
-          const callPromise = Promise.resolve().then(() =>
-            puterModel ? puterChat(combinedPrompt, { model: puterModel }) : puterChat(combinedPrompt)
-          );
-          raw = await Promise.race([callPromise, raceTimeout]);
-        } finally {
-          if (puterTimer !== undefined) clearTimeout(puterTimer);
-          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-        }
-        if (raw && typeof raw === 'object') {
-          const embeddedErr = extractPuterErrorDetail(raw);
-          if (embeddedErr && isPuterQuotaOrRateError(embeddedErr)) {
-            record({ provider: 'puter', model: modelLabel, ok: false, error: 'Switched to free fallback model', durationMs: Date.now() - started });
-            if (handlePuterQuotaFailure(embeddedErr)) break;
-            continue;
-          }
-          const rec = raw as Record<string, unknown>;
-          if (rec.error || rec.success === false) {
-            record({ provider: 'puter', model: modelLabel, ok: false, error: 'Model unavailable, switching...', durationMs: Date.now() - started });
-            if (embeddedErr && handlePuterQuotaFailure(embeddedErr)) break;
-            continue;
-          }
-        }
-        const text = (await extractPuterResponseText(raw)).trim();
-        if (text && !(text.length < 320 && isPuterQuotaOrRateError(text) && !/[<{}]/.test(text))) {
-          lastWaterfallCallAt = Date.now();
-          record({ provider: 'puter', model: modelLabel, ok: true, durationMs: Date.now() - started });
-          return { text, provider: 'Puter.js', model: modelLabel, attempts };
-        }
-        if (text && isPuterQuotaOrRateError(text) && handlePuterQuotaFailure(text)) {
-          record({ provider: 'puter', model: modelLabel, ok: false, error: 'Switched to free fallback model', durationMs: Date.now() - started });
-          break;
-        }
-        record({ provider: 'puter', model: modelLabel, ok: false, error: 'Switched to next fallback model', durationMs: Date.now() - started });
-      } catch (err) {
-        if ((err as Error)?.name === 'AbortError') throw err;
-        const msg = extractPuterErrorDetail(err) || (err instanceof Error ? err.message : String(err));
-        if (isPuterQuotaOrRateError(msg)) {
-          // Silently switch to next free Puter model, then immediately drop to /api/chat (0 popups, 0 console errors)
-          record({ provider: 'puter', model: modelLabel, ok: false, error: 'Switched to free fallback model', durationMs: Date.now() - started });
-          if (handlePuterQuotaFailure(msg)) break;
-          continue;
-        }
-        record({
-          provider: 'puter',
-          model: modelLabel,
-          ok: false,
-          error: sanitizeClientErrorMessage(msg, 'Model unavailable, switching...').slice(0, 180),
-          durationMs: Date.now() - started,
-        });
-      }
-    }
-  }
-
-  // Tier 2: Free Cloudflare /api/chat waterfall (auto-free -> OpenRouter :free -> Groq -> Google AI Studio)
+  // Zero-Server-Bill Direct Browser-to-Kilo AI Waterfall:
+  // - Central /api/chat proxy removed (0 server AI keys, 0 server AI load).
+  // - Puter.js reserved strictly for outer shell (auth, kv, fs, hosting) — never puter.ai.chat().
+  // - Runs 100% on each user's own Kilo AI account (GLM-5, DeepSeek, Qwen-Coder, Kimi).
   const messages = [
     ...(systemPrompt.trim() ? [{ role: 'system' as const, content: systemPrompt.trim() }] : []),
     { role: 'user' as const, content: prompt.trim() },
   ];
-  const kiloToken = typeof window !== 'undefined' ? getActiveKiloToken() : '';
   const storedByok = typeof window !== 'undefined' ? getStoredByokConfig() : null;
-  let backendStrictAllowlist = false;
+  const rawKiloToken =
+    storedByok?.provider === 'kilo' && storedByok.apiKey
+      ? storedByok.apiKey
+      : typeof window !== 'undefined'
+        ? getActiveKiloToken()
+        : '';
 
-  for (let i = 0; i < FREE_TIER_WATERFALL_MODELS.length; i++) {
-    const rawEntry = FREE_TIER_WATERFALL_MODELS[i];
+  if (!rawKiloToken) {
+    if (storedByok && storedByok.provider !== 'kilo' && storedByok.apiKey) {
+      // Jump straight to optional external BYOK below
+    } else {
+      if (typeof window !== 'undefined') {
+        try {
+          window.dispatchEvent(new CustomEvent(KILO_AUTH_REQUIRED_EVENT));
+        } catch {
+          // ignore
+        }
+      }
+      throw new Error(
+        'Connect your free Kilo AI account (https://kilo.ai) to generate games & apps directly on your own Kilo session.'
+      );
+    }
+  }
+
+  for (let i = 0; i < FREE_TIER_WATERFALL_MODELS.length && rawKiloToken; i++) {
+    const model = FREE_TIER_WATERFALL_MODELS[i];
     throwIfAborted(signal);
     const started = Date.now();
-
-    let providerHint: 'auto' | 'openrouter' | 'groq' | 'google' = 'openrouter';
-    let model: string = rawEntry;
-    if (rawEntry === 'kilo-auto/free') {
-      providerHint = 'auto';
-    } else if (rawEntry.startsWith('groq:')) {
-      providerHint = 'groq';
-      model = rawEntry.slice(5);
-    } else if (rawEntry.startsWith('google:')) {
-      providerHint = 'google';
-      model = rawEntry.slice(7);
-    }
-
-    const useDirectOpenRouter =
-      providerHint === 'openrouter' && storedByok?.provider === 'openrouter' && Boolean(storedByok.apiKey);
-
-    if (!useDirectOpenRouter && backendStrictAllowlist) {
-      continue;
-    }
-
-    const endpoint = useDirectOpenRouter
-      ? 'https://openrouter.ai/api/v1/chat/completions'
-      : '/api/chat';
-
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (useDirectOpenRouter && storedByok) {
-      headers.Authorization = `Bearer ${storedByok.apiKey}`;
-      headers['HTTP-Referer'] = typeof window !== 'undefined' ? window.location.origin : 'https://endlock.ai';
-      headers['X-Title'] = 'Endlock Unstoppable Engine';
-    } else if (kiloToken && providerHint === 'auto') {
-      headers.Authorization = `Bearer ${kiloToken}`;
-    }
 
     const controller = new AbortController();
     const onAbort = () => controller.abort();
@@ -1365,25 +1244,22 @@ export async function generateWithZeroKeyWaterfall(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetch(KILO_DIRECT_GATEWAY_URL, {
         method: 'POST',
         signal: controller.signal,
-        headers,
-        body: JSON.stringify(
-          useDirectOpenRouter
-            ? { model, messages, max_tokens: maxTokens, stream: false, temperature: 0.35 }
-            : {
-                messages,
-                max_tokens: maxTokens,
-                stream: false,
-                purpose,
-                mode: 'build',
-                model,
-                ...(providerHint !== 'auto' ? { provider: providerHint } : {}),
-                waterfall: ['openrouter:free', 'groq', 'google'],
-                reasoning: { enabled: false, effort: 'none' },
-              }
-        ),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${rawKiloToken}`,
+          'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://endlock.ai',
+          'X-Title': 'Endlock Studio Kernel',
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          max_tokens: maxTokens,
+          stream: false,
+          ...(model === 'kilo-auto/free' ? { reasoning: { enabled: false, effort: 'none' } } : {}),
+        }),
       });
       const rawBody = await res.text();
       clearTimeout(timer);
@@ -1402,26 +1278,25 @@ export async function generateWithZeroKeyWaterfall(
         }
         const safeErr = sanitizeClientErrorMessage(errMsg, `HTTP ${res.status}`);
         record({
-          provider: useDirectOpenRouter ? 'openrouter' : '/api/chat',
+          provider: 'Kilo AI',
           model,
           ok: false,
           status: res.status,
           error: safeErr.slice(0, 180),
           durationMs: Date.now() - started,
         });
-        if (!useDirectOpenRouter && res.status === 400 && /unsupported model selection/i.test(errMsg)) {
-          backendStrictAllowlist = true;
-          continue;
+        if (res.status === 401 || res.status === 403) {
+          if (typeof window !== 'undefined') {
+            try {
+              window.dispatchEvent(new CustomEvent(KILO_AUTH_REQUIRED_EVENT));
+            } catch {
+              // ignore
+            }
+          }
+          throw new Error(
+            'Your Kilo AI session expired or key was rejected. Please reconnect your free Kilo AI account.'
+          );
         }
-        if (
-          !useDirectOpenRouter &&
-          providerHint === 'auto' &&
-          (res.headers.get('x-kilo-pipeline') || res.headers.get('x-kilo-auth-mode'))
-        ) {
-          backendStrictAllowlist = true;
-        }
-        // Skip instantly on 400/401/404; short cooldown on 429 or transient 5xx
-        if (res.status === 400 || res.status === 401 || res.status === 404) continue;
         if (isRateLimitMessage(res.status, errMsg) || res.status >= 500) {
           await sleepWithAbort(Math.min(RATE_LIMIT_COOLDOWN_MS, 1500), signal);
         }
@@ -1431,7 +1306,7 @@ export async function generateWithZeroKeyWaterfall(
       const text = parseChatProxyBody(rawBody).trim();
       if (!text) {
         record({
-          provider: useDirectOpenRouter ? 'openrouter' : '/api/chat',
+          provider: 'Kilo AI',
           model,
           ok: false,
           status: res.status,
@@ -1442,19 +1317,17 @@ export async function generateWithZeroKeyWaterfall(
       }
 
       lastWaterfallCallAt = Date.now();
-      const providerLabel = useDirectOpenRouter
-        ? 'OpenRouter'
-        : res.headers.get('x-ai-provider') || '/api/chat';
-      const usedModel = res.headers.get('x-ai-model') || res.headers.get('x-kilo-model') || model;
-      record({ provider: providerLabel, model: usedModel, ok: true, status: res.status, durationMs: Date.now() - started });
-      return { text, provider: providerLabel, model: usedModel, attempts };
+      const usedModel = res.headers.get('x-kilo-model') || model;
+      record({ provider: 'Kilo AI', model: usedModel, ok: true, status: res.status, durationMs: Date.now() - started });
+      return { text, provider: 'Kilo AI', model: usedModel, attempts };
     } catch (err) {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       if (signal?.aborted) throw makeAbortError();
       const msg = err instanceof Error ? err.message : String(err);
+      if (/session expired or key was rejected/i.test(msg)) throw err;
       record({
-        provider: useDirectOpenRouter ? 'openrouter' : '/api/chat',
+        provider: 'Kilo AI',
         model,
         ok: false,
         error: sanitizeClientErrorMessage(msg, 'Request failed').slice(0, 180),
@@ -4233,13 +4106,14 @@ export async function runUnstoppablePipeline(
     let customProvider = `Reference Vault · ${matchedVault.name}`;
 
     const customizerPrompt =
-      `Customize this pre-warmed "${matchedVault.name}" 3D game for the user's exact request in compact JSON + JS.\n` +
+      `PRE-BUNDLED BABYLONAAAKERNEL FORCE MULTIPLIER (5x-10x Token Efficiency): Customize this pre-warmed "${matchedVault.name}" 3D game.\n` +
+      `Wire directly to BabylonAAAKernel (8 Game Atoms: ballisticsCombat, vehicleDrift, ballSport, gridBuildCraft, economyTycoon, puzzleLogic, stealthHorror, parkourPlatformer + KTX2/Draco + Security Shield).\n` +
       `User prompt: ${prompt}\n` +
       (directorContextBlock ? `${directorContextBlock}\n` : '') +
-      `Base gameConfig.json (~50 lines):\n${JSON.stringify(baseCfg, null, 2)}\n` +
+      `Base GAME_RECIPE.json (~50 lines):\n${JSON.stringify(baseCfg, null, 2)}\n` +
       `Respond ONLY with these two exact blocks (zero markdown fences):\n` +
-      `===FILE: gameConfig.json===\n<valid JSON customizing title, tagline, accentColor, twists, coreLoopRules, cameraFOV, cameraDistance, acceleration, friction, jumpGravity, hitStopMs, botCount, scoreTarget>\n===END_FILE===\n` +
-      `===FILE: rules.js===\n<optional concise classic browser JS <= 100 lines attaching window.GameRules and updating #hud-score; no import/export/TS>\n===END_FILE===`;
+      `===FILE: GAME_RECIPE.json===\n<valid JSON ~50 lines customizing title, tagline, accentColor, twists, coreLoopRules, cameraFOV, cameraDistance, acceleration, friction, jumpGravity, hitStopMs, botCount, scoreTarget>\n===END_FILE===\n` +
+      `===FILE: rules.js===\n<concise classic browser JS <= 100 lines attaching window.GameRules and updating #hud-score; no import/export/TS>\n===END_FILE===`;
 
     const customCtrl = new AbortController();
     const customTimeout = globalThis.setTimeout(() => customCtrl.abort(), 8500);
@@ -4248,7 +4122,7 @@ export async function runUnstoppablePipeline(
     let customRes: WaterfallCallResult | null = null;
     try {
       customRes = await generateWithZeroKeyWaterfall(customizerPrompt, {
-        systemPrompt: 'You are a lightning-fast AAA Game Config Tuner. Output only compact gameConfig.json (~50 lines) and short rules.js (<=100 lines).',
+        systemPrompt: 'You are Kilo AI StudioKernel Architect. Output ONLY compact GAME_RECIPE.json (~50 lines) and short rules.js (<=100 lines) wired to BabylonAAAKernel.',
         signal: customCtrl.signal,
         skipCooldown: true,
         maxTokens: 1400,
@@ -4264,7 +4138,7 @@ export async function runUnstoppablePipeline(
     if (customRes?.text) {
       customProvider = `${customRes.provider} · ${customRes.model}`;
       onProviderChange?.(customProvider);
-      const cfgMatch = customRes.text.match(/===FILE:\s*gameConfig\.json\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
+      const cfgMatch = customRes.text.match(/===FILE:\s*(?:GAME_RECIPE|gameConfig)\.json\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
       if (cfgMatch) {
         try {
           const rawJson = stripCodeFences(cfgMatch[1]);

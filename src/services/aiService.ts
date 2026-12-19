@@ -72,9 +72,41 @@ export {
 
 export type FrontierModelId =
   | 'kilo-auto/free'
-  | 'google/gemini-4-hydrogen'
+  | 'z-ai/glm-5'
   | 'deepseek/deepseek-v4.1-flash'
+  | 'qwen/qwen3-coder'
+  | 'moonshotai/kimi-k2'
+  | 'google/gemini-4-hydrogen'
   | 'anthropic/claude-opus-5.5';
+
+export const KILO_DIRECT_GATEWAY_URL = 'https://api.kilo.ai/api/gateway/chat/completions';
+export const KILO_AUTH_REQUIRED_EVENT = 'endlock:kilo-auth-required';
+
+export const KILO_PRIORITY_FREE_MODELS = [
+  'kilo-auto/free',
+  'z-ai/glm-5',
+  'deepseek/deepseek-v4.1-flash',
+  'qwen/qwen3-coder',
+  'moonshotai/kimi-k2',
+] as const;
+
+export const STUDIO_KERNEL_FORCE_MULTIPLIER_PROMPT = [
+  'PRE-BUNDLED BABYLONAAAKERNEL FORCE MULTIPLIER (5x-10x Token Efficiency):',
+  'Output ONLY a compact GAME_RECIPE.json (~50 lines) + short custom rules.js (<=100 lines).',
+  'DO NOT rewrite the 3D engine, physics, shaders, or audio—wire directly to BabylonAAAKernel:',
+  '- 8 Game Atoms: ballisticsCombat, vehicleDrift, ballSport, gridBuildCraft, economyTycoon, puzzleLogic, stealthHorror, parkourPlatformer',
+  '- Built-in KTX2/Draco loader compression + ZeroTrust Security Shield + EventBus + Adaptive Audio',
+  'Return exact blocks: ===FILE: GAME_RECIPE.json=== ... ===END_FILE=== and ===FILE: rules.js=== ... ===END_FILE===.',
+].join('\n');
+
+export const APP_KERNEL_FORCE_MULTIPLIER_PROMPT = [
+  'PRE-BUNDLED ENTERPRISEAPPKERNEL FORCE MULTIPLIER (5x-10x Token Efficiency):',
+  'Output ONLY a compact APP_RECIPE.json (~50 lines) + short custom rules.js (<=100 lines).',
+  'DO NOT rewrite router, auth, charts, or UI shell—wire directly to EnterpriseAppKernel:',
+  '- 8 App Atoms: authVaultAtom (Puter RBAC), dataStoreAtom (puter.kv + IndexedDB), commerceAtom (Lemon Squeezy / Moyasar Checkout), analyticsAtom (KPI + jsPDF/SheetJS Excel), aiWorkflowAtom (automations), socialLiveAtom (Trystero/Gun Live Chat), bookingAtom (calendar), mediaDocAtom (Media/Kanban)',
+  '- Built-in Arabic RTL / English LTR mirroring + 4-Layer Security Shield.',
+  'Return exact JSON/JS blocks wired to EnterpriseAppKernel.',
+].join('\n');
 
 export interface FrontierModelOption {
   id: FrontierModelId;
@@ -87,9 +119,37 @@ export interface FrontierModelOption {
 export const FRONTIER_MODEL_OPTIONS: FrontierModelOption[] = [
   {
     id: 'kilo-auto/free',
-    label: 'Puter.js Free',
-    shortLabel: 'Puter.js',
+    label: 'Kilo AI Auto Free',
+    shortLabel: 'Kilo Free',
     badge: 'Free',
+    isFreeTier: true,
+  },
+  {
+    id: 'z-ai/glm-5',
+    label: 'GLM-5 (Kilo)',
+    shortLabel: 'GLM-5',
+    badge: 'Architect',
+    isFreeTier: true,
+  },
+  {
+    id: 'deepseek/deepseek-v4.1-flash',
+    label: 'DeepSeek V4.1 (Kilo)',
+    shortLabel: 'DeepSeek V4.1',
+    badge: 'Fast',
+    isFreeTier: true,
+  },
+  {
+    id: 'qwen/qwen3-coder',
+    label: 'Qwen-Coder (Kilo)',
+    shortLabel: 'Qwen-Coder',
+    badge: 'Code',
+    isFreeTier: true,
+  },
+  {
+    id: 'moonshotai/kimi-k2',
+    label: 'Kimi K2 (Kilo)',
+    shortLabel: 'Kimi K2',
+    badge: 'Long',
     isFreeTier: true,
   },
   {
@@ -97,13 +157,6 @@ export const FRONTIER_MODEL_OPTIONS: FrontierModelOption[] = [
     label: 'Gemini 4 Hydrogen',
     shortLabel: 'Gemini 4',
     badge: 'Pro',
-    isFreeTier: false,
-  },
-  {
-    id: 'deepseek/deepseek-v4.1-flash',
-    label: 'DeepSeek V4.1',
-    shortLabel: 'DeepSeek V4.1',
-    badge: 'Fast',
     isFreeTier: false,
   },
   {
@@ -543,11 +596,95 @@ function toPlainTextMessages(
 
 function formatKiloModelName(model: string): string {
   if (model === 'kilo-auto/free') return 'Kilo Auto Free';
+  if (model === 'z-ai/glm-5') return 'GLM-5';
+  if (model === 'deepseek/deepseek-v4.1-flash') return 'DeepSeek V4.1';
+  if (model === 'qwen/qwen3-coder' || model === 'qwen/qwen3-coder:free') return 'Qwen-Coder';
+  if (model === 'moonshotai/kimi-k2') return 'Kimi K2';
   if (model === 'nvidia/nemotron-3.5-lightning:free') return 'Nemotron 3.5 Lightning Free';
-  if (model === 'qwen/qwen3-coder:free') return 'Qwen3 Coder Free';
   if (model === 'google/gemma-4-26b-a4b-it:free') return 'Gemma 4 26B Free';
   if (model === 'meta-llama/llama-3.3-70b-instruct:free') return 'Llama 3.3 70B Free';
   return model;
+}
+
+export class KiloAuthRequiredError extends ChatApiError {
+  readonly code = 'KILO_AUTH_REQUIRED';
+  readonly connectUrl = 'https://kilo.ai';
+  constructor(
+    message = 'Connect your free Kilo AI account (https://kilo.ai) to generate games and apps directly on your own Kilo session.'
+  ) {
+    super(message, 401);
+    this.name = 'KiloAuthRequiredError';
+  }
+}
+
+export function notifyKiloAuthRequired(): void {
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent(KILO_AUTH_REQUIRED_EVENT));
+    } catch {
+      // ignore event dispatch errors
+    }
+  }
+}
+
+/**
+ * Puter.js Outer-Shell Live Hosting Publisher (0 AI Tokens):
+ * Writes the built single-file app/game HTML to puter.fs and publishes a live shareable URL via puter.hosting.create.
+ */
+export async function publishProjectToPuterHosting(
+  html: string,
+  slugHint = 'endlock-project'
+): Promise<{ ok: boolean; url?: string; error?: string; mode: 'puter-hosting' | 'unavailable' }> {
+  if (typeof window === 'undefined') {
+    return { ok: false, mode: 'unavailable', error: 'Hosting requires a browser session.' };
+  }
+  const puter = (window as unknown as {
+    puter?: {
+      auth?: { isSignedIn?: () => boolean; signIn?: () => Promise<unknown> };
+      fs?: {
+        mkdir?: (path: string, opts?: { createMissingParents?: boolean }) => Promise<unknown>;
+        write?: (path: string, data: string, opts?: { createMissingParents?: boolean }) => Promise<unknown>;
+      };
+      hosting?: {
+        create?: (subdomain: string, dirPath: string) => Promise<{ subdomain?: string; url?: string }>;
+      };
+    };
+  }).puter;
+
+  if (!puter?.fs?.write || !puter?.hosting?.create) {
+    return {
+      ok: false,
+      mode: 'unavailable',
+      error: 'Connect Puter.js Cloud Sync first to publish live shareable URLs via puter.hosting.',
+    };
+  }
+
+  try {
+    if (puter.auth?.isSignedIn && !puter.auth.isSignedIn() && puter.auth.signIn) {
+      await puter.auth.signIn();
+    }
+    const cleanSlug = slugHint
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 28) || 'endlock-app';
+    const subdomain = `${cleanSlug}-${Math.random().toString(36).slice(2, 7)}`;
+    const dirPath = `/endlock-hosted/${subdomain}`;
+    if (puter.fs.mkdir) {
+      await puter.fs.mkdir(dirPath, { createMissingParents: true }).catch(() => {});
+    }
+    await puter.fs.write(`${dirPath}/index.html`, html, { createMissingParents: true });
+    const site = await puter.hosting.create(subdomain, dirPath);
+    const liveUrl =
+      site?.url || (site?.subdomain ? `https://${site.subdomain}.puter.site` : `https://${subdomain}.puter.site`);
+    return { ok: true, mode: 'puter-hosting', url: liveUrl };
+  } catch (err) {
+    return {
+      ok: false,
+      mode: 'puter-hosting',
+      error: err instanceof Error ? err.message : 'Could not publish via Puter Hosting.',
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2330,15 +2467,11 @@ async function callServerChatProxySingle(
   const parentSignal = callbacks?.signal;
   throwIfAborted(parentSignal);
 
-  // 1) Primary default across the entire studio: Puter.js (window.puter.ai.chat)
-  if (!routing?.skipPuter) {
-    const puterResult = await callPuterAiSingle(messages, maxTokens, timeoutMs, purpose, callbacks);
-    if (puterResult) {
-      return puterResult;
-    }
-  }
-
-  // 2) Silent backup providers when Puter.js is offline or unavailable
+  // Zero-Server-Bill Direct Browser-to-Kilo AI Gateway Router:
+  // - Central /api/chat AI waterfall is removed (0 server AI keys, 0 server AI load).
+  // - Puter.js is strictly outer shell (auth, kv, fs, hosting) — NEVER puter.ai.chat().
+  // - 100% of generations run directly on each user's own Kilo AI token bucket.
+  void routing?.skipPuter;
   const byok = await ensureActiveByokConfig();
   const selectedModelTier = getSelectedModelTier();
   const hasExternalByok = Boolean(byok && byok.provider !== 'kilo');
@@ -2375,7 +2508,7 @@ async function callServerChatProxySingle(
       return await tryExternalByok();
     } catch (byokErr) {
       if (isAbortError(byokErr, parentSignal)) throw new GenerationCancelledError();
-      // Fall through to silent /api/chat backup
+      // Fall through to user's Kilo AI direct session
     }
   }
 
@@ -2384,6 +2517,14 @@ async function callServerChatProxySingle(
     byok?.provider === 'kilo' && byok.apiKey
       ? byok.apiKey
       : oauthOrManualKiloToken;
+
+  if (!effectiveKiloToken) {
+    if (hasExternalByok) {
+      return tryExternalByok();
+    }
+    notifyKiloAuthRequired();
+    throw new KiloAuthRequiredError();
+  }
 
   const timeoutController = new AbortController();
   const onParentAbort = () => timeoutController.abort();
@@ -2396,35 +2537,24 @@ async function callServerChatProxySingle(
     ? messages.map(m => ({ role: m.role, content: m.content }))
     : toPlainTextMessages(messages);
 
-  const sendFetch = (
-    modelName: string,
-    providerHint: CloudflareWaterfallRoute['provider'],
-    stream: boolean,
-    includeKiloToken: boolean
-  ) => {
-    const requestHeaders: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (includeKiloToken && effectiveKiloToken) {
-      requestHeaders.Authorization = `Bearer ${effectiveKiloToken}`;
-    }
-    return fetch('/api/chat', {
+  const sendDirectKiloFetch = (modelName: string, stream: boolean) =>
+    fetch(KILO_DIRECT_GATEWAY_URL, {
       method: 'POST',
       signal: timeoutController.signal,
-      headers: requestHeaders,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${effectiveKiloToken}`,
+        'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://endlock.ai',
+        'X-Title': 'Endlock AI Studio',
+      },
       body: JSON.stringify({
+        model: modelName,
         messages: payloadMessages,
         max_tokens: maxTokens,
         stream,
-        purpose,
-        mode: purpose === 'plan' || purpose === 'brainstorm' ? 'plan' : 'build',
-        model: modelName,
-        ...(providerHint !== 'auto' ? { provider: providerHint } : {}),
-        waterfall: ['openrouter:free', 'groq', 'google'],
-        reasoning: { enabled: false, effort: 'none' },
+        ...(modelName === 'kilo-auto/free' ? { reasoning: { enabled: false, effort: 'none' } } : {}),
       }),
     });
-  };
 
   const extractProxyError = async (response: Response): Promise<string> => {
     const status = response.status || 502;
@@ -2454,101 +2584,64 @@ async function callServerChatProxySingle(
           }
         } catch {
           if (ct.includes('text/html') || /^\s*(?:<!DOCTYPE|<html)/i.test(trimmed)) {
-            return `AI service is temporarily unavailable (HTTP ${status}). Please try again.`;
+            return `Kilo AI returned an unexpected response (HTTP ${status}). Please try again.`;
           }
           return sanitizeClientErrorMessage(
             `HTTP ${status}: ${trimmed.slice(0, 180)}`,
-            `HTTP ${status} from AI service`
+            `HTTP ${status} from Kilo AI`
           );
         }
       }
     } catch {
       // ignore body read error
     }
-    return ct.includes('text/html')
-      ? `AI service returned an unexpected response (HTTP ${status}). Please try again.`
-      : `AI service returned HTTP ${status}. Please try again.`;
+    return `Kilo AI returned HTTP ${status}. Please try again.`;
   };
 
   try {
-    // Seamless free Cloudflare /api/chat waterfall (auto-free -> OpenRouter :free -> Groq -> Google AI Studio)
-    const backendAttempts: Array<{
-      provider: CloudflareWaterfallRoute['provider'];
-      model: string;
-      label: string;
-      includeKiloToken: boolean;
-    }> = [];
-    if (effectiveKiloToken && selectedModelTier && selectedModelTier !== 'kilo-auto/free') {
-      backendAttempts.push({
-        provider: 'auto',
-        model: selectedModelTier,
-        label: selectedModelTier,
-        includeKiloToken: true,
-      });
-    }
-    if (effectiveKiloToken) {
-      backendAttempts.push({
-        provider: 'auto',
-        model: 'kilo-auto/free',
-        label: 'Cloudflare /api/chat (auto-free)',
-        includeKiloToken: true,
-      });
-    }
-    for (const route of CLOUDFLARE_FREE_WATERFALL_ROUTES) {
-      backendAttempts.push({ ...route, includeKiloToken: false });
+    const candidateModels: string[] = [];
+    if (selectedModelTier) candidateModels.push(selectedModelTier);
+    for (const m of KILO_PRIORITY_FREE_MODELS) {
+      if (!candidateModels.includes(m)) candidateModels.push(m);
     }
 
     if (purpose !== 'plan') {
-      callbacks?.onStatus?.('⚡ Building with free backup AI...');
+      callbacks?.onStatus?.('⚡ Building directly on your Kilo AI account...');
     }
 
-    let lastBackendError: ChatApiError | null = null;
-    for (let idx = 0; idx < backendAttempts.length; idx++) {
-      const attempt = backendAttempts[idx];
+    let lastKiloError: ChatApiError | null = null;
+    for (let idx = 0; idx < candidateModels.length; idx++) {
+      const modelName = candidateModels[idx];
       throwIfAborted(parentSignal);
       if (timeoutController.signal.aborted) break;
 
-      const res = await sendFetch(attempt.model, attempt.provider, true, attempt.includeKiloToken);
-      const isKiloStrictBackend = Boolean(
-        res.headers.get('x-kilo-pipeline') || res.headers.get('x-kilo-auth-mode')
-      );
-
+      const res = await sendDirectKiloFetch(modelName, true);
       if (!res.ok) {
         const errText = await extractProxyError(res);
-        lastBackendError = new ChatApiError(errText, res.status || 502);
-        // Stop immediately if a strict allowlist backend rejects extra model slugs after auto-free
-        if (
-          res.status === 400 &&
-          !attempt.includeKiloToken &&
-          attempt.provider !== 'auto' &&
-          /unsupported model selection/i.test(errText)
-        ) {
-          break;
+        if (res.status === 401 || res.status === 403) {
+          notifyKiloAuthRequired();
+          throw new KiloAuthRequiredError(
+            'Your Kilo AI session expired or key was rejected. Please reconnect your free Kilo AI account.'
+          );
         }
-        if (isKiloStrictBackend && !attempt.includeKiloToken && attempt.provider === 'auto') {
-          break;
-        }
+        lastKiloError = new ChatApiError(errText, res.status || 502);
         continue;
       }
 
       const resContentType = (res.headers.get('content-type') || '').toLowerCase();
       if (resContentType.includes('text/html')) {
-        lastBackendError = new ChatApiError(
-          `AI service returned an unexpected response format (HTTP ${res.status}). Please try again.`,
+        lastKiloError = new ChatApiError(
+          `Kilo AI returned an unexpected response format (HTTP ${res.status}).`,
           502
         );
         continue;
       }
 
-      const modelUsed =
-        res.headers.get('x-ai-model') ||
-        res.headers.get('x-kilo-model') ||
-        (attempt.provider !== 'auto' ? attempt.model : undefined);
-      if (modelUsed && purpose !== 'plan') {
-        const label = formatKiloModelName(modelUsed);
+      const modelUsed = res.headers.get('x-kilo-model') || modelName;
+      if (purpose !== 'plan') {
         callbacks?.onActivity?.({
           kind: 'model',
-          text: `⚡ Building with backup model (${label})...`,
+          text: `⚡ Kilo AI (${formatKiloModelName(modelUsed)})`,
         });
       }
 
@@ -2568,10 +2661,7 @@ async function callServerChatProxySingle(
       );
 
       if (text.trim() && isGatewaySiteHtmlShell(text)) {
-        lastBackendError = new ChatApiError(
-          'AI service returned an unexpected HTML response. Please try again.',
-          502
-        );
+        lastKiloError = new ChatApiError('Kilo AI returned an unexpected HTML response.', 502);
         continue;
       }
 
@@ -2583,32 +2673,32 @@ async function callServerChatProxySingle(
             const errStr =
               typeof maybeErrObj.error === 'string'
                 ? maybeErrObj.error
-                : maybeErrObj.error?.message || 'AI Gateway returned an error.';
+                : maybeErrObj.error?.message || 'Kilo AI returned an error.';
             embeddedStreamErr = sanitizeClientErrorMessage(errStr);
           }
         } catch {
           // Normal non-JSON completion text
         }
         if (embeddedStreamErr) {
-          lastBackendError = new ChatApiError(embeddedStreamErr, 502);
+          lastKiloError = new ChatApiError(embeddedStreamErr, 502);
           continue;
         }
         return { text, modelUsed };
       }
 
-      lastBackendError = new ChatApiError('Empty or invalid response returned from AI service.', 502);
-      if (isKiloStrictBackend && !attempt.includeKiloToken && attempt.provider === 'auto') {
-        break;
-      }
+      lastKiloError = new ChatApiError('Empty response returned from Kilo AI.', 502);
     }
 
     throw (
-      lastBackendError ??
-      new ChatApiError('AI service is temporarily unavailable. Please try again.', 502)
+      lastKiloError ??
+      new ChatApiError('Kilo AI is temporarily busy. Please try again in a moment.', 502)
     );
   } catch (err) {
     if (isAbortError(err, parentSignal)) {
       throw new GenerationCancelledError();
+    }
+    if (err instanceof KiloAuthRequiredError) {
+      throw err;
     }
     if (!routing?.preferByokBackup && hasExternalByok) {
       try {
@@ -2619,7 +2709,7 @@ async function callServerChatProxySingle(
     }
     if (timeoutController.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
       throw new ChatApiError(
-        `Request timed out after ${Math.round(timeoutMs / 1000)}s waiting for AI service. Please retry.`,
+        `Request timed out after ${Math.round(timeoutMs / 1000)}s waiting for Kilo AI. Please retry.`,
         504
       );
     }
@@ -2650,8 +2740,8 @@ async function callServerChatProxy(
     options?.purpose ?? (modeHint === 'plan' ? 'plan' : modeHint === 'edit' ? 'edit' : 'build');
 
   if (modeHint !== 'plan') {
-    callbacks?.onStepPhase?.('design', 'Puter.js AI');
-    callbacks?.onStatus?.('⚡ Connecting to Puter.js AI...');
+    callbacks?.onStepPhase?.('design', 'Kilo AI Architect');
+    callbacks?.onStatus?.('⚡ Connecting directly to your Kilo AI account...');
   }
 
   const firstAttempt = await callServerChatProxySingle(
@@ -7225,7 +7315,7 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
       /\b(workflow|automation|automate|trigger|rule|rules|webhook|notify|inventory|copilot|co[\s-]*pilot|ask\s*ai|forecast|smart\s*summary|insights?)\b/i,
     ],
     whatItDoes:
-      'WorkflowEngine running Trigger -> Condition -> Action automations (e.g., on ORDER_PAID deduct inventory, notify toast, refresh charts) plus a working Ask AI Co-Pilot / Smart Forecast assistant powered by window.puter.ai.chat with deterministic offline fallback.',
+      'WorkflowEngine running Trigger -> Condition -> Action automations (e.g., on ORDER_PAID deduct inventory, notify toast, refresh charts) plus a working Ask AI Co-Pilot / Smart Forecast assistant powered directly by each user\'s Kilo AI session with deterministic offline fallback.',
     initSequence:
       'const W = EnterpriseAppKernel.workflow; W.registerDefaultOrderAutomations({ onRefresh: render }); W.onEvent("ORDER_PAID", { name: "VIP Alert", condition: { field: "total", op: ">", value: 200 }, action: () => EnterpriseAppKernel.toast("VIP order!", "success") }); W.mountCopilotButton();',
     loopSequence:
