@@ -1,4 +1,4 @@
-export type ByokProvider = 'kilo' | 'gemini' | 'groq' | 'openrouter';
+export type ByokProvider = 'gemini' | 'groq' | 'openrouter';
 
 export interface ByokConfig {
   id?: string;
@@ -61,11 +61,10 @@ function emitVaultUpdate(): void {
 }
 
 export function isValidByokProvider(raw: string): raw is ByokProvider {
-  return raw === 'kilo' || raw === 'gemini' || raw === 'groq' || raw === 'openrouter';
+  return raw === 'gemini' || raw === 'groq' || raw === 'openrouter';
 }
 
 export function getByokProviderLabel(provider: ByokProvider): string {
-  if (provider === 'kilo') return 'Kilo AI';
   if (provider === 'gemini') return 'Google AI Studio';
   if (provider === 'groq') return 'Groq';
   return 'OpenRouter';

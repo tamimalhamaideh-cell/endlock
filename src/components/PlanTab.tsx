@@ -10,6 +10,9 @@ interface PlanTabProps {
   planMessages?: PlanMessage[];
   onPlanMessagesChange?: (messages: PlanMessage[]) => void;
   onSendToBuilder?: (prompt: string) => void;
+  onBuildInGameStudio?: (prompt: string) => void;
+  onBuildInAppStudio?: (prompt: string) => void;
+  existingFiles?: Record<string, string>;
   builderBusy?: boolean;
 }
 
@@ -18,6 +21,9 @@ export function PlanTab({
   planMessages,
   onPlanMessagesChange,
   onSendToBuilder,
+  onBuildInGameStudio,
+  onBuildInAppStudio,
+  existingFiles,
   builderBusy = false,
 }: PlanTabProps) {
   const { t, language } = useLanguage();
@@ -70,7 +76,7 @@ export function PlanTab({
     const history = messages
       .filter(m => !m.isError)
       .map(m => ({ role: m.role, text: m.text }));
-    const result = await generatePlan(prompt, creationType, undefined, history, undefined, language);
+    const result = await generatePlan(prompt, creationType, undefined, history, existingFiles, language);
 
     if (result.error) {
       setMessages([
@@ -171,6 +177,8 @@ export function PlanTab({
                     <PlanMessageBody
                       messageText={msg.text}
                       onSendToBuilder={onSendToBuilder}
+                      onBuildInGameStudio={onBuildInGameStudio}
+                      onBuildInAppStudio={onBuildInAppStudio}
                       builderBusy={builderBusy}
                     />
                   ) : (

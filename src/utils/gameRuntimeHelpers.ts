@@ -841,7 +841,7 @@ const EXTERNAL_WIDGET_AND_CLOUD_SCRIPT = String.raw`
       frame.title = String(title || 'Embedded Widget').slice(0, 80);
       frame.loading = 'lazy';
       frame.referrerPolicy = 'no-referrer';
-      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-presentation');
+      frame.setAttribute('sandbox', 'allow-scripts allow-popups allow-presentation');
       frame.setAttribute('allow', 'fullscreen; encrypted-media');
       frame.style.cssText = 'width:100%;height:' + h + 'px;border:1px solid rgba(148,163,184,0.22);border-radius:12px;background:#0f172a;display:block;';
       host.appendChild(frame);
@@ -2611,7 +2611,7 @@ export function buildPreviewRuntimeHelpersScript(
       ? window.location.origin
       : '';
   const serializedChatEndpoint = JSON.stringify(
-    apiBaseOrigin ? `${apiBaseOrigin}/api/chat` : '/api/chat'
+    apiBaseOrigin ? `${apiBaseOrigin}/api/kado/chat` : '/api/kado/chat'
   ).replace(/</g, '\\u003c');
   const serializedMultiplayerEndpoint = JSON.stringify(
     apiBaseOrigin ? `${apiBaseOrigin}/api/multiplayer` : '/api/multiplayer'
@@ -2627,6 +2627,9 @@ export function buildPreviewRuntimeHelpersScript(
   }
   if (!window.CREATOR_FILES) {
     window.CREATOR_FILES = ${serializedCreatorFiles};
+  }
+  if (!window.__ENDLOCK_CHAT_ENDPOINT__) {
+    window.__ENDLOCK_CHAT_ENDPOINT__ = ${serializedChatEndpoint};
   }
   if (!window.__ENDLOCK_MULTIPLAYER_ENDPOINT__) {
     window.__ENDLOCK_MULTIPLAYER_ENDPOINT__ = ${serializedMultiplayerEndpoint};
@@ -5898,7 +5901,7 @@ export function buildPreviewRuntimeHelpersScript(
 
       var chatUrl = ${serializedChatEndpoint};
       if (typeof window.location === 'object' && window.location.protocol === 'file:') {
-        throw new Error('Built-in EndlockAI requires running over http/https with /api/chat.');
+        throw new Error('Built-in EndlockAI requires running over http/https with /api/kado/chat.');
       }
 
       var res = await fetch(chatUrl, {

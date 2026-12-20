@@ -5,6 +5,8 @@
  */
 
 import { generateWithZeroKeyWaterfall, verifyAndBalanceJs, stripCodeFences } from './unstoppableEngine';
+import { ReferenceSearchEngine } from './referenceSearchEngine';
+import { buildLocalePromptInstruction } from './universalLocaleEngine';
 import appCacheVaultJson from '@/data/appCacheVault.json';
 
 export const APP_BUNDLE_MARKER = '__ENDLOCK_ENTERPRISE_APP__';
@@ -1926,14 +1928,34 @@ export async function runAppPipeline(options: AppPipelineOptions): Promise<AppPi
   onPreviewReady?.(initialHtml, false);
   updateStage('shell', 'done', '0s instant live shell mounted');
 
+  // Automatic Reference & Concept Enrichment (referenceSpec.json -> Kado DeepSeek-V4.1-Flash)
+  let refSpecBlock = '';
+  try {
+    const appRef = await ReferenceSearchEngine.analyzePrompt(prompt, { mode: 'app' });
+    if (appRef) {
+      files['referenceSpec.json'] = JSON.stringify(appRef, null, 2);
+      onFileUpdate?.({ name: 'referenceSpec.json', status: 'verified' }, files);
+      refSpecBlock = ReferenceSearchEngine.formatPromptInjection(appRef, 'app');
+      if (appRef.appBlueprint?.brandColors?.[0] && SAFE_HEX_RE.test(appRef.appBlueprint.brandColors[0])) {
+        blueprint.accentColor = appRef.appBlueprint.brandColors[0];
+      }
+      onLog?.(`🔎 Reference enriched: "${appRef.title}" (${appRef.cacheLayer}${appRef.cached ? ` · ${appRef.latencyMs}ms` : ''})`);
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+
   // Fast ~1s Kado recipe tweak ONLY (outputs compact ~50-line APP_RECIPE.json wired to EnterpriseAppKernel)
   updateStage('data', 'in_progress', matchedPreset ? 'Running ~1s Kado recipe tweak (APP_RECIPE.json + rules.js)...' : 'Building APP_RECIPE.json via Kado...');
   try {
+    const localeBlock = buildLocalePromptInstruction(prompt);
     const kernelPromptHeader =
-      'PRE-BUNDLED ENTERPRISEAPPKERNEL (5x-10x Token Efficiency): wire directly to 8 App Atoms (authVaultAtom, dataStoreAtom, commerceAtom Lemon Squeezy / Moyasar Checkout, analyticsAtom KPI + PDF/Excel, aiWorkflowAtom, socialLiveAtom Trystero/Gun Live Chat, bookingAtom, mediaDocAtom) + Arabic RTL / English LTR mirroring + 4-Layer Security Shield. Do NOT rewrite the shell or router.';
+      'PRE-BUNDLED ENTERPRISEAPPKERNEL STAGES 1-6 (5x-10x Token Efficiency): wire directly to 8 App Atoms + Stage 3 (AppReactiveStore, AppOptimisticEngine, AppOfflineQueue, AppLiveSyncBus) + Stage 4 (AppLedgerMath 15% KSA VAT, AppWorkflowFSM, AppCheckoutEngine, AppAutomationEngine, AppDocumentEngine, AppTenantGuard) + Stage 5 (AppXSSShield, AppRBACEngine, AppIntegrityVault, AppRateGuard, AppAuditLog) + Stage 6 (AppFlavorSeasoning Ctrl/Cmd+K, AppPerformanceGovernor >50-row virtualizer, AppAutoQASuite 3-Bot QA) + window.UniversalLocaleEngine (English default, native multi-language & RTL/LTR mirroring).' +
+      (refSpecBlock ? `\n${refSpecBlock}` : '') +
+      (localeBlock ? `\n${localeBlock}` : '');
     const tweakPrompt = matchedPreset
       ? `${kernelPromptHeader}\nCustomize ONLY title, tagline, and accentColor (#hex) in compact APP_RECIPE.json for: "${prompt}". Base: ${JSON.stringify({ title: blueprint.title, tagline: blueprint.tagline, accentColor: blueprint.accentColor })}. Output ONLY compact JSON.`
-      : `${kernelPromptHeader}\nCreate compact APP_RECIPE.json (~50 lines) for: "${prompt}". Include title, tagline, domain, accentColor, currency, paymentMode, sampleRecords (15 items). Output ONLY JSON.`;
+      : `${kernelPromptHeader}\nCreate compact APP_RECIPE.json (~50 lines) for: "${prompt}". Include title, tagline, domain, accentColor, currency, paymentMode, automations, sampleRecords (15 items). Output ONLY JSON.`;
     const res = await generateWithZeroKeyWaterfall(tweakPrompt, {
       systemPrompt: 'You are Kado EnterpriseAppKernel Architect. Output ONLY compact APP_RECIPE.json (~50 lines) JSON.',
       signal,

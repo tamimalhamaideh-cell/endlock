@@ -82,16 +82,21 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
 interface PromptBoxCardProps {
   promptText: string;
   onSendToBuilder?: (prompt: string) => void;
+  onBuildInGameStudio?: (prompt: string) => void;
+  onBuildInAppStudio?: (prompt: string) => void;
   builderBusy?: boolean;
 }
 
 function PromptBoxCard({
   promptText,
   onSendToBuilder,
+  onBuildInGameStudio,
+  onBuildInAppStudio,
   builderBusy = false,
 }: PromptBoxCardProps) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const [copied, setCopied] = useState(false);
+  const isAr = language === 'ar';
 
   const handleCopy = async () => {
     await copyTextToClipboard(promptText);
@@ -135,7 +140,31 @@ function PromptBoxCard({
           )}
         </button>
 
-        {onSendToBuilder && (
+        {onBuildInGameStudio && (
+          <button
+            type="button"
+            onClick={() => onBuildInGameStudio(promptText)}
+            disabled={builderBusy}
+            className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-3 py-1.5 text-[11px] font-semibold text-white shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 active:translate-y-0 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Rocket size={12} />
+            <span>{isAr ? '← ابنِ في استوديو الألعاب' : 'Build in Game Studio →'}</span>
+          </button>
+        )}
+
+        {onBuildInAppStudio && (
+          <button
+            type="button"
+            onClick={() => onBuildInAppStudio(promptText)}
+            disabled={builderBusy}
+            className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-sm shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 active:translate-y-0 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Rocket size={12} />
+            <span>{isAr ? '← ابنِ في استوديو التطبيقات' : 'Build in App Studio →'}</span>
+          </button>
+        )}
+
+        {!onBuildInGameStudio && !onBuildInAppStudio && onSendToBuilder && (
           <button
             type="button"
             onClick={() => onSendToBuilder(promptText)}
@@ -155,12 +184,16 @@ function PromptBoxCard({
 interface PlanMessageBodyProps {
   messageText: string;
   onSendToBuilder?: (prompt: string) => void;
+  onBuildInGameStudio?: (prompt: string) => void;
+  onBuildInAppStudio?: (prompt: string) => void;
   builderBusy?: boolean;
 }
 
 export function PlanMessageBody({
   messageText,
   onSendToBuilder,
+  onBuildInGameStudio,
+  onBuildInAppStudio,
   builderBusy = false,
 }: PlanMessageBodyProps) {
   const segments = parsePromptBoxSegments(messageText);
@@ -177,6 +210,8 @@ export function PlanMessageBody({
             key={`prompt-${idx}`}
             promptText={seg.content}
             onSendToBuilder={onSendToBuilder}
+            onBuildInGameStudio={onBuildInGameStudio}
+            onBuildInAppStudio={onBuildInAppStudio}
             builderBusy={builderBusy}
           />
         ) : (
@@ -192,12 +227,16 @@ export function PlanMessageBody({
 interface PlanPromptActionsProps {
   messageText: string;
   onSendToBuilder?: (prompt: string) => void;
+  onBuildInGameStudio?: (prompt: string) => void;
+  onBuildInAppStudio?: (prompt: string) => void;
   builderBusy?: boolean;
 }
 
 export function PlanPromptActions({
   messageText,
   onSendToBuilder,
+  onBuildInGameStudio,
+  onBuildInAppStudio,
   builderBusy = false,
 }: PlanPromptActionsProps) {
   const promptText = extractPlanBuildPrompt(messageText);
@@ -207,6 +246,8 @@ export function PlanPromptActions({
     <PromptBoxCard
       promptText={promptText}
       onSendToBuilder={onSendToBuilder}
+      onBuildInGameStudio={onBuildInGameStudio}
+      onBuildInAppStudio={onBuildInAppStudio}
       builderBusy={builderBusy}
     />
   );

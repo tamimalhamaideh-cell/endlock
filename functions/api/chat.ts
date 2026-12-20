@@ -1905,6 +1905,246 @@ export async function handleNotifyRequest(
   return jsonResponse(200, { ok: true, channel, delivered: false, queuedLocal: true }, noStore);
 }
 
+// ---------------------------------------------------------------------------
+// Keyless Public Reference & Concept Search (/api/reference-search)
+// Queries Wikipedia REST Summary, Wikidata Entity Search & Wikimedia Commons
+// with 24-hour in-memory + optional Cloudflare ENDLOCK_KV caching.
+// ---------------------------------------------------------------------------
+
+const REF_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const REF_CACHE_TTL_SEC = 24 * 60 * 60;
+const MAX_REF_CACHE_ENTRIES = 400;
+const memoryRefCache = new Map<string, { expiresAt: number; payload: Record<string, unknown> }>();
+
+function safeText(v: unknown, maxLen = 280): string {
+  return String(v ?? '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+async function fetchJsonWithTimeout(targetUrl: string, timeoutMs = 4500): Promise<Record<string, unknown> | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(targetUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'EndlockStudio/1.0 (reference-search; keyless-public-lookup)',
+      },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function handleReferenceSearchRequest(
+  request: Request,
+  env: Env,
+  url: URL
+): Promise<Response> {
+  const startedAt = Date.now();
+  if (request.method.toUpperCase() === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: { ...SECURITY_HEADERS, ...CORS_HEADERS } });
+  }
+  const rawQuery = safeText(url.searchParams.get('q') || '', 120);
+  if (!rawQuery || rawQuery.length < 2) {
+    return jsonResponse(400, { ok: false, error: 'Query parameter "q" (min 2 chars) is required.' }, noStore);
+  }
+  const isArabicQuery = /[\u0600-\u06FF]/.test(rawQuery);
+  const langParam = (url.searchParams.get('lang') || '').toLowerCase();
+  const lang: 'ar' | 'en' = langParam === 'ar' || isArabicQuery ? 'ar' : 'en';
+  const modeParam = (url.searchParams.get('mode') || 'game').toLowerCase();
+  const mode: 'game' | 'app' = modeParam === 'app' ? 'app' : 'game';
+
+  const normalizedKey = rawQuery.toLowerCase().replace(/\s+/g, ' ').trim();
+  const cacheKey = `ref_v1:${lang}:${mode}:${normalizedKey}`;
+
+  // 1) Fast L1 in-memory cache (< 1ms)
+  const memHit = memoryRefCache.get(cacheKey);
+  if (memHit && memHit.expiresAt > Date.now()) {
+    return jsonResponse(
+      200,
+      {
+        ...memHit.payload,
+        cached: true,
+        cacheLayer: 'memory',
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      },
+      { ...SECURITY_HEADERS, ...CORS_HEADERS, 'Cache-Control': 'public, max-age=3600, s-maxage=86400' }
+    );
+  }
+
+  // 2) Optional L2 Cloudflare KV cache (24h persistent)
+  if (env.ENDLOCK_KV) {
+    try {
+      const kvRaw = await env.ENDLOCK_KV.get(cacheKey, 'text');
+      if (kvRaw) {
+        const parsed = JSON.parse(kvRaw) as Record<string, unknown>;
+        memoryRefCache.set(cacheKey, { expiresAt: Date.now() + REF_CACHE_TTL_MS, payload: parsed });
+        return jsonResponse(
+          200,
+          {
+            ...parsed,
+            cached: true,
+            cacheLayer: 'kv',
+            latencyMs: Math.max(0, Date.now() - startedAt),
+          },
+          { ...SECURITY_HEADERS, ...CORS_HEADERS, 'Cache-Control': 'public, max-age=3600, s-maxage=86400' }
+        );
+      }
+    } catch {
+      // Proceed to live fetch
+    }
+  }
+
+  const wikiHost = lang === 'ar' ? 'ar.wikipedia.org' : 'en.wikipedia.org';
+  const slug = encodeURIComponent(rawQuery.replace(/\s+/g, '_'));
+  const encoded = encodeURIComponent(rawQuery);
+
+  // 3) Parallel keyless public knowledge lookups
+  const [wikiDirect, wikidataRaw, commonsRaw] = await Promise.all([
+    fetchJsonWithTimeout(`https://${wikiHost}/api/rest_v1/page/summary/${slug}`),
+    fetchJsonWithTimeout(
+      `https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&origin=*&limit=3&language=${lang}&uselang=${lang}&search=${encoded}`
+    ),
+    fetchJsonWithTimeout(
+      `https://commons.wikimedia.org/w/api.php?action=query&origin=*&generator=search&gsrnamespace=6&gsrlimit=2&prop=imageinfo&iiprop=url|mime|extmetadata&format=json&gsrsearch=${encoded}`
+    ),
+  ]);
+
+  let wikiSummary = wikiDirect && wikiDirect.type !== 'https://mediawiki.org/wiki/HyperSwitch/errors/not_found'
+    ? wikiDirect
+    : null;
+
+  // Fallback to Wikipedia opensearch title -> summary when direct slug missed
+  if (!wikiSummary) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 3500);
+      const osRes = await fetch(
+        `https://${wikiHost}/w/api.php?action=opensearch&format=json&origin=*&limit=1&search=${encoded}`,
+        { headers: { Accept: 'application/json', 'User-Agent': 'EndlockStudio/1.0' }, signal: ctrl.signal }
+      );
+      clearTimeout(t);
+      if (osRes.ok) {
+        const osArr = (await osRes.json()) as unknown[];
+        const bestTitle = Array.isArray(osArr?.[1]) && typeof osArr[1][0] === 'string' ? osArr[1][0] : '';
+        if (bestTitle) {
+          wikiSummary = await fetchJsonWithTimeout(
+            `https://${wikiHost}/api/rest_v1/page/summary/${encodeURIComponent(bestTitle.replace(/\s+/g, '_'))}`
+          );
+        }
+      }
+    } catch {
+      // Ignore fallback miss
+    }
+  }
+
+  const wikidataHits: Array<{ id: string; label: string; description: string }> = [];
+  if (wikidataRaw && Array.isArray(wikidataRaw.search)) {
+    for (const item of wikidataRaw.search.slice(0, 3)) {
+      if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        wikidataHits.push({
+          id: safeText(rec.id, 32),
+          label: safeText(rec.label, 80),
+          description: safeText(rec.description, 160),
+        });
+      }
+    }
+  }
+
+  const commonsItems: Array<{ title: string; mime: string; artist?: string; license?: string }> = [];
+  if (commonsRaw && commonsRaw.query && typeof commonsRaw.query === 'object') {
+    const pages = (commonsRaw.query as Record<string, unknown>).pages;
+    if (pages && typeof pages === 'object') {
+      for (const page of Object.values(pages as Record<string, unknown>).slice(0, 2)) {
+        if (!page || typeof page !== 'object') continue;
+        const p = page as Record<string, unknown>;
+        const ii = Array.isArray(p.imageinfo) && p.imageinfo[0] && typeof p.imageinfo[0] === 'object'
+          ? (p.imageinfo[0] as Record<string, unknown>)
+          : null;
+        const ext = ii && ii.extmetadata && typeof ii.extmetadata === 'object'
+          ? (ii.extmetadata as Record<string, Record<string, unknown>>)
+          : null;
+        commonsItems.push({
+          title: safeText(String(p.title || '').replace(/^File:/i, ''), 100),
+          mime: safeText(ii?.mime || 'image/jpeg', 40),
+          artist: ext?.Artist?.value ? safeText(ext.Artist.value, 60) : undefined,
+          license: ext?.LicenseShortName?.value ? safeText(ext.LicenseShortName.value, 40) : undefined,
+        });
+      }
+    }
+  }
+
+  const sources: string[] = [];
+  if (wikiSummary?.extract) sources.push('wikipedia');
+  if (wikidataHits.length > 0) sources.push('wikidata');
+  if (commonsItems.length > 0) sources.push('commons');
+
+  const payload: Record<string, unknown> = {
+    ok: true,
+    query: rawQuery,
+    lang,
+    mode,
+    sources,
+    summary: wikiSummary
+      ? {
+          title: safeText(wikiSummary.title, 100),
+          description: safeText(wikiSummary.description, 160),
+          extract: safeText(wikiSummary.extract, 460),
+          thumbnail:
+            wikiSummary.thumbnail && typeof wikiSummary.thumbnail === 'object'
+              ? safeText((wikiSummary.thumbnail as Record<string, unknown>).source, 300)
+              : undefined,
+          contentUrl:
+            wikiSummary.content_urls &&
+            typeof wikiSummary.content_urls === 'object' &&
+            (wikiSummary.content_urls as Record<string, Record<string, unknown>>).desktop?.page
+              ? safeText((wikiSummary.content_urls as Record<string, Record<string, unknown>>).desktop.page, 300)
+              : undefined,
+        }
+      : null,
+    wikidata: wikidataHits,
+    commons: commonsItems,
+    fetchedAt: new Date().toISOString(),
+  };
+
+  if (memoryRefCache.size >= MAX_REF_CACHE_ENTRIES) {
+    const oldestKey = memoryRefCache.keys().next().value;
+    if (oldestKey) memoryRefCache.delete(oldestKey);
+  }
+  memoryRefCache.set(cacheKey, { expiresAt: Date.now() + REF_CACHE_TTL_MS, payload });
+
+  if (env.ENDLOCK_KV) {
+    try {
+      await env.ENDLOCK_KV.put(cacheKey, JSON.stringify(payload), { expirationTtl: REF_CACHE_TTL_SEC });
+    } catch {
+      // Non-fatal KV write error
+    }
+  }
+
+  return jsonResponse(
+    200,
+    {
+      ...payload,
+      cached: false,
+      cacheLayer: 'live',
+      latencyMs: Math.max(0, Date.now() - startedAt),
+    },
+    { ...SECURITY_HEADERS, ...CORS_HEADERS, 'Cache-Control': 'public, max-age=3600, s-maxage=86400' }
+  );
+}
+
 const SWR_CACHE_HEADER = 'public, s-maxage=60, stale-while-revalidate=300';
 
 export default {
@@ -1912,6 +2152,9 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/api/kado/chat' || url.pathname === '/api/kado/chat/') {
       return handleKadoChatRequest(request, env);
+    }
+    if (url.pathname === '/api/reference-search' || url.pathname === '/api/reference-search/') {
+      return handleReferenceSearchRequest(request, env, url);
     }
     if (request.method.toUpperCase() === 'OPTIONS') {
       return new Response(null, {

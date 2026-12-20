@@ -4,7 +4,7 @@ import { calculatePromptCost, formatCredits } from '@/utils/buildCredits';
 interface LiveCreditsStatusBarProps {
   prompt: string;
   buildCredits: number;
-  hasByokOrKilo: boolean;
+  hasByokKey: boolean;
   onOpenRewardModal: () => void;
   hasGenerated?: boolean;
   hasAttachments?: boolean;
@@ -13,14 +13,14 @@ interface LiveCreditsStatusBarProps {
 export function LiveCreditsStatusBar({
   prompt,
   buildCredits,
-  hasByokOrKilo,
+  hasByokKey,
   onOpenRewardModal,
   hasGenerated = false,
   hasAttachments = false,
 }: LiveCreditsStatusBarProps) {
   const costResult = calculatePromptCost(prompt, {
     mode: 'build',
-    hasByokKey: hasByokOrKilo,
+    hasByokKey,
     isFollowUp: hasGenerated,
     hasAttachments,
   });
@@ -30,7 +30,7 @@ export function LiveCreditsStatusBar({
 
   return (
     <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-gradient-to-r from-indigo-50/80 via-white to-cyan-50/80 px-3 py-2 text-xs shadow-2xs transition-all duration-300">
-      {hasByokOrKilo ? (
+      {hasByokKey ? (
         <div className="flex items-center gap-2 font-bold text-emerald-800">
           <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xs">
             <Zap size={11} fill="currentColor" />

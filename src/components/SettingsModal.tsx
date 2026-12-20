@@ -50,7 +50,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   const [activeByokProvider, setActiveByokProvider] = useState<ByokProvider | null>(
     () => getActiveByokConfigSync()?.provider ?? null
   );
-  const hasActiveByok = activeByokProvider !== null && activeByokProvider !== 'kilo';
+  const hasActiveByok = activeByokProvider !== null;
 
   // Named BYOK form state
   const [keyNameInput, setKeyNameInput] = useState('');

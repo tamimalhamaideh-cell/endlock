@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kilo Sign-In Callback</title>
+    <title>Kado Sign-In Callback</title>
     <style>
       body {
         margin: 0;
@@ -45,8 +45,8 @@
   </head>
   <body>
     <div class="card">
-      <h1 class="title">Endlock AI × Kilo</h1>
-      <p id="status" class="msg">Completing your Kilo sign-in…</p>
+      <h1 class="title">Endlock AI × Kado</h1>
+      <p id="status" class="msg">Completing your Kado sign-in…</p>
     </div>
     <script>
       (function () {
@@ -69,7 +69,7 @@
         }
 
         if (error) {
-          var message = errorDescription || error || 'Kilo authorization was declined.';
+          var message = errorDescription || error || 'Kado authorization was declined.';
           window.opener.postMessage(
             { type: 'OAUTH_AUTH_ERROR', error: message, state: state || '' },
             window.location.origin
@@ -85,7 +85,7 @@
         }
 
         if (!code || !state) {
-          var missingMsg = 'Missing authorization code or state from Kilo.';
+          var missingMsg = 'Missing authorization code or state from Kado.';
           window.opener.postMessage(
             { type: 'OAUTH_AUTH_ERROR', error: missingMsg },
             window.location.origin

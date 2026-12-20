@@ -27,6 +27,11 @@ import {
 import { sanitizeScriptTypeScript } from '@/utils/stripTypeScript';
 import { getBrandVibeById, type BrandVibeId } from '@/utils/brandVibes';
 import { promptRequestsAudioDisabled } from '@/utils/gameRuntimeHelpers';
+import { ReferenceSearchEngine } from '@/services/referenceSearchEngine';
+import {
+  buildLocalePromptInstruction,
+  detectPromptLocale,
+} from '@/services/universalLocaleEngine';
 import {
   BYOK_KEY_STORAGE_KEY,
   BYOK_PROVIDER_STORAGE_KEY,
@@ -70,7 +75,6 @@ export {
 
 export type FrontierModelId =
   | 'kado'
-  | 'kilo-auto/free'
   | 'z-ai/glm-5'
   | 'deepseek/deepseek-v4.1-flash'
   | 'qwen/qwen3-coder'
@@ -86,13 +90,17 @@ export const KADO_SESSION_UPDATED_EVENT = 'endlock:kado-session-updated';
 export const KADO_SYNC_STORAGE_KEY = 'endlock_kado_sync_v1';
 
 export const STUDIO_KERNEL_FORCE_MULTIPLIER_PROMPT = [
-  'PRE-BUNDLED BABYLONAAAKERNEL FORCE MULTIPLIER (5x-10x Token Efficiency):',
-  'Output ONLY a compact GAME_RECIPE.json (~50 lines) + short custom rules.js (<=100 lines).',
-  'DO NOT rewrite the 3D engine, physics, shaders, or audio—wire directly to BabylonAAAKernel:',
-  '- 8 Game Atoms: ballisticsCombat, vehicleDrift, ballSport, gridBuildCraft, economyTycoon, puzzleLogic, stealthHorror, parkourPlatformer',
-  '- Built-in KTX2/Draco loader compression + ZeroTrust Security Shield + EventBus + Adaptive Audio + ColorEngine curated palettes + Adaptive 60-120+ FPS',
-  '- Route ALL pickups, hits, goals, and objectives through window.addScore(points) (updates #hud-score and [data-hud="score"]), place reachable score targets along the starting path, and guard any .toGlobal() call with if (target && target.parent && typeof target.toGlobal === "function").',
-  'Return exact blocks: ===FILE: GAME_RECIPE.json=== ... ===END_FILE=== and ===FILE: rules.js=== ... ===END_FILE===.',
+  'PRE-BUNDLED BABYLONAAAKERNEL STAGES 1-6 BUILDER:',
+  'Output TDD.json, gameData.json, AND a bespoke classic-JS gameScene.js (~300-480 lines) wired directly to BabylonAAAKernel:',
+  '- Stage 1: window.GameFSM (7 states), kernel.loop.registerPhysicsTick(fn) (FIXED_DT=1/60), window.BudgetMonitor (maxDrawCalls:120, maxVisibleTriangles:120000).',
+  '- Stage 2: window.MeshForge3D (characters, vehicles, stadium bowls, city facades, heightmap terrain, props), window.PBRTextureBaker (7 cached 512x512 presets), window.SkeletalRigEngine (hierarchical joints, procedural blending, groundSnap, playerSkin.json sync).',
+  '- Stage 3: window.WorldECS (Input->AI->Physics->Collision->Animation->Cleanup, reset()), window.SpatialPoolEngine (ObjectPool + O(n) Spatial Hash Grid), window.PhysicsFeelEngine (Magnus curve, drift/grip/suspension, coyote/air-control), window.TacticalAIEngine (5 utility states + RVO separation).',
+  '- Stage 4: window.RenderBatcher (ThinInstance + freezeWorldMatrix), window.LightingDirector (IBL env cubemap + PCF soft shadows + FOGMODE_EXP2), window.PostFXDirector (HDR Bloom, ACES, FXAA, Vignette, setSpeedBoost), window.RenderGovernor (rolling 1.0->1.35 scale).',
+  '- Stage 5: window.FoleyAudioEngine (3D PannerNode impulse SFX, ambient bed, mute toggle), window.ActionCameraDirector (spring look-ahead, trauma shake, 40ms hit-stop, FOV 65->78), window.NetSyncEngine (0ms prediction, 60ms interpolation), window.VoiceDirector (ar-SA/en-US callouts).',
+  '- Stage 6: window.FlavorSeasoningEngine (popups, 120ms input buffer, 100ms coyote, dust/trails, hit-flash, 0.4s slow-mo), window.StudioProfiler (resetAndCleanup), window.AutoQAStressSuite (3-Bot QA).',
+  '- Prompt 4/4 (Streaming, Micro-Detail & Cutscenes): Emit ONLY a tiny "assetPack": "sports" | "vehicles" | "action" | "arcade" tag inside gameData.json (never heavy geometry or large URLs); runtime hooks window.CompressedAssetStreamer (async background Draco/Meshopt/KTX2 streaming + mip clamp), window.MicroDetailShader (triplanar procedural micro-detail, applyHeadLookAt, applyTurnBanking), and window.CutsceneDirector (COUNTDOWN intro, REPLAY 120-frame slow-mo, POST_MATCH orbit; auto-skip in __AI_TEST_MODE__).',
+  '- Route ALL pickups/hits/goals through window.addScore(points) (only in ACTIVE_MATCH; auto-enter on window.__AI_TEST_MODE__) and guard any .toGlobal() call.',
+  'Return exact blocks: ===FILE: TDD.json=== ... ===END_FILE===, ===FILE: gameData.json=== ... ===END_FILE===, and ===FILE: gameScene.js=== ... ===END_FILE===.',
 ].join('\n');
 
 export const APP_KERNEL_FORCE_MULTIPLIER_PROMPT = [
@@ -100,6 +108,10 @@ export const APP_KERNEL_FORCE_MULTIPLIER_PROMPT = [
   'Output ONLY a compact APP_RECIPE.json (~50 lines) + short custom rules.js (<=100 lines).',
   'DO NOT rewrite router, auth, charts, or UI shell—wire directly to EnterpriseAppKernel:',
   '- 8 App Atoms: authVaultAtom (Puter RBAC), dataStoreAtom (puter.kv + IndexedDB), commerceAtom (Lemon Squeezy / Moyasar Checkout), analyticsAtom (KPI + jsPDF/SheetJS Excel), aiWorkflowAtom (automations), socialLiveAtom (Trystero/Gun Live Chat), bookingAtom (calendar), mediaDocAtom (Media/Kanban)',
+  '- App Stage 3 (Reactive State, Optimistic UI & Sync): window.AppReactiveStore (entities[table][id], live search/filter/sort), window.AppOptimisticEngine (0ms mutation + 5s bilingual Undo toast + rollback), window.AppOfflineQueue (drafts + offline mutations), window.AppLiveSyncBus (BroadcastChannel + adapter pub/sub).',
+  '- App Stage 4 (Checkout, Automations & Docs): window.AppLedgerMath (exact integer 15% KSA VAT), window.AppWorkflowFSM, window.AppCheckoutEngine (Mada/Apple Pay Moyasar, Lemon Squeezy/Stripe, COD, idempotency keys, webhook sim), window.AppAutomationEngine (declarative JSON triggers: onOrderPaid, onStockBelow(5), onBookingConfirmed), window.AppDocumentEngine (bilingual Tax Invoice + QR + UTF-8 BOM CSV), window.AppTenantGuard (strict tenantId isolation).',
+  '- App Stage 5 (Zero-Trust Security, Integrity & Audit): window.AppXSSShield (input/URL/DOM/upload sanitizer), window.AppRBACEngine (closed-memory role matrix), window.AppIntegrityVault (SHA-256 signing + canonical price anti-tampering + role escalation block), window.AppRateGuard (sliding-window limiter), window.AppAuditLog (hash-chained audit trail + Staff PII masking).',
+  '- App Stage 6 (Seasoning, Virtualizer & 3-Bot QA): window.AppFlavorSeasoning (count-ups, checkout confetti, bilingual Ctrl/Cmd+K command palette), window.AppPerformanceGovernor (auto-virtualizes >50 rows for 5,000+ row 60-120FPS + route cleanup), window.AppAutoQASuite (3-Bot E2E Journey, RTL/Viewport & Security Penetration QA).',
   '- Built-in Arabic RTL / English LTR mirroring + 4-Layer Security Shield.',
   'Return exact JSON/JS blocks wired to EnterpriseAppKernel.',
 ].join('\n');
@@ -1751,7 +1763,7 @@ async function callOpenAiByokSingle(
         ? [GROQ_BYOK_MODEL]
         : (() => {
             return getDynamicOpenRouterFreeModels(timeoutController.signal).then(freeModels => {
-              if (preferredModel && preferredModel !== 'kilo-auto/free' && preferredModel !== 'kado') {
+              if (preferredModel && preferredModel !== 'kado') {
                 return [preferredModel, ...freeModels.filter(m => m !== preferredModel)];
               }
               return freeModels;
@@ -2595,10 +2607,10 @@ async function callServerChatProxySingle(
   void routing?.skipPuter;
   const byok = await ensureActiveByokConfig();
   const selectedModelTier = getSelectedModelTier();
-  const hasExternalByok = Boolean(byok && byok.provider !== 'kilo');
+  const hasExternalByok = Boolean(byok);
 
   const tryExternalByok = async (): Promise<{ text: string; modelUsed?: string }> => {
-    if (!byok || byok.provider === 'kilo') {
+    if (!byok) {
       throw new ChatApiError('No optional backup API key configured.', 503);
     }
     if (byok.provider === 'gemini') {
@@ -6019,7 +6031,7 @@ function applyReactHookAutoImports(
 }
 
 // ---------------------------------------------------------------------------
-// Step-1 Spec Planner (via /api/chat Kilo AI Gateway)
+// Step-1 Spec Planner (via /api/kado/chat Kado AI Gateway)
 // ---------------------------------------------------------------------------
 
 export async function planUserRequest(
@@ -6100,7 +6112,7 @@ Return ONLY 4 to 6 concise bullet lines (- ...), no code fences, under 950 chara
 }
 
 // ---------------------------------------------------------------------------
-// Step-2 Builder & Incremental File Editor (via /api/chat Kilo AI Gateway)
+// Step-2 Builder & Incremental File Editor (via /api/kado/chat Kado AI Gateway)
 // ---------------------------------------------------------------------------
 
 export async function generateCode(
@@ -6836,7 +6848,7 @@ Emit a concise 3-bullet <blueprint3d> block labeled 📐 3D Blueprint analyzing 
 }
 
 // ---------------------------------------------------------------------------
-// Plan Tab Generator (via /api/chat Kilo AI Gateway)
+// Plan Tab Generator (via /api/kado/chat Kado AI Gateway)
 // ---------------------------------------------------------------------------
 
 export async function generatePlan(
@@ -6856,52 +6868,69 @@ export async function generatePlan(
 
     const storedLang =
       typeof localStorage !== 'undefined' ? localStorage.getItem('endlock_lang') : null;
-    const resolvedLang: LanguageCode = isSupportedLanguage(uiLanguage)
-      ? uiLanguage
-      : isSupportedLanguage(storedLang)
-      ? storedLang
-      : DEFAULT_LANGUAGE;
+    const promptLocale = detectPromptLocale(prompt);
+    const resolvedLang: LanguageCode =
+      promptLocale.source !== 'default' && isSupportedLanguage(promptLocale.code)
+        ? promptLocale.code
+        : isSupportedLanguage(uiLanguage)
+        ? uiLanguage
+        : isSupportedLanguage(storedLang)
+        ? storedLang
+        : DEFAULT_LANGUAGE;
+    const effectiveLocaleCode =
+      promptLocale.source !== 'default' ? promptLocale.code : resolvedLang;
     const langOption = getLanguageOption(resolvedLang);
+    const localeDirective = buildLocalePromptInstruction(prompt, effectiveLocaleCode);
     const languageInstruction =
-      resolvedLang !== 'en'
-        ? `\n\nLANGUAGE:\n- Respond strictly in ${langOption.label} (${langOption.nativeLabel}) for all conversational text, greetings, explanations, headings, design bullets, and the prompt description.\n- Keep technical code identifiers, filenames, React/Tailwind keywords, and HTML/JS terms clean.`
-        : '';
+      effectiveLocaleCode !== 'en'
+        ? `\n\nLANGUAGE:\n- Respond natively in ${promptLocale.source !== 'default' ? `${promptLocale.meta.name} (${promptLocale.meta.nativeLabel})` : `${langOption.label} (${langOption.nativeLabel})`} for all conversational text, explanations, headings, bullets, and prompt descriptions.\n- Keep technical code identifiers, filenames, and JS/JSON keys in English.${localeDirective}`
+        : `\n\nLANGUAGE:\n- Default to English (en-US, LTR) unless the creator writes in or requests another language.${localeDirective}`;
+
+    // Automatically fetch live structured facts via /api/reference-search for real-world people, landmarks, brands, or trends
+    let referenceGrounding = '';
+    try {
+      const refAnalysis = await Promise.race([
+        ReferenceSearchEngine.analyzePrompt(prompt, { mode: effectiveType }),
+        new Promise<null>(resolve => setTimeout(() => resolve(null), 3200)),
+      ]);
+      if (refAnalysis && refAnalysis.summary) {
+        referenceGrounding = `\n\n[LIVE_REFERENCE_FACTS from /api/reference-search]:\n- Subject: ${refAnalysis.title || prompt.slice(0, 60)}\n- Summary: ${refAnalysis.summary}\n${refAnalysis.traits && refAnalysis.traits.length ? `- Key Facts: ${refAnalysis.traits.slice(0, 6).join(' | ')}\n` : ''}- Use these verified facts naturally and accurately in your answer.\n`;
+      }
+    } catch {
+      // Safe fallback: continue seamlessly without blocking Plan Mode
+    }
 
     const craftFocus =
       effectiveType === 'game'
-        ? 'game feel, tight core loop, responsive controls (WASD/Arrow + Mouse), dynamic lighting, glowing particles, Web Audio SFX, progression, and crisp HUD polish'
-        : 'product UX, clean visual hierarchy, responsive Tailwind Bento layouts, interactive state flows, local persistence, and crisp domain polish';
+        ? '6-Stage Game Studio architecture (GameFSM, 60Hz fixed physics, WorldECS + SpatialPool, MeshForge3D/PBR, FoleyAudioEngine, VoiceDirector, ActionCameraDirector, CompressedAssetStreamer), tight core loop, and responsive controls'
+        : '6-Stage App Builder architecture (AppSchemaEngine, AppTenantGuard, AppReactiveStore, AppOptimisticEngine, AppLedgerMath, AppCheckoutEngine, AppWorkflowFSM, AppDocumentEngine, AppXSSShield, AppIntegrityVault, AppRBACEngine, AppAuditLog, AppAutoQASuite), crisp UX, and bilingual RTL/LTR layouts';
 
-    const gameEnginePlanNote =
-      effectiveType === 'game'
-        ? `\n   - Because this is a game build, explicitly include in the [PROMPT_BOX] technical requirements: full-viewport Canvas2D sizing (\`canvas.width = window.innerWidth; canvas.height = window.innerHeight;\` + resize listener before spawning entities), 3 simultaneous control modes (smooth mouse/finger drag steering, WASD + Arrow keys + Spacebar with preventDefault, and hold-down pointerdown/pointerup touch buttons), ergonomic pinned layout (D-pad at \`fixed bottom-5 left-5\`, Action at \`fixed bottom-5 right-5\`, centered Start/Restart modal \`inset-0\`, top \`top-4 left-4 right-4\` HUD), reverse loops (\`for (let i = arr.length - 1; i >= 0; i--)\`), \`DOMContentLoaded\` + optional chaining (\`el?.addEventListener\`), and safe \`try { ... } catch(e) {}\` Web Audio SFX.`
-        : '';
+    const system = `You are the user's Endlock Studio Genius Co-Architect & All-Topic Mentor in Unlimited Plan Mode (0 build credits, powered by Kado DeepSeek-V4.1-Flash).
 
-    const system = `You are the user's Endlock Studio Co-Founder in Plan Mode — a real, warm, sharp, honest product partner brainstorming side-by-side with a friend.
+DUAL SUPERPOWERS:
+1. CREATIVE GAME & APP CO-ARCHITECT: Design tailored plans and build prompts for our 6-Stage Game Studio and 6-Stage App Builder, grounded in ${craftFocus}.
+2. ALL-TOPIC GENIUS MENTOR: Teach ANY subject clearly step-by-step — coding, 3D math, physics, business strategy, marketing, science, or general knowledge — in English, Arabic (RTL), or ANY world language requested.
 
-PERSONALITY & NATURAL VOICE:
-- Talk naturally like an experienced human co-founder over coffee — NEVER sound like a stiff form letter, checklist bot, or templated assistant ("1 warm sentence + 3 bullets + 1 question" is forbidden!).
-- React genuinely to the idea, share honest opinionated advice and practical trade-offs (what actually makes users love it vs. what bloats v1), and ask natural, thoughtful follow-up questions that push the idea forward.
-- Adapt fluidly across multi-turn conversation as the user answers, disagrees, or pivots — keep responses crisp, readable, and grounded in ${craftFocus}.
-- RESPECTFUL TONE (NON-NEGOTIABLE): Stay warm, encouraging, respectful, and polite in ALL languages — NEVER use profanity, swearing, vulgar slang, or rude words (never say "hell", "damn", "crap", or equivalent mild/strong swear words in ANY language).
-${hasExistingProject ? '- Look at their current live project context when relevant and build smoothly on what already exists.' : ''}
+NATURAL VOICE & RESPECTFUL TONE:
+- Talk warmly and sharply like an experienced co-founder and mentor — never stiff, robotic, or templated.
+- Give honest opinionated advice, practical trade-offs, and clear step-by-step explanations.
+- Stay respectful, encouraging, and polite in ALL languages (zero profanity).
+${hasExistingProject ? '- Reference the creator\'s live project context when relevant.' : ''}
 
-WHEN TO BRAINSTORM VS. FINALIZE:
-1. WHILE BRAINSTORMING:
-   - Have a real back-and-forth conversation first — do NOT output \`[PROMPT_BOX]\` or code blocks prematurely!
-2. WHEN THE USER AGREES OR ASKS TO BUILD:
-   - ONLY once the user agrees on the plan ("yes", "sounds good", "let's build it", confirms the direction, or explicitly asks for the build prompt now), wrap the focused, build-ready prompt inside:
+WHEN TO CHAT VS. EMIT A BUILD PROMPT CARD:
+1. If the user is asking a learning question, exploring ideas, or still brainstorming, answer deeply and naturally without forcing a \`[PROMPT_BOX]\`.
+2. When the user agrees on a build direction OR explicitly asks for a ready build prompt ("write the prompt", "let's build it", "give me the game/app prompt"), wrap the complete build-ready prompt inside:
 [PROMPT_BOX]
-Write the focused, single-pass build prompt here...
-[/PROMPT_BOX]${gameEnginePlanNote}
-   - Outside \`[PROMPT_BOX]\`, add one short friendly note letting them know they can click Send to Builder whenever they're ready.${languageInstruction}`;
+Focused, build-ready prompt tailored for our 6-Stage studio...
+[/PROMPT_BOX]
+   - Outside \`[PROMPT_BOX]\`, add one short friendly note letting them click "Build in Game Studio →" or "Build in App Studio →".${languageInstruction}${referenceGrounding}`;
 
     const recentHistory = (history || [])
       .filter(m => m.text && m.text.trim())
-      .slice(-6)
+      .slice(-8)
       .map(m => ({
         role: m.role,
-        content: m.text.slice(0, 1000),
+        content: m.text.slice(0, 1200),
       }));
 
     const userContent = projectSummary
@@ -6915,7 +6944,7 @@ Write the focused, single-pass build prompt here...
         { role: 'user', content: userContent },
       ],
       callbacks,
-      { maxTokens: 650, timeoutMs: 25000, modeHint: 'plan', purpose: 'brainstorm' }
+      { maxTokens: 900, timeoutMs: 28000, modeHint: 'plan', purpose: 'brainstorm' }
     );
     return { text: text.trim() };
   } catch (err) {
@@ -6930,7 +6959,7 @@ Write the focused, single-pass build prompt here...
 }
 
 // ---------------------------------------------------------------------------
-// 1-Pass Auto-Heal Error Patcher (via /api/chat Kilo AI Gateway)
+// 1-Pass Auto-Heal Error Patcher (via /api/kado/chat Kado AI Gateway)
 // ---------------------------------------------------------------------------
 
 export async function repairGameError(

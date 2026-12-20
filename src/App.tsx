@@ -1,11 +1,13 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight, ArrowLeft, Flame, Square, Copy, FileCode2, SlidersHorizontal, CheckCircle2, Loader2, Clock, LogIn, LogOut, Mail, ShieldCheck, Trophy, Target, Vote, Medal, Award, Lock, Flag, Bot, Crown, Compass, Layers, Gift, Dna, Globe, RefreshCw, ListChecks, Cpu } from 'lucide-react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight, ArrowLeft, Flame, Square, Copy, FileCode2, SlidersHorizontal, CheckCircle2, Loader2, Clock, LogIn, LogOut, Mail, ShieldCheck, Trophy, Target, Vote, Medal, Award, Lock, Flag, Bot, Crown, Compass, Layers, Gift, Dna, Globe, RefreshCw, ListChecks, Cpu, Lightbulb } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
 import { InfoSafetyModal } from '@/components/InfoSafetyModal';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
 import { PreviewFrame } from '@/components/PreviewFrame';
 import { CodeEditor } from '@/components/CodeEditor';
 import { PlanTab } from '@/components/PlanTab';
+import { PlanDrawer } from '@/components/PlanDrawer';
+import { isShortLanguageSwitchCommand } from '@/services/universalLocaleEngine';
 import { SocialFeed } from '@/components/SocialFeed';
 import { ProjectsTab } from '@/components/ProjectsTab';
 import { ChannelView } from '@/components/ChannelView';
@@ -22,6 +24,7 @@ import { ShareDropdown } from '@/components/ShareDropdown';
 import { BuildHealthModal } from '@/components/BuildHealthModal';
 import { ENDLOCK_TOUR_STORAGE_KEY } from '@/components/GhostTourOverlay';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
+import { ReferenceSearchPill } from '@/components/ReferenceSearchPill';
 import { PWAInstallButton, OfflineIndicator } from '@/components/PWAInstallButton';
 import { enhanceUserPrompt, QUICK_POLISH_CHIPS } from '@/utils/promptEnhancer';
 import { autoFixBuildHealthIssues, scanBuildHealth, type BuildHealthReport } from '@/utils/buildHealthScanner';
@@ -761,13 +764,13 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: 'App Builder & Creation Lobby', sectionLabel: '💻 App Builder', description: 'Your starting studio for websites, dashboards, shops, and 2D games — no coding needed.', whatToDo: ['Type what you want to build in plain everyday words.', 'Pick a style and features you like, then click Start Building.', 'Send follow-up edits anytime while your live preview stays open.'] },
       unstoppable: { title: 'Unstoppable Engine (Game Builder)', sectionLabel: '🔥 Unstoppable Engine', description: 'Build full 3D games with realistic lighting, smooth movement, physics, and smart AI players.', whatToDo: ['Pick a game starter preset or write your own 3D game idea.', 'Click Enhance to sharpen your idea, then press Launch Build.', 'Use Tweak Physics, Evolve Game, or AI Test to refine your game.'] },
       challenge: { title: 'Daily Challenge & Vote Arena', sectionLabel: '🏆 Challenge & Vote', description: 'A brand-new creative challenge starts automatically every midnight (12:00 AM).', whatToDo: ["Open Today's Challenge & Build and click Start Challenge.", 'Play community entries and vote for your favorites in Tab 2.', 'Check the Leaderboard in Tab 3 to claim rank rewards (+6 / +4 / +2 / +1).'] },
-      credits: { title: 'Shared Credit Wallet', sectionLabel: '⚡ Shared Wallet', description: 'One shared balance powers both App Builder and Unstoppable Engine.', whatToDo: ['Small edits cost fewer credits (1–2); bigger new builds cost 3–6.', 'Your Puter.js account keeps AI access running with no token cap.', 'If your credits ever reach 0, watch a quick ad for +3 extra credits.'] },
+      credits: { title: 'Shared Credit Wallet', sectionLabel: '⚡ Shared Wallet', description: 'One shared balance powers both App Builder and Unstoppable Engine.', whatToDo: ['Small edits cost fewer credits (1–2); bigger new builds cost 3–6.', 'Kado (DeepSeek-V4.1-Flash) powers 1,000 free requests/day with zero login, while Puter.js handles optional cloud sync with 0 AI tokens.', 'If your credits ever reach 0, watch a quick ad for +3 extra credits.'] },
       'ai-test': { title: 'Automatic AI Test', sectionLabel: '🤖 AI Test', description: 'Let the studio inspect your buttons, screens, game controls, and layout before you share.', whatToDo: ['Build any app or 3D game, then click AI Test above the preview.', 'Watch it check every screen, button, and canvas interaction.', 'If it spots a bug, click Auto-Fix to repair it in one step.'] },
       export: { title: 'Save, Share & Export', sectionLabel: '🚀 Export & Share', description: 'Your work is safely auto-saved as you create. Share or download whenever you are ready.', whatToDo: ['Copy a safe live play link or push your code to GitHub.', 'Download a ZIP copy to keep or host anywhere you like.', 'Click Publish to showcase your project in the community arena.'] },
     },
   },
   ar: {
-    ranks: { rookie: 'مبتدئ', builder: 'بنّاء', architect: 'معماري', pro_creator: 'مبدع محترف', master_studio: 'أستاذ الاستوديو', legend: 'أسطورة', grandmaster: 'جراند ماستر' },
+    ranks: { rookie: 'مبتدئ', builder: 'صانع', architect: 'مهندس', pro_creator: 'محترف', master_studio: 'أستاذ الاستوديو', legend: 'أسطورة', grandmaster: 'أسطورة المنصة' },
     rankUpToast: 'ترقية! وصلت إلى رتبة {rank} (+{credits} رصيد)',
     rankProgress: '{pct}% نحو {next}',
     rankMax: 'ضمن أفضل 1% من المبدعين المميزين',
@@ -1928,6 +1931,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showInfoSafetyModal, setShowInfoSafetyModal] = useState(false);
   const [showPublish, setShowPublish] = useState(false);
+  const [showPlanDrawer, setShowPlanDrawer] = useState(false);
   const [loading, setLoading] = useState(false);
   const [planLoading, setPlanLoading] = useState(false);
   const [gameCode, setGameCode] = useState('');
@@ -2588,7 +2592,7 @@ export default function App() {
     const refreshFromStore = () => {
       checkAndApplyDailyCreditReset();
       const nextByok = getStoredByokConfig();
-      const hasExtByok = Boolean(nextByok && nextByok.provider !== 'kilo');
+      const hasExtByok = Boolean(nextByok);
       setByokConfig(nextByok);
       setBuildCredits(getStoredBuildCredits());
       if (!hasExtByok) {
@@ -2910,7 +2914,7 @@ export default function App() {
     // Guest-first frictionless Day-1 builds powered by daily-resetting Cloudflare /api/chat.
     // Puter.js sign-in is strictly optional (top bar Cloud Sync button).
     const storedByok = getStoredByokConfig();
-    const hasPersonalExternalKey = Boolean(storedByok && storedByok.provider !== 'kilo');
+    const hasPersonalExternalKey = Boolean(storedByok);
     const landingCost = calculatePromptCost(landingPrompt, {
       mode: 'build',
       hasByokKey: hasPersonalExternalKey,
@@ -3163,7 +3167,7 @@ export default function App() {
       if (!creationType || generationAbortRef.current) return { ok: false, error: 'Builder is busy.' };
 
       const storedByok = getStoredByokConfig();
-      const hasExternalByok = Boolean(storedByok && storedByok.provider !== 'kilo');
+      const hasExternalByok = Boolean(storedByok);
 
       const promptCost = options?.skipCreditDeduct
         ? { cost: 0, badgeText: 'Included', tierHint: 'Included in Director sprint mission' }
@@ -3462,7 +3466,7 @@ export default function App() {
 
           if (hasChangedCode && nextFiles) {
             const storedByokNow = getStoredByokConfig();
-            const hasExternalByokNow = Boolean(storedByokNow && storedByokNow.provider !== 'kilo');
+            const hasExternalByokNow = Boolean(storedByokNow);
             if (hasValidOutputCode && !options?.skipCreditDeduct && !hasExternalByokNow && promptCost.cost > 0) {
               deductBuildCredits(promptCost.cost);
             }
@@ -3635,7 +3639,7 @@ export default function App() {
       const mode: 'app' | 'game' = creationType === 'game' ? 'game' : 'app';
 
       const storedByok = getStoredByokConfig();
-      const hasExternalByok = Boolean(storedByok && storedByok.provider !== 'kilo');
+      const hasExternalByok = Boolean(storedByok);
       const isRetry = startFromIndex > 0 && Boolean(existingMission);
       const missionCost = isRetry
         ? 0
@@ -3833,6 +3837,27 @@ export default function App() {
           skipClarification: true,
           displayPrompt: trimmed,
         });
+        return;
+      }
+      const langSwitch = trimmed ? isShortLanguageSwitchCommand(trimmed) : null;
+      if (langSwitch && (hasGenerated || gameCode || unstoppableBundledHtml)) {
+        try {
+          const frames = document.querySelectorAll('iframe');
+          frames.forEach(fr => {
+            try {
+              fr.contentWindow?.postMessage(
+                { type: 'ENDLOCK_SET_LOCALE', lang: langSwitch.code },
+                '*'
+              );
+            } catch {
+              // ignore sandboxed frame edge cases
+            }
+          });
+        } catch {
+          // ignore DOM edge cases
+        }
+        setRewardToast(`Language switched to ${langSwitch.meta.name} (${langSwitch.meta.dir.toUpperCase()})`);
+        setTimeout(() => setRewardToast(null), 2600);
         return;
       }
       const ruleViolation = checkActiveChallengeBeforeBuild('app', trimmed);
@@ -4112,7 +4137,7 @@ export default function App() {
           return;
         }
 
-        const hasPlanByok = Boolean(getStoredByokConfig() && getStoredByokConfig()?.provider !== 'kilo');
+        const hasPlanByok = Boolean(getStoredByokConfig());
         const isPlanBusyOrQuota = Boolean(
           result.error &&
             !hasPlanByok &&
@@ -4189,6 +4214,7 @@ export default function App() {
     (promptText: string) => {
       const cleanPrompt = promptText.trim();
       if (!cleanPrompt) return;
+      setShowPlanDrawer(false);
       setSidebarMode('build');
       setActiveTab('build');
       void runGeneration(cleanPrompt, undefined, { skipClarification: true });
@@ -4920,7 +4946,7 @@ export default function App() {
     setShowCreditsMenu(false);
   }, []);
 
-  const hasExternalByokKey = Boolean(byokConfig && byokConfig.provider !== 'kilo');
+  const hasExternalByokKey = Boolean(byokConfig);
   const isPuterAccountVerified = Boolean(
     puterUser && !puterUser.is_temp && puterUser.username && isValidRealEmail(puterEmail)
   );
@@ -5059,7 +5085,7 @@ export default function App() {
       }
 
       const storedByok = getStoredByokConfig();
-      const hasExtByok = Boolean(storedByok && storedByok.provider !== 'kilo');
+      const hasExtByok = Boolean(storedByok);
       const buildCost = isRetry
         ? 0
         : calculatePromptCost(vision, {
@@ -5228,7 +5254,7 @@ export default function App() {
           onProviderChange: label => setUnstoppableProvider(label),
         });
         const storedByokNow = getStoredByokConfig();
-        const hasExtByokNow = Boolean(storedByokNow && storedByokNow.provider !== 'kilo');
+        const hasExtByokNow = Boolean(storedByokNow);
         if (!isRetry && !hasExtByokNow && buildCost > 0 && result.bundledHtml) {
           deductBuildCredits(buildCost);
         }
@@ -5390,7 +5416,7 @@ export default function App() {
 
   const handleOpenRewardModal = useCallback(() => {
     const storedByok = getStoredByokConfig();
-    const hasExt = Boolean(storedByok && storedByok.provider !== 'kilo');
+    const hasExt = Boolean(storedByok);
     if (hasExt) return;
     setRateLimitReached(false);
     setShowCreditsMenu(false);
@@ -5450,6 +5476,35 @@ export default function App() {
       if (activeTab === 'feed') setActiveTab('build');
     }
   }, [creationType, activeTab]);
+
+  const handleBuildFromPlanInGameStudio = useCallback(
+    (promptText: string) => {
+      const cleanPrompt = promptText.trim();
+      if (!cleanPrompt) return;
+      setShowPlanDrawer(false);
+      setCreationType('game');
+      localStorage.setItem(CREATION_KEY, 'game');
+      setUnstoppablePrompt(cleanPrompt);
+      handleSwitchStudioSection('unstoppable');
+      void handleRunUnstoppable({ overridePrompt: cleanPrompt });
+    },
+    [handleSwitchStudioSection, handleRunUnstoppable]
+  );
+
+  const handleBuildFromPlanInAppStudio = useCallback(
+    (promptText: string) => {
+      const cleanPrompt = promptText.trim();
+      if (!cleanPrompt) return;
+      setShowPlanDrawer(false);
+      setCreationType('app');
+      localStorage.setItem(CREATION_KEY, 'app');
+      handleSwitchStudioSection('fast');
+      setSidebarMode('build');
+      setActiveTab('build');
+      void runGeneration(cleanPrompt, undefined, { skipClarification: true });
+    },
+    [handleSwitchStudioSection, runGeneration]
+  );
 
   if (resolvingSharedApp) {
     return (
@@ -6397,11 +6452,10 @@ export default function App() {
           onOpenApiKeys={() => setShowByokModal(true)}
           onOpenSettings={() => setShowSettings(true)}
           byokProviderLabel={
-            byokConfig && byokConfig.provider !== 'kilo'
+            byokConfig
               ? getByokProviderLabel(byokConfig.provider)
               : null
           }
-          kiloUserActive={false}
           buildCredits={buildCredits}
           onOpenRewardModal={handleOpenRewardModal}
           onOpenFeedback={() => {
@@ -6476,7 +6530,7 @@ export default function App() {
                 const storedByokReward = getStoredByokConfig();
                 const cost = calculatePromptCost(pendingLanding.prompt, {
                   mode: 'build',
-                  hasByokKey: Boolean(storedByokReward && storedByokReward.provider !== 'kilo'),
+                  hasByokKey: Boolean(storedByokReward),
                   isFollowUp: false,
                   hasAttachments: Boolean(pendingLanding.attachments?.length),
                 }).cost;
@@ -6707,6 +6761,15 @@ export default function App() {
                   )}
                 </div>
               </div>
+              <ReferenceSearchPill
+                mode="game"
+                lang={language === 'ar' ? 'ar' : 'en'}
+                disabled={unstoppableRunning || isUnstoppableChallengeLocked}
+                compact
+                onApplyReference={(generatedPrompt) => {
+                  setUnstoppablePrompt(generatedPrompt);
+                }}
+              />
               <textarea
                 id="unstoppable-concept"
                 rows={4}
@@ -7102,6 +7165,15 @@ export default function App() {
                 >
                   <Bot size={13} />
                   <span>AI Test</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPlanDrawer(true)}
+                  title="Open Unlimited Plan & Brainstorm Co-Architect (0 Credits)"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-400/45 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-300 hover:bg-amber-500/20 hover:text-white"
+                >
+                  <Lightbulb size={12} />
+                  <span>Plan</span>
                 </button>
                 <button
                   type="button"
@@ -8036,7 +8108,7 @@ export default function App() {
             onSelectCodeFile={handleSelectCodeFile}
             projectScopeKey={currentProjectId || 'new'}
             buildCredits={buildCredits}
-            hasByokKey={Boolean(byokConfig && byokConfig.provider !== 'kilo')}
+            hasByokKey={Boolean(byokConfig)}
             onOpenRewardModal={handleOpenRewardModal}
             onEnhancePrompt={handleEnhancePrompt}
             onOpenFeedback={() => {
@@ -8274,14 +8346,14 @@ export default function App() {
                 aria-expanded={showCreditsMenu}
                 title="View build credits, cost tiers, refill & account status"
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition-all ${
-                  buildCredits < 3 && !(byokConfig && byokConfig.provider !== 'kilo')
+                  buildCredits < 3 && !byokConfig
                     ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
                     : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                 }`}
               >
                 <Zap size={12} className="text-emerald-600" fill="currentColor" />
                 <span className="tabular-nums">
-                  {byokConfig && byokConfig.provider !== 'kilo'
+                  {byokConfig
                     ? `${byokConfig.name || 'BYOK'} · ∞`
                     : `${formatCredits(buildCredits)} Credits`}
                 </span>
@@ -8297,7 +8369,7 @@ export default function App() {
                           Build Credits
                         </div>
                         <div className="text-sm font-extrabold tabular-nums text-slate-900">
-                          {byokConfig && byokConfig.provider !== 'kilo'
+                          {byokConfig
                             ? `${byokConfig.name || 'External BYOK'} (∞)`
                             : `⚡ ${formatCredits(buildCredits)} Available`}
                         </div>
@@ -8505,6 +8577,15 @@ export default function App() {
                 className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition-all duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 active:scale-[0.97]"
               >
                 <Info size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPlanDrawer(true)}
+                title="Open Unlimited Plan & Brainstorm Co-Architect (0 Credits)"
+                className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 transition-all duration-150 hover:border-amber-300 hover:bg-amber-100 active:scale-[0.97]"
+              >
+                <Lightbulb size={12} className="text-amber-600" />
+                <span className="hidden lg:inline">Plan</span>
               </button>
               <LanguageSwitcher variant="header" />
               <button
@@ -8970,7 +9051,10 @@ export default function App() {
                   }
                 }}
                 onSendToBuilder={handleSendPlanPromptToBuilder}
-                builderBusy={loading}
+                onBuildInGameStudio={handleBuildFromPlanInGameStudio}
+                onBuildInAppStudio={handleBuildFromPlanInAppStudio}
+                existingFiles={displayFiles}
+                builderBusy={loading || unstoppableRunning}
               />
             )}
             {activeTab === 'feed' && (
@@ -9081,7 +9165,7 @@ export default function App() {
               const storedByokUn = getStoredByokConfig();
               const cost = calculatePromptCost(unstoppablePrompt.trim() || '3D game', {
                 mode: 'build',
-                hasByokKey: Boolean(storedByokUn && storedByokUn.provider !== 'kilo'),
+                hasByokKey: Boolean(storedByokUn),
                 isFollowUp: false,
               }).cost;
               if (nextBalance >= cost) {
@@ -9098,7 +9182,7 @@ export default function App() {
               const storedByokWs = getStoredByokConfig();
               const cost = calculatePromptCost(pending.prompt, {
                 mode: 'build',
-                hasByokKey: Boolean(storedByokWs && storedByokWs.provider !== 'kilo'),
+                hasByokKey: Boolean(storedByokWs),
                 isFollowUp: Boolean(gameCode || Object.keys(virtualFiles).length > 0),
                 hasAttachments: Boolean(pending.attachments?.length),
               }).cost;
@@ -9181,6 +9265,22 @@ export default function App() {
         onSwitchSection={handleSwitchStudioSection}
         onComplete={() => setTourOpen(false)}
         language={language}
+      />
+      <PlanDrawer
+        open={showPlanDrawer}
+        onClose={() => setShowPlanDrawer(false)}
+        creationType={studioSection === 'unstoppable' ? 'game' : effectiveCreationType}
+        planMessages={planMessages}
+        onPlanMessagesChange={nextPlan => {
+          updatePlan(nextPlan);
+          if (currentProjectIdRef.current) {
+            updateProjectPlanMessages(currentProjectIdRef.current, nextPlan);
+          }
+        }}
+        onBuildInGameStudio={handleBuildFromPlanInGameStudio}
+        onBuildInAppStudio={handleBuildFromPlanInAppStudio}
+        existingFiles={studioSection === 'unstoppable' ? unstoppableVirtualFiles : displayFiles}
+        builderBusy={loading || unstoppableRunning}
       />
       <OfflineIndicator />
       {rewardToast && (

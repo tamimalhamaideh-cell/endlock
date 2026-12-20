@@ -9,6 +9,8 @@ import {
   diagnoseRootCause,
 } from '@/services/aiService';
 import referenceVaultRaw from '@/data/referenceVault.json';
+import { ReferenceSearchEngine, type ReferenceSpec } from '@/services/referenceSearchEngine';
+import { buildLocalePromptInstruction } from '@/services/universalLocaleEngine';
 
 export const UNSTOPPABLE_FILES = [
   'GDD.json',
@@ -431,6 +433,7 @@ export interface CompactGameConfig {
   twists: string[];
   coreLoopRules: string[];
   saveKey: string;
+  assetPack?: 'sports' | 'vehicles' | 'action' | 'arcade';
 }
 
 export function matchReferenceVaultPreset(
@@ -509,6 +512,13 @@ export function buildGameConfigFromVault(
     twists: [...preset.defaultTwists],
     coreLoopRules: [...preset.coreLoopRules],
     saveKey: `endlock_vault_${slug}_v1`,
+    assetPack: (() => {
+      const g = `${preset.genre || ''} ${preset.id || ''}`.toLowerCase();
+      if (/football|soccer|basketball|tennis|sports|stadium|ball|golf|hockey/.test(g)) return 'sports';
+      if (/car|race|racing|drift|vehicle|rally|rocket|plane|flight|jet/.test(g)) return 'vehicles';
+      if (/fps|shoot|action|combat|battle|fight|arena|brawler|zombie|ninja|sword/.test(g)) return 'action';
+      return 'arcade';
+    })(),
   };
 }
 
@@ -888,7 +898,7 @@ export interface FastPathQaReport {
 }
 
 export function runFastPathQaCheck(
-  files: Record<UnstoppableFileName, string>,
+  files: Record<UnstoppableFileName, string> & { 'gameScene.js'?: string },
   rulesJs?: string
 ): FastPathQaReport {
   const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -902,6 +912,13 @@ export function runFastPathQaCheck(
       issues.push(`Syntax issue in ${name}: ${check.error || 'parse error'}`);
     }
   }
+  if (files['gameScene.js'] && files['gameScene.js'].trim()) {
+    const gsCheck = canParseClassicJs(files['gameScene.js']);
+    if (!gsCheck.ok) {
+      syntaxOk = false;
+      issues.push(`Syntax issue in gameScene.js: ${gsCheck.error || 'parse error'}`);
+    }
+  }
   if (rulesJs && rulesJs.trim()) {
     const rCheck = canParseClassicJs(rulesJs);
     if (!rCheck.ok) {
@@ -911,7 +928,7 @@ export function runFastPathQaCheck(
   }
 
   const html = files['index.html'] || '';
-  const allJs = UNSTOPPABLE_JS_ORDER.map(n => files[n] || '').join('\n') + '\n' + (rulesJs || '');
+  const allJs = UNSTOPPABLE_JS_ORDER.map(n => files[n] || '').join('\n') + '\n' + (files['gameScene.js'] || '') + '\n' + (rulesJs || '');
 
   const hasRenderCanvas = /id\s*=\s*["']renderCanvas["']/i.test(html);
   const hasPlayButton = /id\s*=\s*["']btn-play["']|data-play-btn/i.test(html);
@@ -1195,7 +1212,7 @@ export async function generateWithZeroKeyWaterfall(
     { role: 'user' as const, content: prompt.trim() },
   ];
   const storedByok = typeof window !== 'undefined' ? getStoredByokConfig() : null;
-  const hasExternalByok = Boolean(storedByok && storedByok.provider !== 'kilo' && storedByok.apiKey);
+  const hasExternalByok = Boolean(storedByok && storedByok.apiKey);
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const model = KADO_MODEL_ID;
@@ -1996,19 +2013,39 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
         physics: true
       });
 
-      // 1) GraphicsEngine: HDRI IBL, 1024 Cascaded Shadows, Auto-FPS (55-60 FPS) & ACES
+      // 1) GraphicsEngine: HDRI IBL, PCF Soft Shadows, Procedural Skybox, 3-Point Rig & DefaultRenderingPipeline
       var hasCsm = false;
+      var activeTheme = cfg.graphicsPreset || ${JSON.stringify(`${gdd.title} ${gdd.genre} ${gdd.tagline}`).replace(/<\/script/gi, '<\\/script')};
       try {
         if (k.graphics && typeof k.graphics.applyPreset === 'function') {
           var gRes = k.graphics.applyPreset(cfg.graphicsPreset || state.graphicsPreset);
           hasCsm = Boolean(gRes && gRes.hasCascadedShadows);
         }
+        if (k.graphics && typeof k.graphics.createProceduralSkybox === 'function') {
+          k.graphics.createProceduralSkybox(activeTheme);
+        }
+        if (k.graphics && typeof k.graphics.ensureThreePointLighting === 'function') {
+          k.graphics.ensureThreePointLighting(activeTheme);
+        }
+        if (window.LightingDirector && typeof window.LightingDirector.setup === 'function') {
+          window.LightingDirector.setup(state.scene, { palette: activeTheme, shadowMapSize: 1024, playZoneRadius: 44 });
+        }
+        if (window.PostFXDirector && typeof window.PostFXDirector.setup === 'function' && !k.pipeline) {
+          window.PostFXDirector.setup(state.scene, state.camera, { bloomThreshold: 0.75, bloomWeight: 0.35 });
+        }
+        if (window.FoleyAudioEngine) {
+          if (typeof window.FoleyAudioEngine.attachEcsListener === 'function') window.FoleyAudioEngine.attachEcsListener();
+          if (typeof window.FoleyAudioEngine.mountMuteButton === 'function') window.FoleyAudioEngine.mountMuteButton();
+        }
       } catch (e) {}
+      if (typeof window.__endlockPatchToGlobal === 'function') {
+        try { window.__endlockPatchToGlobal(); } catch (e) {}
+      }
 
       // 2) ColorEngine: Genre-synced curated palette + Filmic ColorCurves grading & linear PBR
       try {
         if (k.color && typeof k.color.applyPalette === 'function') {
-          k.color.applyPalette(cfg.graphicsPreset || ${JSON.stringify(`${gdd.title} ${gdd.genre} ${gdd.tagline}`).replace(/<\/script/gi, '<\\/script')});
+          k.color.applyPalette(activeTheme);
         }
         if (k.color && typeof k.color.applyColorGrade === 'function') {
           k.color.applyColorGrade(cfg.colorGrade || state.colorGrade);
@@ -2048,12 +2085,43 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
       window.__ENDLOCK_BABYLON_ACTIVE__ = true;
       window.__ENDLOCK_MOUNTED__ = true;
 
+      // Non-blocking background asset streaming (Prompt 4/4): 0ms boot wait, procedural rigs active immediately
+      try {
+        var packTag = (window.GAME_DATA && window.GAME_DATA.assetPack) || (window.GameConfig && window.GameConfig.assetPack) || 'arcade';
+        if (window.CompressedAssetStreamer && typeof window.CompressedAssetStreamer.streamPack === 'function') {
+          window.CompressedAssetStreamer.streamPack(packTag);
+        }
+      } catch (e) {}
+
+      // Initialize bespoke Kado-generated gameScene.js module when present
+      try {
+        if (window.GameScene && typeof window.GameScene.init === 'function' && !window.GameScene.__initialized__) {
+          window.GameScene.__initialized__ = true;
+          window.GameScene.init({
+            BABYLON: state.BABYLON,
+            scene: state.scene,
+            engine: state.engine,
+            camera: state.camera,
+            kernel: k,
+            config: window.GameConfig || {},
+            data: window.GAME_DATA || {}
+          });
+        }
+      } catch (gsErr) {
+        if (window.console && console.warn) console.warn('[GameScene init]', gsErr && gsErr.message ? gsErr.message : gsErr);
+      }
+
       k.run(function(dt) {
         syncLiveConfig();
         if (!state.paused) {
           for (var i = 0; i < tickListeners.length; i++) {
             try { tickListeners[i](dt, state); } catch (err) {
               if (window.console && console.warn) console.warn('[GameEngine tick]', err && err.message ? err.message : err);
+            }
+          }
+          if (window.GameScene && typeof window.GameScene.update === 'function') {
+            try { window.GameScene.update(dt, state); } catch (gsTickErr) {
+              if (window.console && console.warn) console.warn('[GameScene update]', gsTickErr && gsTickErr.message ? gsTickErr.message : gsTickErr);
             }
           }
         }
@@ -2280,8 +2348,92 @@ function buildFallbackAudioShadersJs(): string {
     } catch (e) {}
   }
 
+  var engineOsc = null;
+  var engineGain = null;
+
+  function playNoiseBurst(dur, freq, vol, q) {
+    var ctx = ensureAudio();
+    if (!ctx) return;
+    try {
+      var len = Math.max(256, Math.floor(ctx.sampleRate * (dur || 0.25)));
+      var buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      var data = buf.getChannelData(0);
+      var last = 0;
+      for (var i = 0; i < len; i++) {
+        var white = Math.random() * 2 - 1;
+        last = (last + 0.04 * white) / 1.04;
+        data[i] = last * 2.8;
+      }
+      var src = ctx.createBufferSource();
+      src.buffer = buf;
+      var filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(freq || 650, ctx.currentTime);
+      filter.Q.setValueAtTime(q || 1.2, ctx.currentTime);
+      var gain = ctx.createGain();
+      gain.gain.setValueAtTime(vol || 0.14, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + (dur || 0.25));
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start();
+    } catch (e) {}
+  }
+
+  function updateEngineHum(speedRatio) {
+    if (muted) {
+      if (engineGain) try { engineGain.gain.value = 0; } catch (e) {}
+      return;
+    }
+    var ctx = ensureAudio();
+    if (!ctx) return;
+    try {
+      if (!engineOsc) {
+        engineOsc = ctx.createOscillator();
+        engineGain = ctx.createGain();
+        engineOsc.type = 'sawtooth';
+        engineOsc.frequency.value = 58;
+        engineGain.gain.value = 0;
+        var lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 240;
+        engineOsc.connect(lp);
+        lp.connect(engineGain);
+        engineGain.connect(ctx.destination);
+        engineOsc.start();
+      }
+      var ratio = Math.max(0, Math.min(2, Number(speedRatio) || 0));
+      engineOsc.frequency.setTargetAtTime(54 + ratio * 95, ctx.currentTime, 0.06);
+      engineGain.gain.setTargetAtTime(ratio > 0.05 ? 0.035 : 0.006, ctx.currentTime, 0.08);
+    } catch (e) {}
+  }
+
   function playSfx(kind) {
     if (muted) return;
+    if (kind === 'kick') {
+      playTone(150, 0.16, 'sine', 0.22, 42);
+      playNoiseBurst(0.11, 420, 0.09, 0.9);
+      return;
+    }
+    if (kind === 'laser') {
+      playTone(1120, 0.14, 'sawtooth', 0.1, 180);
+      playTone(680, 0.09, 'square', 0.06, 120);
+      return;
+    }
+    if (kind === 'crowd') {
+      playNoiseBurst(0.95, 760, 0.15, 0.7);
+      playNoiseBurst(0.7, 1320, 0.08, 1.4);
+      return;
+    }
+    if (kind === 'pickup') {
+      playTone(587, 0.1, 'triangle', 0.13, 880);
+      setTimeout(function() { playTone(880, 0.14, 'sine', 0.12, 1175); }, 65);
+      return;
+    }
+    if (kind === 'engine') {
+      updateEngineHum(0.8);
+      return;
+    }
     if (window.SoundHelper && typeof window.SoundHelper.play === 'function') {
       var mapped = { hit: 'hit', action: 'laser', score: 'coin', win: 'win', jump: 'jump', boom: 'explosion' }[kind];
       if (mapped) {
@@ -2289,8 +2441,12 @@ function buildFallbackAudioShadersJs(): string {
       }
     }
     if (kind === 'action') playTone(380, 0.11, 'sawtooth', 0.1, 140);
-    else if (kind === 'hit') playTone(170, 0.14, 'square', 0.12, 60);
-    else if (kind === 'score' || kind === 'win') { playTone(523, 0.14, 'triangle', 0.14, 784); setTimeout(function() { playTone(784, 0.22, 'triangle', 0.14, 1046); }, 110); }
+    else if (kind === 'hit') { playTone(170, 0.14, 'square', 0.12, 60); playNoiseBurst(0.12, 320, 0.08, 1.2); }
+    else if (kind === 'score' || kind === 'win') {
+      playTone(523, 0.14, 'triangle', 0.14, 784);
+      setTimeout(function() { playTone(784, 0.22, 'triangle', 0.14, 1046); }, 110);
+      if (kind === 'win') setTimeout(function() { playNoiseBurst(0.85, 820, 0.12, 0.8); }, 140);
+    }
     else if (kind === 'jump') playTone(240, 0.16, 'sine', 0.12, 520);
     else playTone(440, 0.09, 'sine', 0.08, 320);
   }
@@ -2359,6 +2515,13 @@ function buildFallbackAudioShadersJs(): string {
     var centerRing = B.MeshBuilder.CreateTorus('centerRing', { diameter: 14, thickness: 0.18, tessellation: 40 }, scene);
     centerRing.position.y = 0.08;
     centerRing.material = glowMat;
+    // Upgrade arena with tiered stands, glowing banners & floodlight pylons
+    try {
+      var K = window.BabylonAAAKernel;
+      if (K && K.models && typeof K.models.createArenaDetails === 'function') {
+        K.models.createArenaDetails({ halfSize: half, accent: accent });
+      }
+    } catch (e) {}
   }
 
   if (window.EventBus && window.GameEvents) {
@@ -2378,6 +2541,8 @@ function buildFallbackAudioShadersJs(): string {
 
   window.GameAudioShaders = {
     playSfx: playSfx,
+    playNoiseBurst: playNoiseBurst,
+    updateEngineHum: updateEngineHum,
     spawnBurst: spawnBurst,
     setMuted: function(m) {
       muted = Boolean(m);
@@ -2584,6 +2749,15 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
     else player.stamina = Math.min(100, player.stamina + dt * 22);
 
     var cam = window.GameEngine.state.camera;
+    // Tactile sprint / nitro FOV boost
+    if (cam && typeof cam.fov === 'number') {
+      var baseFov = Number(cfg.cameraFOV) || 0.85;
+      var targetFov = (sprinting && move.magnitude > 0.1) ? Math.min(1.25, baseFov + 0.12) : baseFov;
+      cam.fov += (targetFov - cam.fov) * Math.min(1, dt * 8.0);
+    }
+    if (window.GameAudioShaders && typeof window.GameAudioShaders.updateEngineHum === 'function' && /rac|car|drift|drive|speed|highway/.test(String(cfg.genre || ''))) {
+      window.GameAudioShaders.updateEngineHum(move.magnitude * (sprinting ? 1.5 : 0.9));
+    }
     var alpha = cam && typeof cam.alpha === 'number' ? cam.alpha : -Math.PI / 2;
     var forwardX = -Math.cos(alpha);
     var forwardZ = -Math.sin(alpha);
@@ -2830,10 +3004,26 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
   var engineBooted = false;
   var uiBound = false;
   var syncingScore = false;
+  var combo = 0;
+  var comboTimer = 0;
+
+  function isAutoTestMode() {
+    try {
+      if (window.__AI_TEST_MODE__ === true || window.AI_TEST_MODE === true) return true;
+      var q = String((window.location && window.location.search) || '');
+      return /[?&]autotest=1(?:&|$)/i.test(q);
+    } catch (e) {
+      return false;
+    }
+  }
 
   function addMatchScore(pts) {
-    var delta = Math.round(Number(pts) || 0);
-    if (!delta) return score;
+    var baseDelta = Math.round(Number(pts) || 0);
+    if (!baseDelta) return score;
+    combo = comboTimer > 0 ? Math.min(8, combo + 1) : 1;
+    comboTimer = 3.5;
+    var mult = combo >= 2 ? (1 + (combo - 1) * 0.25) : 1;
+    var delta = Math.max(1, Math.round(baseDelta * mult));
     syncingScore = true;
     try {
       if (typeof window.addScore === 'function') {
@@ -2999,6 +3189,15 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
     if (bestEl) bestEl.textContent = 'Best ' + Math.max(bestScore, score);
     if (hpBar && p) hpBar.style.width = Math.max(0, Math.min(100, (p.hp / p.maxHp) * 100)) + '%';
     if (stamBar && p) stamBar.style.width = Math.max(0, Math.min(100, p.stamina)) + '%';
+    var comboEl = document.getElementById('hud-combo');
+    if (comboEl) {
+      if (combo >= 2 && comboTimer > 0) {
+        comboEl.textContent = 'x' + combo + ' COMBO';
+        comboEl.classList.remove('hidden');
+      } else {
+        comboEl.classList.add('hidden');
+      }
+    }
     renderMinimap();
   }
 
@@ -3052,7 +3251,14 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
   function startMatch() {
     phase = 'playing';
     pendingStart = true;
+    try {
+      if (window.GameFSM && typeof window.GameFSM.transition === 'function') {
+        window.GameFSM.transition('ACTIVE_MATCH', { reason: 'startMatch' });
+      }
+    } catch (e) {}
     score = 0;
+    combo = 0;
+    comboTimer = 0;
     window.__ENDLOCK_PENDING_START__ = false;
     if (typeof window.setScore === 'function') { try { window.setScore(0, { silent: true }); } catch (e) {} }
     eliminated = 0;
@@ -3102,6 +3308,11 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
     if (phase === 'end') return;
     phase = 'end';
     pendingStart = false;
+    try {
+      if (window.GameFSM && typeof window.GameFSM.transition === 'function') {
+        window.GameFSM.transition('POST_MATCH', { reason: reason || 'endMatch' });
+      }
+    } catch (e) {}
     if (score > bestScore) bestScore = score;
     writeSave();
     try { if (window.GameEngine) window.GameEngine.setPaused(true); } catch (e) {}
@@ -3292,7 +3503,9 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
           ? window.GameEntities.spawnAll()
           : undefined;
       }).then(function() {
-        if (pendingStart || window.__ENDLOCK_PENDING_START__ || phase === 'playing') {
+        window.__GAME_READY__ = true;
+        window.GAME_READY = true;
+        if (pendingStart || window.__ENDLOCK_PENDING_START__ || isAutoTestMode() || phase === 'playing') {
           if (phase !== 'playing') {
             startMatch();
           } else {
@@ -3315,7 +3528,14 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
       });
 
       window.GameEngine.onTick(function(dt) {
-        if (phase !== 'playing') return;
+        if (phase !== 'playing') {
+          if (phase === 'menu' && isAutoTestMode()) startMatch();
+          return;
+        }
+        if (comboTimer > 0) {
+          comboTimer -= dt;
+          if (comboTimer <= 0) { combo = 0; comboTimer = 0; }
+        }
         timeLeft -= dt;
         if (timeLeft <= 0) { endMatch('time'); return; }
         if (window.GameEntities && window.GameEntities.updatePlayer) window.GameEntities.updatePlayer(dt);
@@ -3494,7 +3714,10 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
           <span aria-hidden="true">·</span>
           <span id="hud-best" class="tabular-nums">Best 0</span>
         </div>
-        <div class="mt-0.5 text-2xl font-extrabold tabular-nums tracking-tight" id="hud-score" data-hud="score">0</div>
+        <div class="mt-0.5 flex items-baseline gap-2">
+          <div class="text-2xl font-extrabold tabular-nums tracking-tight" id="hud-score" data-hud="score">0</div>
+          <span id="hud-combo" class="hidden rounded-md bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-300">x2 COMBO</span>
+        </div>
       </div>
 
       <div class="rounded-2xl border border-white/15 bg-slate-950/70 px-4 py-2 text-center text-white backdrop-blur-md">
@@ -3623,8 +3846,12 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
 export function bundleUnstoppableGame(
   files: Record<UnstoppableFileName, string> & {
     'gameConfig.json'?: string;
+    'gameData.json'?: string;
+    'TDD.json'?: string;
+    'gameScene.js'?: string;
     'rules.js'?: string;
     'STORY_SCRIPT.json'?: string;
+    'referenceSpec.json'?: string;
   }
 ): string {
   let html = stripCodeFences(files['index.html'] || '');
@@ -3918,19 +4145,36 @@ export function bundleUnstoppableGame(
   const extraConfigScript = files['gameConfig.json']
     ? `<script id="game-config-json" type="application/json">\n${files['gameConfig.json'].replace(/<\/script/gi, '<\\/script')}\n</script>\n`
     : '';
+  const extraTddScript = files['TDD.json']
+    ? `<script id="tdd-json" type="application/json">\n${files['TDD.json'].replace(/<\/script/gi, '<\\/script')}\n</script>\n<script>try{window.TDD=JSON.parse(document.getElementById('tdd-json').textContent||'{}');if(window.BudgetMonitor&&window.BudgetMonitor.enforce)window.BudgetMonitor.enforce(window.TDD);}catch(e){window.TDD={};}</script>\n`
+    : '';
+  const extraDataScript = files['gameData.json']
+    ? `<script id="game-data-json" type="application/json">\n${files['gameData.json'].replace(/<\/script/gi, '<\\/script')}\n</script>\n<script>try{window.GAME_DATA=JSON.parse(document.getElementById('game-data-json').textContent||'{}');}catch(e){window.GAME_DATA={};}</script>\n`
+    : '';
   const extraStoryScript = files['STORY_SCRIPT.json']
     ? `<script id="story-script-json" type="application/json">\n${files['STORY_SCRIPT.json'].replace(/<\/script/gi, '<\\/script')}\n</script>\n`
     : '';
+  const extraSceneScript = files['gameScene.js']
+    ? `<script data-unstoppable-file="gameScene.js">\n/* __ENDLOCK_UNSTOPPABLE_FILE__: gameScene.js */\ntry {\n${files['gameScene.js'].replace(/<\/script/gi, '<\\/script')}\n} catch(err) { if (window.console && console.warn) console.warn('[Endlock Auto-Heal (gameScene.js)]', err && err.message ? err.message : err); }\n</script>\n`
+    : '';
   const extraRulesScript = files['rules.js']
     ? `<script data-unstoppable-file="rules.js">\n/* __ENDLOCK_UNSTOPPABLE_FILE__: rules.js */\ntry {\n${files['rules.js'].replace(/<\/script/gi, '<\\/script')}\n} catch(err) { if (window.console && console.warn) console.warn('[Endlock Auto-Heal (rules.js)]', err && err.message ? err.message : err); }\n</script>\n`
+    : '';
+
+  const extraReferenceScript = files['referenceSpec.json']
+    ? `<script id="reference-spec-json" type="application/json">\n${files['referenceSpec.json'].replace(/<\/script/gi, '<\\/script')}\n</script>\n<script>try{window.REFERENCE_SPEC=JSON.parse(document.getElementById('reference-spec-json').textContent||'null');if(window.REFERENCE_SPEC&&window.REFERENCE_SPEC.character&&window.ReferenceSearchEngine&&window.ReferenceSearchEngine.applyToSkin){window.ReferenceSearchEngine.applyToSkin(window.REFERENCE_SPEC);}}catch(e){window.REFERENCE_SPEC=null;}</script>\n`
     : '';
 
   const bundleBlock =
     `<!-- ${UNSTOPPABLE_BUNDLE_MARKER} -->\n` +
     `<script id="gdd-json" type="application/json">\n${safeGddJson}\n</script>\n` +
     extraConfigScript +
+    extraTddScript +
+    extraDataScript +
+    extraReferenceScript +
     extraStoryScript +
     `${scriptTags}\n` +
+    extraSceneScript +
     extraRulesScript +
     `${launchGateScript}\n`;
 
@@ -4216,34 +4460,74 @@ export async function runUnstoppablePipeline(
     onPreviewReady?.(instantBundle, false);
     onLog?.(`⚡ 0s Semantic Vault Hit: Mounted "${matchedVault.name}" immediately.`);
 
-    // ~1s fast Kado customizer: compact GAME_RECIPE.json (~50 lines) + short rules.js (<=100 lines)
-    setStage(6, 'running', '~1s Kado Recipe Customizer (GAME_RECIPE.json + rules.js)...');
+    // ~8-12s rich Kado generator: bespoke gameData.json + ~350-500 line gameScene.js (not a tiny stub!)
+    setStage(6, 'running', 'Generating bespoke 3D gameScene.js + gameData.json via Kado...');
     let finalCfg = baseCfg;
     let finalRules = baseRules;
+    let customSceneJs = '';
+    let customGameDataJson = '';
     let customProvider = `Reference Vault · ${matchedVault.name}`;
 
+    const defaultTdd = {
+      version: '1.0',
+      genre: instantGdd.genre,
+      fsmStates: ['BOOT', 'ASSET_STREAM', 'LOBBY', 'COUNTDOWN', 'ACTIVE_MATCH', 'REPLAY', 'POST_MATCH'],
+      fixedTimestepHz: 60,
+      collisionLayers: { PLAYER: 1, BALL: 2, WALL: 4, PICKUP: 8, ENEMY: 16 },
+      hardwareBudgets: { maxDrawCalls: 120, maxVisibleTriangles: 120000, targetFrameMs: 16.6, minResolutionScale: 0.75 },
+      pbrPresets: ['turf_stripes', 'asphalt_road', 'carbon_fiber', 'brushed_metal', 'jersey_weave', 'stone_brick', 'neon_grid'],
+    };
+    const defaultTddJson = JSON.stringify(defaultTdd, null, 2);
+    let customTddJson = defaultTddJson;
+
+    // Automatic Reference & Concept Enrichment (referenceSpec.json -> Kado DeepSeek-V4.1-Flash)
+    let activeRefSpec: ReferenceSpec | null = null;
+    try {
+      activeRefSpec = await ReferenceSearchEngine.analyzePrompt(prompt, { mode: 'game' });
+      if (activeRefSpec) {
+        onLog?.(`🔎 Reference enriched: "${activeRefSpec.title}" (${activeRefSpec.cacheLayer}${activeRefSpec.cached ? ` · ${activeRefSpec.latencyMs}ms` : ''})`);
+      }
+    } catch {
+      activeRefSpec = null;
+    }
+    const refSpecJson = activeRefSpec ? JSON.stringify(activeRefSpec, null, 2) : '';
+    const refInjectionBlock = activeRefSpec ? ReferenceSearchEngine.formatPromptInjection(activeRefSpec, 'game') : '';
+    if (activeRefSpec?.colors?.[0]) {
+      finalCfg = { ...finalCfg, accentColor: activeRefSpec.colors[0] };
+    }
+
+    const gameLocaleBlock = buildLocalePromptInstruction(prompt);
     const customizerPrompt =
-      `PRE-BUNDLED BABYLONAAAKERNEL FORCE MULTIPLIER (5x-10x Token Efficiency): Customize this pre-warmed "${matchedVault.name}" 3D game.\n` +
-      `Wire directly to BabylonAAAKernel (8 Game Atoms: ballisticsCombat, vehicleDrift, ballSport, gridBuildCraft, economyTycoon, puzzleLogic, stealthHorror, parkourPlatformer + KTX2/Draco + Security Shield).\n` +
-      `Route all pickups, goals, hits, and objectives through window.addScore(points) (updating #hud-score and [data-hud="score"]), and guard any .toGlobal( call with if (target && target.parent && typeof target.toGlobal === 'function').\n` +
-      `User prompt: ${prompt}\n` +
+      `PRE-BUNDLED BABYLONAAAKERNEL STAGES 1-6 BUILDER: Create a rich, bespoke 3D game world for "${prompt}" on top of the pre-warmed "${matchedVault.name}" kernel.\n` +
+      `STAGE 1 (Core): window.GameFSM (7 states), kernel.loop.registerPhysicsTick(fn) (FIXED_DT=1/60), window.BudgetMonitor (maxDrawCalls:120, maxVisibleTriangles:120000).\n` +
+      `STAGE 2 (3D & PBR): window.MeshForge3D (createCharacter, createVehicle, createStadiumBowl, createCityFacade, createTerrainHeightMap, createProp), window.PBRTextureBaker (7 cached 512x512 presets), window.SkeletalRigEngine (rigging, groundSnap, syncPlayerSkin).\n` +
+      `STAGE 3 (ECS & AI): window.WorldECS (Input->AI->Physics->Collision->Animation->Cleanup, reset()), window.SpatialPoolEngine (ObjectPool + O(n) grid), window.PhysicsFeelEngine (Magnus, drift/suspension, coyote/air-control), window.TacticalAIEngine (5 states + RVO).\n` +
+      `STAGE 4 (Render): window.RenderBatcher (ThinInstance + freezeWorldMatrix), window.LightingDirector (IBL + PCF shadows + FOGMODE_EXP2), window.PostFXDirector (HDR Bloom, ACES, FXAA, Vignette, setSpeedBoost), window.RenderGovernor (1.0->1.35).\n` +
+      `STAGE 5 (Audio/Cam/Net/Voice): window.FoleyAudioEngine (3D PannerNode impulse SFX, ambient bed, mute), window.ActionCameraDirector (spring look-ahead, trauma shake, 40ms hit-stop, FOV 65->78), window.NetSyncEngine (0ms prediction, 60ms interp), window.VoiceDirector (16-language callouts via UniversalLocaleEngine).\n` +
+      `STAGE 6 (Juice/Profiler/QA): window.FlavorSeasoningEngine (popups, 120ms buffer, 100ms coyote, dust/trails, hit-flash, 0.4s slow-mo), window.StudioProfiler (resetAndCleanup), window.AutoQAStressSuite (3-Bot QA).\n` +
+      `STREAMING/DETAIL/CUTSCENES: Output ONLY a tiny "assetPack": "sports" | "vehicles" | "action" | "arcade" tag inside gameData.json (never heavy geometry or large URLs); hooks window.CompressedAssetStreamer, window.MicroDetailShader (applyHeadLookAt, applyTurnBanking), window.CutsceneDirector (COUNTDOWN intro, REPLAY 120-frame slow-mo, POST_MATCH orbit).\n` +
+      (refInjectionBlock ? `${refInjectionBlock}\n` : '') +
+      (gameLocaleBlock ? `${gameLocaleBlock}\n` : '') +
+      `- Route ALL score events through window.addScore(points) (ONLY inside ACTIVE_MATCH) and guard any .toGlobal( call.\n` +
       (directorContextBlock ? `${directorContextBlock}\n` : '') +
-      `Base GAME_RECIPE.json (~50 lines):\n${JSON.stringify(baseCfg, null, 2)}\n` +
-      `Respond ONLY with these two exact blocks (zero markdown fences):\n` +
-      `===FILE: GAME_RECIPE.json===\n<valid JSON ~50 lines customizing title, tagline, accentColor, twists, coreLoopRules, cameraFOV, cameraDistance, acceleration, friction, jumpGravity, hitStopMs, botCount, scoreTarget>\n===END_FILE===\n` +
-      `===FILE: rules.js===\n<concise classic browser JS <= 100 lines attaching window.GameRules and updating #hud-score; no import/export/TS>\n===END_FILE===`;
+      `Base TDD.json:\n${defaultTddJson}\n` +
+      `Base gameData.json:\n${JSON.stringify(baseCfg, null, 2)}\n` +
+      `Respond ONLY with these three exact blocks (zero markdown fences):\n` +
+      `===FILE: TDD.json===\n<compact JSON locking collisionLayers (PLAYER, BALL, WALL, PICKUP, ENEMY) and hardwareBudgets (maxDrawCalls<=120, maxVisibleTriangles<=120000)>\n===END_FILE===\n` +
+      `===FILE: gameData.json===\n<valid JSON customizing title, tagline, accentColor, assetPack ("sports"|"vehicles"|"action"|"arcade"), twists, coreLoopRules, cameraFOV, cameraDistance, acceleration, friction, jumpGravity, hitStopMs, botCount, scoreTarget>\n===END_FILE===\n` +
+      `===FILE: gameScene.js===\n<classic browser JS (~300-480 lines, no import/export/TS) assigning window.GameScene = { init: function(ctx) {...}, update: function(dt, ctx) {...}, dispose: function() {...} }>\n===END_FILE===`;
 
     const customCtrl = new AbortController();
-    const customTimeout = globalThis.setTimeout(() => customCtrl.abort(), 8500);
+    const customTimeout = globalThis.setTimeout(() => customCtrl.abort(), 22000);
     const forwardAbort = () => customCtrl.abort();
     signal?.addEventListener('abort', forwardAbort, { once: true });
     let customRes: WaterfallCallResult | null = null;
     try {
       customRes = await generateWithZeroKeyWaterfall(customizerPrompt, {
-        systemPrompt: 'You are Kado StudioKernel Architect. Output ONLY compact GAME_RECIPE.json (~50 lines) and short rules.js (<=100 lines) wired to BabylonAAAKernel.',
+        systemPrompt: 'You are Kado Senior 3D Game Engineer (DeepSeek-V4.1-Flash). Output ONLY valid TDD.json, gameData.json, and a rich classic-JS gameScene.js (~300-480 lines) using the full 6-Stage BabylonAAAKernel (GameFSM, WorldECS, MeshForge3D, PBRTextureBaker, SkeletalRigEngine, RenderBatcher, LightingDirector, PostFXDirector, FoleyAudioEngine, ActionCameraDirector, FlavorSeasoningEngine, StudioProfiler, and window.addScore).',
         signal: customCtrl.signal,
         skipCooldown: true,
-        maxTokens: 1400,
+        maxTokens: 4500,
         purpose: 'build',
       });
     } catch {
@@ -4256,7 +4540,27 @@ export async function runUnstoppablePipeline(
     if (customRes?.text) {
       customProvider = `${customRes.provider} · ${customRes.model}`;
       onProviderChange?.(customProvider);
-      const cfgMatch = customRes.text.match(/===FILE:\s*(?:GAME_RECIPE|gameConfig)\.json\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
+      const tddMatch = customRes.text.match(/===FILE:\s*TDD\.json\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
+      if (tddMatch) {
+        try {
+          const rawTdd = stripCodeFences(tddMatch[1]);
+          const parsedTdd = JSON.parse(rawTdd.slice(rawTdd.indexOf('{'), rawTdd.lastIndexOf('}') + 1));
+          const hw = parsedTdd?.hardwareBudgets || {};
+          customTddJson = JSON.stringify({
+            ...defaultTdd,
+            ...parsedTdd,
+            collisionLayers: { ...defaultTdd.collisionLayers, ...(parsedTdd?.collisionLayers || {}) },
+            hardwareBudgets: {
+              ...defaultTdd.hardwareBudgets,
+              maxDrawCalls: Math.min(120, Math.max(20, Number(hw.maxDrawCalls) || 120)),
+              maxVisibleTriangles: Math.min(120000, Math.max(10000, Number(hw.maxVisibleTriangles) || 120000)),
+            },
+          }, null, 2);
+        } catch {
+          customTddJson = defaultTddJson;
+        }
+      }
+      const cfgMatch = customRes.text.match(/===FILE:\s*(?:gameData|GAME_RECIPE|gameConfig)\.json\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
       if (cfgMatch) {
         try {
           const rawJson = stripCodeFences(cfgMatch[1]);
@@ -4276,9 +4580,21 @@ export async function runUnstoppablePipeline(
             scoreTarget: Number.isFinite(Number(parsedCfg.scoreTarget)) ? Math.max(1, Math.min(100000, Math.round(Number(parsedCfg.scoreTarget)))) : baseCfg.scoreTarget,
             twists: Array.isArray(parsedCfg.twists) && parsedCfg.twists.length ? parsedCfg.twists.map(String).slice(0, 5) : baseCfg.twists,
             coreLoopRules: Array.isArray(parsedCfg.coreLoopRules) && parsedCfg.coreLoopRules.length ? parsedCfg.coreLoopRules.map(String).slice(0, 6) : baseCfg.coreLoopRules,
+            assetPack: (['sports', 'vehicles', 'action', 'arcade'] as const).includes(parsedCfg.assetPack as any)
+              ? (parsedCfg.assetPack as 'sports' | 'vehicles' | 'action' | 'arcade')
+              : baseCfg.assetPack,
           };
+          customGameDataJson = JSON.stringify(finalCfg, null, 2);
         } catch {
           // Keep pre-warmed baseCfg cleanly
+        }
+      }
+      const sceneMatch = customRes.text.match(/===FILE:\s*gameScene\.js\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
+      if (sceneMatch) {
+        const candidateScene = stripCodeFences(sceneMatch[1]);
+        const checkedScene = verifyAndBalanceJs(candidateScene);
+        if (checkedScene.valid && checkedScene.code.includes('GameScene') && checkedScene.code.length >= 120) {
+          customSceneJs = checkedScene.code;
         }
       }
       const rulesMatch = customRes.text.match(/===FILE:\s*rules\.js\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
@@ -4286,7 +4602,7 @@ export async function runUnstoppablePipeline(
         const candidateRules = stripCodeFences(rulesMatch[1]);
         const lineCount = candidateRules.split(/\r?\n/).length;
         const checked = verifyAndBalanceJs(candidateRules);
-        if (checked.valid && lineCount <= 105 && checked.code.includes('GameRules')) {
+        if (checked.valid && lineCount <= 160 && checked.code.includes('GameRules')) {
           finalRules = checked.code;
         }
       }
@@ -4318,13 +4634,13 @@ export async function runUnstoppablePipeline(
     files['index.html'] = buildFallbackIndexHtml(customizedGdd);
 
     // 0.2s Fast-Path QA Sanity Check (skips heavy AI Vision/QA when clean!)
-    const fastQa = runFastPathQaCheck(files, finalRules);
+    const fastQa = runFastPathQaCheck({ ...files, ...(customSceneJs ? { 'gameScene.js': customSceneJs } : {}) }, finalRules);
     const fastReport: QALoopReport = {
       loop: 1,
       focus: '0.2s Fast-Path DOM, Physics & #hud-score Check',
       passed: fastQa.passed,
       findings: fastQa.passed
-        ? [`Fast-Path QA passed in ${fastQa.durationMs}ms · 0 syntax errors · active #hud-score verified (skipped heavy AI QA).`]
+        ? [`Fast-Path QA passed in ${fastQa.durationMs}ms · 0 syntax errors · active #hud-score verified${customSceneJs ? ' · bespoke gameScene.js wired' : ''}.`]
         : fastQa.issues,
       patchedFiles: [],
       provider: customProvider,
@@ -4335,6 +4651,7 @@ export async function runUnstoppablePipeline(
     if (!fastQa.passed) {
       // Auto-repair rules.js / index.html / core files immediately if any issue tripped
       finalRules = buildDefaultRulesJs(finalCfg, parsedStoryScript);
+      customSceneJs = '';
       files['index.html'] = buildFallbackIndexHtml(customizedGdd);
       files['gameplay.js'] = buildFallbackGameplayJs(customizedGdd);
     }
@@ -4353,7 +4670,11 @@ export async function runUnstoppablePipeline(
 
     const bundledHtml = bundleUnstoppableGame({
       ...files,
+      'TDD.json': customTddJson,
       'gameConfig.json': finalConfigJson,
+      'gameData.json': customGameDataJson || finalConfigJson,
+      ...(refSpecJson ? { 'referenceSpec.json': refSpecJson } : {}),
+      ...(customSceneJs ? { 'gameScene.js': customSceneJs } : {}),
       'rules.js': finalRules,
       'STORY_SCRIPT.json': storyScriptJson,
     });

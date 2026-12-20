@@ -55,13 +55,8 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
   const [selectedProvider, setSelectedProvider] = useState<ByokProvider>('gemini');
   const [apiKey, setApiKey] = useState('');
   const [showInputKey, setShowInputKey] = useState(false);
-  const [savedKeys, setSavedKeys] = useState<NamedByokKeyMetadata[]>(() =>
-    listNamedByokKeys().filter(k => k.provider !== 'kilo')
-  );
-  const [isActive, setIsActive] = useState(() => {
-    const active = getActiveByokConfigSync();
-    return Boolean(active && active.provider !== 'kilo');
-  });
+  const [savedKeys, setSavedKeys] = useState<NamedByokKeyMetadata[]>(() => listNamedByokKeys());
+  const [isActive, setIsActive] = useState(() => Boolean(getActiveByokConfigSync()));
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
@@ -71,9 +66,8 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
 
   useEffect(() => {
     const unsub = subscribeByokVaultUpdates(() => {
-      setSavedKeys(listNamedByokKeys().filter(k => k.provider !== 'kilo'));
-      const active = getActiveByokConfigSync();
-      setIsActive(Boolean(active && active.provider !== 'kilo'));
+      setSavedKeys(listNamedByokKeys());
+      setIsActive(Boolean(getActiveByokConfigSync()));
     });
     return unsub;
   }, []);
@@ -84,9 +78,9 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
       return;
     }
     const active = getActiveByokConfigSync();
-    setSelectedProvider(active?.provider && active.provider !== 'kilo' ? active.provider : 'gemini');
-    setSavedKeys(listNamedByokKeys().filter(k => k.provider !== 'kilo'));
-    setIsActive(Boolean(active && active.provider !== 'kilo'));
+    setSelectedProvider(active?.provider || 'gemini');
+    setSavedKeys(listNamedByokKeys());
+    setIsActive(Boolean(active));
     setKeyName('');
     setApiKey('');
     setShowInputKey(false);
@@ -116,7 +110,7 @@ export function ByokApiKeyModal({ open, onClose }: ByokApiKeyModalProps) {
     setSaving(true);
     try {
       const next = await saveNamedByokKey(cleanName, selectedProvider, keyToSave, true);
-      setSavedKeys(next.filter(k => k.provider !== 'kilo'));
+      setSavedKeys(next);
       setKeyName('');
       setApiKey('');
       setIsActive(true);

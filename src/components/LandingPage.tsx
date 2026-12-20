@@ -110,8 +110,6 @@ interface LandingPageProps {
   onOpenApiKeys?: () => void;
   onOpenSettings?: () => void;
   byokProviderLabel?: string | null;
-  /** @deprecated Kept optional for untouched App.tsx compatibility; ignored. */
-  kiloUserActive?: boolean;
   buildCredits?: number;
   onOpenRewardModal?: () => void;
   onOpenFeedback?: () => void;
@@ -683,7 +681,7 @@ export function LandingPage({
                   <LiveCreditsStatusBar
                     prompt={prompt}
                     buildCredits={buildCredits}
-                    hasByokOrKilo={Boolean(byokProviderLabel)}
+                    hasByokKey={Boolean(byokProviderLabel)}
                     onOpenRewardModal={onOpenRewardModal || (() => {})}
                     hasGenerated={false}
                     hasAttachments={attachments.length > 0}

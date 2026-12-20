@@ -11,6 +11,7 @@ import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { getFeedbackUiLabels } from '@/components/FeedbackModal';
 import { LiveCreditsStatusBar } from '@/components/LiveCreditsStatusBar';
 import { ModelTierPill } from '@/components/ModelTierPill';
+import { ReferenceSearchPill } from '@/components/ReferenceSearchPill';
 import {
   WELCOME_BUILD_CREDITS,
   calculatePromptCost,
@@ -830,11 +831,22 @@ export function DashboardSidebar({
             <LiveCreditsStatusBar
               prompt={prompt}
               buildCredits={buildCredits}
-              hasByokOrKilo={hasByokKey}
+              hasByokKey={hasByokKey}
               onOpenRewardModal={onOpenRewardModal || (() => {})}
               hasGenerated={hasGenerated}
               hasAttachments={attachments.length > 0}
             />
+            <div className="mb-2">
+              <ReferenceSearchPill
+                mode={creationType === 'app' ? 'app' : 'game'}
+                lang={language === 'ar' ? 'ar' : 'en'}
+                disabled={loading}
+                compact
+                onApplyReference={(generatedPrompt) => {
+                  onPromptChange(generatedPrompt);
+                }}
+              />
+            </div>
             <div
               onDragOver={e => {
                 e.preventDefault();

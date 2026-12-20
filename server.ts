@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { config as loadEnv } from 'dotenv';
-import { handleKadoChatRequest, handleMultiplayerRequest } from './functions/api/chat.ts';
+import { handleKadoChatRequest, handleMultiplayerRequest, handleReferenceSearchRequest } from './functions/api/chat.ts';
 
 loadEnv();
 
@@ -99,10 +99,35 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.use('/api/kilo', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.status(404).json({ ok: false, error: 'API endpoint not found.' });
+  app.get(['/api/reference-search', '/api/reference-search/'], async (req, res) => {
+    try {
+      const proto = req.protocol === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/api/reference-search', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (k.toLowerCase() === 'content-length') continue;
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      const webReq = new Request(targetUrl.toString(), { method: 'GET', headers });
+      const workerRes = await handleReferenceSearchRequest(
+        webReq,
+        { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } },
+        targetUrl
+      );
+      res.status(workerRes.status);
+      workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+      const text = await workerRes.text();
+      if (!res.writableEnded) res.send(text);
+    } catch {
+      if (!res.headersSent) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(502).json({ ok: false, error: 'Reference lookup unavailable.' });
+      }
+    }
   });
+
   app.all(['/api/multiplayer', '/api/multiplayer/'], async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
     if (method === 'OPTIONS') {

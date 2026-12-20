@@ -130,7 +130,7 @@ export const PROMO_CODES_STORAGE_KEY = 'endlock_redeemed_promo_codes';
 const PROMO_CODE_BONUSES: Record<string, number> = {
   ENDLOCK3: 3.0,
   FREE3: 3.0,
-  KILO3: 3.0,
+  KADO3: 3.0,
   BOOST3: 3.0,
   CREATOR6: 6.0,
 };
