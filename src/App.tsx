@@ -7030,15 +7030,26 @@ export default function App() {
                     <X size={13} />
                   </button>
                 </div>
-                {!hasExternalByokKey && (/credit|balance|insufficient|needs\s+\d/i.test(unstoppableError) || requiredRewardCost !== null) && (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleOpenRewardModal}
-                    className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-400 to-emerald-400 px-3 py-2 text-xs font-extrabold text-slate-950 transition-all hover:brightness-110"
+                    disabled={unstoppableRunning}
+                    onClick={() => void handleRunUnstoppable()}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-rose-500 disabled:opacity-40"
                   >
-                    <span>🎬 {parity.watchFastAd}</span>
+                    <RotateCcw size={12} />
+                    <span>Retry (0 credits charged)</span>
                   </button>
-                )}
+                  {!hasExternalByokKey && (/credit|balance|insufficient|needs\s+\d/i.test(unstoppableError) || requiredRewardCost !== null) && (
+                    <button
+                      type="button"
+                      onClick={handleOpenRewardModal}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-400 to-emerald-400 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 transition-all hover:brightness-110"
+                    >
+                      <span>🎬 {parity.watchFastAd}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 

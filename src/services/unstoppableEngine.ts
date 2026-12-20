@@ -1253,6 +1253,11 @@ export async function generateWithZeroKeyWaterfall(
           if (rawBody.trim()) errMsg = rawBody.trim().slice(0, 160);
         }
         const safeErr = sanitizeClientErrorMessage(errMsg, `HTTP ${res.status}`);
+        const isConfigError =
+          res.status === 503 ||
+          res.status === 401 ||
+          res.status === 403 ||
+          /not configured|KADO_API_KEY|KADO_NOT_CONFIGURED|rejected/i.test(safeErr);
         record({
           provider: 'Kado',
           model,
@@ -1261,6 +1266,9 @@ export async function generateWithZeroKeyWaterfall(
           error: safeErr.slice(0, 180),
           durationMs: Date.now() - started,
         });
+        if (isConfigError && !hasExternalByok) {
+          throw new Error(safeErr);
+        }
         if ((isRateLimitMessage(res.status, errMsg) || res.status >= 500) && attempt < 1) {
           await sleepWithAbort(Math.min(RATE_LIMIT_COOLDOWN_MS, 1500), signal);
           continue;
@@ -1347,13 +1355,20 @@ export async function generateWithZeroKeyWaterfall(
     }
   }
 
+  const lastError = attempts
+    .map(a => sanitizeClientErrorMessage(a.error || '', ''))
+    .filter(Boolean)
+    .pop();
+  if (lastError && /not configured|KADO_API_KEY|KADO_NOT_CONFIGURED|rejected|Empty completion/i.test(lastError)) {
+    throw new Error(lastError);
+  }
   const summary = attempts
     .map(a => `${a.provider}/${a.model}: ${sanitizeClientErrorMessage(a.error || 'failed', 'failed')}`)
     .join('; ');
   throw new Error(
     sanitizeClientErrorMessage(
-      `All free AI waterfall tiers are temporarily busy. ${summary}`,
-      'All free AI waterfall tiers are temporarily busy. Please try again in a moment.'
+      lastError ? `${lastError}` : `AI generation failed. ${summary}`,
+      'AI generation failed. Please try again in a moment.'
     )
   );
 }
@@ -4413,10 +4428,29 @@ export async function runUnstoppablePipeline(
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') throw err;
       const msg = err instanceof Error ? err.message : String(err);
+      if (/not configured|KADO_API_KEY|KADO_NOT_CONFIGURED|rejected|401|403|503|Empty completion/i.test(msg)) {
+        throw new Error(msg);
+      }
       warnings.push(`${label}: ${msg.slice(0, 140)}`);
       onLog?.(`${label} fell back to verified studio template (${msg.slice(0, 90)})`);
       return null;
     }
+  };
+
+  const countSceneEntities = (sceneCode: string): number => {
+    if (!sceneCode) return 0;
+    const explicitMatches =
+      sceneCode.match(
+        /\b(?:MeshForge3D\.create\w+|createEntity|CreateBox|CreateSphere|CreateCylinder|CreateTorus|CreateCapsule|CreateGround|CreateDisc|CreatePlane|createPhysicsBody|createCharacter|createVehicle|createStadiumBowl|createCityFacade|createProp|createTerrainHeightMap|spawn\w+)\s*\(/g
+      ) || [];
+    const loopSpawnMatches =
+      sceneCode.match(/for\s*\([^)]*<\s*(\d{1,3})\s*;/g) || [];
+    let loopBonus = 0;
+    for (const lm of loopSpawnMatches) {
+      const n = Number((lm.match(/<\s*(\d{1,3})/) || [])[1] || 0);
+      if (Number.isFinite(n) && n >= 2 && n <= 40) loopBonus += n;
+    }
+    return explicitMatches.length + loopBonus;
   };
 
   // =========================================================================
@@ -4450,17 +4484,10 @@ export async function runUnstoppablePipeline(
     setStage(4, 'done', 'Pre-warmed rigged entities & controls');
     setStage(5, 'done', 'Tactical AI bots active');
 
-    // Immediately mount pre-warmed 3D base in 0s!
-    const instantBundle = bundleUnstoppableGame({
-      ...files,
-      'gameConfig.json': JSON.stringify(baseCfg, null, 2),
-      'rules.js': baseRules,
-      'STORY_SCRIPT.json': storyScriptJson,
-    });
-    onPreviewReady?.(instantBundle, false);
-    onLog?.(`⚡ 0s Semantic Vault Hit: Mounted "${matchedVault.name}" immediately.`);
+    // Prepare pre-warmed 3D base in memory ONLY — do NOT mount an empty placeholder before Kado succeeds!
+    onLog?.(`⚡ 0s Semantic Vault Hit: "${matchedVault.name}" ready; requesting populated 3D scene from Kado...`);
 
-    // ~8-12s rich Kado generator: bespoke gameData.json + ~350-500 line gameScene.js (not a tiny stub!)
+    // Rich Kado generator: strictly requires populated gameData.json + gameScene.js (>= 8 spawned entities)
     setStage(6, 'running', 'Generating bespoke 3D gameScene.js + gameData.json via Kado...');
     let finalCfg = baseCfg;
     let finalRules = baseRules;
@@ -4522,22 +4549,37 @@ export async function runUnstoppablePipeline(
     const forwardAbort = () => customCtrl.abort();
     signal?.addEventListener('abort', forwardAbort, { once: true });
     let customRes: WaterfallCallResult | null = null;
+    let kadoFailure: Error | null = null;
     try {
       customRes = await generateWithZeroKeyWaterfall(customizerPrompt, {
-        systemPrompt: 'You are Kado Senior 3D Game Engineer (DeepSeek-V4.1-Flash). Output ONLY valid TDD.json, gameData.json, and a rich classic-JS gameScene.js (~300-480 lines) using the full 6-Stage BabylonAAAKernel (GameFSM, WorldECS, MeshForge3D, PBRTextureBaker, SkeletalRigEngine, RenderBatcher, LightingDirector, PostFXDirector, FoleyAudioEngine, ActionCameraDirector, FlavorSeasoningEngine, StudioProfiler, and window.addScore).',
+        systemPrompt: 'You are Kado Senior 3D Game Engineer (DeepSeek-V4.1-Flash). Output ONLY valid TDD.json, gameData.json, and a rich classic-JS gameScene.js (~300-480 lines) using the full 6-Stage BabylonAAAKernel (GameFSM, WorldECS, MeshForge3D, PBRTextureBaker, SkeletalRigEngine, RenderBatcher, LightingDirector, PostFXDirector, FoleyAudioEngine, ActionCameraDirector, FlavorSeasoningEngine, StudioProfiler, and window.addScore). Spawn at least 8 distinct 3D entities (player hero, rivals/bots, arena props, pickups, goals/obstacles).',
         signal: customCtrl.signal,
         skipCooldown: true,
         maxTokens: 4500,
         purpose: 'build',
       });
-    } catch {
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError' && signal?.aborted) {
+        throw makeAbortError();
+      }
+      kadoFailure = err instanceof Error ? err : new Error(String(err || 'Kado AI proxy request failed.'));
       customRes = null;
     } finally {
       globalThis.clearTimeout(customTimeout);
       signal?.removeEventListener('abort', forwardAbort);
     }
 
-    if (customRes?.text) {
+    if (kadoFailure) {
+      setStage(6, 'error', kadoFailure.message);
+      throw kadoFailure;
+    }
+    if (!customRes?.text || !customRes.text.trim()) {
+      const emptyErr = new Error('Kado AI returned an empty response for the 3D game scene. Please retry (0 credits charged).');
+      setStage(6, 'error', emptyErr.message);
+      throw emptyErr;
+    }
+
+    if (customRes.text) {
       customProvider = `${customRes.provider} · ${customRes.model}`;
       onProviderChange?.(customProvider);
       const tddMatch = customRes.text.match(/===FILE:\s*TDD\.json\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
@@ -4606,6 +4648,19 @@ export async function runUnstoppablePipeline(
           finalRules = checked.code;
         }
       }
+    }
+
+    // Strictly enforce populated gameData.json + gameScene.js (>= 8 spawned entities) before mounting iframe
+    const spawnedEntityCount = countSceneEntities(customSceneJs);
+    if (!customGameDataJson || !customSceneJs || spawnedEntityCount < 8) {
+      const msg =
+        !customGameDataJson
+          ? 'Kado AI did not return a valid gameData.json configuration. Please retry (0 credits charged).'
+          : !customSceneJs
+          ? 'Kado AI did not return a valid 3D gameScene.js module. Please retry (0 credits charged).'
+          : `Kado AI returned an under-populated 3D scene (${spawnedEntityCount} entities; minimum 8 required). Please retry (0 credits charged).`;
+      setStage(6, 'error', msg);
+      throw new Error(msg);
     }
 
     // Apply customized compact config into GDD.json, eventBus.js, engine.js & index.html

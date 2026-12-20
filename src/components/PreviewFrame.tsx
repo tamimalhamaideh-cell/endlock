@@ -4830,44 +4830,84 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     function ensureHubStage(palette) {
       var pal = palette || hubState.palette || resolveCuratedPalette('cyber_arena');
       hubState.palette = pal;
+      // Never render a flat grey screen: enforce rich high-contrast studio sky + atmospheric fog
+      try {
+        if (B.Color4) scene.clearColor = new B.Color4(0.028, 0.042, 0.088, 1.0);
+        if (B.Color3) scene.fogColor = new B.Color3(0.032, 0.052, 0.11);
+        if (B.Scene && B.Scene.FOGMODE_EXP2 != null) {
+          scene.fogMode = B.Scene.FOGMODE_EXP2;
+          scene.fogDensity = 0.015;
+        }
+        if (B.Color3) scene.ambientColor = new B.Color3(0.14, 0.18, 0.28);
+      } catch (e) {}
       try {
         if (!hubState.stageMesh) {
-          // Hexagonal stadium/holographic pedestal
-          var stage = B.MeshBuilder.CreateCylinder('hubStage', { diameterTop: 5.4, diameterBottom: 6.4, height: 0.26, tessellation: 6 }, scene);
-          stage.position.set(0, -0.09, 0);
+          // Grounded radial studio floor plane so background horizon never looks empty
+          var studioFloor = B.MeshBuilder.CreateDisc('hubStudioFloor', { radius: 44, tessellation: 48 }, scene);
+          studioFloor.rotation.x = Math.PI / 2;
+          studioFloor.position.set(0, -0.22, 0);
+          studioFloor.receiveShadows = true;
+          studioFloor.material = createProMaterialOnScene(scene, 'hubStudioFloorMat', '#0a1222', { roughness: 0.42, metallic: 0.62, clearCoat: 0.28 });
+          hubState.backdropMeshes.push(studioFloor);
+
+          // Hexagonal stadium/holographic pedestal with neon + gold trim rings
+          var stage = B.MeshBuilder.CreateCylinder('hubStage', { diameterTop: 5.4, diameterBottom: 6.6, height: 0.28, tessellation: 6 }, scene);
+          stage.position.set(0, -0.08, 0);
           stage.receiveShadows = true;
-          stage.material = createProMaterialOnScene(scene, 'hubStageMat', pal.pedestal, { roughness: 0.22, metallic: 0.84, clearCoat: 0.55, rimColor: pal.rim, rimIntensity: 0.65 });
-          var innerRing = B.MeshBuilder.CreateCylinder('hubStageInner', { diameter: 4.5, height: 0.03, tessellation: 6 }, scene);
-          innerRing.position.set(0, 0.045, 0);
-          innerRing.material = createProMaterialOnScene(scene, 'hubStageInnerMat', pal.primary, { roughness: 0.18, metallic: 0.55, emissive: pal.primary, emissiveIntensity: 0.9, alpha: 0.72 });
-          var ring = B.MeshBuilder.CreateTorus('hubStageRing', { diameter: 5.65, thickness: 0.09, tessellation: 6 }, scene);
-          ring.position.set(0, 0.06, 0);
-          ring.material = createProMaterialOnScene(scene, 'hubStageRingMat', pal.primary, { roughness: 0.12, metallic: 0.6, emissive: pal.primary, emissiveIntensity: 1.9 });
-          var outerRing = B.MeshBuilder.CreateTorus('hubStageOuterRing', { diameter: 7.4, thickness: 0.045, tessellation: 48 }, scene);
-          outerRing.position.set(0, 0.02, 0);
-          outerRing.material = createProMaterialOnScene(scene, 'hubStageOuterMat', pal.accent, { roughness: 0.14, metallic: 0.5, emissive: pal.accent, emissiveIntensity: 1.45, alpha: 0.78 });
-          var skirt = B.MeshBuilder.CreateCylinder('hubStageSkirt', { diameterTop: 5.3, diameterBottom: 5.5, height: 1.35, tessellation: 6, sideOrientation: B.Mesh ? B.Mesh.DOUBLESIDE : 2 }, scene);
-          skirt.position.set(0, 0.7, 0);
+          stage.material = createProMaterialOnScene(scene, 'hubStageMat', pal.pedestal || '#0f172a', { roughness: 0.2, metallic: 0.86, clearCoat: 0.62, rimColor: '#f59e0b', rimIntensity: 0.72 });
+          var innerRing = B.MeshBuilder.CreateCylinder('hubStageInner', { diameter: 4.5, height: 0.035, tessellation: 6 }, scene);
+          innerRing.position.set(0, 0.05, 0);
+          innerRing.material = createProMaterialOnScene(scene, 'hubStageInnerMat', pal.primary, { roughness: 0.18, metallic: 0.55, emissive: pal.primary, emissiveIntensity: 1.05, alpha: 0.78 });
+          var ring = B.MeshBuilder.CreateTorus('hubStageRing', { diameter: 5.65, thickness: 0.1, tessellation: 6 }, scene);
+          ring.position.set(0, 0.065, 0);
+          ring.material = createProMaterialOnScene(scene, 'hubStageRingMat', '#f59e0b', { roughness: 0.12, metallic: 0.85, emissive: '#f59e0b', emissiveIntensity: 1.65 });
+          var outerRing = B.MeshBuilder.CreateTorus('hubStageOuterRing', { diameter: 7.5, thickness: 0.055, tessellation: 48 }, scene);
+          outerRing.position.set(0, 0.025, 0);
+          outerRing.material = createProMaterialOnScene(scene, 'hubStageOuterMat', pal.primary, { roughness: 0.14, metallic: 0.55, emissive: pal.primary, emissiveIntensity: 1.6, alpha: 0.85 });
+          var skirt = B.MeshBuilder.CreateCylinder('hubStageSkirt', { diameterTop: 5.3, diameterBottom: 5.6, height: 1.4, tessellation: 6, sideOrientation: B.Mesh ? B.Mesh.DOUBLESIDE : 2 }, scene);
+          skirt.position.set(0, 0.72, 0);
           skirt.isPickable = false;
           var skirtMat = new B.StandardMaterial('hubSkirtMat', scene);
           skirtMat.emissiveColor = B.Color3.FromHexString(pal.primary);
           skirtMat.disableLighting = true;
-          skirtMat.alpha = 0.08;
+          skirtMat.alpha = 0.09;
           skirt.material = skirtMat;
           hubState.stageMesh = stage;
           hubState.stageInnerRing = innerRing;
           hubState.stageRing = ring;
           hubState.stageGlowDisc = outerRing;
           hubState.stageSkirt = skirt;
+
+          // Visible volumetric 3-point spotlight cones framing the hero pedestal
+          var coneSpecs = [
+            { name: 'hubVolKey', x: 3.6, y: 4.5, z: -3.2, rz: 0.48, rx: -0.42, hex: pal.key || '#fde68a', alpha: 0.065 },
+            { name: 'hubVolRim', x: -3.5, y: 4.2, z: 3.4, rz: -0.46, rx: 0.44, hex: pal.rim || '#38bdf8', alpha: 0.075 },
+            { name: 'hubVolTop', x: 0, y: 4.9, z: 0, rz: 0, rx: 0, hex: '#f59e0b', alpha: 0.05 }
+          ];
+          for (var ci = 0; ci < coneSpecs.length; ci++) {
+            var cs = coneSpecs[ci];
+            var cone = B.MeshBuilder.CreateCylinder(cs.name, { diameterTop: 0.35, diameterBottom: 4.2, height: 9.8, tessellation: 18, sideOrientation: B.Mesh ? B.Mesh.DOUBLESIDE : 2 }, scene);
+            cone.position.set(cs.x, cs.y, cs.z);
+            cone.rotation.z = cs.rz;
+            cone.rotation.x = cs.rx;
+            cone.isPickable = false;
+            var cMat = new B.StandardMaterial(cs.name + 'Mat', scene);
+            cMat.emissiveColor = B.Color3.FromHexString(cs.hex);
+            cMat.disableLighting = true;
+            cMat.alpha = cs.alpha;
+            if (B.Engine && B.Engine.ALPHA_ADD != null) cMat.alphaMode = B.Engine.ALPHA_ADD;
+            cone.material = cMat;
+            hubState.backdropMeshes.push(cone);
+            hubState.backdropBeams.push(cone);
+          }
         } else {
           // Retint existing pedestal to active palette
           try {
-            if (hubState.stageRing.material && hubState.stageRing.material.emissiveColor) {
-              hubState.stageRing.material.emissiveColor = hexToColor3(B, pal.primary, true);
-              hubState.stageRing.material.albedoColor = hexToColor3(B, pal.primary, true);
+            if (hubState.stageInnerRing && hubState.stageInnerRing.material && hubState.stageInnerRing.material.emissiveColor) {
+              hubState.stageInnerRing.material.emissiveColor = hexToColor3(B, pal.primary, true);
             }
             if (hubState.stageGlowDisc && hubState.stageGlowDisc.material && hubState.stageGlowDisc.material.emissiveColor) {
-              hubState.stageGlowDisc.material.emissiveColor = hexToColor3(B, pal.accent, true);
+              hubState.stageGlowDisc.material.emissiveColor = hexToColor3(B, pal.primary, true);
             }
             if (hubState.stageSkirt && hubState.stageSkirt.material) {
               hubState.stageSkirt.material.emissiveColor = B.Color3.FromHexString(pal.primary);
@@ -4877,42 +4917,42 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
 
         // 3-Point Hero Character Stage Lighting (warm key + cool rim + under-bounce)
         if (!hubState.lights.length && B.SpotLight && B.PointLight) {
-          var keyLight = new B.SpotLight('hubKeyLight', new B.Vector3(4.5, 7.2, -5.2), new B.Vector3(-0.45, -0.78, 0.45).normalize(), Math.PI / 2.6, 8, scene);
-          keyLight.diffuse = hexToColor3(B, pal.key, true);
-          keyLight.intensity = 2.8;
-          var rimLight = new B.SpotLight('hubRimLight', new B.Vector3(-4.2, 5.6, 4.8), new B.Vector3(0.45, -0.62, -0.58).normalize(), Math.PI / 2.4, 6, scene);
-          rimLight.diffuse = hexToColor3(B, pal.rim, true);
-          rimLight.intensity = 3.2;
-          var bounceLight = new B.PointLight('hubBounceLight', new B.Vector3(0, 0.45, 0), scene);
+          var keyLight = new B.SpotLight('hubKeyLight', new B.Vector3(4.5, 7.2, -5.2), new B.Vector3(-0.45, -0.78, 0.45).normalize(), Math.PI / 2.5, 8, scene);
+          keyLight.diffuse = hexToColor3(B, pal.key || '#fde68a', true);
+          keyLight.intensity = 3.2;
+          var rimLight = new B.SpotLight('hubRimLight', new B.Vector3(-4.2, 5.6, 4.8), new B.Vector3(0.45, -0.62, -0.58).normalize(), Math.PI / 2.3, 6, scene);
+          rimLight.diffuse = hexToColor3(B, pal.rim || '#38bdf8', true);
+          rimLight.intensity = 3.6;
+          var bounceLight = new B.PointLight('hubBounceLight', new B.Vector3(0, 0.55, 0), scene);
           bounceLight.diffuse = hexToColor3(B, pal.primary, true);
-          bounceLight.intensity = 1.1;
-          bounceLight.range = 8.5;
+          bounceLight.intensity = 1.45;
+          bounceLight.range = 9.5;
           hubState.lights = [keyLight, rimLight, bounceLight];
         } else if (hubState.lights.length === 3) {
-          hubState.lights[0].diffuse = hexToColor3(B, pal.key, true);
-          hubState.lights[1].diffuse = hexToColor3(B, pal.rim, true);
+          hubState.lights[0].diffuse = hexToColor3(B, pal.key || '#fde68a', true);
+          hubState.lights[1].diffuse = hexToColor3(B, pal.rim || '#38bdf8', true);
           hubState.lights[2].diffuse = hexToColor3(B, pal.primary, true);
         }
 
-        // Floating light particles around the pedestal
+        // Floating dust/energy particles around the pedestal
         if (!hubState.particles && B.ParticleSystem) {
-          var ps = new B.ParticleSystem('hubFloatParticles', 110, scene);
+          var ps = new B.ParticleSystem('hubFloatParticles', 140, scene);
           var pTex = createParticleTexture(B, scene, 'flare');
           if (pTex) ps.particleTexture = pTex;
           ps.emitter = new B.Vector3(0, 0.25, 0);
-          ps.minEmitBox = new B.Vector3(-3.2, 0, -3.2);
-          ps.maxEmitBox = new B.Vector3(3.2, 0.2, 3.2);
+          ps.minEmitBox = new B.Vector3(-3.6, 0, -3.6);
+          ps.maxEmitBox = new B.Vector3(3.6, 0.35, 3.6);
           var c1 = B.Color3.FromHexString(pal.primary);
-          var c2 = B.Color3.FromHexString(pal.accent);
-          ps.color1 = new B.Color4(c1.r, c1.g, c1.b, 0.85);
-          ps.color2 = new B.Color4(c2.r, c2.g, c2.b, 0.75);
+          var c2 = B.Color3.FromHexString('#f59e0b');
+          ps.color1 = new B.Color4(c1.r, c1.g, c1.b, 0.88);
+          ps.color2 = new B.Color4(c2.r, c2.g, c2.b, 0.78);
           ps.colorDead = new B.Color4(c1.r, c1.g, c1.b, 0);
-          ps.minSize = 0.06; ps.maxSize = 0.2;
-          ps.minLifeTime = 1.8; ps.maxLifeTime = 3.8;
-          ps.emitRate = 26;
-          ps.minEmitPower = 0.45; ps.maxEmitPower = 1.15;
-          ps.direction1 = new B.Vector3(-0.25, 1, -0.25);
-          ps.direction2 = new B.Vector3(0.25, 1.35, 0.25);
+          ps.minSize = 0.05; ps.maxSize = 0.22;
+          ps.minLifeTime = 1.8; ps.maxLifeTime = 4.0;
+          ps.emitRate = 32;
+          ps.minEmitPower = 0.42; ps.maxEmitPower = 1.2;
+          ps.direction1 = new B.Vector3(-0.28, 1, -0.28);
+          ps.direction2 = new B.Vector3(0.28, 1.4, 0.28);
           ps.gravity = new B.Vector3(0, 0.05, 0);
           hubState.particles = ps;
         }
@@ -4990,26 +5030,60 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             if (p && p.ctrl) activeHero = p.ctrl;
           } catch (e) {}
         }
-        if (activeHero && activeHero.root && now < hubState.emoteAnim.until) {
-          var prog = (now - hubState.emoteAnim.started) / Math.max(1, hubState.emoteAnim.until - hubState.emoteAnim.started);
+        if (activeHero && activeHero.root) {
+          var joints = activeHero.joints || (activeHero.rig && activeHero.rig.joints) || null;
           var root = activeHero.root;
-          if (hubState.emoteAnim.kind === 'celebrate') {
-            root.position.y = Math.abs(Math.sin(prog * Math.PI * 3)) * 0.55;
-            root.rotationQuaternion = null;
-            root.rotation.y += rawDt * 4.2;
-          } else if (hubState.emoteAnim.kind === 'flex') {
-            var sc = 1 + Math.sin(prog * Math.PI) * 0.1;
-            root.scaling.set(sc, sc, sc);
-            root.position.y = Math.sin(prog * Math.PI) * 0.12;
+          if (now < hubState.emoteAnim.until) {
+            var prog = (now - hubState.emoteAnim.started) / Math.max(1, hubState.emoteAnim.until - hubState.emoteAnim.started);
+            if (hubState.emoteAnim.kind === 'celebrate') {
+              root.position.y = 0.06 + Math.abs(Math.sin(prog * Math.PI * 3)) * 0.55;
+              root.rotationQuaternion = null;
+              root.rotation.y += rawDt * 4.2;
+              if (joints) {
+                if (joints.armL && joints.armL.rotation) joints.armL.rotation.z = 2.45 + Math.sin(prog * Math.PI * 6) * 0.18;
+                if (joints.armR && joints.armR.rotation) joints.armR.rotation.z = -2.45 - Math.sin(prog * Math.PI * 6) * 0.18;
+                if (joints.head && joints.head.rotation) joints.head.rotation.x = -0.22;
+              }
+            } else if (hubState.emoteAnim.kind === 'flex') {
+              var sc = 1 + Math.sin(prog * Math.PI) * 0.1;
+              root.scaling.set(sc, sc, sc);
+              root.position.y = 0.06 + Math.sin(prog * Math.PI) * 0.12;
+              if (joints) {
+                if (joints.armL && joints.armL.rotation) { joints.armL.rotation.z = 1.65; joints.armL.rotation.x = -0.55; }
+                if (joints.armR && joints.armR.rotation) { joints.armR.rotation.z = -1.65; joints.armR.rotation.x = -0.55; }
+                if (joints.torso && joints.torso.scaling) joints.torso.scaling.set(1.08, 1.04, 1.08);
+              }
+            } else {
+              // Wave emote
+              root.position.y = 0.06 + Math.sin(prog * Math.PI * 2) * 0.08;
+              root.rotationQuaternion = null;
+              root.rotation.y = Math.sin(prog * Math.PI * 2) * 0.2;
+              if (joints) {
+                if (joints.armR && joints.armR.rotation) joints.armR.rotation.z = -2.25 + Math.sin(prog * Math.PI * 8) * 0.42;
+                if (joints.head && joints.head.rotation) joints.head.rotation.z = Math.sin(prog * Math.PI * 2) * 0.1;
+              }
+            }
           } else {
-            root.position.y = Math.sin(prog * Math.PI * 2) * 0.1;
-            root.rotationQuaternion = null;
-            root.rotation.y = Math.sin(prog * Math.PI * 4) * 0.35;
+            if (hubState.emoteAnim.kind) {
+              hubState.emoteAnim.kind = '';
+              root.position.y = 0.06;
+              root.scaling.set(1, 1, 1);
+              if (joints) {
+                if (joints.armL && joints.armL.rotation) { joints.armL.rotation.set(0, 0, 0); }
+                if (joints.armR && joints.armR.rotation) { joints.armR.rotation.set(0, 0, 0); }
+                if (joints.head && joints.head.rotation) { joints.head.rotation.set(0, 0, 0); }
+              }
+            }
+            // Smooth continuous breathing idle animation
+            var breath = Math.sin(t * 2.1);
+            root.position.y = 0.06 + breath * 0.018;
+            if (joints) {
+              if (joints.torso && joints.torso.scaling) joints.torso.scaling.set(1 + breath * 0.018, 1 + breath * 0.024, 1 + breath * 0.018);
+              if (joints.armL && joints.armL.rotation) joints.armL.rotation.z = 0.08 + breath * 0.04;
+              if (joints.armR && joints.armR.rotation) joints.armR.rotation.z = -0.08 - breath * 0.04;
+              if (joints.head && joints.head.rotation) joints.head.rotation.y = Math.sin(t * 0.7) * 0.12;
+            }
           }
-        } else if (activeHero && activeHero.root && hubState.emoteAnim.kind) {
-          hubState.emoteAnim.kind = '';
-          activeHero.root.position.y = 0;
-          activeHero.root.scaling.set(1, 1, 1);
         }
         // Gentle 360 orbit when user is not actively dragging
         if (ctx.camera && typeof ctx.camera.alpha === 'number' && Date.now() > hubState.draggingUntil) {
@@ -5140,18 +5214,46 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         if (existingPlayer.ctrl.play) existingPlayer.ctrl.play('Idle', true);
       } else if (!hubState.heroCtrl) {
         var sk = loadSavedSkin();
-        loadModel(scene, opts.heroModel || sk.model, {
-          name: 'hubHero',
-          position: { x: 0, y: 0.04, z: 0 },
-          fallbackColor: sk.primary,
-          initialAnimation: 'Idle',
-          shadowGenerator: ctx.shadowGenerator
-        }).then(function(ctrl) {
-          applySkinToCtrl(ctrl, sk);
-          registerShadowCaster(ctrl);
-          hubState.heroCtrl = ctrl;
-          if (!hubState.open && ctrl.root && ctrl.root.setEnabled) ctrl.root.setEnabled(false);
-        });
+        // Immediately spawn Stage 2 articulated multi-part 3D character center-stage (zero CDN wait!)
+        try {
+          if (window.MeshForge3D && typeof window.MeshForge3D.createCharacter === 'function') {
+            var procChar = window.MeshForge3D.createCharacter(scene, {
+              name: 'hubHeroProc',
+              primaryColor: sk.primary || pal.primary || '#3B82F6',
+              secondaryColor: sk.secondary || '#F8FAFC',
+              accentColor: sk.accent || '#F59E0B',
+              jerseyNumber: sk.number || 9,
+              position: { x: 0, y: 0.06, z: 0 }
+            });
+            if (procChar && (procChar.root || procChar.mesh)) {
+              hubState.heroCtrl = {
+                root: procChar.root || procChar.mesh,
+                joints: procChar.joints || null,
+                rig: procChar,
+                procedural: true,
+                play: function() {}
+              };
+              if (hubState.heroCtrl.root && hubState.heroCtrl.root.position) {
+                hubState.heroCtrl.root.position.set(0, 0.06, 0);
+              }
+              registerShadowCaster(hubState.heroCtrl);
+            }
+          }
+        } catch (e) {}
+        if (!hubState.heroCtrl) {
+          loadModel(scene, opts.heroModel || sk.model, {
+            name: 'hubHero',
+            position: { x: 0, y: 0.06, z: 0 },
+            fallbackColor: sk.primary,
+            initialAnimation: 'Idle',
+            shadowGenerator: ctx.shadowGenerator
+          }).then(function(ctrl) {
+            applySkinToCtrl(ctrl, sk);
+            registerShadowCaster(ctrl);
+            hubState.heroCtrl = ctrl;
+            if (!hubState.open && ctrl.root && ctrl.root.setEnabled) ctrl.root.setEnabled(false);
+          });
+        }
       }
       if (ctx.camera && !lockerState.open) {
         try {
@@ -6298,6 +6400,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             locker: engines.locker,
             forge: engines.forge,
             hub: Object.assign({}, engines.hub, socialHubEngine),
+            lobby: Object.assign({}, engines.hub, socialHubEngine),
             cameraEngine: engines.camera,
             coreRuntime: coreRuntime,
             ecs: ecsEngine,
@@ -11644,6 +11747,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
 
   window.BabylonAAAKernel = kernel;
   if (!window.AAAKernel) window.AAAKernel = kernel;
+  if (!window.LobbyEngine) window.LobbyEngine = kernel.hub;
   try {
     setTimeout(function() {
       cacheKernelAssets();
