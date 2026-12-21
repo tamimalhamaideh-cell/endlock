@@ -5,8 +5,10 @@
  */
 
 import { generateWithZeroKeyWaterfall, verifyAndBalanceJs, stripCodeFences } from './unstoppableEngine';
-import { ReferenceSearchEngine } from './referenceSearchEngine';
+import { ReferenceSearchEngine, type ReferenceSpec } from './referenceSearchEngine';
 import { buildLocalePromptInstruction } from './universalLocaleEngine';
+import { BlueprintHelper } from './blueprintHelper';
+import { CodeForgeEngine } from './codeForgeEngine';
 import appCacheVaultJson from '@/data/appCacheVault.json';
 
 export const APP_BUNDLE_MARKER = '__ENDLOCK_ENTERPRISE_APP__';
@@ -1236,7 +1238,11 @@ export function buildInstantShellHtml(blueprint: AppBlueprint): string {
       <div class="p-4 border-t border-slate-800/80 space-y-3">
         <div>
           <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5">Active Role Preview</p>
-          <div id="role-switcher-slot"></div>
+          <div id="role-switcher-slot" class="flex gap-1">
+            <button type="button" data-quick-role="Admin" class="flex-1 rounded-lg border border-indigo-500/40 bg-indigo-500/20 px-2 py-1 text-[10px] font-bold text-indigo-200">Admin</button>
+            <button type="button" data-quick-role="Moderator" class="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[10px] font-bold text-slate-300 hover:text-white">Staff</button>
+            <button type="button" data-quick-role="Member" class="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[10px] font-bold text-slate-300 hover:text-white">Customer</button>
+          </div>
         </div>
         <div id="sync-badge-slot"></div>
       </div>
@@ -1572,11 +1578,11 @@ export function buildFallbackViewsJs(blueprint: AppBlueprint): string {
         tr.appendChild(el('td', 'py-3 px-3 font-semibold text-white tabular-nums', money(r.price)));
         tr.appendChild(el('td', 'py-3 px-3 text-slate-300 tabular-nums', String(r.stock)));
         var actTd = el('td', 'py-3 px-3 flex items-center gap-2');
-        var payBtn = el('button', 'px-2 py-1 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-[11px] font-semibold text-slate-200', 'Checkout');
+        var payBtn = el('button', 'px-2.5 py-1 rounded-lg border border-indigo-500/35 bg-indigo-500/15 hover:bg-indigo-500/25 text-[11px] font-semibold text-indigo-200', 'Checkout / Book');
         payBtn.type = 'button';
         payBtn.addEventListener('click', function() {
           window.__ENDLOCK_CHECKOUT_ITEM__ = r;
-          window.AppRouter.navigate('/payments');
+          openQuickCheckoutModal(r);
         });
         actTd.appendChild(payBtn);
         if (canDelete) {
@@ -1611,6 +1617,73 @@ export function buildFallbackViewsJs(blueprint: AppBlueprint): string {
     }, 0);
 
     return wrap;
+  }
+
+  function openQuickCheckoutModal(item) {
+    var old = document.getElementById('endlock-quick-checkout-modal');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var price = Number(item && item.price) || 0;
+    var vat = Math.round(price * 0.15 * 100) / 100;
+    var total = Math.round((price + vat) * 100) / 100;
+
+    var overlay = el('div', 'fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4');
+    overlay.id = 'endlock-quick-checkout-modal';
+    var card = el('div', 'w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl space-y-4');
+    var hdr = el('div', 'flex items-start justify-between gap-3');
+    var titleBox = el('div');
+    titleBox.appendChild(el('h3', 'text-base font-extrabold text-white', 'Checkout / Booking'));
+    titleBox.appendChild(el('p', 'text-xs text-slate-400 mt-0.5', (item && item.title) || MODEL_NAME));
+    var closeX = el('button', 'rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-bold text-slate-300 hover:text-white', '×');
+    closeX.type = 'button';
+    closeX.addEventListener('click', function() { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); });
+    hdr.appendChild(titleBox);
+    hdr.appendChild(closeX);
+    card.appendChild(hdr);
+
+    var breakdown = el('div', 'rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-2 text-xs');
+    [['Subtotal', money(price)], ['VAT (15% KSA)', money(vat)], ['Total Due', money(total)]].forEach(function(pair, idx) {
+      var row = el('div', 'flex items-center justify-between' + (idx === 2 ? ' border-t border-slate-800 pt-2 text-sm font-extrabold text-white' : ' text-slate-300'));
+      row.appendChild(el('span', null, pair[0]));
+      row.appendChild(el('span', 'tabular-nums', pair[1]));
+      breakdown.appendChild(row);
+    });
+    card.appendChild(breakdown);
+
+    var statusP = el('p', 'hidden text-xs font-semibold text-emerald-300 text-center');
+    var confirmBtn = el('button', 'w-full rounded-xl py-2.5 text-xs font-bold text-white shadow-lg transition-opacity hover:opacity-90', 'Confirm Payment / Booking (' + money(total) + ')');
+    confirmBtn.type = 'button';
+    confirmBtn.style.background = ACCENT;
+    confirmBtn.addEventListener('click', function() {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Confirmed ✓';
+      statusP.textContent = 'Payment simulated & recorded! Ref #' + String(Date.now()).slice(-6);
+      statusP.classList.remove('hidden');
+      setTimeout(function() { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); }, 1100);
+    });
+    card.appendChild(confirmBtn);
+    card.appendChild(statusP);
+    overlay.appendChild(card);
+    overlay.addEventListener('click', function(ev) { if (ev.target === overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); });
+    document.body.appendChild(overlay);
+  }
+
+  // Wire 1-click quick role switcher buttons
+  if (!window.__ENDLOCK_QUICK_ROLES_WIRED__) {
+    window.__ENDLOCK_QUICK_ROLES_WIRED__ = true;
+    document.addEventListener('click', function(ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('[data-quick-role]') : null;
+      if (!btn) return;
+      var role = btn.getAttribute('data-quick-role') || 'Admin';
+      if (K().security && typeof K().security.setRole === 'function') K().security.setRole(role);
+      var all = document.querySelectorAll('[data-quick-role]');
+      for (var i = 0; i < all.length; i++) {
+        var active = all[i].getAttribute('data-quick-role') === role;
+        all[i].className = active
+          ? 'flex-1 rounded-lg border border-indigo-500/40 bg-indigo-500/20 px-2 py-1 text-[10px] font-bold text-indigo-200'
+          : 'flex-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[10px] font-bold text-slate-300 hover:text-white';
+      }
+      if (window.AppRouter && typeof window.AppRouter.refresh === 'function') window.AppRouter.refresh();
+    });
   }
 
   function renderPayments() {
@@ -1874,8 +1947,11 @@ export async function runAppPipeline(options: AppPipelineOptions): Promise<AppPi
   // Warm Cache-API App Kernel asynchronously
   void cacheAppKernelAssets().catch(() => {});
 
-  // Stage 1: 0s Semantic Preset Base + Compact appConfig.json (~50 lines)
-  updateStage('spec', 'in_progress', matchedPreset ? `0s Instant Base: ${matchedPreset.title}` : 'Drafting APP_SPEC.json & DESIGN_BIBLE.json...');
+  // Stage 1: 0s BlueprintHelper + CodeForgeEngine Semantic Base (<50ms, 0 AI tokens)
+  updateStage('spec', 'in_progress', matchedPreset ? `0s Instant Base: ${matchedPreset.title}` : 'Drafting CodeBlueprint.json & APP_SCHEMA.json...');
+  let codeBlueprint = BlueprintHelper.analyze(prompt, { mode: 'app' });
+  let forgedApp = CodeForgeEngine.compileApp(codeBlueprint);
+
   let blueprint: AppBlueprint = buildFallbackBlueprint(prompt);
   if (matchedPreset) {
     blueprint = {
@@ -1887,19 +1963,32 @@ export async function runAppPipeline(options: AppPipelineOptions): Promise<AppPi
       currency: matchedPreset.currency,
       paymentMode: matchedPreset.paymentMode,
       routes: matchedPreset.routes,
-      sampleRecords: buildDomainRecords(matchedPreset.domain),
+      sampleRecords: forgedApp.sampleRecords.length >= 15 ? forgedApp.sampleRecords : buildDomainRecords(matchedPreset.domain),
     };
-    onLog?.(`Semantic App Cache HIT: ${matchedPreset.id} (0s instant base mounted)`);
+    onLog?.(`Semantic App Cache HIT: ${matchedPreset.id} + CodeForgeEngine (${forgedApp.compileMs}ms instant base mounted)`);
+  } else {
+    blueprint = {
+      ...blueprint,
+      title: codeBlueprint.title || blueprint.title,
+      tagline: codeBlueprint.tagline || blueprint.tagline,
+      accentColor: codeBlueprint.accentColor || blueprint.accentColor,
+      currency: (codeBlueprint.currency as AppBlueprint['currency']) || blueprint.currency,
+      roles: (codeBlueprint.roles as AppBlueprint['roles']) || blueprint.roles,
+      sampleRecords: forgedApp.sampleRecords.length >= 15 ? forgedApp.sampleRecords : blueprint.sampleRecords,
+    };
+    onLog?.(`CodeForgeEngine compiled ${codeBlueprint.archetype} (${forgedApp.sampleRecords.length} records) in ${forgedApp.compileMs}ms.`);
   }
 
   const activeAtoms = matchedPreset ? matchedPreset.atoms : dna.atoms;
   let appConfig = buildCompactAppConfig(blueprint, matchedPreset, activeAtoms);
+  files['CodeBlueprint.json'] = JSON.stringify(codeBlueprint, null, 2);
+  files['APP_SCHEMA.json'] = forgedApp.appSchemaJson;
   files['APP_BLUEPRINT.json'] = JSON.stringify(blueprint, null, 2);
   files['APP_RECIPE.json'] = JSON.stringify(appConfig, null, 2);
   files['appConfig.json'] = JSON.stringify(appConfig, null, 2);
   files['APP_SPEC.json'] = JSON.stringify({ title: blueprint.title, domain: blueprint.domain, atoms: activeAtoms, defaultLocale: matchedPreset?.defaultLocale || dna.defaultLocale, routes: blueprint.routes }, null, 2);
   files['DESIGN_BIBLE.json'] = JSON.stringify({ preset: matchedPreset?.designPreset || dna.designPreset, ...dna.designSpec, fonts: { en: 'Inter', ar: 'Cairo' } }, null, 2);
-  updateStage('spec', 'done', matchedPreset ? `Instant base: ${matchedPreset.title} (${activeAtoms.length} atoms)` : `APP_RECIPE ready (${activeAtoms.length} atoms)`);
+  updateStage('spec', 'done', matchedPreset ? `Instant base: ${matchedPreset.title} (${activeAtoms.length} atoms)` : `CodeForge READY (${forgedApp.sampleRecords.length} records)`);
 
   // Stage 2: 0s Instant Shell + Cmd+K + AR/EN RTL toggle
   updateStage('shell', 'in_progress', 'Mounting instant Cache-API shell...');
@@ -1910,7 +1999,7 @@ export async function runAppPipeline(options: AppPipelineOptions): Promise<AppPi
   files['store.js'] = fallbackStore;
   files['router.js'] = ROUTER_TEMPLATE;
   files['views.js'] = fallbackViews;
-  files['rules.js'] = buildCompactAppRulesJs(appConfig);
+  files['rules.js'] = forgedApp.syntaxValid ? forgedApp.rulesJs : buildCompactAppRulesJs(appConfig);
   files['index.html'] = fallbackHtml;
 
   const mathCheck = detectHeavyMathPrompt(prompt);
@@ -1928,61 +2017,14 @@ export async function runAppPipeline(options: AppPipelineOptions): Promise<AppPi
   onPreviewReady?.(initialHtml, false);
   updateStage('shell', 'done', '0s instant live shell mounted');
 
-  // Automatic Reference & Concept Enrichment (referenceSpec.json -> Kado DeepSeek-V4.1-Flash)
-  let refSpecBlock = '';
-  try {
-    const appRef = await ReferenceSearchEngine.analyzePrompt(prompt, { mode: 'app' });
-    if (appRef) {
-      files['referenceSpec.json'] = JSON.stringify(appRef, null, 2);
-      onFileUpdate?.({ name: 'referenceSpec.json', status: 'verified' }, files);
-      refSpecBlock = ReferenceSearchEngine.formatPromptInjection(appRef, 'app');
-      if (appRef.appBlueprint?.brandColors?.[0] && SAFE_HEX_RE.test(appRef.appBlueprint.brandColors[0])) {
-        blueprint.accentColor = appRef.appBlueprint.brandColors[0];
-      }
-      onLog?.(`🔎 Reference enriched: "${appRef.title}" (${appRef.cacheLayer}${appRef.cached ? ` · ${appRef.latencyMs}ms` : ''})`);
-    }
-  } catch {
-    // Non-blocking fallback
-  }
-
-  // Fast ~1s Kado recipe tweak ONLY (outputs compact ~50-line APP_RECIPE.json wired to EnterpriseAppKernel)
-  updateStage('data', 'in_progress', matchedPreset ? 'Running ~1s Kado recipe tweak (APP_RECIPE.json + rules.js)...' : 'Building APP_RECIPE.json via Kado...');
-  try {
-    const localeBlock = buildLocalePromptInstruction(prompt);
-    const kernelPromptHeader =
-      'PRE-BUNDLED ENTERPRISEAPPKERNEL STAGES 1-6 (5x-10x Token Efficiency): wire directly to 8 App Atoms + Stage 3 (AppReactiveStore, AppOptimisticEngine, AppOfflineQueue, AppLiveSyncBus) + Stage 4 (AppLedgerMath 15% KSA VAT, AppWorkflowFSM, AppCheckoutEngine, AppAutomationEngine, AppDocumentEngine, AppTenantGuard) + Stage 5 (AppXSSShield, AppRBACEngine, AppIntegrityVault, AppRateGuard, AppAuditLog) + Stage 6 (AppFlavorSeasoning Ctrl/Cmd+K, AppPerformanceGovernor >50-row virtualizer, AppAutoQASuite 3-Bot QA) + window.UniversalLocaleEngine (English default, native multi-language & RTL/LTR mirroring).' +
-      (refSpecBlock ? `\n${refSpecBlock}` : '') +
-      (localeBlock ? `\n${localeBlock}` : '');
-    const tweakPrompt = matchedPreset
-      ? `${kernelPromptHeader}\nCustomize ONLY title, tagline, and accentColor (#hex) in compact APP_RECIPE.json for: "${prompt}". Base: ${JSON.stringify({ title: blueprint.title, tagline: blueprint.tagline, accentColor: blueprint.accentColor })}. Output ONLY compact JSON.`
-      : `${kernelPromptHeader}\nCreate compact APP_RECIPE.json (~50 lines) for: "${prompt}". Include title, tagline, domain, accentColor, currency, paymentMode, automations, sampleRecords (15 items). Output ONLY JSON.`;
-    const res = await generateWithZeroKeyWaterfall(tweakPrompt, {
-      systemPrompt: 'You are Kado EnterpriseAppKernel Architect. Output ONLY compact APP_RECIPE.json (~50 lines) JSON.',
-      signal,
-      skipCooldown: true,
-      purpose: 'build',
-      maxTokens: matchedPreset ? 500 : 2800,
-    });
-    if (matchedPreset && res?.text) {
-      const m = res.text.match(/\{[\s\S]*\}/);
-      if (m) {
-        const patch = JSON.parse(m[0]) as Partial<AppBlueprint>;
-        if (typeof patch.title === 'string' && patch.title.trim()) blueprint.title = patch.title.trim().slice(0, 60);
-        if (typeof patch.tagline === 'string' && patch.tagline.trim()) blueprint.tagline = patch.tagline.trim().slice(0, 120);
-        if (typeof patch.accentColor === 'string' && SAFE_HEX_RE.test(patch.accentColor)) blueprint.accentColor = patch.accentColor;
-      }
-    } else if (res?.text) {
-      blueprint = tryParseBlueprintJson(res.text, prompt);
-    }
-  } catch {
-    // instant fallback already mounted
-  }
+  // Instant Local-First Synthesis (<0.1s): ZERO blocking wait on external ReferenceSearch or OpenRouter streams!
+  updateStage('data', 'done', `CodeForge READY (${blueprint.sampleRecords.length} seeded records in ${forgedApp.compileMs}ms)`);
 
   appConfig = buildCompactAppConfig(blueprint, matchedPreset, activeAtoms);
   files['APP_BLUEPRINT.json'] = JSON.stringify(blueprint, null, 2);
-  files['APP_RECIPE.json'] = JSON.stringify(appConfig, null, 2);
+  files['APP_RECIPE.json'] = forgedApp.appRecipeJson || JSON.stringify(appConfig, null, 2);
   files['appConfig.json'] = JSON.stringify(appConfig, null, 2);
-  files['rules.js'] = buildCompactAppRulesJs(appConfig);
+  files['rules.js'] = forgedApp.syntaxValid ? forgedApp.rulesJs : buildCompactAppRulesJs(appConfig);
   files['store.js'] = buildStoreTemplate(blueprint);
   files['views.js'] = buildFallbackViewsJs(blueprint);
   files['index.html'] = buildInstantShellHtml(blueprint);

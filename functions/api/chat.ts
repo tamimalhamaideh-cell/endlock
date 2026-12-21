@@ -1,10 +1,8 @@
 // ---------------------------------------------------------------------------
-// Cloudflare Worker + Assets Handler (Zero-Login Kado Proxy Edition)
-// - Keeps KADO_API_KEY strictly server-side and forwards /api/kado/chat to
-//   https://api.kado.so/v1/chat/completions (model: 'kado', x-kado-web-search: 'off')
-//   with a stable per-visitor anonymous SHA-256 safety_identifier (usr_<hash>)
-// - Handles /api/multiplayer, /api/db, /api/db/query, /api/feedback,
-//   /api/notify, /api/webhooks/payment, and static env.ASSETS fallback
+// Cloudflare Worker + Assets Handler (Zero-Key OpenRouter Browser OAuth Edition)
+// - Holds zero server AI keys (browser uses OpenRouter OAuth PKCE directly)
+// - Handles /api/reference-search, /api/multiplayer, /api/db, /api/db/query,
+//   /api/feedback, /api/notify, /api/webhooks/payment, and static env.ASSETS
 // ---------------------------------------------------------------------------
 
 export interface KVNamespaceLike {
@@ -29,7 +27,6 @@ export interface Env {
   };
   ENDLOCK_KV?: KVNamespaceLike;
   DB?: D1DatabaseLike;
-  KADO_API_KEY?: string;
   ADMIN_PIN?: string;
   PAYMENT_WEBHOOK_SECRET?: string;
   NEON_SQL_URL?: string;
@@ -103,275 +100,6 @@ function withSecurityHeaders(response: Response): Response {
   });
 }
 
-const KADO_UPSTREAM_CHAT_URL = 'https://api.kado.so/v1/chat/completions';
-const KADO_MODEL_ID = 'kado';
-const KADO_MAX_BODY_BYTES = 10 * 1024 * 1024;
-const KADO_MAX_MESSAGES = 100;
-const KADO_ALLOWED_ROLES = new Set(['system', 'user', 'assistant']);
-
-function kadoJsonResponse(
-  status: number,
-  payload: unknown,
-  allowedOrigin?: string
-): Response {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    ...SECURITY_HEADERS,
-  };
-  if (allowedOrigin) {
-    headers['Access-Control-Allow-Origin'] = allowedOrigin;
-    headers['Vary'] = 'Origin';
-  }
-  return new Response(JSON.stringify(payload), { status, headers });
-}
-
-function resolveSameOriginHeader(request: Request): { ok: boolean; origin?: string } {
-  const rawOrigin = (request.headers.get('origin') || '').trim();
-  if (!rawOrigin) return { ok: true };
-  if (rawOrigin === 'null') return { ok: false };
-  try {
-    const originHost = new URL(rawOrigin).host.toLowerCase();
-    const requestHost = (
-      request.headers.get('x-forwarded-host') ||
-      request.headers.get('host') ||
-      new URL(request.url).host
-    )
-      .split(',')[0]
-      .trim()
-      .toLowerCase();
-    if (!originHost || !requestHost || originHost !== requestHost) {
-      return { ok: false };
-    }
-    return { ok: true, origin: rawOrigin };
-  } catch {
-    return { ok: false };
-  }
-}
-
-async function deriveKadoSafetyIdentifier(request: Request, secretKey: string): Promise<string> {
-  const ip = (
-    request.headers.get('cf-connecting-ip') ||
-    (request.headers.get('x-forwarded-for') || '').split(',')[0] ||
-    'unknown'
-  )
-    .trim()
-    .slice(0, 128);
-  const ua = (request.headers.get('user-agent') || '').trim().slice(0, 256);
-  const lang = (request.headers.get('accept-language') || '').split(',')[0].trim().slice(0, 32);
-  const material = new TextEncoder().encode(`endlock:kado:visitor:v1|${ip}|${ua}|${lang}`);
-  const hmacKey = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secretKey),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const digest = new Uint8Array(await crypto.subtle.sign('HMAC', hmacKey, material));
-  let hex = '';
-  for (let i = 0; i < 24; i++) {
-    hex += digest[i].toString(16).padStart(2, '0');
-  }
-  return `usr_${hex}`;
-}
-
-function sanitizeKadoUpstreamError(raw: string, fallback: string): string {
-  const redacted = raw
-    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
-    .replace(/\b(?:sk|kd|kado)_[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
-    .trim();
-  if (!redacted || /^\s*(?:<!doctype|<html)/i.test(redacted)) {
-    return fallback;
-  }
-  return redacted.slice(0, 260);
-}
-
-export async function handleKadoChatRequest(request: Request, env: Env): Promise<Response> {
-  const method = request.method.toUpperCase();
-  const originCheck = resolveSameOriginHeader(request);
-  if (!originCheck.ok) {
-    return kadoJsonResponse(403, { ok: false, error: 'Cross-origin requests are not allowed.' });
-  }
-
-  if (method === 'OPTIONS') {
-    const headers: Record<string, string> = {
-      ...SECURITY_HEADERS,
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-      'Access-Control-Max-Age': '86400',
-    };
-    if (originCheck.origin) {
-      headers['Access-Control-Allow-Origin'] = originCheck.origin;
-      headers['Vary'] = 'Origin';
-    }
-    return new Response(null, { status: 204, headers });
-  }
-
-  if (method !== 'POST') {
-    return kadoJsonResponse(405, { ok: false, error: 'Method not allowed.' }, originCheck.origin);
-  }
-
-  const apiKey = (env.KADO_API_KEY || '').trim();
-  if (!apiKey) {
-    return kadoJsonResponse(
-      503,
-      {
-        ok: false,
-        code: 'KADO_NOT_CONFIGURED',
-        error: 'Kado AI proxy is not configured yet. Set KADO_API_KEY on the server.',
-      },
-      originCheck.origin
-    );
-  }
-
-  const contentLengthHeader = Number(request.headers.get('content-length') || '0');
-  if (Number.isFinite(contentLengthHeader) && contentLengthHeader > KADO_MAX_BODY_BYTES) {
-    return kadoJsonResponse(413, { ok: false, error: 'Request payload is too large.' }, originCheck.origin);
-  }
-
-  let body: Record<string, unknown>;
-  try {
-    const rawText = await request.text();
-    if (rawText.length > KADO_MAX_BODY_BYTES) {
-      return kadoJsonResponse(413, { ok: false, error: 'Request payload is too large.' }, originCheck.origin);
-    }
-    const parsed = rawText.trim() ? (JSON.parse(rawText) as unknown) : null;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return kadoJsonResponse(400, { ok: false, error: 'Invalid JSON request body.' }, originCheck.origin);
-    }
-    body = parsed as Record<string, unknown>;
-  } catch {
-    return kadoJsonResponse(400, { ok: false, error: 'Invalid JSON request body.' }, originCheck.origin);
-  }
-
-  if (!Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > KADO_MAX_MESSAGES) {
-    return kadoJsonResponse(
-      400,
-      { ok: false, error: 'Request body must include a valid messages array.' },
-      originCheck.origin
-    );
-  }
-
-  const sanitizedMessages: Array<{ role: string; content: string | unknown[] }> = [];
-  for (const item of body.messages) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      return kadoJsonResponse(400, { ok: false, error: 'Invalid message entry.' }, originCheck.origin);
-    }
-    const rec = item as { role?: unknown; content?: unknown };
-    const role = typeof rec.role === 'string' ? rec.role.trim() : '';
-    if (!KADO_ALLOWED_ROLES.has(role)) {
-      return kadoJsonResponse(400, { ok: false, error: 'Invalid message role.' }, originCheck.origin);
-    }
-    if (typeof rec.content === 'string') {
-      sanitizedMessages.push({ role, content: rec.content });
-    } else if (Array.isArray(rec.content) && rec.content.length > 0 && rec.content.length <= 32) {
-      const validParts = rec.content.every(
-        part => part !== null && typeof part === 'object' && !Array.isArray(part)
-      );
-      if (!validParts) {
-        return kadoJsonResponse(400, { ok: false, error: 'Invalid multipart message content.' }, originCheck.origin);
-      }
-      sanitizedMessages.push({ role, content: rec.content });
-    } else {
-      return kadoJsonResponse(400, { ok: false, error: 'Invalid message content.' }, originCheck.origin);
-    }
-  }
-
-  const stream = body.stream === true;
-  const maxTokens =
-    typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)
-      ? Math.max(1, Math.min(32768, Math.floor(body.max_tokens)))
-      : undefined;
-  const temperature =
-    typeof body.temperature === 'number' && Number.isFinite(body.temperature)
-      ? Math.max(0, Math.min(2, body.temperature))
-      : undefined;
-
-  const safetyIdentifier = await deriveKadoSafetyIdentifier(request, apiKey);
-
-  const upstreamPayload: Record<string, unknown> = {
-    model: KADO_MODEL_ID,
-    messages: sanitizedMessages,
-    stream,
-    safety_identifier: safetyIdentifier,
-  };
-  if (maxTokens !== undefined) upstreamPayload.max_tokens = maxTokens;
-  if (temperature !== undefined) upstreamPayload.temperature = temperature;
-
-  let upstreamRes: Response;
-  try {
-    upstreamRes = await fetch(KADO_UPSTREAM_CHAT_URL, {
-      method: 'POST',
-      signal: request.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-        'x-kado-web-search': 'off',
-      },
-      body: JSON.stringify(upstreamPayload),
-    });
-  } catch (err) {
-    if (request.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
-      return kadoJsonResponse(499, { ok: false, error: 'Request cancelled.' }, originCheck.origin);
-    }
-    return kadoJsonResponse(
-      502,
-      { ok: false, error: 'Unable to reach Kado right now. Please try again in a moment.' },
-      originCheck.origin
-    );
-  }
-
-  if (!upstreamRes.ok) {
-    let rawErr = '';
-    try {
-      rawErr = await upstreamRes.text();
-    } catch {
-      rawErr = '';
-    }
-    let parsedMsg = rawErr;
-    try {
-      const parsed = JSON.parse(rawErr) as { error?: string | { message?: string }; message?: string };
-      parsedMsg =
-        (typeof parsed.error === 'string' ? parsed.error : parsed.error?.message) ||
-        parsed.message ||
-        rawErr;
-    } catch {
-      // keep rawErr for sanitizer
-    }
-    const status = upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502;
-    const safeMsg =
-      status === 401 || status === 403
-        ? 'Kado API key was rejected by the upstream service. Check KADO_API_KEY on the server.'
-        : sanitizeKadoUpstreamError(parsedMsg, `Kado returned HTTP ${status}. Please try again.`);
-    return kadoJsonResponse(status === 401 || status === 403 ? 502 : status, { ok: false, error: safeMsg }, originCheck.origin);
-  }
-
-  const upstreamCt = (upstreamRes.headers.get('content-type') || '').toLowerCase();
-  if (upstreamCt.includes('text/html')) {
-    return kadoJsonResponse(
-      502,
-      { ok: false, error: 'Kado returned an unexpected response format. Please try again.' },
-      originCheck.origin
-    );
-  }
-
-  const isEventStream = upstreamCt.includes('text/event-stream') || (stream && !upstreamCt.includes('application/json'));
-  const resHeaders: Record<string, string> = {
-    'Content-Type': isEventStream ? 'text/event-stream; charset=utf-8' : 'application/json; charset=utf-8',
-    'Cache-Control': isEventStream ? 'no-cache, no-transform' : 'no-store',
-    'X-Kado-Model': KADO_MODEL_ID,
-    ...SECURITY_HEADERS,
-  };
-  if (originCheck.origin) {
-    resHeaders['Access-Control-Allow-Origin'] = originCheck.origin;
-    resHeaders['Vary'] = 'Origin';
-  }
-  return new Response(upstreamRes.body, {
-    status: upstreamRes.status,
-    headers: resHeaders,
-  });
-}
-
 async function handleApiRequest(_request: Request, url: URL): Promise<Response> {
   if (
     url.pathname === '/api/chat' ||
@@ -382,8 +110,10 @@ async function handleApiRequest(_request: Request, url: URL): Promise<Response> 
       410,
       {
         ok: false,
-        code: 'USE_KADO_PROXY',
-        error: 'Legacy /api/chat endpoint has been retired. Use /api/kado/chat instead.',
+        code: 'OPENROUTER_OAUTH_REQUIRED',
+        connectUrl: 'https://openrouter.ai/auth',
+        error:
+          'Server AI proxy has been removed. Sign in with Email via OpenRouter OAuth PKCE in your browser (50 free daily builds).',
       },
       { 'Cache-Control': 'no-store' }
     );
@@ -2150,9 +1880,6 @@ const SWR_CACHE_HEADER = 'public, s-maxage=60, stale-while-revalidate=300';
 export default {
   async fetch(request: Request, env: Env, ctx?: { waitUntil?: (p: Promise<unknown>) => void }): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === '/api/kado/chat' || url.pathname === '/api/kado/chat/') {
-      return handleKadoChatRequest(request, env);
-    }
     if (url.pathname === '/api/reference-search' || url.pathname === '/api/reference-search/') {
       return handleReferenceSearchRequest(request, env, url);
     }

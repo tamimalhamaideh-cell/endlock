@@ -69,18 +69,6 @@ export function SecretsModal({ open, onClose, onSecretsChanged }: SecretsModalPr
         if (adminPin && adminPin.trim()) {
           await saveCreatorSecret('OWNER_PIN', adminPin.trim());
         }
-        const byokRaw = localStorage.getItem('endlock_byok_config');
-        if (byokRaw) {
-          try {
-            const parsedByok = JSON.parse(byokRaw) as Record<string, unknown>;
-            for (const [provider, val] of Object.entries(parsedByok)) {
-              if (typeof val === 'string' && val.trim()) {
-                const secretKeyName = `${provider.toUpperCase()}_API_KEY`;
-                await saveCreatorSecret(secretKeyName, val.trim());
-              }
-            }
-          } catch {}
-        }
       } catch {}
 
       if (!active) return;

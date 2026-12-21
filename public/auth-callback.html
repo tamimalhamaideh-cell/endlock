@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kado Sign-In Callback</title>
+    <title>Endlock AI × OpenRouter Sign-In</title>
     <style>
       body {
         margin: 0;
@@ -45,8 +45,8 @@
   </head>
   <body>
     <div class="card">
-      <h1 class="title">Endlock AI × Kado</h1>
-      <p id="status" class="msg">Completing your Kado sign-in…</p>
+      <h1 class="title">Endlock AI × OpenRouter</h1>
+      <p id="status" class="msg">Completing your Email sign-in…</p>
     </div>
     <script>
       (function () {
@@ -57,21 +57,26 @@
         var error = params.get('error');
         var errorDescription = params.get('error_description');
 
+        // If opened as a top-level tab rather than popup, hand ?code= back to /
         if (!window.opener || window.opener.closed) {
+          if (code) {
+            window.location.replace('/' + window.location.search);
+            return;
+          }
           if (statusEl) {
             statusEl.textContent =
               errorDescription ||
               error ||
-              'Authorization completed, but the opener window is no longer available. Please close this tab and try again.';
-            statusEl.className = 'msg err';
+              'Authorization completed. Return to Endlock AI to continue building.';
+            if (error || errorDescription) statusEl.className = 'msg err';
           }
           return;
         }
 
         if (error) {
-          var message = errorDescription || error || 'Kado authorization was declined.';
+          var message = errorDescription || error || 'OpenRouter sign-in was cancelled.';
           window.opener.postMessage(
-            { type: 'OAUTH_AUTH_ERROR', error: message, state: state || '' },
+            { type: 'OPENROUTER_AUTH_ERROR', error: message, state: state || '' },
             window.location.origin
           );
           if (statusEl) {
@@ -84,10 +89,10 @@
           return;
         }
 
-        if (!code || !state) {
-          var missingMsg = 'Missing authorization code or state from Kado.';
+        if (!code) {
+          var missingMsg = 'Missing authorization code from OpenRouter.';
           window.opener.postMessage(
-            { type: 'OAUTH_AUTH_ERROR', error: missingMsg },
+            { type: 'OPENROUTER_AUTH_ERROR', error: missingMsg },
             window.location.origin
           );
           if (statusEl) {
@@ -101,7 +106,7 @@
         }
 
         window.opener.postMessage(
-          { type: 'OAUTH_PKCE_CODE', code: code, state: state },
+          { type: 'OPENROUTER_PKCE_CODE', code: code, state: state || '' },
           window.location.origin
         );
         if (statusEl) {

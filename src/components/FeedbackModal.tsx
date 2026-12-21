@@ -447,7 +447,7 @@ export function FeedbackModal({
         method: 'GET',
         cache: 'no-store',
         headers: {
-          'x-admin-pin': cleanPin,
+          'x-admin-pin': cleanPin.replace(/[^\x21-\x7E]/g, ''),
         },
       });
       const data = (await res.json().catch(() => ({}))) as {

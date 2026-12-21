@@ -6,7 +6,6 @@ import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSideba
 import { PreviewFrame } from '@/components/PreviewFrame';
 import { CodeEditor } from '@/components/CodeEditor';
 import { PlanTab } from '@/components/PlanTab';
-import { PlanDrawer } from '@/components/PlanDrawer';
 import { isShortLanguageSwitchCommand } from '@/services/universalLocaleEngine';
 import { SocialFeed } from '@/components/SocialFeed';
 import { ProjectsTab } from '@/components/ProjectsTab';
@@ -15,7 +14,6 @@ import { PlayArcadeView } from '@/components/PlayArcadeView';
 import { SettingsModal } from '@/components/SettingsModal';
 import { PublishModal } from '@/components/PublishModal';
 import { WelcomeModal } from '@/components/WelcomeModal';
-import { ByokApiKeyModal } from '@/components/ByokApiKeyModal';
 import { AdRewardModal, BannerAdSlot } from '@/components/AdRewardModal';
 import { FeedbackModal } from '@/components/FeedbackModal';
 import { GitHubSyncModal } from '@/components/GitHubSyncModal';
@@ -26,6 +24,13 @@ import { ENDLOCK_TOUR_STORAGE_KEY } from '@/components/GhostTourOverlay';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { ReferenceSearchPill } from '@/components/ReferenceSearchPill';
 import { PWAInstallButton, OfflineIndicator } from '@/components/PWAInstallButton';
+import { OpenRouterSignInCard } from '@/components/OpenRouterSignInCard';
+import {
+  consumeOpenRouterCallbackFromUrl,
+  isOpenRouterAuthError,
+  isOpenRouterConnected,
+  OPENROUTER_KEY_UPDATED_EVENT,
+} from '@/utils/openRouterOAuth';
 import { enhanceUserPrompt, QUICK_POLISH_CHIPS } from '@/utils/promptEnhancer';
 import { autoFixBuildHealthIssues, scanBuildHealth, type BuildHealthReport } from '@/utils/buildHealthScanner';
 import {
@@ -78,6 +83,7 @@ import {
   getLocalDateKey,
   matchReferenceVaultPreset,
   REFERENCE_VAULT_PRESETS,
+  resetWaterfallCooldown,
   runUnstoppablePipeline,
   shouldOfferStoryCoWriter,
   UNSTOPPABLE_FILES,
@@ -139,7 +145,7 @@ import type {
 
 const BUILD_STEP_DEFINITIONS: { id: BuildStepId; label: string }[] = [
   { id: 'inspect', label: 'Inspecting request & routing engine' },
-  { id: 'design', label: 'Connecting to fast single-pass AI stream' },
+  { id: 'design', label: 'Instant local blueprint & CodeForge synthesis (<0.2s)' },
   { id: 'write', label: 'Writing modular HTML, CSS & JS files' },
   { id: 'verify', label: 'Verifying syntax & live preview bundle' },
   { id: 'done', label: 'Done' },
@@ -764,7 +770,7 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: 'App Builder & Creation Lobby', sectionLabel: '💻 App Builder', description: 'Your starting studio for websites, dashboards, shops, and 2D games — no coding needed.', whatToDo: ['Type what you want to build in plain everyday words.', 'Pick a style and features you like, then click Start Building.', 'Send follow-up edits anytime while your live preview stays open.'] },
       unstoppable: { title: 'Unstoppable Engine (Game Builder)', sectionLabel: '🔥 Unstoppable Engine', description: 'Build full 3D games with realistic lighting, smooth movement, physics, and smart AI players.', whatToDo: ['Pick a game starter preset or write your own 3D game idea.', 'Click Enhance to sharpen your idea, then press Launch Build.', 'Use Tweak Physics, Evolve Game, or AI Test to refine your game.'] },
       challenge: { title: 'Daily Challenge & Vote Arena', sectionLabel: '🏆 Challenge & Vote', description: 'A brand-new creative challenge starts automatically every midnight (12:00 AM).', whatToDo: ["Open Today's Challenge & Build and click Start Challenge.", 'Play community entries and vote for your favorites in Tab 2.', 'Check the Leaderboard in Tab 3 to claim rank rewards (+6 / +4 / +2 / +1).'] },
-      credits: { title: 'Shared Credit Wallet', sectionLabel: '⚡ Shared Wallet', description: 'One shared balance powers both App Builder and Unstoppable Engine.', whatToDo: ['Small edits cost fewer credits (1–2); bigger new builds cost 3–6.', 'Kado (DeepSeek-V4.1-Flash) powers 1,000 free requests/day with zero login, while Puter.js handles optional cloud sync with 0 AI tokens.', 'If your credits ever reach 0, watch a quick ad for +3 extra credits.'] },
+      credits: { title: 'Shared Credit Wallet', sectionLabel: '⚡ Shared Wallet', description: 'One shared balance powers both App Builder and Game Builder.', whatToDo: ['Small edits cost fewer credits (1–2); bigger new builds cost 3–6.', 'Everything runs automatically in the background with no setup or model picking required.', 'If your credits ever reach 0, watch a quick ad for +3 extra credits.'] },
       'ai-test': { title: 'Automatic AI Test', sectionLabel: '🤖 AI Test', description: 'Let the studio inspect your buttons, screens, game controls, and layout before you share.', whatToDo: ['Build any app or 3D game, then click AI Test above the preview.', 'Watch it check every screen, button, and canvas interaction.', 'If it spots a bug, click Auto-Fix to repair it in one step.'] },
       export: { title: 'Save, Share & Export', sectionLabel: '🚀 Export & Share', description: 'Your work is safely auto-saved as you create. Share or download whenever you are ready.', whatToDo: ['Copy a safe live play link or push your code to GitHub.', 'Download a ZIP copy to keep or host anywhere you like.', 'Click Publish to showcase your project in the community arena.'] },
     },
@@ -1812,7 +1818,7 @@ export default function App() {
   const [unstoppableFiles, setUnstoppableFiles] = useState<Partial<Record<UnstoppableFileName, string>>>({});
   const [unstoppableFileMeta, setUnstoppableFileMeta] = useState<Partial<Record<UnstoppableFileName, FileVerificationMeta>>>({});
   const [unstoppableSelectedFile, setUnstoppableSelectedFile] = useState<UnstoppableFileName>('GDD.json');
-  const [unstoppableView, setUnstoppableView] = useState<'preview' | 'files'>('files');
+  const [unstoppableView, setUnstoppableView] = useState<'preview' | 'files' | 'plan'>('files');
   const [unstoppableBundledHtml, setUnstoppableBundledHtml] = useState('');
   const [unstoppableProjectId, setUnstoppableProjectId] = useState<string | null>(null);
   const unstoppableProjectIdRef = useRef<string | null>(null);
@@ -1931,7 +1937,6 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showInfoSafetyModal, setShowInfoSafetyModal] = useState(false);
   const [showPublish, setShowPublish] = useState(false);
-  const [showPlanDrawer, setShowPlanDrawer] = useState(false);
   const [loading, setLoading] = useState(false);
   const [planLoading, setPlanLoading] = useState(false);
   const [gameCode, setGameCode] = useState('');
@@ -1973,7 +1978,7 @@ export default function App() {
   const [buildCredits, setBuildCredits] = useState<number>(() => getStoredBuildCredits());
   const [byokConfig, setByokConfig] = useState<ByokConfig | null>(() => getStoredByokConfig());
   const [selectedModel, setSelectedModel] = useState<FrontierModelId>(() => getSelectedModelTier());
-  const [showByokModal, setShowByokModal] = useState(false);
+  const [openRouterConnected, setOpenRouterConnected] = useState<boolean>(() => isOpenRouterConnected());
   const [showAdRewardModal, setShowAdRewardModal] = useState(false);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [feedbackInitialTab, setFeedbackInitialTab] = useState<'submit' | 'inbox'>('submit');
@@ -2596,10 +2601,8 @@ export default function App() {
       setByokConfig(nextByok);
       setBuildCredits(getStoredBuildCredits());
       if (!hasExtByok) {
-        setSelectedModel('kado');
-        if (getSelectedModelTier() !== 'kado') {
-          setSelectedModelTier('kado');
-        }
+        const currentTier = getSelectedModelTier();
+        setSelectedModel(currentTier || 'openrouter/free');
       } else {
         setSelectedModel(getSelectedModelTier());
       }
@@ -2612,6 +2615,27 @@ export default function App() {
       }
     };
     refreshFromStore();
+    const syncOpenRouterAuth = () => {
+      const connected = isOpenRouterConnected();
+      setOpenRouterConnected(connected);
+      if (connected) {
+        resetWaterfallCooldown();
+        setError(prev => (isOpenRouterAuthError(prev) ? '' : prev));
+        setUnstoppableError(prev => (isOpenRouterAuthError(prev) ? '' : prev));
+        setIsTokenErrorBanner(false);
+      }
+    };
+    void consumeOpenRouterCallbackFromUrl().then(res => {
+      setOpenRouterConnected(isOpenRouterConnected());
+      if (res.connected) {
+        resetWaterfallCooldown();
+        setError(prev => (isOpenRouterAuthError(prev) ? '' : prev));
+        setUnstoppableError(prev => (isOpenRouterAuthError(prev) ? '' : prev));
+      } else if (res.error) {
+        setError(res.error);
+      }
+    });
+    window.addEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncOpenRouterAuth);
     const unsubQuota = subscribeQuotaUpdates(refreshFromStore);
     const unsubCredits = subscribeBuildCreditUpdates(() => {
       setBuildCredits(getStoredBuildCredits());
@@ -2632,6 +2656,7 @@ export default function App() {
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     const dailyCheckInterval = window.setInterval(handleVisibilityOrFocus, 60 * 1000);
     return () => {
+      window.removeEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncOpenRouterAuth);
       unsubQuota();
       unsubCredits();
       window.removeEventListener('focus', handleVisibilityOrFocus);
@@ -4214,7 +4239,6 @@ export default function App() {
     (promptText: string) => {
       const cleanPrompt = promptText.trim();
       if (!cleanPrompt) return;
-      setShowPlanDrawer(false);
       setSidebarMode('build');
       setActiveTab('build');
       void runGeneration(cleanPrompt, undefined, { skipClarification: true });
@@ -5481,10 +5505,10 @@ export default function App() {
     (promptText: string) => {
       const cleanPrompt = promptText.trim();
       if (!cleanPrompt) return;
-      setShowPlanDrawer(false);
       setCreationType('game');
       localStorage.setItem(CREATION_KEY, 'game');
       setUnstoppablePrompt(cleanPrompt);
+      setUnstoppableView('preview');
       handleSwitchStudioSection('unstoppable');
       void handleRunUnstoppable({ overridePrompt: cleanPrompt });
     },
@@ -5495,7 +5519,6 @@ export default function App() {
     (promptText: string) => {
       const cleanPrompt = promptText.trim();
       if (!cleanPrompt) return;
-      setShowPlanDrawer(false);
       setCreationType('app');
       localStorage.setItem(CREATION_KEY, 'app');
       handleSwitchStudioSection('fast');
@@ -5776,7 +5799,7 @@ export default function App() {
                   ☁️ Optional Cloud Sync (Puter.js)
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                  AI builds run instantly through Kado with zero login required (0 AI tokens used on Puter). Connect Puter.js anytime for optional cloud saves (puter.kv), file uploads (puter.fs), and live hosted game/app URLs (puter.hosting).
+                  Everything runs automatically in the background — just type what you want to build or plan with no setup or model selection required. Connect your cloud account anytime for optional saves, file uploads, and live hosted links.
                 </p>
               </div>
             </div>
@@ -6088,7 +6111,7 @@ export default function App() {
             }`}
           >
             <Zap size={12} className={isDarkNav ? 'text-emerald-400' : 'text-emerald-600'} fill="currentColor" />
-            <span>{hasExternalByokKey ? 'BYOK · ∞' : `⚡ ${formatCredits(buildCredits)}`}</span>
+            <span>{hasExternalByokKey ? 'Unlimited · ∞' : `⚡ ${formatCredits(buildCredits)}`}</span>
             {!hasExternalByokKey && buildCredits < 3 && (
               <span className="text-[10.5px] font-bold">
                 <span className="hidden lg:inline">· 🎬 {parity.watchFastAdShort}</span>
@@ -6404,14 +6427,32 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setShowByokModal(true)}
-            className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-              isDarkNav
-                ? 'border-slate-800 bg-slate-900/90 text-slate-200 hover:border-emerald-400/45 hover:text-white'
-                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+            onClick={() => setShowSettings(true)}
+            title={
+              openRouterConnected
+                ? 'Signed in with Email (50 Free Builds/Day) — click to manage'
+                : 'Sign in with Email to unlock 50 Free Builds/Day'
+            }
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              openRouterConnected
+                ? isDarkNav
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:border-emerald-400/60'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                : isDarkNav
+                  ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200 hover:border-indigo-400'
+                  : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
             }`}
           >
-            API Keys
+            <Mail size={12} />
+            <span>
+              {openRouterConnected
+                ? language === 'ar'
+                  ? 'البريد متصل'
+                  : 'Email Connected'
+                : language === 'ar'
+                ? 'دخول بالبريد'
+                : 'Email Sign-In'}
+            </span>
           </button>
         </div>
       </header>
@@ -6449,7 +6490,6 @@ export default function App() {
           onUpdatePublishedProject={updatePublishedProject}
           onDeletePublishedProject={deletePublishedProject}
           onQuickPublishSaved={publishProject}
-          onOpenApiKeys={() => setShowByokModal(true)}
           onOpenSettings={() => setShowSettings(true)}
           byokProviderLabel={
             byokConfig
@@ -6477,7 +6517,6 @@ export default function App() {
           onModelChange={handleModelTierChange}
         />
         </div>
-        <ByokApiKeyModal open={showByokModal} onClose={() => setShowByokModal(false)} />
         <SettingsModal
           open={showSettings}
           onClose={() => setShowSettings(false)}
@@ -6516,10 +6555,6 @@ export default function App() {
             requiredCost={requiredRewardCost}
             rateLimitReached={rateLimitReached}
             hasPendingBuild={Boolean(pendingLandingBuildRef.current || pendingBuildRef.current)}
-            onOpenApiKeys={() => {
-              setRateLimitReached(false);
-              setShowByokModal(true);
-            }}
             onClose={dismissRewardModalSafe}
             onRewardGranted={(added, nextBalance) => {
               const pendingLanding = pendingLandingBuildRef.current;
@@ -6938,11 +6973,21 @@ export default function App() {
             </div>
 
             <div className="space-y-2.5">
+              {!openRouterConnected && (
+                <OpenRouterSignInCard
+                  variant="dark"
+                  compact
+                  onConnected={() => {
+                    setOpenRouterConnected(isOpenRouterConnected());
+                    setUnstoppableError('');
+                  }}
+                />
+              )}
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0 tabular-nums">
                   <Zap size={13} className="text-emerald-400 shrink-0" fill="currentColor" />
                   <span className="font-semibold text-slate-200 truncate">
-                    {hasExternalByokKey ? 'BYOK · ∞' : `⚡ ${formatCredits(buildCredits)} wallet`}
+                    {hasExternalByokKey ? 'Unlimited · ∞' : `⚡ ${formatCredits(buildCredits)} wallet`}
                   </span>
                   <span aria-hidden="true" className="text-slate-600">·</span>
                   <span className="text-slate-400 whitespace-nowrap" title={unstoppableCostEstimate.tierHint}>
@@ -7050,6 +7095,17 @@ export default function App() {
                     </button>
                   )}
                 </div>
+                {isOpenRouterAuthError(unstoppableError) && (
+                  <OpenRouterSignInCard
+                    variant="dark"
+                    compact
+                    onConnected={() => {
+                      setUnstoppableError('');
+                      setOpenRouterConnected(isOpenRouterConnected());
+                      void handleRunUnstoppable();
+                    }}
+                  />
+                )}
               </div>
             )}
 
@@ -7164,6 +7220,19 @@ export default function App() {
                   <FileCode2 size={13} />
                   <span>9 Files ({completedUnstoppableCount}/9)</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setUnstoppableView('plan')}
+                  title="Open Dedicated Plan Workspace (0 Credits)"
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+                    unstoppableView === 'plan'
+                      ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/45'
+                      : 'text-amber-300/80 hover:bg-amber-500/10 hover:text-amber-200'
+                  }`}
+                >
+                  <Lightbulb size={13} />
+                  <span>Plan</span>
+                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -7176,15 +7245,6 @@ export default function App() {
                 >
                   <Bot size={13} />
                   <span>AI Test</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPlanDrawer(true)}
-                  title="Open Unlimited Plan & Brainstorm Co-Architect (0 Credits)"
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-400/45 bg-amber-500/10 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-300 hover:bg-amber-500/20 hover:text-white"
-                >
-                  <Lightbulb size={12} />
-                  <span>Plan</span>
                 </button>
                 <button
                   type="button"
@@ -7291,8 +7351,7 @@ export default function App() {
               }
             />
 
-            {unstoppableView === 'preview' ? (
-              <div ref={unstoppablePreviewWrapRef} className="relative min-h-0 flex-1 bg-slate-950">
+            <div ref={unstoppablePreviewWrapRef} className={unstoppableView === 'preview' ? 'relative min-h-0 flex-1 bg-slate-950' : 'hidden'}>
                 {unstoppableBundledHtml ? (
                   <PreviewFrame
                     key="unstoppable-live-preview"
@@ -7363,8 +7422,23 @@ export default function App() {
                   </div>
                 )}
               </div>
-            ) : (
-              <div className="flex min-h-0 flex-1 overflow-hidden">
+            <div className={unstoppableView === 'plan' ? 'min-h-0 flex-1 overflow-hidden bg-[#F8FAFC]' : 'hidden'}>
+              <PlanTab
+                creationType="game"
+                planMessages={planMessages}
+                onPlanMessagesChange={nextPlan => {
+                  updatePlan(nextPlan);
+                  if (currentProjectIdRef.current) {
+                    updateProjectPlanMessages(currentProjectIdRef.current, nextPlan);
+                  }
+                }}
+                onBuildInGameStudio={handleBuildFromPlanInGameStudio}
+                onBuildInAppStudio={handleBuildFromPlanInAppStudio}
+                existingFiles={unstoppableVirtualFiles}
+                builderBusy={loading || unstoppableRunning}
+              />
+            </div>
+            <div className={unstoppableView === 'files' ? 'flex min-h-0 flex-1 overflow-hidden' : 'hidden'}>
                 <aside className="w-52 shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-900/50 py-2">
                   {UNSTOPPABLE_FILES.map((fname, idx) => {
                     const meta = unstoppableFileMeta[fname];
@@ -7454,7 +7528,6 @@ export default function App() {
                   </pre>
                 </div>
               </div>
-            )}
           </div>
         </section>
       ) : studioSection === 'challenge' ? (
@@ -8277,6 +8350,17 @@ export default function App() {
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('plan')}
+                title="Open Dedicated Plan Workspace (0 Credits)"
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-200 ${
+                  activeTab === 'plan' ? 'bg-amber-50 text-amber-800 shadow-2xs ring-1 ring-amber-300/80' : 'text-amber-700 hover:bg-amber-50/70 hover:text-amber-900'
+                }`}
+              >
+                <Lightbulb size={13} className="text-amber-600" />
+                <span>Plan</span>
+              </button>
             </div>
 
             {hasGenerated && gameCode.trim().length > 0 && (
@@ -8365,7 +8449,7 @@ export default function App() {
                 <Zap size={12} className="text-emerald-600" fill="currentColor" />
                 <span className="tabular-nums">
                   {byokConfig
-                    ? `${byokConfig.name || 'BYOK'} · ∞`
+                    ? 'Unlimited · ∞'
                     : `${formatCredits(buildCredits)} Credits`}
                 </span>
                 <ChevronDown size={11} className={`opacity-75 transition-transform ${showCreditsMenu ? 'rotate-180' : ''}`} />
@@ -8381,7 +8465,7 @@ export default function App() {
                         </div>
                         <div className="text-sm font-extrabold tabular-nums text-slate-900">
                           {byokConfig
-                            ? `${byokConfig.name || 'External BYOK'} (∞)`
+                            ? 'Unlimited (∞)'
                             : `⚡ ${formatCredits(buildCredits)} Available`}
                         </div>
                       </div>
@@ -8591,9 +8675,13 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setShowPlanDrawer(true)}
-                title="Open Unlimited Plan & Brainstorm Co-Architect (0 Credits)"
-                className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 transition-all duration-150 hover:border-amber-300 hover:bg-amber-100 active:scale-[0.97]"
+                onClick={() => setActiveTab('plan')}
+                title="Open Dedicated Plan Workspace (0 Credits)"
+                className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.97] ${
+                  activeTab === 'plan'
+                    ? 'border-amber-300 bg-amber-100 text-amber-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-800 hover:border-amber-300 hover:bg-amber-100'
+                }`}
               >
                 <Lightbulb size={12} className="text-amber-600" />
                 <span className="hidden lg:inline">Plan</span>
@@ -8601,77 +8689,87 @@ export default function App() {
               <LanguageSwitcher variant="header" />
               <button
                 type="button"
-                onClick={() => setShowByokModal(true)}
+                onClick={() => setShowSettings(true)}
                 title={
-                  byokConfig
-                    ? `Using your ${byokConfig.name || getByokProviderLabel(byokConfig.provider)} key (click to manage)`
-                    : 'Optional: Add a named Google AI Studio, Groq, or OpenRouter API key'
+                  openRouterConnected
+                    ? 'Signed in — click to manage your account'
+                    : 'Sign in with Email to unlock 50 Free Builds/Day'
                 }
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition-all ${
-                  byokConfig
-                    ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
-                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                  openRouterConnected
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                    : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
                 }`}
               >
-                <KeyRound size={12} />
-                <span>API Keys{byokConfig ? ` · ${getByokProviderLabel(byokConfig.provider)}` : ''}</span>
+                <Mail size={12} />
+                <span>
+                  {openRouterConnected
+                    ? language === 'ar'
+                      ? 'البريد متصل'
+                      : 'Email Connected'
+                    : language === 'ar'
+                    ? 'دخول بالبريد'
+                    : 'Email Sign-In'}
+                </span>
               </button>
             </div>
           </div>
 
-          {/* Error banner with retry & credit top-up */}
+          {/* Error banner with retry, credit top-up & inline OpenRouter Email OAuth sign-in */}
           {error && (
-            <div className="flex flex-wrap items-center gap-2.5 border-b border-rose-200 bg-rose-50 px-5 py-2.5 text-rose-900">
-              <AlertCircle size={17} className="shrink-0 text-rose-600" />
-              <p className="min-w-[200px] flex-1 text-xs font-medium text-rose-900">{error}</p>
-              {!hasExternalByokKey && (/credit|balance|insufficient|needs\s+\d/i.test(error) || requiredRewardCost !== null) && (
+            <div className="border-b border-rose-200 bg-rose-50 px-5 py-2.5 text-rose-900">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <AlertCircle size={17} className="shrink-0 text-rose-600" />
+                <p className="min-w-[200px] flex-1 text-xs font-medium text-rose-900">{error}</p>
+                {!hasExternalByokKey && (/credit|balance|insufficient|needs\s+\d/i.test(error) || requiredRewardCost !== null) && (
+                  <button
+                    type="button"
+                    onClick={handleOpenRewardModal}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition-all hover:brightness-110"
+                  >
+                    <span>🎬 {parity.watchFastAd}</span>
+                  </button>
+                )}
+                <button
+                  onClick={handleRetry}
+                  disabled={loading}
+                  className="flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-rose-700 disabled:opacity-40"
+                >
+                  <RotateCcw size={12} />
+                  Retry
+                </button>
                 <button
                   type="button"
-                  onClick={handleOpenRewardModal}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition-all hover:brightness-110"
+                  aria-label="Dismiss error banner"
+                  onClick={() => {
+                    setError('');
+                    setIsTokenErrorBanner(false);
+                  }}
+                  className="rounded-md p-1 text-rose-500 transition-colors hover:bg-rose-100 hover:text-rose-800"
                 >
-                  <span>🎬 {parity.watchFastAd}</span>
+                  <X size={16} />
                 </button>
+              </div>
+              {(isOpenRouterAuthError(error) || isTokenErrorBanner) && (
+                <OpenRouterSignInCard
+                  variant="light"
+                  compact
+                  onConnected={() => {
+                    setError('');
+                    setIsTokenErrorBanner(false);
+                    setOpenRouterConnected(isOpenRouterConnected());
+                    handleRetry();
+                  }}
+                />
               )}
-              {isTokenErrorBanner && (
-                <button
-                  type="button"
-                  onClick={() => setShowByokModal(true)}
-                  className="flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-bold text-indigo-700 transition-all hover:bg-indigo-50"
-                >
-                  <KeyRound size={12} />
-                  <span>{t.credits.openKeysBtn}</span>
-                </button>
-              )}
-              <button
-                onClick={handleRetry}
-                disabled={loading}
-                className="flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-rose-700 disabled:opacity-40"
-              >
-                <RotateCcw size={12} />
-                Retry
-              </button>
-              <button
-                type="button"
-                aria-label="Dismiss error banner"
-                onClick={() => {
-                  setError('');
-                  setIsTokenErrorBanner(false);
-                }}
-                className="rounded-md p-1 text-rose-500 transition-colors hover:bg-rose-100 hover:text-rose-800"
-              >
-                <X size={16} />
-              </button>
             </div>
           )}
 
           {/* Tab content */}
           <div className="relative flex-1 overflow-hidden">
-            {activeTab === 'build' && (
-              <>
                 <div
                   className={
-                    workspaceView === 'preview'
+                    activeTab === 'build' && workspaceView === 'preview'
                       ? 'absolute inset-0 flex h-full w-full min-h-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC]'
                       : 'hidden'
                   }
@@ -9034,7 +9132,7 @@ export default function App() {
                     </div>
                   )}
                 </div>
-                {workspaceView === 'code' && (
+                {activeTab === 'build' && workspaceView === 'code' && (
                   <CodeEditor
                     files={displayFiles}
                     selectedFilePath={activeFileKey}
@@ -9049,8 +9147,6 @@ export default function App() {
                     }}
                   />
                 )}
-              </>
-            )}
             {activeTab === 'plan' && (
               <PlanTab
                 creationType={effectiveCreationType}
@@ -9145,7 +9241,6 @@ export default function App() {
       )}
 
       {/* Modals */}
-      <ByokApiKeyModal open={showByokModal} onClose={() => setShowByokModal(false)} />
       <div
         onClick={e => {
           const el = e.target as HTMLElement | null;
@@ -9160,10 +9255,6 @@ export default function App() {
           requiredCost={requiredRewardCost}
           rateLimitReached={rateLimitReached}
           hasPendingBuild={Boolean(pendingBuildRef.current || pendingUnstoppableBuildRef.current || hasPendingBuild)}
-          onOpenApiKeys={() => {
-            setRateLimitReached(false);
-            setShowByokModal(true);
-          }}
           onClose={dismissRewardModalSafe}
           onRewardGranted={(added, nextBalance) => {
             const pending = pendingBuildRef.current;
@@ -9276,22 +9367,6 @@ export default function App() {
         onSwitchSection={handleSwitchStudioSection}
         onComplete={() => setTourOpen(false)}
         language={language}
-      />
-      <PlanDrawer
-        open={showPlanDrawer}
-        onClose={() => setShowPlanDrawer(false)}
-        creationType={studioSection === 'unstoppable' ? 'game' : effectiveCreationType}
-        planMessages={planMessages}
-        onPlanMessagesChange={nextPlan => {
-          updatePlan(nextPlan);
-          if (currentProjectIdRef.current) {
-            updateProjectPlanMessages(currentProjectIdRef.current, nextPlan);
-          }
-        }}
-        onBuildInGameStudio={handleBuildFromPlanInGameStudio}
-        onBuildInAppStudio={handleBuildFromPlanInAppStudio}
-        existingFiles={studioSection === 'unstoppable' ? unstoppableVirtualFiles : displayFiles}
-        builderBusy={loading || unstoppableRunning}
       />
       <OfflineIndicator />
       {rewardToast && (

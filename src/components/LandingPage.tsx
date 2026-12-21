@@ -40,7 +40,12 @@ import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { ShareDropdown } from '@/components/ShareDropdown';
 import { getFeedbackUiLabels } from '@/components/FeedbackModal';
 import { LiveCreditsStatusBar } from '@/components/LiveCreditsStatusBar';
-import { ModelTierPill } from '@/components/ModelTierPill';
+
+import { OpenRouterSignInCard } from '@/components/OpenRouterSignInCard';
+import {
+  isOpenRouterConnected,
+  OPENROUTER_KEY_UPDATED_EVENT,
+} from '@/utils/openRouterOAuth';
 import { enhanceUserPrompt } from '@/utils/promptEnhancer';
 import { FEATURED_ARCADE_SAMPLES } from '@/data/arcadeSamples';
 import {
@@ -107,7 +112,6 @@ interface LandingPageProps {
     creationType: CreationType;
     coverImage?: string;
   }) => void;
-  onOpenApiKeys?: () => void;
   onOpenSettings?: () => void;
   byokProviderLabel?: string | null;
   buildCredits?: number;
@@ -185,7 +189,6 @@ export function LandingPage({
   onUpdatePublishedProject,
   onDeletePublishedProject,
   onQuickPublishSaved,
-  onOpenApiKeys,
   onOpenSettings,
   byokProviderLabel,
   buildCredits = WELCOME_BUILD_CREDITS,
@@ -199,11 +202,18 @@ export function LandingPage({
   onOpenInfoSafety,
   onLaunchDemo,
   onLaunchFullScreenPlayer,
-  selectedModel = 'kado',
+  selectedModel = 'openrouter/free',
   onModelChange,
 }: LandingPageProps) {
   const [activeTab, setActiveTab] = useState<HomeTab>('new');
   const [prompt, setPrompt] = useState('');
+  const [openRouterConnected, setOpenRouterConnected] = useState<boolean>(() => isOpenRouterConnected());
+
+  useEffect(() => {
+    const syncAuth = () => setOpenRouterConnected(isOpenRouterConnected());
+    window.addEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncAuth);
+    return () => window.removeEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncAuth);
+  }, []);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [attachError, setAttachError] = useState('');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -543,27 +553,30 @@ export function LandingPage({
             </button>
           )}
 
-          {onOpenApiKeys && (
+          {onOpenSettings && (
             <button
               type="button"
-              onClick={onOpenApiKeys}
+              onClick={onOpenSettings}
               title={
-                byokProviderLabel
-                  ? `Using your ${byokProviderLabel} key (click to manage or clear)`
-                  : 'Optional: Use your own free Gemini, Groq, or OpenRouter API key'
+                openRouterConnected
+                  ? 'Signed in — click to manage your account'
+                  : 'Sign in with Email to unlock 50 Free Builds/Day'
               }
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-2xs backdrop-blur-sm transition-all ${
-                byokProviderLabel
-                  ? 'border-indigo-300 bg-indigo-50/90 text-indigo-700 hover:border-indigo-400 hover:bg-indigo-100/80'
-                  : 'border-slate-200/90 bg-white/85 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700'
+                openRouterConnected
+                  ? 'border-emerald-300 bg-emerald-50/90 text-emerald-700 hover:border-emerald-400 hover:bg-emerald-100/80'
+                  : 'border-indigo-200 bg-indigo-50/90 text-indigo-700 hover:border-indigo-300 hover:bg-indigo-100/80'
               }`}
             >
-              <span>{t.sidebar.apiKeysOptional}</span>
-              {byokProviderLabel && (
-                <span className="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[9.5px] font-bold text-white">
-                  {byokProviderLabel}
-                </span>
-              )}
+              <span>
+                {openRouterConnected
+                  ? language === 'ar'
+                    ? '✅ البريد متصل (50/يوم)'
+                    : '✅ Email Connected (50/day)'
+                  : language === 'ar'
+                  ? '✉️ دخول بالبريد (50 مجاناً)'
+                  : '✉️ Email Sign-In (50 Free)'}
+              </span>
             </button>
           )}
           {onOpenGitHub && onOpenSecrets && (
@@ -677,6 +690,16 @@ export function LandingPage({
                       </button>
                     </div>
                   </div>
+
+                  {!openRouterConnected && (
+                    <div className="mb-3">
+                      <OpenRouterSignInCard
+                        variant="light"
+                        compact
+                        onConnected={() => setOpenRouterConnected(isOpenRouterConnected())}
+                      />
+                    </div>
+                  )}
 
                   <LiveCreditsStatusBar
                     prompt={prompt}
@@ -792,14 +815,6 @@ export function LandingPage({
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        {Boolean(byokProviderLabel) && onModelChange && (
-                          <ModelTierPill
-                            model={selectedModel}
-                            onChange={onModelChange}
-                            openDirection="down"
-                            compact
-                          />
-                        )}
                         <button
                           type="button"
                           onClick={() =>

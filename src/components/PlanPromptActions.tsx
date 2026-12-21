@@ -148,7 +148,7 @@ function PromptBoxCard({
             className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-3 py-1.5 text-[11px] font-semibold text-white shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 active:translate-y-0 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Rocket size={12} />
-            <span>{isAr ? '← ابنِ في استوديو الألعاب' : 'Build in Game Studio →'}</span>
+            <span>{isAr ? '← ابنِ هذا في استوديو الألعاب' : 'Build This in Game Studio →'}</span>
           </button>
         )}
 
@@ -160,7 +160,7 @@ function PromptBoxCard({
             className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-sm shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 active:translate-y-0 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Rocket size={12} />
-            <span>{isAr ? '← ابنِ في استوديو التطبيقات' : 'Build in App Studio →'}</span>
+            <span>{isAr ? '← ابنِ هذا في استوديو التطبيقات' : 'Build This in App Studio →'}</span>
           </button>
         )}
 
@@ -189,6 +189,45 @@ interface PlanMessageBodyProps {
   builderBusy?: boolean;
 }
 
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function renderFormattedPlanText(text: string) {
+  const tokenRegex = /(\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*)/g;
+  const parts = text.split(tokenRegex);
+  return parts.map((part, idx) => {
+    const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (linkMatch && isSafeHttpUrl(linkMatch[2])) {
+      return (
+        <a
+          key={`lnk-${idx}`}
+          href={linkMatch[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-0.5 rounded bg-sky-50 px-1.5 py-0.5 text-[12px] font-semibold text-sky-700 underline decoration-sky-300 underline-offset-2 transition-colors hover:bg-sky-100 hover:text-sky-900"
+        >
+          {linkMatch[1]}
+        </a>
+      );
+    }
+    const boldMatch = part.match(/^\*\*([^*]+)\*\*$/);
+    if (boldMatch) {
+      return (
+        <strong key={`b-${idx}`} className="font-semibold text-slate-900">
+          {boldMatch[1]}
+        </strong>
+      );
+    }
+    return <span key={`t-${idx}`}>{part}</span>;
+  });
+}
+
 export function PlanMessageBody({
   messageText,
   onSendToBuilder,
@@ -199,7 +238,7 @@ export function PlanMessageBody({
   const segments = parsePromptBoxSegments(messageText);
 
   if (segments.length === 0) {
-    return <div className="whitespace-pre-wrap">{messageText}</div>;
+    return <div className="whitespace-pre-wrap">{renderFormattedPlanText(messageText)}</div>;
   }
 
   return (
@@ -216,7 +255,7 @@ export function PlanMessageBody({
           />
         ) : (
           <div key={`text-${idx}`} className="whitespace-pre-wrap">
-            {seg.content}
+            {renderFormattedPlanText(seg.content)}
           </div>
         )
       )}

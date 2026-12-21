@@ -2,8 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 // ---------------------------------------------------------------------------
 // Zero-Server-Bill /api/chat Stub
-// All AI generation runs directly from each user's browser session via Kado
-// (https://kado.so). This endpoint holds zero AI keys and zero AI load.
+// All AI generation runs directly from each user's browser session via
+// OpenRouter OAuth PKCE (https://openrouter.ai/auth). Zero backend keys held.
 // ---------------------------------------------------------------------------
 
 interface ResLike extends ServerResponse {
@@ -35,9 +35,9 @@ export default async function handler(req: IncomingMessage, res: ResLike): Promi
   }
   sendJson(res, 410, {
     ok: false,
-    code: 'KADO_CLIENT_REQUIRED',
-    connectUrl: 'https://kado.so',
+    code: 'OPENROUTER_OAUTH_REQUIRED',
+    connectUrl: 'https://openrouter.ai/auth',
     error:
-      'Central /api/chat AI proxy has been removed. Sign in with Kado (https://kado.so) directly in your browser for 1,000 free requests/day.',
+      'Central /api/chat AI proxy has been removed. Sign in with Email via OpenRouter OAuth PKCE directly in your browser for 50 free requests/day.',
   });
 }

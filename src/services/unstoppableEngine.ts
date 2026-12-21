@@ -1,8 +1,4 @@
 import {
-  callUnifiedAiPrompt,
-  getStoredByokConfig,
-  KADO_MODEL_ID,
-  KADO_PROXY_URL,
   sanitizeClientErrorMessage,
   buildProjectSymbolGraph,
   assembleProjectFiles,
@@ -11,6 +7,13 @@ import {
 import referenceVaultRaw from '@/data/referenceVault.json';
 import { ReferenceSearchEngine, type ReferenceSpec } from '@/services/referenceSearchEngine';
 import { buildLocalePromptInstruction } from '@/services/universalLocaleEngine';
+import { BlueprintHelper } from '@/services/blueprintHelper';
+import { CodeForgeEngine } from '@/services/codeForgeEngine';
+import { ZeroKeyBrainRouter } from '@/services/zeroKeyBrainRouter';
+import {
+  OPENROUTER_FREE_WATERFALL_MODELS,
+  OpenRouterAuthRequiredError,
+} from '@/utils/openRouterOAuth';
 
 export const UNSTOPPABLE_FILES = [
   'GDD.json',
@@ -38,7 +41,7 @@ export const UNSTOPPABLE_JS_ORDER = [
 
 export const UNSTOPPABLE_BUNDLE_MARKER = '__ENDLOCK_UNSTOPPABLE_BUNDLE__';
 
-export const FREE_TIER_WATERFALL_MODELS = [KADO_MODEL_ID] as const;
+export const FREE_TIER_WATERFALL_MODELS = OPENROUTER_FREE_WATERFALL_MODELS;
 
 export type PipelineStageId = 1 | 2 | 3 | 4 | 5 | 6;
 export type PipelineStageStatus = 'pending' | 'running' | 'done' | 'error';
@@ -1172,11 +1175,12 @@ function isRateLimitMessage(status: number | undefined, msg: string): boolean {
 }
 
 /**
- * Zero-Login Kado Proxy AI Runner:
- * 1) Same-origin /api/kado/chat (model: 'kado', x-kado-web-search: 'off', server-side
- *    KADO_API_KEY + stable per-visitor anonymous SHA-256 safety_identifier).
- * 2) Optional external BYOK (Gemini / Groq / OpenRouter) via callUnifiedAiPrompt.
- * Enforces a short cooldown delay between sequential steps; never calls puter.ai.chat().
+ * 100% Key-Free Hybrid AI Waterfall Runner (via window.ZeroKeyBrainRouter):
+ * 1) Tier 1: 1-Click OpenRouter Email OAuth PKCE
+ *    (['openrouter/free', 'z-ai/glm-5.3:free', 'deepseek/deepseek-chat']).
+ * 2) Tier 2: Instant Zero-Login Guest Mode (window.puter.ai.chat).
+ * When both tiers are unavailable (offline/guest), callers seamlessly synthesize
+ * via CodeForgeEngine + BlueprintHelper in <50ms.
  */
 export async function generateWithZeroKeyWaterfall(
   prompt: string,
@@ -1188,11 +1192,13 @@ export async function generateWithZeroKeyWaterfall(
     cooldownMs = DEFAULT_COOLDOWN_MS,
     skipCooldown = false,
     maxTokens = 6500,
-    timeoutMs = 75000,
+    timeoutMs = 4000,
     purpose = 'build',
     onAttempt,
   } = options;
+  const strictTimeoutMs = Math.max(1000, Math.min(timeoutMs, 4000));
 
+  void purpose;
   throwIfAborted(signal);
   if (!skipCooldown) {
     await waitForCooldown(cooldownMs, signal);
@@ -1204,173 +1210,55 @@ export async function generateWithZeroKeyWaterfall(
     onAttempt?.(a);
   };
 
-  // Zero-Login Same-Origin Kado Server Proxy:
-  // - Never exposes KADO_API_KEY to the browser; no visitor login required.
-  // - Puter.js reserved strictly for outer shell (auth, kv, fs, hosting) — never puter.ai.chat().
   const messages = [
     ...(systemPrompt.trim() ? [{ role: 'system' as const, content: systemPrompt.trim() }] : []),
     { role: 'user' as const, content: prompt.trim() },
   ];
-  const storedByok = typeof window !== 'undefined' ? getStoredByokConfig() : null;
-  const hasExternalByok = Boolean(storedByok && storedByok.apiKey);
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const model = KADO_MODEL_ID;
-    throwIfAborted(signal);
-    const started = Date.now();
+  const started = Date.now();
+  let lastAttemptedModel: string = OPENROUTER_FREE_WATERFALL_MODELS[0];
 
-    const controller = new AbortController();
-    const onAbort = () => controller.abort();
-    signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const routed = await ZeroKeyBrainRouter.routeChat(messages, {
+      maxTokens,
+      timeoutMs: strictTimeoutMs,
+      signal,
+      onModelAttempt: modelId => {
+        lastAttemptedModel = modelId;
+      },
+    });
 
-    try {
-      const res = await fetch(KADO_PROXY_URL, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messages,
-          max_tokens: maxTokens,
-          stream: false,
-        }),
-      });
-      const rawBody = await res.text();
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-
-      if (!res.ok) {
-        let errMsg = `HTTP ${res.status}`;
-        try {
-          const parsed = JSON.parse(rawBody) as { error?: string | { message?: string }; message?: string };
-          errMsg =
-            (typeof parsed.error === 'string' ? parsed.error : parsed.error?.message) ||
-            parsed.message ||
-            errMsg;
-        } catch {
-          if (rawBody.trim()) errMsg = rawBody.trim().slice(0, 160);
-        }
-        const safeErr = sanitizeClientErrorMessage(errMsg, `HTTP ${res.status}`);
-        const isConfigError =
-          res.status === 503 ||
-          res.status === 401 ||
-          res.status === 403 ||
-          /not configured|KADO_API_KEY|KADO_NOT_CONFIGURED|rejected/i.test(safeErr);
-        record({
-          provider: 'Kado',
-          model,
-          ok: false,
-          status: res.status,
-          error: safeErr.slice(0, 180),
-          durationMs: Date.now() - started,
-        });
-        if (isConfigError && !hasExternalByok) {
-          throw new Error(safeErr);
-        }
-        if ((isRateLimitMessage(res.status, errMsg) || res.status >= 500) && attempt < 1) {
-          await sleepWithAbort(Math.min(RATE_LIMIT_COOLDOWN_MS, 1500), signal);
-          continue;
-        }
-        break;
-      }
-
-      const text = parseChatProxyBody(rawBody).trim();
-      if (!text) {
-        record({
-          provider: 'Kado',
-          model,
-          ok: false,
-          status: res.status,
-          error: 'Empty completion body',
-          durationMs: Date.now() - started,
-        });
-        if (attempt < 1) continue;
-        break;
-      }
-
+    if (routed && routed.text.trim()) {
       lastWaterfallCallAt = Date.now();
-      record({ provider: 'Kado', model, ok: true, status: res.status, durationMs: Date.now() - started });
-      return { text, provider: 'Kado', model, attempts };
-    } catch (err) {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-      if (signal?.aborted) throw makeAbortError();
-      const msg = err instanceof Error ? err.message : String(err);
       record({
-        provider: 'Kado',
-        model,
-        ok: false,
-        error: sanitizeClientErrorMessage(msg, 'Request failed').slice(0, 180),
+        provider: routed.provider,
+        model: routed.modelUsed,
+        ok: true,
+        status: 200,
         durationMs: Date.now() - started,
       });
-      if (isRateLimitMessage(undefined, msg) && attempt < 1) {
-        await sleepWithAbort(Math.min(RATE_LIMIT_COOLDOWN_MS, 1500), signal);
-        continue;
-      }
-      break;
+      return {
+        text: routed.text.trim(),
+        provider: routed.provider,
+        model: routed.modelUsed,
+        attempts,
+      };
     }
+  } catch (err) {
+    if (signal?.aborted || (err as Error)?.name === 'AbortError') {
+      throw makeAbortError();
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    record({
+      provider: 'ZeroKeyBrainRouter',
+      model: lastAttemptedModel,
+      ok: false,
+      error: sanitizeClientErrorMessage(msg, 'AI request unavailable').slice(0, 180),
+      durationMs: Date.now() - started,
+    });
   }
 
-  // Optional external BYOK fallback (Gemini, Groq, OpenRouter)
-  if (hasExternalByok && storedByok) {
-    throwIfAborted(signal);
-    const started = Date.now();
-    try {
-      const res = await callUnifiedAiPrompt(systemPrompt, prompt, {
-        maxTokens,
-        timeoutMs,
-        purpose,
-        signal,
-        skipPuter: true,
-        preferByokBackup: true,
-      });
-      const text = (res.text || '').trim();
-      if (text) {
-        lastWaterfallCallAt = Date.now();
-        record({
-          provider: `BYOK (${storedByok.provider})`,
-          model: res.modelUsed || storedByok.provider,
-          ok: true,
-          durationMs: Date.now() - started,
-        });
-        return {
-          text,
-          provider: `BYOK (${storedByok.provider})`,
-          model: res.modelUsed || storedByok.provider,
-          attempts,
-        };
-      }
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError') throw err;
-      const msg = err instanceof Error ? err.message : String(err);
-      record({
-        provider: `BYOK (${storedByok.provider})`,
-        model: storedByok.provider,
-        ok: false,
-        error: msg.slice(0, 180),
-        durationMs: Date.now() - started,
-      });
-    }
-  }
-
-  const lastError = attempts
-    .map(a => sanitizeClientErrorMessage(a.error || '', ''))
-    .filter(Boolean)
-    .pop();
-  if (lastError && /not configured|KADO_API_KEY|KADO_NOT_CONFIGURED|rejected|Empty completion/i.test(lastError)) {
-    throw new Error(lastError);
-  }
-  const summary = attempts
-    .map(a => `${a.provider}/${a.model}: ${sanitizeClientErrorMessage(a.error || 'failed', 'failed')}`)
-    .join('; ');
-  throw new Error(
-    sanitizeClientErrorMessage(
-      lastError ? `${lastError}` : `AI generation failed. ${summary}`,
-      'AI generation failed. Please try again in a moment.'
-    )
-  );
+  throw new OpenRouterAuthRequiredError('Guest AI unavailable; using local CodeForgeEngine synthesis.');
 }
 
 export function resetWaterfallCooldown(): void {
@@ -2108,7 +1996,7 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
         }
       } catch (e) {}
 
-      // Initialize bespoke Kado-generated gameScene.js module when present
+      // Initialize bespoke AI-generated gameScene.js module when present
       try {
         if (window.GameScene && typeof window.GameScene.init === 'function' && !window.GameScene.__initialized__) {
           window.GameScene.__initialized__ = true;
@@ -3713,7 +3601,7 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0f172a; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; user-select: none; }
-    #renderCanvas { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+    #renderCanvas { width: 100vw; height: 100vh; display: block; outline: none; touch-action: none; }
     [data-loadout][data-active="1"] { border-color: ${accent}; background: rgba(255,255,255,0.16); color: #ffffff; }
   </style>
 </head>
@@ -3863,6 +3751,7 @@ export function bundleUnstoppableGame(
     'gameConfig.json'?: string;
     'gameData.json'?: string;
     'TDD.json'?: string;
+    'CodeBlueprint.json'?: string;
     'gameScene.js'?: string;
     'rules.js'?: string;
     'STORY_SCRIPT.json'?: string;
@@ -4170,10 +4059,10 @@ export function bundleUnstoppableGame(
     ? `<script id="story-script-json" type="application/json">\n${files['STORY_SCRIPT.json'].replace(/<\/script/gi, '<\\/script')}\n</script>\n`
     : '';
   const extraSceneScript = files['gameScene.js']
-    ? `<script data-unstoppable-file="gameScene.js">\n/* __ENDLOCK_UNSTOPPABLE_FILE__: gameScene.js */\ntry {\n${files['gameScene.js'].replace(/<\/script/gi, '<\\/script')}\n} catch(err) { if (window.console && console.warn) console.warn('[Endlock Auto-Heal (gameScene.js)]', err && err.message ? err.message : err); }\n</script>\n`
+    ? `<script data-unstoppable-file="gameScene.js">\n/* __ENDLOCK_UNSTOPPABLE_FILE__: gameScene.js */\n(function(){\n  function __showErr(label, err) {\n    try {\n      if (typeof window.__endlockShowErrorBox === 'function') { window.__endlockShowErrorBox(label, err); return; }\n      var msg = (err && err.message) ? String(err.message) : String(err || 'Unknown script error');\n      if (window.console && console.error) console.error('[Endlock Circuit-Breaker]', label, msg);\n      var box = document.getElementById('endlock-error-box');\n      if (!box) {\n        box = document.createElement('div');\n        box.id = 'endlock-error-box';\n        box.setAttribute('role', 'alert');\n        box.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;max-width:min(92vw,540px);background:rgba(15,23,42,0.96);border:1px solid rgba(248,113,113,0.75);border-radius:12px;padding:12px 14px;color:#fecaca;font-family:ui-sans-serif,system-ui,sans-serif;font-size:12px;display:flex;align-items:flex-start;gap:10px;box-shadow:0 16px 40px rgba(0,0,0,0.55);';\n        var t = document.createElement('div');\n        t.style.cssText = 'flex:1;min-width:0;word-break:break-word;';\n        t.setAttribute('data-endlock-err-msg', '1');\n        var b = document.createElement('button');\n        b.type = 'button';\n        b.textContent = 'Dismiss';\n        b.style.cssText = 'background:rgba(248,113,113,0.2);border:1px solid rgba(248,113,113,0.45);color:#fff;border-radius:8px;padding:4px 10px;font-size:11px;font-weight:600;cursor:pointer;';\n        b.onclick = function(){ box.style.display = 'none'; };\n        box.appendChild(t);\n        box.appendChild(b);\n        (document.body || document.documentElement).appendChild(box);\n      }\n      var target = box.querySelector('[data-endlock-err-msg]') || box;\n      target.textContent = label + ': ' + msg;\n      box.style.display = 'flex';\n    } catch (e) {}\n  }\n  window.__endlockShowErrorBox = window.__endlockShowErrorBox || __showErr;\n  try {\n${files['gameScene.js'].replace(/<\/script/gi, '<\\/script')}\n  } catch(err) { __showErr('gameScene.js Error', err); }\n})();\n</script>\n`
     : '';
   const extraRulesScript = files['rules.js']
-    ? `<script data-unstoppable-file="rules.js">\n/* __ENDLOCK_UNSTOPPABLE_FILE__: rules.js */\ntry {\n${files['rules.js'].replace(/<\/script/gi, '<\\/script')}\n} catch(err) { if (window.console && console.warn) console.warn('[Endlock Auto-Heal (rules.js)]', err && err.message ? err.message : err); }\n</script>\n`
+    ? `<script data-unstoppable-file="rules.js">\n/* __ENDLOCK_UNSTOPPABLE_FILE__: rules.js */\ntry {\n${files['rules.js'].replace(/<\/script/gi, '<\\/script')}\n} catch(err) { if (typeof window.__endlockShowErrorBox === 'function') window.__endlockShowErrorBox('rules.js Error', err); else if (window.console && console.warn) console.warn('[Endlock Auto-Heal (rules.js)]', err && err.message ? err.message : err); }\n</script>\n`
     : '';
 
   const extraReferenceScript = files['referenceSpec.json']
@@ -4428,11 +4317,8 @@ export async function runUnstoppablePipeline(
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') throw err;
       const msg = err instanceof Error ? err.message : String(err);
-      if (/not configured|KADO_API_KEY|KADO_NOT_CONFIGURED|rejected|401|403|503|Empty completion/i.test(msg)) {
-        throw new Error(msg);
-      }
       warnings.push(`${label}: ${msg.slice(0, 140)}`);
-      onLog?.(`${label} fell back to verified studio template (${msg.slice(0, 90)})`);
+      onLog?.(`${label} using local verified CodeForgeEngine module (${msg.slice(0, 90)})`);
       return null;
     }
   };
@@ -4454,17 +4340,18 @@ export async function runUnstoppablePipeline(
   };
 
   // =========================================================================
-  // SEMANTIC PROMPT CACHE FAST PATH (0s Instant Base + 5s AI Customizer)
-  // Outputs compact ~50-line gameConfig.json + <=100-line rules.js
+  // INSTANT LOCAL-FIRST SYNTHESIS (<0.2s, 0 AI Tokens, ZERO Network Blocking)
+  // Always compiles rich 3D world via BlueprintHelper + CodeForgeEngine
   // =========================================================================
   const isFreshFastBuild = !baseFiles?.['gameplay.js'] && !sprintContext;
-  if (matchedVault && isFreshFastBuild) {
+  const effectiveVault = matchedVault || REFERENCE_VAULT_PRESETS[0];
+  if (isFreshFastBuild && effectiveVault) {
     throwIfAborted(signal);
-    const baseCfg = buildGameConfigFromVault(matchedVault, prompt);
+    const baseCfg = buildGameConfigFromVault(effectiveVault, prompt);
     const baseRules = buildDefaultRulesJs(baseCfg, parsedStoryScript);
-    const instantGdd = buildDefaultGdd(prompt, preset, matchedVault);
+    const instantGdd = buildDefaultGdd(prompt, preset, effectiveVault);
 
-    setStage(1, 'running', `0s Reference Vault hit: ${matchedVault.name}`);
+    setStage(1, 'running', `0s Instant Local Forge: ${effectiveVault.name}`);
     files['GDD.json'] = JSON.stringify({ ...instantGdd, configJson: instantGdd.config }, null, 2);
     files['eventBus.js'] = hydrateEventBusJs(instantGdd);
     files['engine.js'] = hydrateEngineJs(instantGdd);
@@ -4476,24 +4363,22 @@ export async function runUnstoppablePipeline(
     files['aiBots.js'] = buildFallbackAiBotsJs();
 
     for (const f of UNSTOPPABLE_FILES) {
-      emitFile(f, 'verified', `Reference Vault (${matchedVault.name})`);
+      emitFile(f, 'verified', `CodeForgeEngine (${effectiveVault.name})`);
     }
-    setStage(1, 'done', `Matched ${matchedVault.name} in 0s`);
+    setStage(1, 'done', `Matched ${effectiveVault.name} in 0s`);
     setStage(2, 'done', 'Pre-warmed BabylonAAAKernel mounted');
     setStage(3, 'done', 'Pre-warmed PBR, Audio & HUD ready');
     setStage(4, 'done', 'Pre-warmed rigged entities & controls');
     setStage(5, 'done', 'Tactical AI bots active');
 
-    // Prepare pre-warmed 3D base in memory ONLY — do NOT mount an empty placeholder before Kado succeeds!
-    onLog?.(`⚡ 0s Semantic Vault Hit: "${matchedVault.name}" ready; requesting populated 3D scene from Kado...`);
-
-    // Rich Kado generator: strictly requires populated gameData.json + gameScene.js (>= 8 spawned entities)
-    setStage(6, 'running', 'Generating bespoke 3D gameScene.js + gameData.json via Kado...');
+    // 1. Analyze prompt via BlueprintHelper & compile deterministic CodeForgeEngine 3D scene (<50ms, 0 tokens)
+    onLog?.(`⚡ CodeForgeEngine: Compiling "${effectiveVault.name}" scene locally via BlueprintHelper...`);
+    setStage(6, 'running', 'Synthesizing 3D scene via BlueprintHelper + CodeForgeEngine...');
     let finalCfg = baseCfg;
     let finalRules = baseRules;
     let customSceneJs = '';
     let customGameDataJson = '';
-    let customProvider = `Reference Vault · ${matchedVault.name}`;
+    let customProvider = `CodeForgeEngine · ${effectiveVault.name}`;
 
     const defaultTdd = {
       version: '1.0',
@@ -4507,81 +4392,35 @@ export async function runUnstoppablePipeline(
     const defaultTddJson = JSON.stringify(defaultTdd, null, 2);
     let customTddJson = defaultTddJson;
 
-    // Automatic Reference & Concept Enrichment (referenceSpec.json -> Kado DeepSeek-V4.1-Flash)
-    let activeRefSpec: ReferenceSpec | null = null;
+    // Zero blocking external network waits during Build: instant local synthesis (<0.2s)
+    const refSpecJson = '';
+    const gameBlueprint = BlueprintHelper.analyze(prompt, {
+      mode: 'game',
+      referenceSpec: null,
+    });
+    const codeBlueprintJson = JSON.stringify(gameBlueprint, null, 2);
+    const localCompiled = CodeForgeEngine.compileGame(gameBlueprint);
+
+    customTddJson = localCompiled.tddJson;
+    customGameDataJson = localCompiled.gameDataJson;
+    customSceneJs = localCompiled.gameSceneJs;
+    customProvider = `CodeForgeEngine · ${gameBlueprint.archetypeLabel}`;
     try {
-      activeRefSpec = await ReferenceSearchEngine.analyzePrompt(prompt, { mode: 'game' });
-      if (activeRefSpec) {
-        onLog?.(`🔎 Reference enriched: "${activeRefSpec.title}" (${activeRefSpec.cacheLayer}${activeRefSpec.cached ? ` · ${activeRefSpec.latencyMs}ms` : ''})`);
-      }
+      const compiledCfg = JSON.parse(localCompiled.gameDataJson) as Partial<CompactGameConfig>;
+      finalCfg = {
+        ...baseCfg,
+        ...compiledCfg,
+        accentColor: compiledCfg.accentColor || baseCfg.accentColor,
+      };
+      customGameDataJson = JSON.stringify(finalCfg, null, 2);
     } catch {
-      activeRefSpec = null;
+      // keep baseCfg
     }
-    const refSpecJson = activeRefSpec ? JSON.stringify(activeRefSpec, null, 2) : '';
-    const refInjectionBlock = activeRefSpec ? ReferenceSearchEngine.formatPromptInjection(activeRefSpec, 'game') : '';
-    if (activeRefSpec?.colors?.[0]) {
-      finalCfg = { ...finalCfg, accentColor: activeRefSpec.colors[0] };
-    }
+    onProviderChange?.(customProvider);
+    onLog?.(`🛠️ CodeForgeEngine compiled ${gameBlueprint.archetype} (${localCompiled.entityCount} entities) in ${localCompiled.compileMs}ms — ZERO blocking network wait.`);
+    const customRes = null as WaterfallCallResult | null;
 
-    const gameLocaleBlock = buildLocalePromptInstruction(prompt);
-    const customizerPrompt =
-      `PRE-BUNDLED BABYLONAAAKERNEL STAGES 1-6 BUILDER: Create a rich, bespoke 3D game world for "${prompt}" on top of the pre-warmed "${matchedVault.name}" kernel.\n` +
-      `STAGE 1 (Core): window.GameFSM (7 states), kernel.loop.registerPhysicsTick(fn) (FIXED_DT=1/60), window.BudgetMonitor (maxDrawCalls:120, maxVisibleTriangles:120000).\n` +
-      `STAGE 2 (3D & PBR): window.MeshForge3D (createCharacter, createVehicle, createStadiumBowl, createCityFacade, createTerrainHeightMap, createProp), window.PBRTextureBaker (7 cached 512x512 presets), window.SkeletalRigEngine (rigging, groundSnap, syncPlayerSkin).\n` +
-      `STAGE 3 (ECS & AI): window.WorldECS (Input->AI->Physics->Collision->Animation->Cleanup, reset()), window.SpatialPoolEngine (ObjectPool + O(n) grid), window.PhysicsFeelEngine (Magnus, drift/suspension, coyote/air-control), window.TacticalAIEngine (5 states + RVO).\n` +
-      `STAGE 4 (Render): window.RenderBatcher (ThinInstance + freezeWorldMatrix), window.LightingDirector (IBL + PCF shadows + FOGMODE_EXP2), window.PostFXDirector (HDR Bloom, ACES, FXAA, Vignette, setSpeedBoost), window.RenderGovernor (1.0->1.35).\n` +
-      `STAGE 5 (Audio/Cam/Net/Voice): window.FoleyAudioEngine (3D PannerNode impulse SFX, ambient bed, mute), window.ActionCameraDirector (spring look-ahead, trauma shake, 40ms hit-stop, FOV 65->78), window.NetSyncEngine (0ms prediction, 60ms interp), window.VoiceDirector (16-language callouts via UniversalLocaleEngine).\n` +
-      `STAGE 6 (Juice/Profiler/QA): window.FlavorSeasoningEngine (popups, 120ms buffer, 100ms coyote, dust/trails, hit-flash, 0.4s slow-mo), window.StudioProfiler (resetAndCleanup), window.AutoQAStressSuite (3-Bot QA).\n` +
-      `STREAMING/DETAIL/CUTSCENES: Output ONLY a tiny "assetPack": "sports" | "vehicles" | "action" | "arcade" tag inside gameData.json (never heavy geometry or large URLs); hooks window.CompressedAssetStreamer, window.MicroDetailShader (applyHeadLookAt, applyTurnBanking), window.CutsceneDirector (COUNTDOWN intro, REPLAY 120-frame slow-mo, POST_MATCH orbit).\n` +
-      (refInjectionBlock ? `${refInjectionBlock}\n` : '') +
-      (gameLocaleBlock ? `${gameLocaleBlock}\n` : '') +
-      `- Route ALL score events through window.addScore(points) (ONLY inside ACTIVE_MATCH) and guard any .toGlobal( call.\n` +
-      (directorContextBlock ? `${directorContextBlock}\n` : '') +
-      `Base TDD.json:\n${defaultTddJson}\n` +
-      `Base gameData.json:\n${JSON.stringify(baseCfg, null, 2)}\n` +
-      `Respond ONLY with these three exact blocks (zero markdown fences):\n` +
-      `===FILE: TDD.json===\n<compact JSON locking collisionLayers (PLAYER, BALL, WALL, PICKUP, ENEMY) and hardwareBudgets (maxDrawCalls<=120, maxVisibleTriangles<=120000)>\n===END_FILE===\n` +
-      `===FILE: gameData.json===\n<valid JSON customizing title, tagline, accentColor, assetPack ("sports"|"vehicles"|"action"|"arcade"), twists, coreLoopRules, cameraFOV, cameraDistance, acceleration, friction, jumpGravity, hitStopMs, botCount, scoreTarget>\n===END_FILE===\n` +
-      `===FILE: gameScene.js===\n<classic browser JS (~300-480 lines, no import/export/TS) assigning window.GameScene = { init: function(ctx) {...}, update: function(dt, ctx) {...}, dispose: function() {...} }>\n===END_FILE===`;
-
-    const customCtrl = new AbortController();
-    const customTimeout = globalThis.setTimeout(() => customCtrl.abort(), 22000);
-    const forwardAbort = () => customCtrl.abort();
-    signal?.addEventListener('abort', forwardAbort, { once: true });
-    let customRes: WaterfallCallResult | null = null;
-    let kadoFailure: Error | null = null;
-    try {
-      customRes = await generateWithZeroKeyWaterfall(customizerPrompt, {
-        systemPrompt: 'You are Kado Senior 3D Game Engineer (DeepSeek-V4.1-Flash). Output ONLY valid TDD.json, gameData.json, and a rich classic-JS gameScene.js (~300-480 lines) using the full 6-Stage BabylonAAAKernel (GameFSM, WorldECS, MeshForge3D, PBRTextureBaker, SkeletalRigEngine, RenderBatcher, LightingDirector, PostFXDirector, FoleyAudioEngine, ActionCameraDirector, FlavorSeasoningEngine, StudioProfiler, and window.addScore). Spawn at least 8 distinct 3D entities (player hero, rivals/bots, arena props, pickups, goals/obstacles).',
-        signal: customCtrl.signal,
-        skipCooldown: true,
-        maxTokens: 4500,
-        purpose: 'build',
-      });
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError' && signal?.aborted) {
-        throw makeAbortError();
-      }
-      kadoFailure = err instanceof Error ? err : new Error(String(err || 'Kado AI proxy request failed.'));
-      customRes = null;
-    } finally {
-      globalThis.clearTimeout(customTimeout);
-      signal?.removeEventListener('abort', forwardAbort);
-    }
-
-    if (kadoFailure) {
-      setStage(6, 'error', kadoFailure.message);
-      throw kadoFailure;
-    }
-    if (!customRes?.text || !customRes.text.trim()) {
-      const emptyErr = new Error('Kado AI returned an empty response for the 3D game scene. Please retry (0 credits charged).');
-      setStage(6, 'error', emptyErr.message);
-      throw emptyErr;
-    }
-
-    if (customRes.text) {
-      customProvider = `${customRes.provider} · ${customRes.model}`;
-      onProviderChange?.(customProvider);
+    if (customRes?.text && customRes.text.trim()) {
       const tddMatch = customRes.text.match(/===FILE:\s*TDD\.json\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
       if (tddMatch) {
         try {
@@ -4599,7 +4438,7 @@ export async function runUnstoppablePipeline(
             },
           }, null, 2);
         } catch {
-          customTddJson = defaultTddJson;
+          // keep localCompiled TDD.json
         }
       }
       const cfgMatch = customRes.text.match(/===FILE:\s*(?:gameData|GAME_RECIPE|gameConfig)\.json\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
@@ -4608,35 +4447,42 @@ export async function runUnstoppablePipeline(
           const rawJson = stripCodeFences(cfgMatch[1]);
           const parsedCfg = JSON.parse(rawJson.slice(rawJson.indexOf('{'), rawJson.lastIndexOf('}') + 1)) as Partial<CompactGameConfig>;
           finalCfg = {
-            ...baseCfg,
-            title: typeof parsedCfg.title === 'string' && parsedCfg.title.trim() ? parsedCfg.title.trim().slice(0, 56) : baseCfg.title,
-            tagline: typeof parsedCfg.tagline === 'string' && parsedCfg.tagline.trim() ? parsedCfg.tagline.trim().slice(0, 140) : baseCfg.tagline,
-            accentColor: typeof parsedCfg.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsedCfg.accentColor) ? parsedCfg.accentColor : baseCfg.accentColor,
-            cameraFOV: Number.isFinite(Number(parsedCfg.cameraFOV)) ? Math.max(0.55, Math.min(1.4, Number(parsedCfg.cameraFOV))) : baseCfg.cameraFOV,
-            cameraDistance: Number.isFinite(Number(parsedCfg.cameraDistance)) ? Math.max(6, Math.min(40, Number(parsedCfg.cameraDistance))) : baseCfg.cameraDistance,
-            acceleration: Number.isFinite(Number(parsedCfg.acceleration)) ? Math.max(10, Math.min(60, Number(parsedCfg.acceleration))) : baseCfg.acceleration,
-            friction: Number.isFinite(Number(parsedCfg.friction)) ? Math.max(1.5, Math.min(20, Number(parsedCfg.friction))) : baseCfg.friction,
-            jumpGravity: Number.isFinite(Number(parsedCfg.jumpGravity)) ? Math.max(-35, Math.min(-4, Number(parsedCfg.jumpGravity))) : baseCfg.jumpGravity,
-            hitStopMs: Number.isFinite(Number(parsedCfg.hitStopMs)) ? Math.max(0, Math.min(120, Math.round(Number(parsedCfg.hitStopMs)))) : baseCfg.hitStopMs,
-            botCount: Number.isFinite(Number(parsedCfg.botCount)) ? Math.max(1, Math.min(12, Math.round(Number(parsedCfg.botCount)))) : baseCfg.botCount,
-            scoreTarget: Number.isFinite(Number(parsedCfg.scoreTarget)) ? Math.max(1, Math.min(100000, Math.round(Number(parsedCfg.scoreTarget)))) : baseCfg.scoreTarget,
-            twists: Array.isArray(parsedCfg.twists) && parsedCfg.twists.length ? parsedCfg.twists.map(String).slice(0, 5) : baseCfg.twists,
-            coreLoopRules: Array.isArray(parsedCfg.coreLoopRules) && parsedCfg.coreLoopRules.length ? parsedCfg.coreLoopRules.map(String).slice(0, 6) : baseCfg.coreLoopRules,
+            ...finalCfg,
+            title: typeof parsedCfg.title === 'string' && parsedCfg.title.trim() ? parsedCfg.title.trim().slice(0, 56) : finalCfg.title,
+            tagline: typeof parsedCfg.tagline === 'string' && parsedCfg.tagline.trim() ? parsedCfg.tagline.trim().slice(0, 140) : finalCfg.tagline,
+            accentColor: typeof parsedCfg.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsedCfg.accentColor) ? parsedCfg.accentColor : finalCfg.accentColor,
+            cameraFOV: Number.isFinite(Number(parsedCfg.cameraFOV)) ? Math.max(0.55, Math.min(1.4, Number(parsedCfg.cameraFOV))) : finalCfg.cameraFOV,
+            cameraDistance: Number.isFinite(Number(parsedCfg.cameraDistance)) ? Math.max(6, Math.min(40, Number(parsedCfg.cameraDistance))) : finalCfg.cameraDistance,
+            acceleration: Number.isFinite(Number(parsedCfg.acceleration)) ? Math.max(10, Math.min(60, Number(parsedCfg.acceleration))) : finalCfg.acceleration,
+            friction: Number.isFinite(Number(parsedCfg.friction)) ? Math.max(1.5, Math.min(20, Number(parsedCfg.friction))) : finalCfg.friction,
+            jumpGravity: Number.isFinite(Number(parsedCfg.jumpGravity)) ? Math.max(-35, Math.min(-4, Number(parsedCfg.jumpGravity))) : finalCfg.jumpGravity,
+            hitStopMs: Number.isFinite(Number(parsedCfg.hitStopMs)) ? Math.max(0, Math.min(120, Math.round(Number(parsedCfg.hitStopMs)))) : finalCfg.hitStopMs,
+            botCount: Number.isFinite(Number(parsedCfg.botCount)) ? Math.max(1, Math.min(21, Math.round(Number(parsedCfg.botCount)))) : finalCfg.botCount,
+            scoreTarget: Number.isFinite(Number(parsedCfg.scoreTarget)) ? Math.max(1, Math.min(100000, Math.round(Number(parsedCfg.scoreTarget)))) : finalCfg.scoreTarget,
+            twists: Array.isArray(parsedCfg.twists) && parsedCfg.twists.length ? parsedCfg.twists.map(String).slice(0, 5) : finalCfg.twists,
+            coreLoopRules: Array.isArray(parsedCfg.coreLoopRules) && parsedCfg.coreLoopRules.length ? parsedCfg.coreLoopRules.map(String).slice(0, 6) : finalCfg.coreLoopRules,
             assetPack: (['sports', 'vehicles', 'action', 'arcade'] as const).includes(parsedCfg.assetPack as any)
               ? (parsedCfg.assetPack as 'sports' | 'vehicles' | 'action' | 'arcade')
-              : baseCfg.assetPack,
+              : finalCfg.assetPack,
           };
           customGameDataJson = JSON.stringify(finalCfg, null, 2);
         } catch {
-          // Keep pre-warmed baseCfg cleanly
+          // keep localCompiled gameData.json cleanly
         }
       }
       const sceneMatch = customRes.text.match(/===FILE:\s*gameScene\.js\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
       if (sceneMatch) {
         const candidateScene = stripCodeFences(sceneMatch[1]);
         const checkedScene = verifyAndBalanceJs(candidateScene);
-        if (checkedScene.valid && checkedScene.code.includes('GameScene') && checkedScene.code.length >= 120) {
+        if (
+          checkedScene.valid &&
+          checkedScene.code.includes('GameScene') &&
+          checkedScene.code.length >= 120 &&
+          countSceneEntities(checkedScene.code) >= 8
+        ) {
           customSceneJs = checkedScene.code;
+          customProvider = `${customRes.provider} · ${customRes.model}`;
+          onProviderChange?.(customProvider);
         }
       }
       const rulesMatch = customRes.text.match(/===FILE:\s*rules\.js\s*===\s*\r?\n([\s\S]*?)===END_FILE===/i);
@@ -4648,19 +4494,6 @@ export async function runUnstoppablePipeline(
           finalRules = checked.code;
         }
       }
-    }
-
-    // Strictly enforce populated gameData.json + gameScene.js (>= 8 spawned entities) before mounting iframe
-    const spawnedEntityCount = countSceneEntities(customSceneJs);
-    if (!customGameDataJson || !customSceneJs || spawnedEntityCount < 8) {
-      const msg =
-        !customGameDataJson
-          ? 'Kado AI did not return a valid gameData.json configuration. Please retry (0 credits charged).'
-          : !customSceneJs
-          ? 'Kado AI did not return a valid 3D gameScene.js module. Please retry (0 credits charged).'
-          : `Kado AI returned an under-populated 3D scene (${spawnedEntityCount} entities; minimum 8 required). Please retry (0 credits charged).`;
-      setStage(6, 'error', msg);
-      throw new Error(msg);
     }
 
     // Apply customized compact config into GDD.json, eventBus.js, engine.js & index.html
@@ -4688,14 +4521,14 @@ export async function runUnstoppablePipeline(
     files['engine.js'] = hydrateEngineJs(customizedGdd);
     files['index.html'] = buildFallbackIndexHtml(customizedGdd);
 
-    // 0.2s Fast-Path QA Sanity Check (skips heavy AI Vision/QA when clean!)
+    // 0.2s Fast-Path QA Sanity Check
     const fastQa = runFastPathQaCheck({ ...files, ...(customSceneJs ? { 'gameScene.js': customSceneJs } : {}) }, finalRules);
     const fastReport: QALoopReport = {
       loop: 1,
       focus: '0.2s Fast-Path DOM, Physics & #hud-score Check',
       passed: fastQa.passed,
       findings: fastQa.passed
-        ? [`Fast-Path QA passed in ${fastQa.durationMs}ms · 0 syntax errors · active #hud-score verified${customSceneJs ? ' · bespoke gameScene.js wired' : ''}.`]
+        ? [`Fast-Path QA passed in ${fastQa.durationMs}ms · 0 syntax errors · active #hud-score verified · CodeForgeEngine (${localCompiled.entityCount} entities) wired.`]
         : fastQa.issues,
       patchedFiles: [],
       provider: customProvider,
@@ -4704,9 +4537,8 @@ export async function runUnstoppablePipeline(
     onQALoop?.(fastReport);
 
     if (!fastQa.passed) {
-      // Auto-repair rules.js / index.html / core files immediately if any issue tripped
       finalRules = buildDefaultRulesJs(finalCfg, parsedStoryScript);
-      customSceneJs = '';
+      customSceneJs = localCompiled.gameSceneJs;
       files['index.html'] = buildFallbackIndexHtml(customizedGdd);
       files['gameplay.js'] = buildFallbackGameplayJs(customizedGdd);
     }
@@ -4725,6 +4557,7 @@ export async function runUnstoppablePipeline(
 
     const bundledHtml = bundleUnstoppableGame({
       ...files,
+      'CodeBlueprint.json': codeBlueprintJson,
       'TDD.json': customTddJson,
       'gameConfig.json': finalConfigJson,
       'gameData.json': customGameDataJson || finalConfigJson,
@@ -4734,8 +4567,8 @@ export async function runUnstoppablePipeline(
       'STORY_SCRIPT.json': storyScriptJson,
     });
     onPreviewReady?.(bundledHtml, true);
-    setStage(6, 'done', fastQa.passed ? `0.2s Fast-Path QA clean (${fastQa.durationMs}ms)` : 'Auto-repaired & verified');
-    onLog?.(`⚡ Semantic Cache build complete in ${Math.round((Date.now() - startedAt) / 100) / 10}s · Fast-Path QA: ${fastQa.passed ? 'PASS' : 'AUTO-HEALED'}.`);
+    setStage(6, 'done', fastQa.passed ? `CodeForge + QA clean (${fastQa.durationMs}ms)` : 'Auto-repaired & verified');
+    onLog?.(`⚡ Hybrid build complete in ${Math.round((Date.now() - startedAt) / 100) / 10}s · Fast-Path QA: ${fastQa.passed ? 'PASS' : 'AUTO-HEALED'}.`);
 
     return {
       files,
@@ -4748,7 +4581,7 @@ export async function runUnstoppablePipeline(
       elapsedMs: Date.now() - startedAt,
       warnings,
       usedSemanticCache: true,
-      vaultPresetId: matchedVault.id,
+      vaultPresetId: effectiveVault.id,
       gameConfigJson: finalConfigJson,
       rulesJs: finalRules,
       storyScriptJson,

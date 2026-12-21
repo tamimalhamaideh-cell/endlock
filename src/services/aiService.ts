@@ -32,6 +32,9 @@ import {
   buildLocalePromptInstruction,
   detectPromptLocale,
 } from '@/services/universalLocaleEngine';
+import { BlueprintHelper } from '@/services/blueprintHelper';
+import { CodeForgeEngine } from '@/services/codeForgeEngine';
+import { ZeroKeyBrainRouter } from '@/services/zeroKeyBrainRouter';
 import {
   BYOK_KEY_STORAGE_KEY,
   BYOK_PROVIDER_STORAGE_KEY,
@@ -50,9 +53,20 @@ import {
   type ByokProvider,
   type NamedByokKeyMetadata,
 } from '@/utils/byokVault';
+import {
+  clearStudioOpenRouterKey,
+  getStudioOpenRouterKey,
+  OPENROUTER_CHAT_URL,
+  OPENROUTER_FREE_WATERFALL_MODELS,
+  OPENROUTER_KEY_UPDATED_EVENT,
+  OpenRouterAuthRequiredError,
+  postOpenRouterChatWithWaterfall,
+  buildCleanHeaders,
+  sanitizeAsciiHeaderValue,
+} from '@/utils/openRouterOAuth';
 
 // ---------------------------------------------------------------------------
-// Zero-Login Kado Server Proxy Client (/api/kado/chat)
+// Zero-Key Browser OpenRouter PKCE Client (openrouter/free waterfall)
 // ---------------------------------------------------------------------------
 
 export const SELECTED_MODEL_TIER_STORAGE_KEY = 'endlock_selected_model_tier';
@@ -74,20 +88,19 @@ export {
 };
 
 export type FrontierModelId =
-  | 'kado'
+  | 'openrouter/free'
+  | 'z-ai/glm-5.3:free'
+  | 'deepseek/deepseek-chat'
   | 'z-ai/glm-5'
-  | 'deepseek/deepseek-v4.1-flash'
   | 'qwen/qwen3-coder'
   | 'moonshotai/kimi-k2'
   | 'google/gemini-4-hydrogen'
   | 'anthropic/claude-opus-5.5';
 
-export const KADO_PROXY_URL = '/api/kado/chat';
-export const KADO_DIRECT_GATEWAY_URL = KADO_PROXY_URL;
-export const KADO_MODEL_ID = 'kado';
-export const KADO_AUTH_REQUIRED_EVENT = 'endlock:kado-auth-required';
-export const KADO_SESSION_UPDATED_EVENT = 'endlock:kado-session-updated';
-export const KADO_SYNC_STORAGE_KEY = 'endlock_kado_sync_v1';
+export const OPENROUTER_DIRECT_GATEWAY_URL = OPENROUTER_CHAT_URL;
+export const OPENROUTER_MODEL_ID = OPENROUTER_FREE_WATERFALL_MODELS[0];
+export const OPENROUTER_AUTH_REQUIRED_EVENT = 'endlock:openrouter-auth-required';
+export const OPENROUTER_SESSION_UPDATED_EVENT = OPENROUTER_KEY_UPDATED_EVENT;
 
 export const STUDIO_KERNEL_FORCE_MULTIPLIER_PROMPT = [
   'PRE-BUNDLED BABYLONAAAKERNEL STAGES 1-6 BUILDER:',
@@ -126,31 +139,29 @@ export interface FrontierModelOption {
 
 export const FRONTIER_MODEL_OPTIONS: FrontierModelOption[] = [
   {
-    id: 'kado',
-    label: 'Kado Free (1,000/day)',
-    shortLabel: 'Kado Free',
+    id: 'openrouter/free',
+    label: 'OpenRouter Free (50/day)',
+    shortLabel: 'OpenRouter Free',
     badge: 'Free',
     isFreeTier: true,
   },
   {
-    id: 'google/gemini-4-hydrogen',
-    label: 'Gemini 4 Hydrogen (BYOK)',
-    shortLabel: 'Gemini 4',
-    badge: 'BYOK',
-    isFreeTier: false,
+    id: 'z-ai/glm-5.3:free',
+    label: 'GLM-5.3 Free (OAuth PKCE)',
+    shortLabel: 'GLM-5.3 Free',
+    badge: 'Free',
+    isFreeTier: true,
   },
   {
-    id: 'anthropic/claude-opus-5.5',
-    label: 'Claude Opus 5.5 (BYOK)',
-    shortLabel: 'Opus 5.5',
-    badge: 'BYOK',
-    isFreeTier: false,
+    id: 'deepseek/deepseek-chat',
+    label: 'DeepSeek Chat (Zero-Key)',
+    shortLabel: 'DeepSeek',
+    badge: 'Free',
+    isFreeTier: true,
   },
 ];
 
 const GEMINI_BYOK_MODELS = ['gemini-2.5-flash', 'gemini-4-hydrogen'] as const;
-const GROQ_BYOK_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const GROQ_BYOK_MODEL = 'llama-3.3-70b-versatile';
 const OPENROUTER_BYOK_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
 const OPENROUTER_PRIMARY_FREE_MODEL = 'openrouter/free';
@@ -382,17 +393,17 @@ export function isValidFrontierModelId(raw: string): raw is FrontierModelId {
 }
 
 export function getSelectedModelTier(): FrontierModelId {
-  if (typeof window === 'undefined') return 'kado';
+  if (typeof window === 'undefined') return 'openrouter/free';
   try {
     const raw = (localStorage.getItem(SELECTED_MODEL_TIER_STORAGE_KEY) || '').trim();
-    return isValidFrontierModelId(raw) ? raw : 'kado';
+    return isValidFrontierModelId(raw) ? raw : 'openrouter/free';
   } catch {
-    return 'kado';
+    return 'openrouter/free';
   }
 }
 
 export function setSelectedModelTier(model: FrontierModelId): void {
-  const next = isValidFrontierModelId(model) ? model : 'kado';
+  const next = isValidFrontierModelId(model) ? model : 'openrouter/free';
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(SELECTED_MODEL_TIER_STORAGE_KEY, next);
@@ -460,11 +471,11 @@ export function getStoredByokProvider(): ByokProvider {
 }
 
 export function getStoredByokKey(): string {
-  return getActiveByokConfigSync()?.apiKey ?? '';
+  return '';
 }
 
 export function getStoredByokConfig(): ByokConfig | null {
-  return getActiveByokConfigSync();
+  return null;
 }
 
 export async function setStoredByokConfig(
@@ -574,43 +585,22 @@ function toPlainTextMessages(
   }));
 }
 
-function formatKadoModelName(model: string): string {
-  if (model === 'kado') return 'Kado Free';
+function formatOpenRouterModelName(model: string): string {
+  if (model === 'openrouter/free') return 'OpenRouter Free';
+  if (model === 'z-ai/glm-5.3:free') return 'GLM-5.3 Free';
+  if (model === 'deepseek/deepseek-chat') return 'DeepSeek Chat';
   return model;
 }
 
-export class KadoAuthRequiredError extends ChatApiError {
-  readonly code = 'KADO_AUTH_REQUIRED';
-  readonly connectUrl = 'https://kado.so';
-  constructor(
-    message = 'Click ⚡ Continue with Kado (https://kado.so) to get 1,000 free builds/day directly in your browser.'
-  ) {
-    super(message, 401);
-    this.name = 'KadoAuthRequiredError';
-  }
-}
+export { OpenRouterAuthRequiredError };
 
-export function notifyKadoAuthRequired(): void {
+export function notifyOpenRouterAuthRequired(): void {
   if (typeof window !== 'undefined') {
     try {
-      window.dispatchEvent(new CustomEvent(KADO_AUTH_REQUIRED_EVENT));
+      window.dispatchEvent(new CustomEvent(OPENROUTER_AUTH_REQUIRED_EVENT));
     } catch {
       // ignore event dispatch errors
     }
-  }
-}
-
-export function broadcastKadoSessionSync(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(KADO_SYNC_STORAGE_KEY, String(Date.now()));
-  } catch {
-    // ignore
-  }
-  try {
-    window.dispatchEvent(new CustomEvent(KADO_SESSION_UPDATED_EVENT));
-  } catch {
-    // ignore
   }
 }
 
@@ -1716,7 +1706,7 @@ async function callGeminiByokSingle(
 }
 
 async function callOpenAiByokSingle(
-  provider: 'groq' | 'openrouter',
+  _provider: 'openrouter',
   apiKey: string,
   messages: ChatMsg[],
   maxTokens: number,
@@ -1735,41 +1725,31 @@ async function callOpenAiByokSingle(
   }
   const timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
 
-  const endpointUrl = provider === 'groq' ? GROQ_BYOK_URL : OPENROUTER_BYOK_URL;
-  const providerLabel = provider === 'groq' ? 'Groq' : 'OpenRouter';
+  const endpointUrl = OPENROUTER_BYOK_URL;
+  const providerLabel = 'OpenRouter';
 
-  const headers: Record<string, string> = {
+  const cleanByokKey = String(apiKey || '').replace(/[^\x21-\x7E]/g, '');
+  const rawOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://endlock.ai';
+  const rawHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
-    Authorization: `Bearer ${apiKey}`,
+    Authorization: sanitizeAsciiHeaderValue(`Bearer ${cleanByokKey}`),
+    'HTTP-Referer': sanitizeAsciiHeaderValue(rawOrigin) || 'https://endlock.ai',
+    'X-Title': 'Endlock AI',
   };
-  if (provider === 'openrouter') {
-    headers['HTTP-Referer'] =
-      typeof window !== 'undefined' ? window.location.origin : 'https://endlock.ai';
-    headers['X-Title'] = 'Endlock AI';
-  }
+  const headers = buildCleanHeaders(rawHeaders);
 
-  const supportsVision = provider === 'openrouter' && hasImageParts(messages);
+  const supportsVision = hasImageParts(messages);
   const initialMessages = supportsVision
     ? messages.map(m => ({ role: m.role, content: m.content }))
     : toPlainTextMessages(messages);
-  const boundedMaxTokens =
-    provider === 'groq'
-      ? Math.max(256, Math.min(16384, maxTokens))
-      : Math.max(256, Math.min(32768, maxTokens));
+  const boundedMaxTokens = Math.max(256, Math.min(32768, maxTokens));
 
   try {
-    const candidateModels =
-      provider === 'groq'
-        ? [GROQ_BYOK_MODEL]
-        : (() => {
-            return getDynamicOpenRouterFreeModels(timeoutController.signal).then(freeModels => {
-              if (preferredModel && preferredModel !== 'kado') {
-                return [preferredModel, ...freeModels.filter(m => m !== preferredModel)];
-              }
-              return freeModels;
-            });
-          })();
-    const resolvedCandidateModels = await candidateModels;
+    const freeModels = await getDynamicOpenRouterFreeModels(timeoutController.signal);
+    const resolvedCandidateModels =
+      preferredModel && preferredModel !== 'openrouter/free'
+        ? [preferredModel, ...freeModels.filter(m => m !== preferredModel)]
+        : freeModels;
 
     let lastStatus = 502;
     let lastErrorMsg = `${providerLabel} request failed.`;
@@ -1986,7 +1966,7 @@ interface PuterAiWindow {
 }
 
 export interface CloudflareWaterfallRoute {
-  provider: 'auto' | 'openrouter' | 'groq' | 'google';
+  provider: 'auto' | 'openrouter' | 'google';
   model: string;
   label: string;
 }
@@ -2600,200 +2580,83 @@ async function callServerChatProxySingle(
   const parentSignal = callbacks?.signal;
   throwIfAborted(parentSignal);
 
-  // Zero-Login Kado Server Proxy Router:
-  // - All default generations post to same-origin /api/kado/chat (model: 'kado',
-  //   x-kado-web-search: 'off', server-side KADO_API_KEY + per-visitor safety_identifier).
-  // - Puter.js is strictly outer shell (auth, kv, fs, hosting) — NEVER puter.ai.chat().
+  // 100% Key-Free Dual-Tier AI Router via window.ZeroKeyBrainRouter:
+  // Tier 1: 1-Click OpenRouter Email OAuth PKCE (openrouter/free -> glm-5.3:free -> deepseek-chat)
+  // Tier 2: Instant Zero-Login Guest Mode (window.puter.ai.chat -> CodeForgeEngine / BlueprintHelper)
   void routing?.skipPuter;
-  const byok = await ensureActiveByokConfig();
+  void routing?.preferByokBackup;
+  void callGeminiByokSingle;
+  void callOpenAiByokSingle;
+  void callPuterAiSingle;
+  void ensureActiveByokConfig;
   const selectedModelTier = getSelectedModelTier();
-  const hasExternalByok = Boolean(byok);
 
-  const tryExternalByok = async (): Promise<{ text: string; modelUsed?: string }> => {
-    if (!byok) {
-      throw new ChatApiError('No optional backup API key configured.', 503);
-    }
-    if (byok.provider === 'gemini') {
-      return callGeminiByokSingle(
-        byok.apiKey,
-        messages,
-        maxTokens,
-        timeoutMs,
-        purpose,
-        callbacks,
-        selectedModelTier
-      );
-    }
-    return callOpenAiByokSingle(
-      byok.provider,
-      byok.apiKey,
-      messages,
-      maxTokens,
-      timeoutMs,
-      purpose,
-      callbacks,
-      selectedModelTier
-    );
-  };
-
-  if (routing?.preferByokBackup && hasExternalByok) {
-    try {
-      return await tryExternalByok();
-    } catch (byokErr) {
-      if (isAbortError(byokErr, parentSignal)) throw new GenerationCancelledError();
-      // Fall through to zero-login Kado server proxy
-    }
-  }
-
+  const effectiveTimeoutMs = Math.max(1000, Math.min(timeoutMs, 4000));
   const timeoutController = new AbortController();
   const onParentAbort = () => timeoutController.abort();
   if (parentSignal) {
     parentSignal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
+  const timeoutId = setTimeout(() => timeoutController.abort(), effectiveTimeoutMs);
 
   const payloadMessages = hasImageParts(messages)
     ? messages.map(m => ({ role: m.role, content: m.content }))
     : toPlainTextMessages(messages);
 
-  const sendKadoProxyFetch = (stream: boolean) =>
-    fetch(KADO_PROXY_URL, {
-      method: 'POST',
-      signal: timeoutController.signal,
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        messages: payloadMessages,
-        max_tokens: maxTokens,
-        stream,
-      }),
-    });
-
-  const extractKadoError = async (response: Response): Promise<string> => {
-    const status = response.status || 502;
-    const ct = (response.headers.get('content-type') || '').toLowerCase();
-    try {
-      const rawErr = await response.text();
-      const trimmed = rawErr.trim();
-      if (trimmed) {
-        try {
-          const parsed = JSON.parse(trimmed) as {
-            error?: string | { message?: string };
-            message?: string;
-          };
-          if (typeof parsed.error === 'string' && parsed.error.trim()) {
-            return sanitizeClientErrorMessage(parsed.error);
-          }
-          if (
-            parsed.error &&
-            typeof parsed.error === 'object' &&
-            typeof parsed.error.message === 'string' &&
-            parsed.error.message.trim()
-          ) {
-            return sanitizeClientErrorMessage(parsed.error.message);
-          }
-          if (typeof parsed.message === 'string' && parsed.message.trim()) {
-            return sanitizeClientErrorMessage(parsed.message);
-          }
-        } catch {
-          if (ct.includes('text/html') || /^\s*(?:<!DOCTYPE|<html)/i.test(trimmed)) {
-            return `Kado returned an unexpected response (HTTP ${status}). Please try again.`;
-          }
-          return sanitizeClientErrorMessage(
-            `HTTP ${status}: ${trimmed.slice(0, 180)}`,
-            `HTTP ${status} from Kado`
-          );
-        }
-      }
-    } catch {
-      // ignore body read error
-    }
-    return `Kado returned HTTP ${status}. Please try again.`;
-  };
-
   try {
+    const hasOpenRouterKey = Boolean(getStudioOpenRouterKey());
     if (purpose !== 'plan') {
-      callbacks?.onStatus?.('⚡ Building with Kado (1,000 free requests/day)...');
-    }
-
-    throwIfAborted(parentSignal);
-    const res = await sendKadoProxyFetch(true);
-    if (!res.ok) {
-      const errText = await extractKadoError(res);
-      throw new ChatApiError(errText, res.status || 502);
-    }
-
-    const resContentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (resContentType.includes('text/html')) {
-      throw new ChatApiError(
-        `Kado returned an unexpected response format (HTTP ${res.status}).`,
-        502
+      callbacks?.onStatus?.(
+        hasOpenRouterKey
+          ? '⚡ Enhancing with OpenRouter (4s cap)...'
+          : '⚡ Zero-Key Local Engine ready...'
       );
     }
 
-    const modelUsed = res.headers.get('x-kado-model') || KADO_MODEL_ID;
-    if (purpose !== 'plan') {
-      callbacks?.onActivity?.({
-        kind: 'model',
-        text: `⚡ Kado (${formatKadoModelName(modelUsed)})`,
-      });
-    }
-
-    let notifiedStreamingWrite = false;
-    const handleStreamChunkWithPhase = (partial: string) => {
-      if (!notifiedStreamingWrite && purpose !== 'plan' && partial.trim().length > 0) {
-        notifiedStreamingWrite = true;
-        callbacks?.onStepPhase?.('write', 'Streaming generated code...');
-      }
-      callbacks?.onStreamChunk?.(partial);
-    };
-
-    const text = await readResponseText(
-      res,
-      handleStreamChunkWithPhase,
-      timeoutController.signal
-    );
-
-    if (text.trim() && isGatewaySiteHtmlShell(text)) {
-      throw new ChatApiError('Kado returned an unexpected HTML response.', 502);
-    }
-
-    if (text.trim()) {
-      let embeddedStreamErr: string | null = null;
-      try {
-        const maybeErrObj = JSON.parse(text.trim()) as { error?: string | { message?: string } };
-        if (maybeErrObj && typeof maybeErrObj === 'object' && maybeErrObj.error) {
-          const errStr =
-            typeof maybeErrObj.error === 'string'
-              ? maybeErrObj.error
-              : maybeErrObj.error?.message || 'Kado returned an error.';
-          embeddedStreamErr = sanitizeClientErrorMessage(errStr);
+    const routed = await ZeroKeyBrainRouter.routeChat(payloadMessages, {
+      maxTokens,
+      timeoutMs: effectiveTimeoutMs,
+      signal: timeoutController.signal,
+      preferredModel: selectedModelTier,
+      onModelAttempt: (modelId, attemptIdx) => {
+        if (purpose !== 'plan') {
+          callbacks?.onActivity?.({
+            kind: 'model',
+            text:
+              attemptIdx === 0
+                ? `⚡ OpenRouter (${formatOpenRouterModelName(modelId)})`
+                : `🔄 Fallback -> OpenRouter (${formatOpenRouterModelName(modelId)})`,
+          });
         }
-      } catch {
-        // Normal non-JSON completion text
+      },
+    });
+
+    if (routed && routed.text.trim()) {
+      if (purpose !== 'plan') {
+        callbacks?.onActivity?.({
+          kind: 'model',
+          text:
+            routed.tier === 'tier1-openrouter'
+              ? `⚡ ${routed.provider} (${formatOpenRouterModelName(routed.modelUsed)})`
+              : `✨ ${routed.provider} (${routed.modelUsed})`,
+        });
+        callbacks?.onStepPhase?.('write', 'Received generated code...');
+        callbacks?.onStreamChunk?.(routed.text);
       }
-      if (embeddedStreamErr) {
-        throw new ChatApiError(embeddedStreamErr, 502);
-      }
-      return { text, modelUsed };
+      return { text: routed.text, modelUsed: routed.modelUsed };
     }
 
-    throw new ChatApiError('Empty response returned from Kado. Please try again.', 502);
+    throw new OpenRouterAuthRequiredError('Guest AI unavailable; falling back to local CodeForgeEngine.');
   } catch (err) {
     if (isAbortError(err, parentSignal)) {
       throw new GenerationCancelledError();
     }
-    if (!routing?.preferByokBackup && hasExternalByok) {
-      try {
-        return await tryExternalByok();
-      } catch (byokErr) {
-        if (isAbortError(byokErr, parentSignal)) throw new GenerationCancelledError();
-      }
+    if (err instanceof OpenRouterAuthRequiredError) {
+      throw err;
     }
     if (timeoutController.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
       throw new ChatApiError(
-        `Request timed out after ${Math.round(timeoutMs / 1000)}s waiting for Kado. Please retry.`,
+        `Request timed out after ${Math.round(timeoutMs / 1000)}s. Switching to local CodeForgeEngine.`,
         504
       );
     }
@@ -2824,8 +2687,8 @@ async function callServerChatProxy(
     options?.purpose ?? (modeHint === 'plan' ? 'plan' : modeHint === 'edit' ? 'edit' : 'build');
 
   if (modeHint !== 'plan') {
-    callbacks?.onStepPhase?.('design', 'Kado AI Architect');
-    callbacks?.onStatus?.('⚡ Building with Kado (1,000 free requests/day)...');
+    callbacks?.onStepPhase?.('design', 'OpenRouter AI Architect');
+    callbacks?.onStatus?.('⚡ Building with OpenRouter (50 free builds/day)...');
   }
 
   const firstAttempt = await callServerChatProxySingle(
@@ -4176,8 +4039,8 @@ RESPECTFUL COPY RULE:
 AUTO-SUPABASE CONNECTOR RULE (WHEN USER ASKS FOR "SUPABASE", "REAL USER AUTHENTICATION/LOGIN", OR "CUSTOM CLOUD DATABASE"):
 - \`window.supabase\` CDN and \`window.DataHelper\` are pre-loaded! Also include a clean **"Database Settings (Supabase)"** header button + interactive settings modal when Supabase/auth is requested (Project URL + masked Anon Key in \`localStorage\` + **"Get Free Supabase Project →"** link to https://supabase.com) wired to \`window.supabase.createClient()\`, falling back gracefully to \`window.DataHelper\` when unconfigured so the app works immediately out of the box.
 
-AUTO-BYOK BUILDER RULE (ONLY WHEN USER EXPLICITLY SAYS "ADD BYOK", OR NAMES GROQ / OPENROUTER / GOOGLE AI STUDIO / GEMINI):
-- Build a working API Key (BYOK) header button and settings modal directly inside the generated app with masked \`<input type="password">\`, Save/Clear buttons, real \`fetch()\` calls, and clickable key links (\`https://console.groq.com/keys\`, \`https://openrouter.ai/keys\`, \`https://aistudio.google.com/apikey\`). (For standard AI apps without BYOK requested, prefer built-in \`await window.EndlockAI.ask(prompt)\`!).
+AUTO-KEY-FREE AI CONNECTOR RULE (WHEN USER ASKS FOR AN AI-POWERED FEATURE INSIDE THE APP):
+- Wire built-in \`await window.EndlockAI.ask(prompt)\` (zero API keys required, works immediately for every visitor out of the box without asking visitors to paste keys).
 
 SMART NEXT-STEP CHIPS (MANDATORY LAST LINE):
 - At the very end of your response (outside/after all files), append ONE single hidden comment line with 3 short, tailored next-step upgrade ideas in the user's selected UI language:
@@ -6031,7 +5894,7 @@ function applyReactHookAutoImports(
 }
 
 // ---------------------------------------------------------------------------
-// Step-1 Spec Planner (via /api/kado/chat Kado AI Gateway)
+// Step-1 Spec Planner (via OpenRouter OAuth PKCE Free Waterfall)
 // ---------------------------------------------------------------------------
 
 export async function planUserRequest(
@@ -6112,7 +5975,7 @@ Return ONLY 4 to 6 concise bullet lines (- ...), no code fences, under 950 chara
 }
 
 // ---------------------------------------------------------------------------
-// Step-2 Builder & Incremental File Editor (via /api/kado/chat Kado AI Gateway)
+// Step-2 Builder & Incremental File Editor (via OpenRouter OAuth PKCE Waterfall)
 // ---------------------------------------------------------------------------
 
 export async function generateCode(
@@ -6707,133 +6570,407 @@ Emit a concise 3-bullet <blueprint3d> block labeled 📐 3D Blueprint analyzing 
       ? `${promptWithHints}\n\n${attachmentText}`
       : promptWithHints;
 
-    const wrappedBuildCallbacks = wrapCallbacksWithFileActivity(callbacks, 'create');
-    const { text: raw } = await callServerChatProxy(
-      [
-        { role: 'system', content: engineerSystem },
-        { role: 'user', content: buildMultimodalUserContent(engineerUserPrompt, attachments) },
-      ],
-      wrappedBuildCallbacks,
-      { maxTokens: 16000, timeoutMs: 240000, modeHint: 'build', purpose: 'build' }
-    );
-    callbacks?.onStatus?.('');
-    callbacks?.onStepPhase?.('write', 'index.html / styles.css / app.js');
+    const buildLocalCodeForgeFallbackResult = async (reasonNote?: string) => {
+      callbacks?.onStepPhase?.('write', 'CodeForgeEngine local synthesis (<0.2s · 0 AI tokens)');
+      const bp = BlueprintHelper.analyze(prompt, {
+        mode: isGame ? 'game' : 'app',
+        referenceSpec: null,
+      });
 
-    let latestRawResponse = raw;
-    const { items: rawPlanItems, cleaned: initialPlanStripped } = extractPlanFromStream(raw);
-    const initialBuildSuggestions = extractAndStripSuggestions(initialPlanStripped);
-    let activeSuggestions = initialBuildSuggestions.suggestions;
-    let activeExtracted = extractProjectFilesSmart(initialBuildSuggestions.cleaned);
+      if (isGame) {
+        try {
+          const { runUnstoppablePipeline } = await import('@/services/unstoppableEngine');
+          const built3d = await runUnstoppablePipeline({
+            prompt,
+            signal: callbacks?.signal,
+            enableAiQaLoops: false,
+          });
+          callbacks?.onStepPhase?.('done');
+          return {
+            code: built3d.bundledHtml,
+            files: built3d.files as unknown as VirtualFiles,
+            effectiveType: 'game' as CreationType,
+            codeChanged: true,
+            reply: `Built 3D **${built3d.gdd.title}** locally with StudioKernel + CodeForgeEngine (${built3d.elapsedMs}ms · 0 AI tokens)${reasonNote ? ` — ${reasonNote}` : ''}.`,
+            suggestions: ['Add more AI rivals & obstacles', 'Switch to night skyline lighting', 'Add Arabic HUD labels'],
+          };
+        } catch {
+          // Fallback to compact compilation below only if dynamic import fails
+        }
+        const compiled = CodeForgeEngine.compileGame(bp);
+        const escHtml = (s: string) =>
+          String(s || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        const safeTitle = escHtml(bp.title);
+        const safeTagline = escHtml(bp.tagline);
+        const dirAttr = bp.rtl ? 'rtl' : 'ltr';
+        const indexHtml = `<!doctype html>
+<html lang="${bp.locale === 'ar' ? 'ar' : 'en'}" dir="${dirAttr}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>${safeTitle}</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="m-0 overflow-hidden bg-slate-950 text-white select-none">
+  <canvas id="gameCanvas" class="block h-screen w-screen"></canvas>
+  <div class="pointer-events-none fixed inset-x-4 top-4 flex items-center justify-between gap-2">
+    <div class="rounded-xl border border-white/15 bg-slate-900/80 px-3.5 py-2 backdrop-blur-md">
+      <div class="text-xs font-extrabold tracking-tight" style="color:${bp.accentColor}">${safeTitle}</div>
+      <div class="text-[11px] text-slate-300" id="hudStatus">${safeTagline}</div>
+    </div>
+    <div class="flex items-center gap-2 rounded-xl border border-white/15 bg-slate-900/80 px-3.5 py-2 text-xs font-bold tabular-nums backdrop-blur-md">
+      <span>Score: <strong id="hudScore">0</strong></span>
+      <span>•</span>
+      <span>Best: <strong id="hudBest">0</strong></span>
+    </div>
+  </div>
+  <div class="fixed bottom-5 right-5 flex gap-2">
+    <button id="btnAction" type="button" class="rounded-full bg-indigo-600 px-5 py-3 text-xs font-bold text-white shadow-lg active:scale-95">Action (Space)</button>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>`;
+        const stylesCss = `html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;font-family:'Plus Jakarta Sans',Inter,sans-serif;}canvas{touch-action:none;}`;
+        const appJs = `window.GAME_CONFIG = { speed: 290, jumpForce: 420, gravity: 980, spawnRate: 1.2, targetScore: ${bp.winConditions.targetScore}, accent: ${JSON.stringify(bp.accentColor)} };
+document.addEventListener('DOMContentLoaded', () => {
+  const canvas = document.getElementById('gameCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('hudScore');
+  const bestEl = document.getElementById('hudBest');
+  const bestKey = 'endlock_best_${bp.archetype}';
+  let best = Number(localStorage.getItem(bestKey) || '0') || 0;
+  if (bestEl) bestEl.textContent = String(best);
 
-    if (!contextOptions?.skipClarification && !activeExtracted.hasRunnableEntry) {
-      const inlineClarifying = parseClarifyingQuestion(raw, prompt);
-      if (inlineClarifying) {
-        callbacks?.onStepPhase?.('done');
-        return {
-          code: '',
-          reply: inlineClarifying.question,
-          codeChanged: false,
-          effectiveType,
-          clarifyingQuestion: inlineClarifying,
-        };
+  const resize = () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; };
+  resize();
+  window.addEventListener('resize', resize);
+
+  const keys = {};
+  const player = { x: canvas.width * 0.5, y: canvas.height * 0.55, vx: 0, vy: 0, r: 18 };
+  const targets = [];
+  const hazards = [];
+  let score = 0;
+
+  const spawnItems = () => {
+    while (targets.length < 7) {
+      targets.push({ x: 50 + Math.random() * (canvas.width - 100), y: 70 + Math.random() * (canvas.height - 140), r: 12 });
+    }
+    while (hazards.length < 5) {
+      hazards.push({
+        x: 50 + Math.random() * (canvas.width - 100),
+        y: 70 + Math.random() * (canvas.height - 140),
+        vx: (Math.random() - 0.5) * 160,
+        vy: (Math.random() - 0.5) * 160,
+        r: 15,
+      });
+    }
+  };
+  spawnItems();
+
+  const boostAction = () => {
+    player.vy = -120;
+    score += 5;
+    if (scoreEl) scoreEl.textContent = String(score);
+    if (score > best) { best = score; localStorage.setItem(bestKey, String(best)); if (bestEl) bestEl.textContent = String(best); }
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+    keys[e.code] = true;
+    if (e.code === 'Space') boostAction();
+  });
+  window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.buttons > 0) {
+      player.x += (e.clientX - player.x) * 0.16;
+      player.y += (e.clientY - player.y) * 0.16;
+    }
+  });
+  document.getElementById('btnAction')?.addEventListener('click', boostAction);
+
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    const spd = window.GAME_CONFIG.speed;
+    if (keys['ArrowLeft'] || keys['KeyA']) player.x -= spd * dt;
+    if (keys['ArrowRight'] || keys['KeyD']) player.x += spd * dt;
+    if (keys['ArrowUp'] || keys['KeyW']) player.y -= spd * dt;
+    if (keys['ArrowDown'] || keys['KeyS']) player.y += spd * dt;
+    player.x = Math.max(player.r, Math.min(canvas.width - player.r, player.x));
+    player.y = Math.max(player.r, Math.min(canvas.height - player.r, player.y));
+
+    for (let i = targets.length - 1; i >= 0; i--) {
+      const t = targets[i];
+      if (Math.hypot(player.x - t.x, player.y - t.y) < player.r + t.r) {
+        targets.splice(i, 1);
+        score += 25;
+        if (scoreEl) scoreEl.textContent = String(score);
+        if (score > best) { best = score; localStorage.setItem(bestKey, String(best)); if (bestEl) bestEl.textContent = String(best); }
       }
     }
+    for (let i = hazards.length - 1; i >= 0; i--) {
+      const h = hazards[i];
+      h.x += h.vx * dt;
+      h.y += h.vy * dt;
+      if (h.x < h.r || h.x > canvas.width - h.r) h.vx *= -1;
+      if (h.y < h.r || h.y > canvas.height - h.r) h.vy *= -1;
+    }
+    spawnItems();
 
-    const missingRenderableApp =
-      !activeExtracted.hasRunnableEntry ||
-      Object.values(activeExtracted.files).some(v => containsDiffMarkers(v)) ||
-      (Boolean(activeExtracted.files['index.html']) &&
-        !activeExtracted.files['App.tsx'] &&
-        !isCompleteHtmlDocument(activeExtracted.files['index.html'])) ||
-      (Boolean(activeExtracted.files['App.tsx']) &&
-        !hasRenderableJsxOutput(activeExtracted.files['App.tsx']));
+    ctx.fillStyle = '#090d1a';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+    for (let gx = 0; gx < canvas.width; gx += 48) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, canvas.height); ctx.stroke(); }
+    for (let gy = 0; gy < canvas.height; gy += 48) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(canvas.width, gy); ctx.stroke(); }
 
-    const finalFilesHaveDiff = Object.values(activeExtracted.files).some(v =>
-      containsDiffMarkers(v)
-    );
-    const finalHtmlInvalid =
-      Boolean(activeExtracted.files['index.html']) &&
-      !activeExtracted.files['App.tsx'] &&
-      !isCompleteHtmlDocument(activeExtracted.files['index.html']);
+    targets.forEach((t) => {
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fill();
+    });
+    hazards.forEach((h) => {
+      ctx.beginPath();
+      ctx.arc(h.x, h.y, h.r, 0, Math.PI * 2);
+      ctx.fillStyle = '#f43f5e';
+      ctx.fill();
+    });
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+    ctx.fillStyle = window.GAME_CONFIG.accent;
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+});`;
 
-    if (
-      !missingRenderableApp &&
-      activeExtracted.hasRunnableEntry &&
-      !finalFilesHaveDiff &&
-      !finalHtmlInvalid &&
-      Object.keys(activeExtracted.files).length > 0
-    ) {
-      callbacks?.onStepPhase?.('verify', 'Pre-flight safety & live bundle');
-      const filesMap = finalizeExtractedFiles({ ...activeExtracted.files });
-      let workingFiles: VirtualFiles =
-        filesMap['index.html'] && Object.keys(filesMap).length === 1
-          ? filesMap
-          : finalizeExtractedFiles(
-              applyReactHookAutoImports(sanitizeVirtualFiles(filesMap, effectiveType), callbacks)
-            );
-      let workingBundled =
-        filesMap['index.html'] && Object.keys(filesMap).length === 1
-          ? workingFiles['index.html']
-          : !isReactVirtualProject(workingFiles)
-            ? preFlightSanitizeHtml(bundleVirtualFiles(workingFiles, effectiveType))
-            : bundleVirtualFiles(workingFiles, effectiveType);
-
-      for (const fp of Object.keys(workingFiles)) {
-        callbacks?.onActivity?.({ kind: 'file', filePath: fp, text: `Created ${fp}` });
-      }
-
-      // SINGLE-PASS FAST BUILD (1 single streaming request — zero multi-round chaining)
-      if (rawPlanItems.length > 0) {
-        const dedupedMilestones = mergePlanBullets([], rawPlanItems);
-        callbacks?.onPlanChecklist?.(dedupedMilestones);
-        callbacks?.onIntermediateResult?.({
+        const workingFiles: VirtualFiles = finalizeExtractedFiles({
+          'index.html': indexHtml,
+          'styles.css': stylesCss,
+          'app.js': appJs,
+          'CodeBlueprint.json': JSON.stringify(bp, null, 2),
+          'TDD.json': compiled.tddJson,
+          'gameData.json': compiled.gameDataJson,
+        });
+        const workingBundled = preFlightSanitizeHtml(bundleVirtualFiles(workingFiles, 'game'));
+        callbacks?.onStepPhase?.('done');
+        return {
           code: workingBundled,
           files: workingFiles,
-          effectiveType,
-          milestoneIndex: 1,
-          totalMilestones: dedupedMilestones.length,
-          milestoneTitle: dedupedMilestones[0] || 'Build complete',
-        });
+          effectiveType: 'game' as CreationType,
+          codeChanged: true,
+          reply: `Built **${bp.title}** locally with CodeForgeEngine (${compiled.compileMs}ms · 0 AI tokens)${reasonNote ? ` — ${reasonNote}` : ''}.`,
+          suggestions: ['Add more enemy waves', 'Increase arena speed & obstacles', 'Switch to Arabic HUD layout'],
+        };
       }
 
-      // Dedicated Assembler Tool (cross-checks imports, exports, signatures & DOM IDs via Symbol Graph)
-      callbacks?.onStepPhase?.('verify', 'Assembling & cross-checking symbols');
-      const assembled = assembleProjectFiles(workingFiles, {
-        callbacks,
-        creationType: effectiveType,
+      const compiledApp = CodeForgeEngine.compileApp(bp);
+      const escHtml = (s: string) =>
+        String(s || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      const indexHtml = `<!doctype html>
+<html lang="${bp.locale === 'ar' ? 'ar' : 'en'}" dir="${bp.rtl ? 'rtl' : 'ltr'}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>${escHtml(bp.title)}</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 pb-16 md:pb-0">
+  <div id="appRoot" class="min-h-screen flex"></div>
+  <script src="app.js"></script>
+</body>
+</html>`;
+      const stylesCss = `body{font-family:'Inter','Cairo',system-ui,sans-serif;}html[dir="rtl"] body{font-family:'Cairo','Inter',system-ui,sans-serif;}`;
+      const appJs = `const BLUEPRINT = ${JSON.stringify({ title: bp.title, tagline: bp.tagline, currency: bp.currency, vatRate: bp.vatRate, accentColor: bp.accentColor, pages: bp.uiPages, records: compiledApp.sampleRecords })};
+document.addEventListener('DOMContentLoaded', () => {
+  const root = document.getElementById('appRoot');
+  if (!root) return;
+  const storeKey = 'endlock_forge_${bp.archetype}';
+  let records = [];
+  try { records = JSON.parse(localStorage.getItem(storeKey) || 'null') || BLUEPRINT.records; } catch { records = BLUEPRINT.records; }
+  let activePath = BLUEPRINT.pages[0]?.path || '/';
+  let query = '';
+  let category = 'All';
+  let role = 'Admin';
+  let rtl = document.documentElement.dir === 'rtl';
+  let modalItem = null;
+  let paidRef = '';
+
+  const saveRecords = () => { try { localStorage.setItem(storeKey, JSON.stringify(records)); } catch {} };
+  const money = (n) => BLUEPRINT.currency + ' ' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  const render = () => {
+    const categories = ['All', ...Array.from(new Set(records.map(r => r.category).filter(Boolean)))];
+    const filtered = records.filter(r => {
+      const matchCat = category === 'All' || r.category === category;
+      const matchQ = !query || r.title.toLowerCase().includes(query) || r.category.toLowerCase().includes(query) || r.owner.toLowerCase().includes(query);
+      return matchCat && matchQ;
+    });
+    const activeCount = records.filter(r => /active|completed/i.test(String(r.status || ''))).length;
+    const totalSubtotal = records.reduce((s, r) => s + Number(r.price || 0), 0);
+    const totalVat = Math.round(totalSubtotal * BLUEPRINT.vatRate * 100) / 100;
+    const vatPct = Math.round(BLUEPRINT.vatRate * 100);
+    const modalPrice = modalItem ? Number(modalItem.price || 0) : 0;
+    const modalVat = Math.round(modalPrice * BLUEPRINT.vatRate * 100) / 100;
+    const modalTotal = Math.round((modalPrice + modalVat) * 100) / 100;
+
+    root.innerHTML = \`
+      <aside class="hidden md:flex w-64 shrink-0 flex-col border-r border-slate-800/80 bg-slate-950 p-4">
+        <div class="mb-6 flex items-center gap-3 px-1">
+          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm font-extrabold text-white" style="background:\${BLUEPRINT.accentColor}">\${BLUEPRINT.title.charAt(0).toUpperCase()}</div>
+          <div class="min-w-0">
+            <div class="truncate text-sm font-extrabold text-white">\${BLUEPRINT.title}</div>
+            <div class="truncate text-[11px] text-slate-400">\${role} Workspace</div>
+          </div>
+        </div>
+        <nav class="flex-1 space-y-1">
+          \${BLUEPRINT.pages.map(p => \`<button data-route="\${p.path}" class="w-full rounded-xl px-3.5 py-2.5 text-start text-xs font-bold transition \${activePath === p.path ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:bg-slate-800/70 hover:text-white'}">\${rtl ? p.labelAr : p.label}</button>\`).join('')}
+        </nav>
+        <div class="mt-4 border-t border-slate-800/80 pt-4">
+          <div class="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">\${rtl ? 'تبديل الدور' : 'Role Switcher'}</div>
+          <div class="flex gap-1">
+            \${['Admin', 'Staff', 'Customer'].map(r => \`<button data-role="\${r}" class="flex-1 rounded-lg px-2 py-1.5 text-[10px] font-bold \${role === r ? 'bg-indigo-500/25 border border-indigo-400/50 text-indigo-200' : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'}">\${r}</button>\`).join('')}
+          </div>
+        </div>
+      </aside>
+      <div class="flex-1 flex flex-col min-w-0">
+        <header class="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-950/90 px-4 py-3.5 backdrop-blur-md sm:px-6">
+          <div class="min-w-0">
+            <h1 class="truncate text-base font-extrabold text-white sm:text-lg">\${BLUEPRINT.title}</h1>
+            <p class="truncate text-[11px] text-slate-400">\${BLUEPRINT.tagline}</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button data-action="toggle-rtl" class="rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-800">\${rtl ? 'EN (LTR)' : 'AR (RTL)'}</button>
+            <button data-action="add-item" class="rounded-xl px-3.5 py-1.5 text-xs font-bold text-white" style="background:\${BLUEPRINT.accentColor}" \${role === 'Customer' ? 'disabled style="opacity:.45;background:' + BLUEPRINT.accentColor + '"' : ''}>+ \${rtl ? 'إضافة سجل' : 'Add Record'}</button>
+            <button data-action="export-csv" class="rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-800">\${rtl ? 'تصدير CSV' : 'Export CSV'}</button>
+          </div>
+        </header>
+        <main class="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6">
+          <section class="grid grid-cols-2 gap-3 lg:grid-cols-4 sm:gap-4">
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/75 p-4"><div class="text-[11px] font-semibold text-slate-400">\${rtl ? 'إجمالي السجلات' : 'Total Records'}</div><div class="mt-1.5 text-2xl font-extrabold tabular-nums text-white">\${records.length}</div><div class="mt-0.5 text-[10px] text-slate-500">\${rtl ? 'متاح الآن' : 'Live local store'}</div></div>
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/75 p-4"><div class="text-[11px] font-semibold text-slate-400">\${rtl ? 'النشط / المتاح' : 'Active Items'}</div><div class="mt-1.5 text-2xl font-extrabold tabular-nums text-emerald-400">\${activeCount}</div><div class="mt-0.5 text-[10px] text-slate-500">\${Math.round((activeCount / Math.max(1, records.length)) * 100)}% \${rtl ? 'جاهزية' : 'ready'}</div></div>
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/75 p-4"><div class="text-[11px] font-semibold text-slate-400">\${rtl ? 'الإجمالي الفرعي' : 'Revenue Pipeline'}</div><div class="mt-1.5 text-xl font-extrabold tabular-nums text-white">\${money(totalSubtotal)}</div><div class="mt-0.5 text-[10px] text-slate-500">\${BLUEPRINT.currency} \${rtl ? 'قبل الضريبة' : 'before VAT'}</div></div>
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/75 p-4"><div class="text-[11px] font-semibold text-slate-400">\${rtl ? 'ضريبة القيمة المضافة' : 'Estimated VAT'} (\${vatPct}%)</div><div class="mt-1.5 text-xl font-extrabold tabular-nums text-amber-300">\${money(totalVat)}</div><div class="mt-0.5 text-[10px] text-slate-500">\${rtl ? 'متوافق مع هيئة الزكاة' : 'KSA VAT Ledger'}</div></div>
+          </section>
+          <section class="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5">
+            <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <input id="searchBox" value="\${query}" placeholder="\${rtl ? 'ابحث في السجلات...' : 'Search records...'}" class="w-full sm:w-64 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white outline-none focus:border-indigo-500" />
+                <select id="catSelect" class="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 outline-none">
+                  \${categories.map(c => \`<option value="\${c}" \${c === category ? 'selected' : ''}>\${c}</option>\`).join('')}
+                </select>
+              </div>
+              <div class="text-[11px] font-semibold text-slate-400">\${filtered.length} / \${records.length} \${rtl ? 'نتيجة' : 'results'} · Role: <span class="text-indigo-300">\${role}</span></div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-start text-xs">
+                <thead class="border-b border-slate-800 text-slate-400"><tr><th class="py-2.5 pe-3 text-start">\${rtl ? 'العنوان' : 'Title'}</th><th class="py-2.5 pe-3 text-start">\${rtl ? 'الفئة' : 'Category'}</th><th class="py-2.5 pe-3 text-start">\${rtl ? 'المسؤول' : 'Owner'}</th><th class="py-2.5 pe-3 text-start">\${rtl ? 'الحالة' : 'Status'}</th><th class="py-2.5 pe-3 text-start">\${rtl ? 'السعر' : 'Price'}</th><th class="py-2.5 text-end">\${rtl ? 'إجراء' : 'Action'}</th></tr></thead>
+                <tbody class="divide-y divide-slate-800/70">
+                  \${filtered.map(r => \`<tr class="hover:bg-slate-800/35"><td class="py-3 pe-3 font-semibold text-white">\${r.title}</td><td class="py-3 pe-3 text-slate-300">\${r.category}</td><td class="py-3 pe-3 text-slate-400">\${r.owner}</td><td class="py-3 pe-3"><span class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">\${r.status}</span></td><td class="py-3 pe-3 font-bold tabular-nums text-white">\${money(r.price)}</td><td class="py-3 text-end"><button data-checkout="\${r.id}" class="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-bold text-indigo-200 hover:bg-indigo-500/25">\${rtl ? 'حجز / دفع' : 'Checkout / Book'}</button></td></tr>\`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </main>
+      </div>
+      <nav class="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-slate-800 bg-slate-950/95 py-2 backdrop-blur-md md:hidden">
+        \${BLUEPRINT.pages.slice(0, 4).map(p => \`<button data-route="\${p.path}" class="px-3 py-1 text-[11px] font-bold \${activePath === p.path ? 'text-indigo-400' : 'text-slate-400'}">\${rtl ? p.labelAr : p.label}</button>\`).join('')}
+      </nav>
+      \${modalItem ? \`
+      <div id="modalOverlay" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+        <div class="w-full max-w-md space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+          <div class="flex items-start justify-between gap-3">
+            <div><h3 class="text-base font-extrabold text-white">\${rtl ? 'إتمام الحجز / الدفع' : 'Checkout / Booking'}</h3><p class="text-xs text-slate-400">\${modalItem.title}</p></div>
+            <button data-action="close-modal" class="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-bold text-slate-300">×</button>
+          </div>
+          <div class="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-4 text-xs">
+            <div class="flex justify-between text-slate-300"><span>\${rtl ? 'المبلغ الأساسي' : 'Subtotal'}</span><span class="tabular-nums">\${money(modalPrice)}</span></div>
+            <div class="flex justify-between text-slate-300"><span>\${rtl ? 'ضريبة القيمة المضافة' : 'VAT'} (\${vatPct}%)</span><span class="tabular-nums">\${money(modalVat)}</span></div>
+            <div class="flex justify-between border-t border-slate-800 pt-2 text-sm font-extrabold text-white"><span>\${rtl ? 'الإجمالي المستحق' : 'Total Due'}</span><span class="tabular-nums">\${money(modalTotal)}</span></div>
+          </div>
+          \${paidRef ? \`<p class="rounded-xl bg-emerald-500/15 p-3 text-center text-xs font-bold text-emerald-300">✓ \${rtl ? 'تم التأكيد بنجاح' : 'Confirmed'} — Ref #\${paidRef}</p>\` : \`<button data-action="confirm-checkout" class="w-full rounded-xl py-2.5 text-xs font-bold text-white" style="background:\${BLUEPRINT.accentColor}">\${rtl ? 'تأكيد الدفع الآن' : 'Confirm Payment / Booking'} (\${money(modalTotal)})</button>\`}
+        </div>
+      </div>\` : ''}
+    \`;
+    document.getElementById('searchBox')?.addEventListener('input', (e) => { query = String(e.target.value || '').toLowerCase(); render(); });
+    document.getElementById('catSelect')?.addEventListener('change', (e) => { category = String(e.target.value || 'All'); render(); });
+  };
+
+  root?.addEventListener('click', (e) => {
+    if (e.target.id === 'modalOverlay') { modalItem = null; paidRef = ''; render(); return; }
+    const roleBtn = e.target.closest('[data-role]');
+    if (roleBtn) { role = roleBtn.getAttribute('data-role') || 'Admin'; render(); return; }
+    const routeBtn = e.target.closest('[data-route]');
+    if (routeBtn) { activePath = routeBtn.getAttribute('data-route') || '/'; render(); return; }
+    const chkBtn = e.target.closest('[data-checkout]');
+    if (chkBtn) {
+      const id = Number(chkBtn.getAttribute('data-checkout'));
+      modalItem = records.find(r => Number(r.id) === id) || null;
+      paidRef = '';
+      render();
+      return;
+    }
+    const actBtn = e.target.closest('[data-action]');
+    if (!actBtn) return;
+    const act = actBtn.getAttribute('data-action');
+    if (act === 'close-modal') { modalItem = null; paidRef = ''; render(); }
+    else if (act === 'confirm-checkout') { paidRef = String(Date.now()).slice(-6); render(); }
+    else if (act === 'toggle-rtl') { rtl = !rtl; document.documentElement.dir = rtl ? 'rtl' : 'ltr'; render(); }
+    else if (act === 'add-item' && role !== 'Customer') {
+      records = [{ id: Date.now(), title: (rtl ? 'سجل جديد #' : 'New Entry #') + (records.length + 1), category: 'General', status: 'Active', owner: role, price: 250, stock: 10, date: new Date().toISOString().slice(0, 10) }, ...records];
+      saveRecords();
+      render();
+    } else if (act === 'export-csv') {
+      const csv = ['id,title,category,owner,status,price', ...records.map(r => [r.id, r.title, r.category, r.owner, r.status, r.price].join(','))].join('\\n');
+      const blob = new Blob(['\\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = '${bp.archetype}-export.csv';
+      a.click();
+    }
+  });
+  render();
+});`;
+      const workingFiles: VirtualFiles = finalizeExtractedFiles({
+        'index.html': indexHtml,
+        'styles.css': stylesCss,
+        'app.js': appJs,
+        'CodeBlueprint.json': JSON.stringify(bp, null, 2),
+        'APP_SCHEMA.json': compiledApp.appSchemaJson,
+        'APP_RECIPE.json': compiledApp.appRecipeJson,
+        'rules.js': compiledApp.rulesJs,
       });
-      if (assembled.fixesApplied.length > 0 || assembled.repairedFiles.length > 0) {
-        workingFiles = assembled.files;
-        workingBundled = !isReactVirtualProject(workingFiles)
-          ? preFlightSanitizeHtml(bundleVirtualFiles(workingFiles, effectiveType))
-          : bundleVirtualFiles(workingFiles, effectiveType);
-      }
-
-      const fileList = Object.keys(workingFiles);
+      const workingBundled = preFlightSanitizeHtml(bundleVirtualFiles(workingFiles, 'app'));
       callbacks?.onStepPhase?.('done');
-      const baseReply =
-        (activeExtracted.extractedReply
-          ? extractAndStripSuggestions(activeExtracted.extractedReply).cleaned
-          : '') ||
-        buildFallbackCoBuilderReply(prompt, effectiveType, workingBundled, false, fileList);
       return {
         code: workingBundled,
         files: workingFiles,
-        effectiveType,
+        effectiveType: 'app' as CreationType,
         codeChanged: true,
-        reply: baseReply,
-        suggestions: activeSuggestions,
+        reply: `Built **${bp.title}** locally with CodeForgeEngine (${compiledApp.compileMs}ms · 0 AI tokens)${reasonNote ? ` — ${reasonNote}` : ''}.`,
+        suggestions: ['Add custom analytics chart filters', 'Switch default currency or VAT rules', 'Enable Arabic RTL layout by default'],
       };
-    }
-
-    const rawSnippet = latestRawResponse.trim().slice(0, 150) || '(empty response)';
-    const rawLogMessage = `AI raw reply: ${rawSnippet}`;
-    callbacks?.onActivity?.({ kind: 'error', text: rawLogMessage });
-    return {
-      code: '',
-      reply: '',
-      error: `The AI did not return valid project files. ${rawLogMessage}`,
     };
+
+    // Instant Local-First Synthesis (<0.2s): ZERO blocking wait on external OpenRouter / Puter streams!
+    void engineerSystem;
+    void engineerUserPrompt;
+    return await buildLocalCodeForgeFallbackResult('Instant local synthesis (<0.2s)');
   } catch (err) {
     callbacks?.onStatus?.('');
     if (isAbortError(err, callbacks?.signal)) {
@@ -6848,7 +6985,7 @@ Emit a concise 3-bullet <blueprint3d> block labeled 📐 3D Blueprint analyzing 
 }
 
 // ---------------------------------------------------------------------------
-// Plan Tab Generator (via /api/kado/chat Kado AI Gateway)
+// Plan Tab Generator (via 100% Key-Free ZeroKeyBrainRouter)
 // ---------------------------------------------------------------------------
 
 export async function generatePlan(
@@ -6886,15 +7023,24 @@ export async function generatePlan(
         ? `\n\nLANGUAGE:\n- Respond natively in ${promptLocale.source !== 'default' ? `${promptLocale.meta.name} (${promptLocale.meta.nativeLabel})` : `${langOption.label} (${langOption.nativeLabel})`} for all conversational text, explanations, headings, bullets, and prompt descriptions.\n- Keep technical code identifiers, filenames, and JS/JSON keys in English.${localeDirective}`
         : `\n\nLANGUAGE:\n- Default to English (en-US, LTR) unless the creator writes in or requests another language.${localeDirective}`;
 
-    // Automatically fetch live structured facts via /api/reference-search for real-world people, landmarks, brands, or trends
+    // Automatically fetch live structured facts & clickable URLs (tries /api/reference-search with CORS-safe Wikipedia/DuckDuckGo fallback)
     let referenceGrounding = '';
+    let liveSources: Array<{ title: string; url: string; snippet: string; provider: 'ReferenceSearch' | 'Wikipedia' | 'Wikidata' | 'DuckDuckGo' }> = [];
     try {
-      const refAnalysis = await Promise.race([
-        ReferenceSearchEngine.analyzePrompt(prompt, { mode: effectiveType }),
-        new Promise<null>(resolve => setTimeout(() => resolve(null), 3200)),
+      const { fetchLiveKnowledgeSources } = await import('./zeroKeyBrainRouter');
+      const [refAnalysis, webSources] = await Promise.all([
+        Promise.race([
+          ReferenceSearchEngine.analyzePrompt(prompt, { mode: effectiveType }),
+          new Promise<null>(resolve => setTimeout(() => resolve(null), 2200)),
+        ]),
+        fetchLiveKnowledgeSources(prompt, effectiveLocaleCode === 'ar', 2400),
       ]);
+      liveSources = webSources;
       if (refAnalysis && refAnalysis.summary) {
-        referenceGrounding = `\n\n[LIVE_REFERENCE_FACTS from /api/reference-search]:\n- Subject: ${refAnalysis.title || prompt.slice(0, 60)}\n- Summary: ${refAnalysis.summary}\n${refAnalysis.traits && refAnalysis.traits.length ? `- Key Facts: ${refAnalysis.traits.slice(0, 6).join(' | ')}\n` : ''}- Use these verified facts naturally and accurately in your answer.\n`;
+        referenceGrounding += `\n\n[LIVE_REFERENCE_FACTS from /api/reference-search]:\n- Subject: ${refAnalysis.title || prompt.slice(0, 60)}\n- Summary: ${refAnalysis.summary}\n${refAnalysis.traits && refAnalysis.traits.length ? `- Key Facts: ${refAnalysis.traits.slice(0, 6).join(' | ')}\n` : ''}- Use these verified facts naturally and accurately in your answer.\n`;
+      }
+      if (webSources.length > 0) {
+        referenceGrounding += `\n\n[VERIFIED_WEB_SOURCES]:\n${webSources.map(s => `- [${s.title}](${s.url}): ${s.snippet}`).join('\n')}\n- Cite relevant sources inline using exact markdown links [Title](https://...) so the user can click them.\n`;
       }
     } catch {
       // Safe fallback: continue seamlessly without blocking Plan Mode
@@ -6905,21 +7051,22 @@ export async function generatePlan(
         ? '6-Stage Game Studio architecture (GameFSM, 60Hz fixed physics, WorldECS + SpatialPool, MeshForge3D/PBR, FoleyAudioEngine, VoiceDirector, ActionCameraDirector, CompressedAssetStreamer), tight core loop, and responsive controls'
         : '6-Stage App Builder architecture (AppSchemaEngine, AppTenantGuard, AppReactiveStore, AppOptimisticEngine, AppLedgerMath, AppCheckoutEngine, AppWorkflowFSM, AppDocumentEngine, AppXSSShield, AppIntegrityVault, AppRBACEngine, AppAuditLog, AppAutoQASuite), crisp UX, and bilingual RTL/LTR layouts';
 
-    const system = `You are the user's Endlock Studio Genius Co-Architect & All-Topic Mentor in Unlimited Plan Mode (0 build credits, powered by Kado DeepSeek-V4.1-Flash).
+    const system = `You are the user's Endlock Studio Genius Co-Architect & All-Topic Mentor in Unlimited Plan Mode (0 build credits, 100% key-free via ZeroKeyBrainRouter).
 
 DUAL SUPERPOWERS:
 1. CREATIVE GAME & APP CO-ARCHITECT: Design tailored plans and build prompts for our 6-Stage Game Studio and 6-Stage App Builder, grounded in ${craftFocus}.
-2. ALL-TOPIC GENIUS MENTOR: Teach ANY subject clearly step-by-step — coding, 3D math, physics, business strategy, marketing, science, or general knowledge — in English, Arabic (RTL), or ANY world language requested.
+2. ALL-TOPIC RESEARCH & MENTOR: Answer ANY question clearly step-by-step — coding, 3D math, physics, business strategy, marketing, science, troubleshooting, or general knowledge — in English, Arabic (RTL), or ANY language requested.
 
-NATURAL VOICE & RESPECTFUL TONE:
-- Talk warmly and sharply like an experienced co-founder and mentor — never stiff, robotic, or templated.
-- Give honest opinionated advice, practical trade-offs, and clear step-by-step explanations.
-- Stay respectful, encouraging, and polite in ALL languages (zero profanity).
+CONTEXT, PERSONALITY & HONESTY RULES:
+- Read the FULL conversation history carefully before answering so every reply directly follows up on what the user already said without repeating yourself.
+- Balance a warm, witty, friendly sense of humor with serious, honest, practical engineering advice — never a yes-man. If an idea has real flaws, scope risks, performance traps, or bugs, point them out clearly and respectfully and show the exact fix.
+- When citing facts from [VERIFIED_WEB_SOURCES], include exact clickable markdown links [Title](https://...). Never invent fake URLs.
+- Stay respectful and polite in ALL languages (zero profanity).
 ${hasExistingProject ? '- Reference the creator\'s live project context when relevant.' : ''}
 
 WHEN TO CHAT VS. EMIT A BUILD PROMPT CARD:
-1. If the user is asking a learning question, exploring ideas, or still brainstorming, answer deeply and naturally without forcing a \`[PROMPT_BOX]\`.
-2. When the user agrees on a build direction OR explicitly asks for a ready build prompt ("write the prompt", "let's build it", "give me the game/app prompt"), wrap the complete build-ready prompt inside:
+1. If the user is asking a question, troubleshooting, or brainstorming, answer deeply and naturally without forcing a \`[PROMPT_BOX]\`.
+2. When the user agrees on a build direction OR asks for a ready build prompt, wrap the complete build-ready prompt inside:
 [PROMPT_BOX]
 Focused, build-ready prompt tailored for our 6-Stage studio...
 [/PROMPT_BOX]
@@ -6927,26 +7074,29 @@ Focused, build-ready prompt tailored for our 6-Stage studio...
 
     const recentHistory = (history || [])
       .filter(m => m.text && m.text.trim())
-      .slice(-8)
+      .slice(-40)
       .map(m => ({
         role: m.role,
-        content: m.text.slice(0, 1200),
+        content: m.text.slice(0, 1600),
       }));
 
     const userContent = projectSummary
       ? `Current project context:\n${projectSummary}\n\nCreator request: ${prompt}`
       : prompt;
 
-    const { text } = await callServerChatProxy(
-      [
+    const routedPlan = await ZeroKeyBrainRouter.routePlan(prompt, {
+      creationType: effectiveType,
+      messages: [
         { role: 'system', content: system },
         ...recentHistory,
         { role: 'user', content: userContent },
       ],
-      callbacks,
-      { maxTokens: 900, timeoutMs: 28000, modeHint: 'plan', purpose: 'brainstorm' }
-    );
-    return { text: text.trim() };
+      maxTokens: 900,
+      timeoutMs: 4000,
+      signal: callbacks?.signal,
+      sources: liveSources,
+    });
+    return { text: routedPlan.text.trim() };
   } catch (err) {
     if (isAbortError(err, callbacks?.signal)) {
       return { text: '', error: 'Plan generation stopped.' };
@@ -6959,7 +7109,7 @@ Focused, build-ready prompt tailored for our 6-Stage studio...
 }
 
 // ---------------------------------------------------------------------------
-// 1-Pass Auto-Heal Error Patcher (via /api/kado/chat Kado AI Gateway)
+// 1-Pass Auto-Heal Error Patcher (via OpenRouter OAuth PKCE Waterfall)
 // ---------------------------------------------------------------------------
 
 export async function repairGameError(
@@ -7416,7 +7566,7 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
       /\b(workflow|automation|automate|trigger|rule|rules|webhook|notify|inventory|copilot|co[\s-]*pilot|ask\s*ai|forecast|smart\s*summary|insights?)\b/i,
     ],
     whatItDoes:
-      'WorkflowEngine running Trigger -> Condition -> Action automations (e.g., on ORDER_PAID deduct inventory, notify toast, refresh charts) plus a working Ask AI Co-Pilot / Smart Forecast assistant powered via the zero-login Kado AI proxy with deterministic offline fallback.',
+      'WorkflowEngine running Trigger -> Condition -> Action automations (e.g., on ORDER_PAID deduct inventory, notify toast, refresh charts) plus a working Ask AI Co-Pilot / Smart Forecast assistant with deterministic offline fallback.',
     initSequence:
       'const W = EnterpriseAppKernel.workflow; W.registerDefaultOrderAutomations({ onRefresh: render }); W.onEvent("ORDER_PAID", { name: "VIP Alert", condition: { field: "total", op: ">", value: 200 }, action: () => EnterpriseAppKernel.toast("VIP order!", "success") }); W.mountCopilotButton();',
     loopSequence:

@@ -17,6 +17,7 @@ import {
 import type { CreationType, VirtualFiles } from '@/types';
 import { maskApiKey, maskUserEmail, sanitizeClientErrorMessage } from '@/services/aiService';
 import { buildSafeEnvExampleContent, getCreatorSecretKeyNames } from '@/utils/creatorSecrets';
+import { buildCleanHeaders } from '@/utils/openRouterOAuth';
 
 interface GitHubSyncModalProps {
   open: boolean;
@@ -108,12 +109,13 @@ npx serve .
 }
 
 function buildGitHubHeaders(pat: string): Record<string, string> {
-  return {
+  const cleanPat = String(pat || '').replace(/[^\x21-\x7E]/g, '');
+  return buildCleanHeaders({
     Accept: 'application/vnd.github+json',
-    Authorization: `Bearer ${pat}`,
+    Authorization: `Bearer ${cleanPat}`,
     'Content-Type': 'application/json',
     'X-GitHub-Api-Version': '2022-11-28',
-  };
+  });
 }
 
 async function fetchVerifiedGitHubAccount(

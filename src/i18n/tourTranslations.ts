@@ -62,7 +62,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
       'plan-build-credits': {
         title: 'Plan vs. Build Mode & Live Credits',
         description:
-          'Switch between Plan Mode to brainstorm architecture for free and Build Mode to stream code, while tracking your live build status and Kado unlimited access right above.',
+          'Switch between Plan Mode to brainstorm architecture for free and Build Mode to create live, while tracking your build status right above.',
         missingHint: 'Open any project or Blank Studio to toggle Plan vs. Build Mode and view your live credits bar.',
       },
       'tweak-physics': {
@@ -121,7 +121,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
       'plan-build-credits': {
         title: 'وضع التخطيط مقابل البناء وشريط الرصيد',
         description:
-          'بدّل بين وضع التخطيط لمناقشة الفكرة مجاناً ووضع البناء لتوليد الشيفرة فوراً، مع متابعة حالة الرصيد واتصال Kado في الأعلى.',
+          'بدّل بين وضع التخطيط لمناقشة الفكرة مجاناً ووضع البناء لتوليد الشيفرة فوراً، مع متابعة حالة الرصيد في الأعلى.',
         missingHint: 'افتح أي مشروع أو الاستوديو الفارغ للتبديل بين التخطيط والبناء ومتابعة الرصيد.',
       },
       'tweak-physics': {
@@ -298,7 +298,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
       'plan-build-credits': {
         title: 'Modalità Plan vs Build e barra crediti',
         description:
-          'Passa da Plan Mode per progettare gratuitamente a Build Mode per generare codice in diretta, monitorando crediti e stato Kado.',
+          'Passa da Plan Mode per progettare gratuitamente a Build Mode per generare codice in diretta, monitorando i tuoi crediti.',
         missingHint: 'Apri un progetto o Studio vuoto per alternare Plan e Build e vedere i crediti.',
       },
       'tweak-physics': {
@@ -534,7 +534,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
       'plan-build-credits': {
         title: 'Plan / Build 模式切换与实时额度栏',
         description:
-          '在 Plan 模式免费规划架构与 Build 模式流式生成代码之间随时切换，并在上方实时查看额度与 Kado 连接状态。',
+          '在 Plan 模式免费规划架构与 Build 模式流式生成代码之间随时切换，并在上方实时查看额度状态。',
         missingHint: '打开任意项目或空白工作室即可切换 Plan 与 Build 模式并查看额度栏。',
       },
       'tweak-physics': {
@@ -652,7 +652,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
       'plan-build-credits': {
         title: 'Plan vs. Build-modus & Live-creditsbalk',
         description:
-          'Schakel tussen gratis brainstormen in Plan Mode en live code genereren in Build Mode, terwijl je bovenaan je credits en Kado-status volgt.',
+          'Schakel tussen gratis brainstormen in Plan Mode en live code genereren in Build Mode, terwijl je bovenaan je credits volgt.',
         missingHint: 'Open een project of Blanco Studio om tussen Plan en Build te schakelen.',
       },
       'tweak-physics': {

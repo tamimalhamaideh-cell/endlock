@@ -4,6 +4,12 @@ import type { CreationType, PlanMessage, VirtualFiles } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { generatePlan } from '@/services/aiService';
 import { PlanMessageBody } from '@/components/PlanPromptActions';
+import { OpenRouterSignInCard } from '@/components/OpenRouterSignInCard';
+import {
+  isOpenRouterAuthError,
+  isOpenRouterConnected,
+  OPENROUTER_KEY_UPDATED_EVENT,
+} from '@/utils/openRouterOAuth';
 
 interface PlanDrawerProps {
   open: boolean;
@@ -36,6 +42,13 @@ export function PlanDrawer({
 
   const isAr = language === 'ar';
   const isGame = creationType === 'game';
+  const [openRouterConnected, setOpenRouterConnected] = useState<boolean>(() => isOpenRouterConnected());
+
+  useEffect(() => {
+    const syncAuth = () => setOpenRouterConnected(isOpenRouterConnected());
+    window.addEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncAuth);
+    return () => window.removeEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncAuth);
+  }, []);
 
   const starters = isGame
     ? [
@@ -187,6 +200,16 @@ export function PlanDrawer({
           </button>
         </div>
 
+        {!openRouterConnected && (
+          <div className="border-b border-slate-200 bg-white px-4 pb-3 pt-1">
+            <OpenRouterSignInCard
+              variant="light"
+              compact
+              onConnected={() => setOpenRouterConnected(isOpenRouterConnected())}
+            />
+          </div>
+        )}
+
         <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
           {planMessages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
@@ -257,7 +280,12 @@ export function PlanDrawer({
                 </div>
               )}
               {hasError && !loading && (
-                <div className="flex justify-start">
+                <div className="flex flex-col items-start gap-2">
+                  {isOpenRouterAuthError(planMessages[planMessages.length - 1]?.text || '') && (
+                    <div className="w-full max-w-[92%]">
+                      <OpenRouterSignInCard variant="light" compact onConnected={handleRetry} />
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={handleRetry}

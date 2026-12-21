@@ -2611,7 +2611,7 @@ export function buildPreviewRuntimeHelpersScript(
       ? window.location.origin
       : '';
   const serializedChatEndpoint = JSON.stringify(
-    apiBaseOrigin ? `${apiBaseOrigin}/api/kado/chat` : '/api/kado/chat'
+    apiBaseOrigin ? `${apiBaseOrigin}/api/chat` : '/api/chat'
   ).replace(/</g, '\\u003c');
   const serializedMultiplayerEndpoint = JSON.stringify(
     apiBaseOrigin ? `${apiBaseOrigin}/api/multiplayer` : '/api/multiplayer'
@@ -2784,8 +2784,47 @@ export function buildPreviewRuntimeHelpersScript(
     return origCAF(id);
   };
 
+  var watchdogBootAt = performance.now();
+  var lowSpecApplied = false;
+
+  function applyAdaptiveLowSpecFallback() {
+    if (lowSpecApplied) return;
+    lowSpecApplied = true;
+    try {
+      var k = window.BabylonAAAKernel || window.__endlockKernel || null;
+      var eng = (k && k.engine) || (window.BABYLON && window.BABYLON.Engine && window.BABYLON.Engine.LastCreatedEngine) || null;
+      if (eng && typeof eng.setHardwareScalingLevel === 'function') {
+        eng.setHardwareScalingLevel(1.5);
+      }
+      if (k && k.pipeline) {
+        k.pipeline.samples = 1;
+        k.pipeline.bloomEnabled = false;
+        k.pipeline.sharpenEnabled = false;
+      }
+      if (window.PostFXDirector && typeof window.PostFXDirector.setBloomEnabled === 'function') {
+        window.PostFXDirector.setBloomEnabled(false);
+      }
+    } catch (e) {}
+  }
+
   function watchdogTick(now) {
     if (!watchdogPaused) {
+      if (document.hidden) {
+        frameCounter = 0;
+        fpsSampleStart = now;
+        lowFpsStartAt = 0;
+        origRAF(watchdogTick);
+        return;
+      }
+      // 3.0s initial boot grace period so shader compilation & asset mount never trip the watchdog
+      if (now - watchdogBootAt < 3000) {
+        frameCounter = 0;
+        fpsSampleStart = now;
+        lowFpsStartAt = 0;
+        origRAF(watchdogTick);
+        return;
+      }
+
       frameCounter++;
       var elapsed = now - fpsSampleStart;
       if (elapsed >= 450) {
@@ -2796,13 +2835,16 @@ export function buildPreviewRuntimeHelpersScript(
         var isLoopActive = (now - lastUserRafAt) < 1200 && !document.hidden;
         var bodyCount = countActivePhysicsBodies();
 
-        if (bodyCount > 500) {
+        if (isLoopActive && currentFps < 30 && !lowSpecApplied) {
+          applyAdaptiveLowSpecFallback();
+          lowFpsStartAt = 0;
+        } else if (bodyCount > 500) {
           triggerWatchdogPause('Active physics bodies exceeded 500 (' + bodyCount + ').', currentFps, bodyCount);
         } else if (isLoopActive && currentFps < 15) {
           if (!lowFpsStartAt) {
             lowFpsStartAt = now;
-          } else if (now - lowFpsStartAt > 2000) {
-            triggerWatchdogPause('FPS stayed below 15 (' + Math.round(currentFps) + ' FPS) for over 2s.', currentFps, bodyCount);
+          } else if (now - lowFpsStartAt > 2500) {
+            triggerWatchdogPause('FPS stayed below 15 (' + Math.round(currentFps) + ' FPS) for over 2.5s.', currentFps, bodyCount);
           }
         } else {
           lowFpsStartAt = 0;
@@ -5901,7 +5943,7 @@ export function buildPreviewRuntimeHelpersScript(
 
       var chatUrl = ${serializedChatEndpoint};
       if (typeof window.location === 'object' && window.location.protocol === 'file:') {
-        throw new Error('Built-in EndlockAI requires running over http/https with /api/kado/chat.');
+        throw new Error('Built-in EndlockAI requires running over http/https.');
       }
 
       var res = await fetch(chatUrl, {

@@ -130,7 +130,7 @@ export const PROMO_CODES_STORAGE_KEY = 'endlock_redeemed_promo_codes';
 const PROMO_CODE_BONUSES: Record<string, number> = {
   ENDLOCK3: 3.0,
   FREE3: 3.0,
-  KADO3: 3.0,
+  OPENROUTER3: 3.0,
   BOOST3: 3.0,
   CREATOR6: 6.0,
 };
@@ -253,8 +253,8 @@ export function calculatePromptCost(
     return {
       cost: 0,
       tier: 'free',
-      badgeText: 'Free • BYOK',
-      tierHint: 'Using your own external API key (0.0 credits deducted)',
+      badgeText: 'Free • Keyless',
+      tierHint: '100% Key-Free Hybrid Creation Engine (0.0 credits deducted)',
       isFree: true,
     };
   }
