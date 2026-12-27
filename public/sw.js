@@ -1,4 +1,6 @@
-const CACHE_NAME = 'endlock-ai-pwa-v1';
+const CACHE_NAME = 'endlock-studio-offline-v2';
+const RUNTIME_CACHE = 'endlock-studio-runtime-v2';
+
 const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -8,6 +10,17 @@ const APP_SHELL_ASSETS = [
   '/pwa-512x512.png',
   '/apple-touch-icon.png',
 ];
+
+const TRUSTED_RUNTIME_HOSTS = new Set([
+  'cdn.babylonjs.com',
+  'js.puter.com',
+  'cdn.jsdelivr.net',
+  'unpkg.com',
+  'cdnjs.cloudflare.com',
+  'cdn.tailwindcss.com',
+  'fonts.googleapis.com',
+  'fonts.gstatic.com',
+]);
 
 self.addEventListener('install', event => {
   event.waitUntil(
@@ -25,7 +38,9 @@ self.addEventListener('activate', event => {
       .keys()
       .then(keys =>
         Promise.all(
-          keys.filter(key => key !== CACHE_NAME).map(oldKey => caches.delete(oldKey))
+          keys
+            .filter(key => key !== CACHE_NAME && key !== RUNTIME_CACHE)
+            .map(oldKey => caches.delete(oldKey))
         )
       )
       .then(() => self.clients.claim())
@@ -37,40 +52,65 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/__endlock_db/')) {
     return;
   }
 
-  // Network-first for HTML page navigations so fresh builds load immediately
-  if (request.mode === 'navigate') {
+  // Trusted CDN scripts & fonts: cache-first / stale-while-revalidate for zero-network boot
+  if (url.origin !== self.location.origin) {
+    if (!TRUSTED_RUNTIME_HOSTS.has(url.hostname)) return;
     event.respondWith(
-      fetch(request)
-        .then(response => {
-          if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put('/index.html', copy)).catch(() => {});
-          }
-          return response;
+      caches.open(RUNTIME_CACHE).then(cache =>
+        cache.match(request).then(cached => {
+          const networkFetch = fetch(request)
+            .then(res => {
+              if (res && (res.ok || res.type === 'opaque')) {
+                cache.put(request, res.clone()).catch(() => {});
+              }
+              return res;
+            })
+            .catch(() => cached);
+          return cached || networkFetch;
         })
-        .catch(() => caches.match('/index.html').then(res => res || Response.error()))
+      )
     );
     return;
   }
 
-  // Stale-while-revalidate for static assets & icons
-  event.respondWith(
-    caches.match(request).then(cached => {
-      const fetchPromise = fetch(request)
-        .then(response => {
-          if (response && response.ok && response.type === 'basic') {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put(request, copy)).catch(() => {});
-          }
-          return response;
+  // HTML page navigations: stale-while-revalidate + instant offline /index.html fallback
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(cache =>
+        cache.match('/index.html').then(cached => {
+          const networkFetch = fetch(request)
+            .then(response => {
+              if (response && response.ok) {
+                cache.put('/index.html', response.clone()).catch(() => {});
+              }
+              return response;
+            })
+            .catch(() => cached || Response.error());
+          return cached || networkFetch;
         })
-        .catch(() => cached);
-      return cached || fetchPromise;
-    })
+      )
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for all Vite bundles, WASM modules, styles, and icons
+  event.respondWith(
+    caches.open(CACHE_NAME).then(cache =>
+      cache.match(request).then(cached => {
+        const fetchPromise = fetch(request)
+          .then(response => {
+            if (response && response.ok) {
+              cache.put(request, response.clone()).catch(() => {});
+            }
+            return response;
+          })
+          .catch(() => cached);
+        return cached || fetchPromise;
+      })
+    )
   );
 });

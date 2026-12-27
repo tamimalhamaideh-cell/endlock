@@ -9,9 +9,8 @@ import {
   getTimeUntilLocalMidnight,
   redeemPromoCode,
 } from '@/utils/buildCredits';
+import { shouldStripAdsAndWatermarks, subscribeTitanMode } from '@/services/titanModeGate';
 import { useLanguage } from '@/i18n/LanguageContext';
-import { OpenRouterSignInCard } from '@/components/OpenRouterSignInCard';
-import { isOpenRouterConnected } from '@/utils/openRouterOAuth';
 
 interface AdRewardModalProps {
   open: boolean;
@@ -24,6 +23,84 @@ interface AdRewardModalProps {
 }
 
 const REWARD_COUNTDOWN_SECONDS = 15;
+
+export interface StudioAdConfig {
+  enabled: boolean;
+  rewardedSlotId: string;
+  bannerSlotId: string;
+  network: 'adsense-ready' | 'custom';
+  testMode: boolean;
+  rewardCredits: number;
+}
+
+declare global {
+  interface Window {
+    STUDIO_AD_CONFIG?: StudioAdConfig;
+    AdRevenueManager?: typeof AdRevenueManager;
+  }
+}
+
+export function initStudioAdConfig(): StudioAdConfig {
+  const cfg: StudioAdConfig = {
+    enabled: true,
+    rewardedSlotId: 'ad-slot-rewarded',
+    bannerSlotId: 'ad-slot-banner',
+    network: 'adsense-ready',
+    testMode: true,
+    rewardCredits: REWARDED_AD_CREDITS,
+  };
+  if (typeof window !== 'undefined') {
+    window.STUDIO_AD_CONFIG = Object.assign(cfg, window.STUDIO_AD_CONFIG || {});
+    return window.STUDIO_AD_CONFIG;
+  }
+  return cfg;
+}
+
+const adTelemetry = {
+  rewardedImpressions: 0,
+  bannerImpressions: 0,
+  rewardsGranted: 0,
+  creditsIssued: 0,
+};
+
+export const AdRevenueManager = {
+  getConfig(): StudioAdConfig {
+    return initStudioAdConfig();
+  },
+  setConfig(patch: Partial<StudioAdConfig>): StudioAdConfig {
+    const next = Object.assign(initStudioAdConfig(), patch || {});
+    if (typeof window !== 'undefined') {
+      window.STUDIO_AD_CONFIG = next;
+    }
+    return next;
+  },
+  getSlotIds(): { rewarded: string; banner: string } {
+    const cfg = initStudioAdConfig();
+    return { rewarded: cfg.rewardedSlotId, banner: cfg.bannerSlotId };
+  },
+  recordImpression(slot: 'rewarded' | 'banner'): void {
+    if (slot === 'rewarded') adTelemetry.rewardedImpressions++;
+    else adTelemetry.bannerImpressions++;
+  },
+  recordRewardGranted(credits: number): void {
+    adTelemetry.rewardsGranted++;
+    adTelemetry.creditsIssued += Number(credits) || 0;
+  },
+  getStats() {
+    return {
+      ...adTelemetry,
+      rewardedMounted:
+        typeof document !== 'undefined' && Boolean(document.getElementById(initStudioAdConfig().rewardedSlotId)),
+      bannerMounted:
+        typeof document !== 'undefined' && Boolean(document.getElementById(initStudioAdConfig().bannerSlotId)),
+    };
+  },
+};
+
+initStudioAdConfig();
+if (typeof window !== 'undefined') {
+  window.AdRevenueManager = AdRevenueManager;
+}
 
 export function AdRewardModal({
   open,
@@ -49,6 +126,12 @@ export function AdRewardModal({
   const [lastRefillNotice, setLastRefillNotice] = useState<string | null>(null);
   const [promoCodeInput, setPromoCodeInput] = useState('');
   const [promoFeedback, setPromoFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [adsSuppressed, setAdsSuppressed] = useState(() => shouldStripAdsAndWatermarks());
+
+  useEffect(() => {
+    setAdsSuppressed(shouldStripAdsAndWatermarks());
+    return subscribeTitanMode(() => setAdsSuppressed(shouldStripAdsAndWatermarks()));
+  }, []);
 
   useEffect(() => {
     if (!open) {
@@ -60,6 +143,7 @@ export function AdRewardModal({
     }
     setCountdown(null);
     setMidnightCountdown(getTimeUntilLocalMidnight());
+    AdRevenueManager.recordImpression('rewarded');
 
     const midnightTimer = window.setInterval(() => {
       checkAndApplyDailyCreditReset();
@@ -74,6 +158,7 @@ export function AdRewardModal({
     if (!open || countdown === null) return;
     if (countdown <= 0) {
       const nextBalance = addBuildCredits(REWARDED_AD_CREDITS);
+      AdRevenueManager.recordRewardGranted(REWARDED_AD_CREDITS);
       setCountdown(null);
       const needed = requiredCostRef.current;
       onRewardGrantedRef.current?.(REWARDED_AD_CREDITS, nextBalance);
@@ -94,7 +179,7 @@ export function AdRewardModal({
     return () => window.clearTimeout(timer);
   }, [open, countdown]);
 
-  if (!open) return null;
+  if (!open || adsSuppressed) return null;
 
   const rewardStr = formatCredits(REWARDED_AD_CREDITS);
   const isWatching = countdown !== null && countdown > 0;
@@ -217,9 +302,6 @@ export function AdRewardModal({
               <Clock size={13} className="shrink-0 text-amber-600" />
               <span>{midnightCountdownLabel}</span>
             </div>
-            {!isOpenRouterConnected() && (
-              <OpenRouterSignInCard variant="light" compact onConnected={onClose} />
-            )}
           </div>
         ) : (
           <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-slate-50/80 px-3 py-2 text-[11.5px] font-semibold tabular-nums text-slate-700">
@@ -230,8 +312,12 @@ export function AdRewardModal({
           </div>
         )}
 
-        {/* 15-second Promo Countdown Reward Card */}
-        <div className="mb-3 rounded-xl border border-dashed border-sky-200 bg-sky-50/50 p-3">
+        {/* 15-second Promo Countdown Reward Card (#ad-slot-rewarded) */}
+        <div
+          id="ad-slot-rewarded"
+          data-ad-slot="rewarded"
+          className="mb-3 rounded-xl border border-dashed border-sky-200 bg-sky-50/50 p-3"
+        >
           <div className="rounded-lg border border-indigo-100/90 bg-gradient-to-br from-white via-sky-50/60 to-indigo-50/70 p-3.5 text-center shadow-2xs">
             <div className="mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-500/20">
               <Sparkles size={16} />
@@ -340,8 +426,14 @@ interface BannerAdSlotProps {
 export function BannerAdSlot({ className = '' }: BannerAdSlotProps) {
   const { t } = useLanguage();
   const [dismissed, setDismissed] = useState(false);
+  const [adsSuppressed, setAdsSuppressed] = useState(() => shouldStripAdsAndWatermarks());
 
-  if (dismissed) return null;
+  useEffect(() => {
+    setAdsSuppressed(shouldStripAdsAndWatermarks());
+    return subscribeTitanMode(() => setAdsSuppressed(shouldStripAdsAndWatermarks()));
+  }, []);
+
+  if (dismissed || adsSuppressed) return null;
 
   return (
     <div
@@ -352,7 +444,8 @@ export function BannerAdSlot({ className = '' }: BannerAdSlotProps) {
       </span>
 
       <div
-        id="endlock-banner-promo-slot"
+        id="ad-slot-banner"
+        data-ad-slot="banner"
         className="flex min-h-[28px] flex-1 items-center justify-center rounded-lg border border-dashed border-slate-200/90 bg-slate-50/70 px-2"
       >
         <span className="text-[10.5px] font-medium text-slate-400">

@@ -2,8 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 // ---------------------------------------------------------------------------
 // Zero-Server-Bill /api/chat Stub
-// All AI generation runs directly from each user's browser session via
-// OpenRouter OAuth PKCE (https://openrouter.ai/auth). Zero backend keys held.
+// All AI generation runs directly inside the user's browser via our 2-Layer
+// Hybrid Brain (WebGPU Neural AI cached in OPFSDiskVault + 10-Engine Titan Core).
 // ---------------------------------------------------------------------------
 
 interface ResLike extends ServerResponse {
@@ -35,9 +35,8 @@ export default async function handler(req: IncomingMessage, res: ResLike): Promi
   }
   sendJson(res, 410, {
     ok: false,
-    code: 'OPENROUTER_OAUTH_REQUIRED',
-    connectUrl: 'https://openrouter.ai/auth',
+    code: 'LOCAL_HYBRID_BRAIN_ONLY',
     error:
-      'Central /api/chat AI proxy has been removed. Sign in with Email via OpenRouter OAuth PKCE directly in your browser for 50 free requests/day.',
+      'Central /api/chat AI proxy has been removed. All generation runs locally in your browser via the 2-Layer Hybrid Brain (0 API keys, $0 server cost).',
   });
 }

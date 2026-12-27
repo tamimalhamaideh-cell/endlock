@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { CreationType, SavedProject, ChatMessage, PlanMessage, VirtualFiles } from '@/types';
 import { bundleVirtualFiles, sanitizeHtmlPreview, sanitizeVirtualFiles } from '@/utils/virtualBundler';
+import { AtomicLedgerAndChecksumGuard } from '@/utils/atomicLedger';
 
 const LOCAL_PROJECTS_KEY = 'endlock_saved_projects';
+let localProjectsRev = 0;
 
 const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.replace(/\/+$/, '');
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
@@ -61,16 +63,38 @@ function repairSavedProject(project: SavedProject): SavedProject {
   };
 }
 
+function mergeProjectLists(remote: SavedProject[], local: SavedProject[]): SavedProject[] {
+  const byId = new Map<string, SavedProject>();
+  for (const item of remote) {
+    if (item && item.id) byId.set(item.id, item);
+  }
+  for (const item of local) {
+    if (!item || !item.id) continue;
+    const prev = byId.get(item.id);
+    if (!prev || String(item.updated_at || '') >= String(prev.updated_at || '')) {
+      byId.set(item.id, item);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+  );
+}
+
 function readLocalProjects(): SavedProject[] {
   try {
-    const raw = localStorage.getItem(LOCAL_PROJECTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const repaired = (parsed as SavedProject[]).map(repairSavedProject);
-    const serialized = JSON.stringify(repaired);
-    if (serialized !== raw) {
-      localStorage.setItem(LOCAL_PROJECTS_KEY, serialized);
+    const res = AtomicLedgerAndChecksumGuard.read<SavedProject[]>(LOCAL_PROJECTS_KEY);
+    if (res.corrupted) {
+      return [];
+    }
+    if (!res.ok || !Array.isArray(res.data)) return [];
+    localProjectsRev = res.rev;
+    const repaired = res.data.map(repairSavedProject);
+    // Automatically upgrade legacy unhashed records into signed LZ-compressed ledger format
+    if (res.rev === 0 && repaired.length > 0) {
+      const committed = AtomicLedgerAndChecksumGuard.write<SavedProject[]>(LOCAL_PROJECTS_KEY, repaired, {
+        mirrorToPuterKv: true,
+      });
+      localProjectsRev = committed.rev;
     }
     return repaired;
   } catch {
@@ -80,7 +104,12 @@ function readLocalProjects(): SavedProject[] {
 
 function writeLocalProjects(items: SavedProject[]) {
   try {
-    localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(items));
+    const committed = AtomicLedgerAndChecksumGuard.write<SavedProject[]>(LOCAL_PROJECTS_KEY, items, {
+      expectedRev: localProjectsRev,
+      mergeOnConflict: mergeProjectLists,
+      mirrorToPuterKv: true,
+    });
+    localProjectsRev = committed.rev;
   } catch {
     // storage unavailable
   }
@@ -142,8 +171,14 @@ export function useProjects() {
       }
     };
     load();
+    const unsubCrossTab = AtomicLedgerAndChecksumGuard.onCrossTabUpdate((key) => {
+      if (!active || key !== LOCAL_PROJECTS_KEY) return;
+      const refreshed = readLocalProjects();
+      setProjects(refreshed);
+    });
     return () => {
       active = false;
+      unsubCrossTab();
     };
   }, []);
 
@@ -328,6 +363,19 @@ export function useProjects() {
     return true;
   }, []);
 
+  const importProjects = useCallback((incoming: SavedProject[]): number => {
+    const valid = (Array.isArray(incoming) ? incoming : [])
+      .filter(p => p && (p.code || (p.files && Object.keys(p.files).length > 0)))
+      .map(repairSavedProject);
+    if (valid.length === 0) return 0;
+    setProjects(prev => {
+      const merged = mergeProjectLists(prev, valid);
+      writeLocalProjects(merged);
+      return merged;
+    });
+    return valid.length;
+  }, []);
+
   return {
     projects,
     loading,
@@ -337,5 +385,6 @@ export function useProjects() {
     updateProjectPlanMessages,
     deleteProject,
     renameProject,
+    importProjects,
   };
 }

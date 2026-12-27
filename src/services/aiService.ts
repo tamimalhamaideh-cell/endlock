@@ -53,20 +53,10 @@ import {
   type ByokProvider,
   type NamedByokKeyMetadata,
 } from '@/utils/byokVault';
-import {
-  clearStudioOpenRouterKey,
-  getStudioOpenRouterKey,
-  OPENROUTER_CHAT_URL,
-  OPENROUTER_FREE_WATERFALL_MODELS,
-  OPENROUTER_KEY_UPDATED_EVENT,
-  OpenRouterAuthRequiredError,
-  postOpenRouterChatWithWaterfall,
-  buildCleanHeaders,
-  sanitizeAsciiHeaderValue,
-} from '@/utils/openRouterOAuth';
+import { HybridNeuralBrain, WebGPUNeuralBrain } from '@/services/hybridNeuralBrain';
 
 // ---------------------------------------------------------------------------
-// Zero-Key Browser OpenRouter PKCE Client (openrouter/free waterfall)
+// 2-Layer In-Browser Hybrid Neural Brain Client (0 API keys, $0 cost)
 // ---------------------------------------------------------------------------
 
 export const SELECTED_MODEL_TIER_STORAGE_KEY = 'endlock_selected_model_tier';
@@ -87,20 +77,11 @@ export {
   type NamedByokKeyMetadata,
 };
 
-export type FrontierModelId =
-  | 'openrouter/free'
-  | 'z-ai/glm-5.3:free'
-  | 'deepseek/deepseek-chat'
-  | 'z-ai/glm-5'
-  | 'qwen/qwen3-coder'
-  | 'moonshotai/kimi-k2'
-  | 'google/gemini-4-hydrogen'
-  | 'anthropic/claude-opus-5.5';
+export type FrontierModelId = 'titan-core-instant' | 'webgpu-neural' | string;
 
-export const OPENROUTER_DIRECT_GATEWAY_URL = OPENROUTER_CHAT_URL;
-export const OPENROUTER_MODEL_ID = OPENROUTER_FREE_WATERFALL_MODELS[0];
-export const OPENROUTER_AUTH_REQUIRED_EVENT = 'endlock:openrouter-auth-required';
-export const OPENROUTER_SESSION_UPDATED_EVENT = OPENROUTER_KEY_UPDATED_EVENT;
+export const HYBRID_BRAIN_MODEL_ID = 'titan-core-instant';
+export const HYBRID_BRAIN_READY_EVENT = 'endlock:hybrid-brain-ready';
+export const HYBRID_BRAIN_UPDATED_EVENT = 'endlock:hybrid-brain-updated';
 
 export const STUDIO_KERNEL_FORCE_MULTIPLIER_PROMPT = [
   'PRE-BUNDLED BABYLONAAAKERNEL STAGES 1-6 BUILDER:',
@@ -112,7 +93,7 @@ export const STUDIO_KERNEL_FORCE_MULTIPLIER_PROMPT = [
   '- Stage 5: window.FoleyAudioEngine (3D PannerNode impulse SFX, ambient bed, mute toggle), window.ActionCameraDirector (spring look-ahead, trauma shake, 40ms hit-stop, FOV 65->78), window.NetSyncEngine (0ms prediction, 60ms interpolation), window.VoiceDirector (ar-SA/en-US callouts).',
   '- Stage 6: window.FlavorSeasoningEngine (popups, 120ms input buffer, 100ms coyote, dust/trails, hit-flash, 0.4s slow-mo), window.StudioProfiler (resetAndCleanup), window.AutoQAStressSuite (3-Bot QA).',
   '- Prompt 4/4 (Streaming, Micro-Detail & Cutscenes): Emit ONLY a tiny "assetPack": "sports" | "vehicles" | "action" | "arcade" tag inside gameData.json (never heavy geometry or large URLs); runtime hooks window.CompressedAssetStreamer (async background Draco/Meshopt/KTX2 streaming + mip clamp), window.MicroDetailShader (triplanar procedural micro-detail, applyHeadLookAt, applyTurnBanking), and window.CutsceneDirector (COUNTDOWN intro, REPLAY 120-frame slow-mo, POST_MATCH orbit; auto-skip in __AI_TEST_MODE__).',
-  '- Route ALL pickups/hits/goals through window.addScore(points) (only in ACTIVE_MATCH; auto-enter on window.__AI_TEST_MODE__) and guard any .toGlobal() call.',
+  '- Route ALL pickups/hits/goals through window.addScore(points) (only in ACTIVE_MATCH; auto-enter on window.__AI_TEST_MODE__). Always use window.safeWorldPos(node) / safeToLocal(obj, pt) and wrap movement, collisions, pickups, and hudUpdate inside window.runSafeStep(name, fn). Also use window.LifecycleSyncManager.pruneDeadEntities() before collision checks.',
   'Return exact blocks: ===FILE: TDD.json=== ... ===END_FILE===, ===FILE: gameData.json=== ... ===END_FILE===, and ===FILE: gameScene.js=== ... ===END_FILE===.',
 ].join('\n');
 
@@ -139,114 +120,32 @@ export interface FrontierModelOption {
 
 export const FRONTIER_MODEL_OPTIONS: FrontierModelOption[] = [
   {
-    id: 'openrouter/free',
-    label: 'OpenRouter Free (50/day)',
-    shortLabel: 'OpenRouter Free',
-    badge: 'Free',
-    isFreeTier: true,
-  },
-  {
-    id: 'z-ai/glm-5.3:free',
-    label: 'GLM-5.3 Free (OAuth PKCE)',
-    shortLabel: 'GLM-5.3 Free',
-    badge: 'Free',
-    isFreeTier: true,
-  },
-  {
-    id: 'deepseek/deepseek-chat',
-    label: 'DeepSeek Chat (Zero-Key)',
-    shortLabel: 'DeepSeek',
-    badge: 'Free',
+    id: 'titan-core-instant',
+    label: 'Hybrid Brain (Local)',
+    shortLabel: 'Hybrid Brain',
+    badge: 'Local',
     isFreeTier: true,
   },
 ];
 
-const GEMINI_BYOK_MODELS = ['gemini-2.5-flash', 'gemini-4-hydrogen'] as const;
-const OPENROUTER_BYOK_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
-const OPENROUTER_PRIMARY_FREE_MODEL = 'openrouter/free';
-const OPENROUTER_THINKING_EXCLUDE_REGEX =
-  /(?:thinking|reason|qwq|toolcall|lyria|(?:^|[/:_-])(?:r1|o1|o3)(?:$|[/:_-]))/i;
-const OPENROUTER_FALLBACK_FREE_MODELS = [
-  OPENROUTER_PRIMARY_FREE_MODEL,
-  'qwen/qwen3-coder:free',
-  'mistralai/devstral-small:free',
-  'meta-llama/llama-3.3-70b-instruct:free',
-  'google/gemma-3-27b-it:free',
-];
+const GEMINI_BYOK_MODELS = ['gemini-2.5-flash'] as const;
 
-let cachedOpenRouterFreeModels: string[] = [];
-let cachedOpenRouterFreeModelsAt = 0;
-const OPENROUTER_MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
-
-function scoreOpenRouterFreeModel(id: string): number {
-  const lower = id.toLowerCase();
-  let score = 0;
-  if (lower.endsWith(':free')) score += 40;
-  if (/coder|devstral|qwen/.test(lower)) score += 35;
-  if (/llama|gemma|mistral|deepseek/.test(lower)) score += 25;
-  if (/flash|mini|small|fast/.test(lower)) score += 15;
-  return score;
+function sanitizeAsciiHeaderValue(raw: string): string {
+  return String(raw || '').replace(/[^\x20-\x7E]/g, '').trim();
 }
 
-async function getDynamicOpenRouterFreeModels(signal?: AbortSignal): Promise<string[]> {
-  const now = Date.now();
-  if (
-    cachedOpenRouterFreeModels.length > 0 &&
-    now - cachedOpenRouterFreeModelsAt < OPENROUTER_MODELS_CACHE_TTL_MS
-  ) {
-    return cachedOpenRouterFreeModels;
+function buildCleanHeaders(rawHeaders: Record<string, string | undefined | null>): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawHeaders || {})) {
+    if (v === undefined || v === null) continue;
+    const ck = String(k || '').replace(/[^\x21-\x7E]/g, '').trim();
+    const cv = String(v).replace(/[^\x20-\x7E]/g, '').trim();
+    if (ck && cv) clean[ck] = cv;
   }
-
-  try {
-    const res = await fetch(OPENROUTER_MODELS_URL, { method: 'GET', signal });
-    if (!res.ok) return OPENROUTER_FALLBACK_FREE_MODELS;
-    const payload = (await res.json()) as {
-      data?: Array<{
-        id?: unknown;
-        pricing?: { prompt?: unknown } | null;
-        architecture?: { output_modalities?: unknown } | null;
-      }>;
-    };
-    const entries = Array.isArray(payload?.data) ? payload.data : [];
-    const ranked: Array<{ id: string; score: number }> = [];
-    for (const entry of entries) {
-      if (!entry || typeof entry.id !== 'string') continue;
-      const id = entry.id.trim();
-      if (!id || id === OPENROUTER_PRIMARY_FREE_MODEL) continue;
-      if (OPENROUTER_THINKING_EXCLUDE_REGEX.test(id)) continue;
-
-      const outMods = entry.architecture?.output_modalities;
-      if (Array.isArray(outMods) && (!outMods.includes('text') || outMods.includes('audio'))) {
-        continue;
-      }
-
-      const promptPrice = entry.pricing?.prompt;
-      const isFree =
-        id.endsWith(':free') ||
-        (entry.pricing != null &&
-          promptPrice !== undefined &&
-          promptPrice !== '' &&
-          Number(promptPrice) === 0);
-      if (isFree) {
-        ranked.push({ id, score: scoreOpenRouterFreeModel(id) });
-      }
-    }
-
-    ranked.sort((a, b) => b.score - a.score);
-    const list: string[] = [OPENROUTER_PRIMARY_FREE_MODEL];
-    for (const item of ranked) {
-      if (!list.includes(item.id)) list.push(item.id);
-      if (list.length >= 16) break;
-    }
-
-    cachedOpenRouterFreeModels = list;
-    cachedOpenRouterFreeModelsAt = now;
-    return list;
-  } catch {
-    return OPENROUTER_FALLBACK_FREE_MODELS;
-  }
+  return clean;
 }
+
+void HybridNeuralBrain;
 
 type ContentPart =
   | { type: 'text'; text: string }
@@ -393,17 +292,11 @@ export function isValidFrontierModelId(raw: string): raw is FrontierModelId {
 }
 
 export function getSelectedModelTier(): FrontierModelId {
-  if (typeof window === 'undefined') return 'openrouter/free';
-  try {
-    const raw = (localStorage.getItem(SELECTED_MODEL_TIER_STORAGE_KEY) || '').trim();
-    return isValidFrontierModelId(raw) ? raw : 'openrouter/free';
-  } catch {
-    return 'openrouter/free';
-  }
+  return 'titan-core-instant';
 }
 
 export function setSelectedModelTier(model: FrontierModelId): void {
-  const next = isValidFrontierModelId(model) ? model : 'openrouter/free';
+  const next = isValidFrontierModelId(model) ? model : 'titan-core-instant';
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(SELECTED_MODEL_TIER_STORAGE_KEY, next);
@@ -585,23 +478,20 @@ function toPlainTextMessages(
   }));
 }
 
-function formatOpenRouterModelName(model: string): string {
-  if (model === 'openrouter/free') return 'OpenRouter Free';
-  if (model === 'z-ai/glm-5.3:free') return 'GLM-5.3 Free';
-  if (model === 'deepseek/deepseek-chat') return 'DeepSeek Chat';
-  return model;
+function formatLocalBrainLabel(_model: string): string {
+  return 'Hybrid Neural Brain';
 }
 
-export { OpenRouterAuthRequiredError };
-
-export function notifyOpenRouterAuthRequired(): void {
-  if (typeof window !== 'undefined') {
-    try {
-      window.dispatchEvent(new CustomEvent(OPENROUTER_AUTH_REQUIRED_EVENT));
-    } catch {
-      // ignore event dispatch errors
-    }
+export class HybridBrainFallbackError extends Error {
+  readonly code = 'HYBRID_BRAIN_FALLBACK';
+  constructor(message = 'Using local 10-Engine Titan Core synthesis.') {
+    super(message);
+    this.name = 'HybridBrainFallbackError';
   }
+}
+
+export function notifyHybridBrainReady(): void {
+  // No-op: local 2-Layer Hybrid Brain requires zero authentication
 }
 
 // ---------------------------------------------------------------------------
@@ -1592,10 +1482,8 @@ async function callGeminiByokSingle(
   const bodyPayload = JSON.stringify(buildGeminiRequestPayload(messages, maxTokens));
   let lastStatus = 502;
   let lastErrorMsg = 'Google AI Studio request failed.';
-  const geminiModels: string[] =
-    preferredModel === 'google/gemini-4-hydrogen'
-      ? ['gemini-4-hydrogen', ...GEMINI_BYOK_MODELS.filter(m => m !== 'gemini-4-hydrogen')]
-      : [...GEMINI_BYOK_MODELS];
+  const geminiModels: string[] = [...GEMINI_BYOK_MODELS];
+  void preferredModel;
 
   try {
     for (let i = 0; i < geminiModels.length; i++) {
@@ -1706,166 +1594,22 @@ async function callGeminiByokSingle(
 }
 
 async function callOpenAiByokSingle(
-  _provider: 'openrouter',
-  apiKey: string,
+  _provider: string,
+  _apiKey: string,
   messages: ChatMsg[],
-  maxTokens: number,
-  timeoutMs: number,
+  _maxTokens: number,
+  _timeoutMs: number,
   purpose: ChatPurpose,
   callbacks?: AiRequestCallbacks,
-  preferredModel?: string
+  _preferredModel?: string
 ): Promise<{ text: string; modelUsed?: string }> {
-  const parentSignal = callbacks?.signal;
-  throwIfAborted(parentSignal);
-
-  const timeoutController = new AbortController();
-  const onParentAbort = () => timeoutController.abort();
-  if (parentSignal) {
-    parentSignal.addEventListener('abort', onParentAbort, { once: true });
-  }
-  const timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
-
-  const endpointUrl = OPENROUTER_BYOK_URL;
-  const providerLabel = 'OpenRouter';
-
-  const cleanByokKey = String(apiKey || '').replace(/[^\x21-\x7E]/g, '');
-  const rawOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://endlock.ai';
-  const rawHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Authorization: sanitizeAsciiHeaderValue(`Bearer ${cleanByokKey}`),
-    'HTTP-Referer': sanitizeAsciiHeaderValue(rawOrigin) || 'https://endlock.ai',
-    'X-Title': 'Endlock AI',
-  };
-  const headers = buildCleanHeaders(rawHeaders);
-
-  const supportsVision = hasImageParts(messages);
-  const initialMessages = supportsVision
-    ? messages.map(m => ({ role: m.role, content: m.content }))
-    : toPlainTextMessages(messages);
-  const boundedMaxTokens = Math.max(256, Math.min(32768, maxTokens));
-
-  try {
-    const freeModels = await getDynamicOpenRouterFreeModels(timeoutController.signal);
-    const resolvedCandidateModels =
-      preferredModel && preferredModel !== 'openrouter/free'
-        ? [preferredModel, ...freeModels.filter(m => m !== preferredModel)]
-        : freeModels;
-
-    let lastStatus = 502;
-    let lastErrorMsg = `${providerLabel} request failed.`;
-
-    for (let i = 0; i < resolvedCandidateModels.length; i++) {
-      const model = resolvedCandidateModels[i];
-      throwIfAborted(parentSignal);
-
-      if (purpose !== 'plan') {
-        callbacks?.onActivity?.({
-          kind: 'model',
-          text: `🔑 Running ${providerLabel} (${model}) directly in browser...`,
-        });
-        callbacks?.onStatus?.(`🔑 Building via Your ${providerLabel} Key (${model})...`);
-      }
-
-      const sendFetch = (stream: boolean, msgPayload: unknown, tokenBudget = boundedMaxTokens) =>
-        fetch(endpointUrl, {
-          method: 'POST',
-          signal: timeoutController.signal,
-          headers,
-          body: JSON.stringify({
-            model,
-            messages: msgPayload,
-            max_tokens: tokenBudget,
-            stream,
-          }),
-        });
-
-      let res = await sendFetch(true, initialMessages);
-
-      if ((res.status === 400 || res.status === 422) && supportsVision) {
-        res = await sendFetch(true, toPlainTextMessages(messages));
-      }
-      if (res.status === 400 && boundedMaxTokens > 8192) {
-        res = await sendFetch(true, toPlainTextMessages(messages), 8192);
-      }
-
-      if (!res.ok) {
-        lastStatus = res.status;
-        let errMsg = `${providerLabel} (${model}) returned HTTP ${res.status}`;
-        try {
-          const rawErr = await res.text();
-          if (rawErr.trim()) {
-            try {
-              const parsed = JSON.parse(rawErr) as { error?: { message?: string } | string };
-              const nested =
-                typeof parsed.error === 'string' ? parsed.error : parsed.error?.message;
-              if (nested) errMsg = `${providerLabel} (${model}): ${nested}`;
-            } catch {
-              errMsg = `${providerLabel} HTTP ${res.status}: ${rawErr.slice(0, 160)}`;
-            }
-          }
-        } catch {
-          // ignore body read error
-        }
-        lastErrorMsg = errMsg;
-
-        if (res.status === 401 || res.status === 403) {
-          throw new ChatApiError(sanitizeClientErrorMessage(errMsg), res.status);
-        }
-
-        if (i < resolvedCandidateModels.length - 1) {
-          callbacks?.onActivity?.({
-            kind: 'info',
-            text: `⚠️ ${model} unavailable (HTTP ${res.status}) — rotating to ${resolvedCandidateModels[i + 1]}...`,
-          });
-          callbacks?.onStatus?.(`⚠️ Rotating to ${resolvedCandidateModels[i + 1]}...`);
-          continue;
-        }
-        throw new ChatApiError(sanitizeClientErrorMessage(errMsg), res.status);
-      }
-
-      const text = await readResponseText(res, callbacks?.onStreamChunk, timeoutController.signal);
-      if (text.trim() && !isGatewaySiteHtmlShell(text)) {
-        return { text, modelUsed: model };
-      }
-
-      const nonStreamRes = await sendFetch(false, toPlainTextMessages(messages));
-      if (nonStreamRes.ok) {
-        const nonStreamText = await readResponseText(
-          nonStreamRes,
-          callbacks?.onStreamChunk,
-          timeoutController.signal
-        );
-        if (nonStreamText.trim() && !isGatewaySiteHtmlShell(nonStreamText)) {
-          return { text: nonStreamText, modelUsed: model };
-        }
-      }
-
-      lastStatus = nonStreamRes.ok ? 502 : nonStreamRes.status;
-      lastErrorMsg = `${providerLabel} (${model}) returned empty output.`;
-      if (i < resolvedCandidateModels.length - 1) {
-        callbacks?.onActivity?.({
-          kind: 'info',
-          text: `⚠️ ${model} returned empty output — rotating to ${resolvedCandidateModels[i + 1]}...`,
-        });
-      }
-    }
-
-    throw new ChatApiError(sanitizeClientErrorMessage(lastErrorMsg), lastStatus);
-  } catch (err) {
-    if (isAbortError(err, parentSignal)) {
-      throw new GenerationCancelledError();
-    }
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new ChatApiError(
-        `${providerLabel} timed out after ${Math.round(timeoutMs / 1000)}s.`,
-        504
-      );
-    }
-    throw err;
-  } finally {
-    clearTimeout(timeoutId);
-    parentSignal?.removeEventListener('abort', onParentAbort);
-  }
+  void purpose;
+  void callbacks;
+  void sanitizeAsciiHeaderValue;
+  void buildCleanHeaders;
+  const userText = toPlainTextMessages(messages).filter(m => m.role === 'user').pop()?.content || '';
+  const local = await WebGPUNeuralBrain.synthesizeCreativeText(userText);
+  return { text: local.text, modelUsed: local.model };
 }
 
 // ---------------------------------------------------------------------------
@@ -1966,42 +1710,23 @@ interface PuterAiWindow {
 }
 
 export interface CloudflareWaterfallRoute {
-  provider: 'auto' | 'openrouter' | 'google';
+  provider: 'auto' | 'local' | 'google';
   model: string;
   label: string;
 }
 
 export const CLOUDFLARE_FREE_WATERFALL_ROUTES: readonly CloudflareWaterfallRoute[] = [];
 
-const PRIORITY_FREE_PUTER_MODELS = [
-  'google/gemini-3.8-flash',
-  'google/gemini-3.7-flash',
-  'google/gemini-3.5-flash-lite',
-  'google/gemma-4-31b-it',
-  'deepseek/deepseek-v4.1-flash-1214',
-  'qwen/qwen3.8-flash-next',
-  'meta-llama/llama-4-maverick',
-  'moonshotai/kimi-k3',
-] as const;
+const PRIORITY_FREE_PUTER_MODELS: readonly string[] = [];
 
-// Used ONLY when puter.ai.listModels() itself is unavailable or throws; strictly :free slugs.
-const SAFE_PUTER_FREE_FALLBACK_MODELS: readonly string[] = [
-  'google/gemini-3.8-flash:free',
-  'google/gemini-3.7-flash:free',
-  'google/gemini-3.5-flash-lite:free',
-  'google/gemma-4-31b-it:free',
-  'deepseek/deepseek-v4.1-flash-1214:free',
-  'qwen/qwen3.8-flash-next:free',
-  'meta-llama/llama-4-maverick:free',
-  'moonshotai/kimi-k3:free',
-];
+const SAFE_PUTER_FREE_FALLBACK_MODELS: readonly string[] = [''];
 
-// Explicitly block paid flagship keywords unconditionally (even if catalog omits costs or has :free).
+// Explicitly block paid flagship keywords unconditionally (even if catalog omits costs).
 const ALWAYS_BLOCKED_PAID_PUTER_MODEL_RE =
-  /(?:^|[\s/:._-])(opus|sonnet|pro|carbon|astra|o1|o3|gpt-5|gpt-6)(?:$|[\s/:._-])|openrouter\/auto/i;
+  /(?:^|[\s/:._-])(opus|sonnet|pro|carbon|astra|o1|o3|gpt-5|gpt-6)(?:$|[\s/:._-])/i;
 
 const PAID_UNLESS_FREE_PUTER_MODEL_RE =
-  /claude-sonnet|claude-haiku|claude-3\.|claude-4|claude-5|\bgpt-6\b|gpt-6\.|gpt-5|gpt-4o|gpt-4\.1|\bgpt-4-|\bo1(?:[-/]|$)|\bo3(?:[-/]|$)|\bo4(?:[-/]|$)|gemini-4-pro|gemini-4-hydrogen|gemini-3-pro|gemini-2\.5-pro|grok-3|grok-4|deepseek-reasoner|mistral-large|sonar-pro|sonar-reasoning|command-r-plus/i;
+  /claude-sonnet|claude-haiku|claude-3\.|claude-4|claude-5|\bgpt-6\b|gpt-6\.|gpt-5|gpt-4o|gpt-4\.1|\bgpt-4-|\bo1(?:[-/]|$)|\bo3(?:[-/]|$)|\bo4(?:[-/]|$)|gemini-4-pro|gemini-4-hydrogen|gemini-3-pro|gemini-2\.5-pro|grok-3|grok-4|mistral-large|sonar-pro|sonar-reasoning|command-r-plus/i;
 
 const NON_CHAT_PUTER_MODEL_RE =
   /dall-e|imagen|sora|\bveo\b|midjourney|whisper|\btts-|embedding|moderation|realtime|audio-preview|\bflux\b|stable-diffusion|recraft|elevenlabs|musicgen|lyria|kling|runway|seedance|text-to-speech|speech-to-text|transcribe/i;
@@ -2082,7 +1807,7 @@ export function isStrictlyFreePuterModel(model: PuterAiModel): boolean {
 function scoreFreePuterModel(model: PuterAiModel): number {
   const rawId = extractPuterModelId(model).toLowerCase();
   const hasFreeSuffix = rawId.endsWith(':free');
-  const normalized = rawId.replace(/^openrouter:/, '').replace(/:free$/, '');
+  const normalized = rawId.replace(/:free$/, '');
   let score = 0;
 
   // 1) Top priority: newest 2026 fast/free flagship models
@@ -2097,18 +1822,12 @@ function scoreFreePuterModel(model: PuterAiModel): number {
     }
   }
 
-  // 2) Next tier: other newest 2026 families & :free coding/flash variants
+  // 2) Rank strictly free live catalog entries without hard-coding stale model IDs
   if (score === 0) {
-    if (/(?:gemini-3\.|deepseek-v4|qwen3\.8|qwen3\.5|qwen-?3|gemma-4|llama-4|kimi-k3)/i.test(normalized)) {
-      score += 4_000;
-    } else if (/(?:gemini-2\.5-flash|deepseek-v3|deepseek-r1|gemma-3|llama-3\.3|mistral-small-3|devstral|glm-4|kimi-k2)/i.test(normalized)) {
-      score += 2_600;
-    } else if (/(?:qwen-?2\.5-coder|mistral-small|llama-3\.1|gemini-2\.0-flash)/i.test(normalized)) {
-      score += 1_800;
-    }
-    if (hasFreeSuffix) score += 1_500;
-    else if (hasExplicitZeroTokenCosts(model)) score += 800;
-    else score += 50;
+    if (hasFreeSuffix) score += 2_000;
+    else if (hasExplicitZeroTokenCosts(model)) score += 1_200;
+    else score += 100;
+    if (/(?:coder|flash|instruct|mini)/i.test(normalized)) score += 250;
   }
 
   if (hasExplicitZeroTokenCosts(model)) score += 100;
@@ -2172,103 +1891,13 @@ export function getCachedFreePuterModels(): string[] {
   return cachedFreePuterModels ? [...cachedFreePuterModels] : [];
 }
 
-function getPuterListModels(): ((provider?: string) => Promise<unknown> | unknown) | null {
-  if (typeof window === 'undefined') return null;
-  const pw = window as unknown as PuterAiWindow;
-  return typeof pw.puter?.ai?.listModels === 'function'
-    ? pw.puter.ai.listModels.bind(pw.puter.ai)
-    : null;
-}
-
-async function waitForPuterListModels(
-  signal?: AbortSignal
-): Promise<((provider?: string) => Promise<unknown> | unknown) | null> {
-  const immediate = getPuterListModels();
-  if (immediate) return immediate;
-  if (typeof document === 'undefined') return null;
-  const pendingTag = document.querySelector('script[src*="puter.com"]');
-  if (!pendingTag) return null;
-  for (let i = 0; i < 10; i++) {
-    try {
-      await sleepAbortable(200, signal);
-    } catch {
-      return null;
-    }
-    const fn = getPuterListModels();
-    if (fn) return fn;
-  }
-  return null;
-}
-
 export async function discoverFreePuterModels(options?: {
   forceRefresh?: boolean;
   signal?: AbortSignal;
 }): Promise<string[]> {
-  // Puter AI is disabled for model discovery (prevents Puter 'Out of Usage' overlays on load).
-  const isPuterAiDiscoveryAllowed = (): boolean => false;
-  if (!isPuterAiDiscoveryAllowed()) {
-    void options;
-    return [];
-  }
-  const now = Date.now();
-  if (
-    !options?.forceRefresh &&
-    cachedFreePuterModels !== null &&
-    now - cachedFreePuterModelsAt < PUTER_MODELS_CACHE_TTL_MS
-  ) {
-    return [...cachedFreePuterModels];
-  }
-  if (puterModelsInFlight && !options?.forceRefresh) {
-    return puterModelsInFlight.then(list => [...list]).catch(() => [...SAFE_PUTER_FREE_FALLBACK_MODELS]);
-  }
-
-  const run = (async (): Promise<string[]> => {
-    const listModelsFn = await waitForPuterListModels(options?.signal);
-    if (!listModelsFn) {
-      // Do not cache permanently when Puter SDK is not yet present on window
-      return [...SAFE_PUTER_FREE_FALLBACK_MODELS];
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const raw = await Promise.race([
-        Promise.resolve(listModelsFn()).catch(() => null),
-        new Promise<null>(resolve => {
-          timer = setTimeout(() => resolve(null), PUTER_LIST_MODELS_TIMEOUT_MS);
-        }),
-      ]);
-      if (raw === null || raw === undefined) {
-        return [...SAFE_PUTER_FREE_FALLBACK_MODELS];
-      }
-      const rawCount = Array.isArray(raw)
-        ? raw.length
-        : typeof raw === 'object' && Array.isArray((raw as { models?: unknown }).models)
-          ? (raw as { models: unknown[] }).models.length
-          : typeof raw === 'object' && Array.isArray((raw as { data?: unknown }).data)
-            ? (raw as { data: unknown[] }).data.length
-            : 0;
-      const ranked = rankFreePuterModels(raw);
-      if (rawCount > 0) {
-        // Live catalog succeeded; if 0 models are strictly free, keep [] so we jump straight to /api/chat
-        cachedFreePuterModels = ranked;
-        cachedFreePuterModelsAt = Date.now();
-        return [...ranked];
-      }
-      return [...SAFE_PUTER_FREE_FALLBACK_MODELS];
-    } catch {
-      return [...SAFE_PUTER_FREE_FALLBACK_MODELS];
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
-  })();
-
-  puterModelsInFlight = run;
-  try {
-    return await run;
-  } finally {
-    if (puterModelsInFlight === run) {
-      puterModelsInFlight = null;
-    }
-  }
+  // Puter AI model discovery removed completely — Studio relies strictly on the local 2-Layer Hybrid Brain.
+  void options;
+  return [];
 }
 
 export function extractPuterErrorDetail(val: unknown): string {
@@ -2296,12 +1925,6 @@ export function extractPuterErrorDetail(val: unknown): string {
 
 // Startup Puter.js auto-discovery removed so Puter.js never auto-initializes on page load.
 
-function getPuterAiChat(): ((input: unknown, options?: unknown) => Promise<unknown> | unknown) | null {
-  if (typeof window === 'undefined') return null;
-  const pw = window as unknown as PuterAiWindow;
-  return typeof pw.puter?.ai?.chat === 'function' ? pw.puter.ai.chat.bind(pw.puter.ai) : null;
-}
-
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(new GenerationCancelledError());
   return new Promise((resolve, reject) => {
@@ -2320,223 +1943,8 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function waitForPuterAiChat(
-  signal?: AbortSignal
-): Promise<((input: unknown, options?: unknown) => Promise<unknown> | unknown) | null> {
-  const immediate = getPuterAiChat();
-  if (immediate) return immediate;
-  if (typeof document === 'undefined') return null;
-  const pendingTag = document.querySelector('script[src*="puter.com"]');
-  if (!pendingTag) return null;
-  for (let i = 0; i < 10; i++) {
-    await sleepAbortable(200, signal);
-    const fn = getPuterAiChat();
-    if (fn) return fn;
-  }
-  return null;
-}
-
-async function extractPuterChatText(
-  raw: unknown,
-  onPartial?: (accumulated: string) => void
-): Promise<string> {
-  if (typeof raw === 'string') return raw;
-  if (!raw || typeof raw !== 'object') return '';
-  const record = raw as Record<string, unknown>;
-  if (typeof record[Symbol.asyncIterator as unknown as string] === 'function' || Symbol.asyncIterator in record) {
-    let acc = '';
-    for await (const chunk of raw as AsyncIterable<unknown>) {
-      let piece = '';
-      if (typeof chunk === 'string') {
-        piece = chunk;
-      } else if (chunk && typeof chunk === 'object') {
-        const c = chunk as Record<string, unknown>;
-        if (typeof c.text === 'string') piece = c.text;
-        else if (typeof c.content === 'string') piece = c.content;
-        else if (Array.isArray(c.choices) && c.choices[0] && typeof c.choices[0] === 'object') {
-          const ch0 = c.choices[0] as { delta?: { content?: string }; message?: { content?: string } };
-          piece = ch0.delta?.content || ch0.message?.content || '';
-        }
-      }
-      if (piece) {
-        acc += piece;
-        onPartial?.(acc);
-      }
-    }
-    return acc;
-  }
-  const msg = record.message as Record<string, unknown> | undefined;
-  if (msg) {
-    if (typeof msg.content === 'string') return msg.content;
-    if (Array.isArray(msg.content)) {
-      return msg.content
-        .map(part => {
-          if (typeof part === 'string') return part;
-          if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
-            return (part as { text: string }).text;
-          }
-          return '';
-        })
-        .join('');
-    }
-  }
-  if (typeof record.text === 'string') return record.text;
-  if (typeof record.content === 'string') return record.content;
-  if (Array.isArray(record.choices) && record.choices[0] && typeof record.choices[0] === 'object') {
-    const ch0 = record.choices[0] as { message?: { content?: string }; text?: string };
-    if (typeof ch0.message?.content === 'string') return ch0.message.content;
-    if (typeof ch0.text === 'string') return ch0.text;
-  }
-  return '';
-}
-
-async function callPuterAiSingle(
-  messages: ChatMsg[],
-  _maxTokens: number,
-  timeoutMs: number,
-  purpose: ChatPurpose,
-  callbacks?: AiRequestCallbacks
-): Promise<{ text: string; modelUsed: string } | null> {
-  const parentSignal = callbacks?.signal;
-  throwIfAborted(parentSignal);
-
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return null;
-  }
-
-  if (isPuterAccountTemporarilyExhausted()) {
-    return null;
-  }
-
-  let puterChat: ReturnType<typeof getPuterAiChat>;
-  try {
-    puterChat = await waitForPuterAiChat(parentSignal);
-  } catch (err) {
-    if (isAbortError(err, parentSignal)) throw new GenerationCancelledError();
-    return null;
-  }
-  if (!puterChat) return null;
-
-  // Strictly select verified $0 free models discovered via puter.ai.listModels() — never force paid models.
-  // If none are returned, make one safe model-less puter.ai.chat(prompt) attempt before silent /api/chat fallback.
-  const discoveredFree = await discoverFreePuterModels({ signal: parentSignal }).catch(() => []);
-  const filteredFree = discoveredFree
-    .filter(m => !isPuterModelTemporarilyExhausted(m))
-    .slice(0, MAX_PUTER_FREE_ATTEMPTS);
-  const candidateModels: Array<string | null> =
-    filteredFree.length > 0 ? filteredFree : [null];
-
-  const hasImages = hasImageParts(messages);
-  const plainMessages = hasImages ? [] : toPlainTextMessages(messages);
-  const primaryInput = hasImages
-    ? messages.map(m => ({ role: m.role, content: m.content }))
-    : plainMessages.length === 1
-      ? plainMessages[0].content
-      : plainMessages;
-
-  if (purpose !== 'plan') {
-    callbacks?.onStepPhase?.('design', 'Puter.js Free AI');
-    callbacks?.onStatus?.('⚡ Building with Puter.js free AI...');
-  }
-
-  let consecutiveBalanceErrors = 0;
-  for (let i = 0; i < candidateModels.length; i++) {
-    const model = candidateModels[i];
-    const modelTrackKey = model ?? '__puter_default_free__';
-    if (isPuterAccountTemporarilyExhausted()) break;
-    throwIfAborted(parentSignal);
-
-    let notifiedWrite = false;
-    const emitPartial = (partial: string) => {
-      if (partial.length < 240 && isPuterQuotaOrRateError(partial) && !/[<{}]/.test(partial)) {
-        return;
-      }
-      if (!notifiedWrite && purpose !== 'plan' && partial.trim().length > 0) {
-        notifiedWrite = true;
-        callbacks?.onStepPhase?.('write', 'Streaming generated code...');
-      }
-      callbacks?.onStreamChunk?.(partial);
-    };
-
-    const handlePuterFailure = (reason: string): 'break' | 'continue' => {
-      if (isPuterFundingOrBalanceError(reason)) {
-        markPuterModelTemporarilyExhausted(modelTrackKey, 30 * 60 * 1000);
-        consecutiveBalanceErrors += 1;
-        if (consecutiveBalanceErrors >= 2 || isPuterAccountWideQuotaError(reason)) {
-          markPuterAccountTemporarilyExhausted(5 * 60 * 1000);
-          return 'break';
-        }
-        return 'continue';
-      }
-      if (isPuterQuotaOrRateError(reason)) {
-        markPuterModelTemporarilyExhausted(modelTrackKey, 10 * 60 * 1000);
-        if (isPuterAccountWideQuotaError(reason)) {
-          markPuterAccountTemporarilyExhausted(5 * 60 * 1000);
-          return 'break';
-        }
-        return 'continue';
-      }
-      return 'continue';
-    };
-
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let onAbort: (() => void) | undefined;
-    try {
-      const attemptTimeout = Math.min(timeoutMs, i === 0 ? 75000 : 50000);
-      const raceTimeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Puter.js request timed out')), attemptTimeout);
-        if (parentSignal) {
-          onAbort = () => reject(new GenerationCancelledError());
-          parentSignal.addEventListener('abort', onAbort, { once: true });
-        }
-      });
-      const callPromise = Promise.resolve().then(() =>
-        model ? puterChat(primaryInput, { model }) : puterChat(primaryInput)
-      );
-      const raw = await Promise.race([callPromise, raceTimeout]);
-      if (raw && typeof raw === 'object') {
-        const embeddedErr = extractPuterErrorDetail(raw);
-        if (embeddedErr && isPuterQuotaOrRateError(embeddedErr)) {
-          if (handlePuterFailure(embeddedErr) === 'break') break;
-          continue;
-        }
-        const rec = raw as Record<string, unknown>;
-        if (rec.error || rec.success === false) {
-          if (embeddedErr && handlePuterFailure(embeddedErr) === 'break') break;
-          continue;
-        }
-      }
-      const text = (await extractPuterChatText(raw, emitPartial)).trim();
-      if (!text) continue;
-      if (text.length < 320 && isPuterQuotaOrRateError(text) && !/[<{}]/.test(text)) {
-        if (handlePuterFailure(text) === 'break') break;
-        continue;
-      }
-      if (!notifiedWrite) {
-        emitPartial(text);
-      }
-      return { text, modelUsed: model ? `puter:${model}` : 'puter:default-free' };
-    } catch (err) {
-      if (isAbortError(err, parentSignal)) {
-        throw new GenerationCancelledError();
-      }
-      const rawMsg = extractPuterErrorDetail(err);
-      if (rawMsg && handlePuterFailure(rawMsg) === 'break') {
-        break;
-      }
-      // Silently advance to next verified $0 Puter model, then /api/chat Cloudflare waterfall
-      continue;
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-      if (parentSignal && onAbort) parentSignal.removeEventListener('abort', onAbort);
-    }
-  }
-  // Silent fallback to free Cloudflare /api/chat waterfall (0 popups, 0 console errors)
-  return null;
-}
-
 // ---------------------------------------------------------------------------
-// Unified AI Router (Puter.js Primary -> Silent /api/chat & Optional BYOK Backup)
+// Unified AI Router (2-Layer In-Browser Hybrid Brain)
 // ---------------------------------------------------------------------------
 
 export async function callUnifiedAiPrompt(
@@ -2580,14 +1988,13 @@ async function callServerChatProxySingle(
   const parentSignal = callbacks?.signal;
   throwIfAborted(parentSignal);
 
-  // 100% Key-Free Dual-Tier AI Router via window.ZeroKeyBrainRouter:
-  // Tier 1: 1-Click OpenRouter Email OAuth PKCE (openrouter/free -> glm-5.3:free -> deepseek-chat)
-  // Tier 2: Instant Zero-Login Guest Mode (window.puter.ai.chat -> CodeForgeEngine / BlueprintHelper)
+  // 100% Key-Free 2-Layer In-Browser Hybrid AI Router via window.ZeroKeyBrainRouter:
+  // Layer A: Embedded WebGPU Neural Brain (OPFSDiskVault-cached)
+  // Layer B: 10-Engine Titan Core (< 50ms instant execution across 11 languages)
   void routing?.skipPuter;
   void routing?.preferByokBackup;
   void callGeminiByokSingle;
   void callOpenAiByokSingle;
-  void callPuterAiSingle;
   void ensureActiveByokConfig;
   const selectedModelTier = getSelectedModelTier();
 
@@ -2604,13 +2011,8 @@ async function callServerChatProxySingle(
     : toPlainTextMessages(messages);
 
   try {
-    const hasOpenRouterKey = Boolean(getStudioOpenRouterKey());
     if (purpose !== 'plan') {
-      callbacks?.onStatus?.(
-        hasOpenRouterKey
-          ? '⚡ Enhancing with OpenRouter (4s cap)...'
-          : '⚡ Zero-Key Local Engine ready...'
-      );
+      callbacks?.onStatus?.('⚡ Running 2-Layer Hybrid Neural Brain...');
     }
 
     const routed = await ZeroKeyBrainRouter.routeChat(payloadMessages, {
@@ -2624,8 +2026,8 @@ async function callServerChatProxySingle(
             kind: 'model',
             text:
               attemptIdx === 0
-                ? `⚡ OpenRouter (${formatOpenRouterModelName(modelId)})`
-                : `🔄 Fallback -> OpenRouter (${formatOpenRouterModelName(modelId)})`,
+                ? `⚡ ${formatLocalBrainLabel(modelId)}`
+                : `⚡ Local 10-Engine Titan Core active`,
           });
         }
       },
@@ -2635,23 +2037,20 @@ async function callServerChatProxySingle(
       if (purpose !== 'plan') {
         callbacks?.onActivity?.({
           kind: 'model',
-          text:
-            routed.tier === 'tier1-openrouter'
-              ? `⚡ ${routed.provider} (${formatOpenRouterModelName(routed.modelUsed)})`
-              : `✨ ${routed.provider} (${routed.modelUsed})`,
+          text: `✨ ${routed.provider}`,
         });
-        callbacks?.onStepPhase?.('write', 'Received generated code...');
+        callbacks?.onStepPhase?.('write', 'Synthesized locally...');
         callbacks?.onStreamChunk?.(routed.text);
       }
       return { text: routed.text, modelUsed: routed.modelUsed };
     }
 
-    throw new OpenRouterAuthRequiredError('Guest AI unavailable; falling back to local CodeForgeEngine.');
+    throw new HybridBrainFallbackError('Engaging local CodeForgeEngine synthesis.');
   } catch (err) {
     if (isAbortError(err, parentSignal)) {
       throw new GenerationCancelledError();
     }
-    if (err instanceof OpenRouterAuthRequiredError) {
+    if (err instanceof HybridBrainFallbackError) {
       throw err;
     }
     if (timeoutController.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
@@ -2687,8 +2086,8 @@ async function callServerChatProxy(
     options?.purpose ?? (modeHint === 'plan' ? 'plan' : modeHint === 'edit' ? 'edit' : 'build');
 
   if (modeHint !== 'plan') {
-    callbacks?.onStepPhase?.('design', 'OpenRouter AI Architect');
-    callbacks?.onStatus?.('⚡ Building with OpenRouter (50 free builds/day)...');
+    callbacks?.onStepPhase?.('design', 'Hybrid Neural Architect');
+    callbacks?.onStatus?.('⚡ Building locally (WebGPU + 10-Engine Titan Core)...');
   }
 
   const firstAttempt = await callServerChatProxySingle(
@@ -5894,7 +5293,7 @@ function applyReactHookAutoImports(
 }
 
 // ---------------------------------------------------------------------------
-// Step-1 Spec Planner (via OpenRouter OAuth PKCE Free Waterfall)
+// Step-1 Spec Planner (2-Layer Local Hybrid Brain + optional Puter guest)
 // ---------------------------------------------------------------------------
 
 export async function planUserRequest(
@@ -5975,7 +5374,7 @@ Return ONLY 4 to 6 concise bullet lines (- ...), no code fences, under 950 chara
 }
 
 // ---------------------------------------------------------------------------
-// Step-2 Builder & Incremental File Editor (via OpenRouter OAuth PKCE Waterfall)
+// Step-2 Builder & Incremental File Editor (2-Layer Local Hybrid Brain)
 // ---------------------------------------------------------------------------
 
 export async function generateCode(
@@ -6594,184 +5993,10 @@ Emit a concise 3-bullet <blueprint3d> block labeled 📐 3D Blueprint analyzing 
             reply: `Built 3D **${built3d.gdd.title}** locally with StudioKernel + CodeForgeEngine (${built3d.elapsedMs}ms · 0 AI tokens)${reasonNote ? ` — ${reasonNote}` : ''}.`,
             suggestions: ['Add more AI rivals & obstacles', 'Switch to night skyline lighting', 'Add Arabic HUD labels'],
           };
-        } catch {
-          // Fallback to compact compilation below only if dynamic import fails
+        } catch (err) {
+          const exactErr = err instanceof Error ? err.message : String(err || 'Unknown 3D build error');
+          throw new Error(`3D Game Build Error (StudioKernel / UnstoppablePipeline): ${exactErr}`);
         }
-        const compiled = CodeForgeEngine.compileGame(bp);
-        const escHtml = (s: string) =>
-          String(s || '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
-        const safeTitle = escHtml(bp.title);
-        const safeTagline = escHtml(bp.tagline);
-        const dirAttr = bp.rtl ? 'rtl' : 'ltr';
-        const indexHtml = `<!doctype html>
-<html lang="${bp.locale === 'ar' ? 'ar' : 'en'}" dir="${dirAttr}">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
-  <title>${safeTitle}</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="styles.css" />
-</head>
-<body class="m-0 overflow-hidden bg-slate-950 text-white select-none">
-  <canvas id="gameCanvas" class="block h-screen w-screen"></canvas>
-  <div class="pointer-events-none fixed inset-x-4 top-4 flex items-center justify-between gap-2">
-    <div class="rounded-xl border border-white/15 bg-slate-900/80 px-3.5 py-2 backdrop-blur-md">
-      <div class="text-xs font-extrabold tracking-tight" style="color:${bp.accentColor}">${safeTitle}</div>
-      <div class="text-[11px] text-slate-300" id="hudStatus">${safeTagline}</div>
-    </div>
-    <div class="flex items-center gap-2 rounded-xl border border-white/15 bg-slate-900/80 px-3.5 py-2 text-xs font-bold tabular-nums backdrop-blur-md">
-      <span>Score: <strong id="hudScore">0</strong></span>
-      <span>•</span>
-      <span>Best: <strong id="hudBest">0</strong></span>
-    </div>
-  </div>
-  <div class="fixed bottom-5 right-5 flex gap-2">
-    <button id="btnAction" type="button" class="rounded-full bg-indigo-600 px-5 py-3 text-xs font-bold text-white shadow-lg active:scale-95">Action (Space)</button>
-  </div>
-  <script src="app.js"></script>
-</body>
-</html>`;
-        const stylesCss = `html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;font-family:'Plus Jakarta Sans',Inter,sans-serif;}canvas{touch-action:none;}`;
-        const appJs = `window.GAME_CONFIG = { speed: 290, jumpForce: 420, gravity: 980, spawnRate: 1.2, targetScore: ${bp.winConditions.targetScore}, accent: ${JSON.stringify(bp.accentColor)} };
-document.addEventListener('DOMContentLoaded', () => {
-  const canvas = document.getElementById('gameCanvas');
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  const scoreEl = document.getElementById('hudScore');
-  const bestEl = document.getElementById('hudBest');
-  const bestKey = 'endlock_best_${bp.archetype}';
-  let best = Number(localStorage.getItem(bestKey) || '0') || 0;
-  if (bestEl) bestEl.textContent = String(best);
-
-  const resize = () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; };
-  resize();
-  window.addEventListener('resize', resize);
-
-  const keys = {};
-  const player = { x: canvas.width * 0.5, y: canvas.height * 0.55, vx: 0, vy: 0, r: 18 };
-  const targets = [];
-  const hazards = [];
-  let score = 0;
-
-  const spawnItems = () => {
-    while (targets.length < 7) {
-      targets.push({ x: 50 + Math.random() * (canvas.width - 100), y: 70 + Math.random() * (canvas.height - 140), r: 12 });
-    }
-    while (hazards.length < 5) {
-      hazards.push({
-        x: 50 + Math.random() * (canvas.width - 100),
-        y: 70 + Math.random() * (canvas.height - 140),
-        vx: (Math.random() - 0.5) * 160,
-        vy: (Math.random() - 0.5) * 160,
-        r: 15,
-      });
-    }
-  };
-  spawnItems();
-
-  const boostAction = () => {
-    player.vy = -120;
-    score += 5;
-    if (scoreEl) scoreEl.textContent = String(score);
-    if (score > best) { best = score; localStorage.setItem(bestKey, String(best)); if (bestEl) bestEl.textContent = String(best); }
-  };
-
-  window.addEventListener('keydown', (e) => {
-    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
-    keys[e.code] = true;
-    if (e.code === 'Space') boostAction();
-  });
-  window.addEventListener('keyup', (e) => { keys[e.code] = false; });
-  canvas.addEventListener('pointermove', (e) => {
-    if (e.buttons > 0) {
-      player.x += (e.clientX - player.x) * 0.16;
-      player.y += (e.clientY - player.y) * 0.16;
-    }
-  });
-  document.getElementById('btnAction')?.addEventListener('click', boostAction);
-
-  let last = performance.now();
-  function loop(now) {
-    const dt = Math.min(0.05, (now - last) / 1000);
-    last = now;
-    const spd = window.GAME_CONFIG.speed;
-    if (keys['ArrowLeft'] || keys['KeyA']) player.x -= spd * dt;
-    if (keys['ArrowRight'] || keys['KeyD']) player.x += spd * dt;
-    if (keys['ArrowUp'] || keys['KeyW']) player.y -= spd * dt;
-    if (keys['ArrowDown'] || keys['KeyS']) player.y += spd * dt;
-    player.x = Math.max(player.r, Math.min(canvas.width - player.r, player.x));
-    player.y = Math.max(player.r, Math.min(canvas.height - player.r, player.y));
-
-    for (let i = targets.length - 1; i >= 0; i--) {
-      const t = targets[i];
-      if (Math.hypot(player.x - t.x, player.y - t.y) < player.r + t.r) {
-        targets.splice(i, 1);
-        score += 25;
-        if (scoreEl) scoreEl.textContent = String(score);
-        if (score > best) { best = score; localStorage.setItem(bestKey, String(best)); if (bestEl) bestEl.textContent = String(best); }
-      }
-    }
-    for (let i = hazards.length - 1; i >= 0; i--) {
-      const h = hazards[i];
-      h.x += h.vx * dt;
-      h.y += h.vy * dt;
-      if (h.x < h.r || h.x > canvas.width - h.r) h.vx *= -1;
-      if (h.y < h.r || h.y > canvas.height - h.r) h.vy *= -1;
-    }
-    spawnItems();
-
-    ctx.fillStyle = '#090d1a';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle = 'rgba(148,163,184,0.12)';
-    for (let gx = 0; gx < canvas.width; gx += 48) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, canvas.height); ctx.stroke(); }
-    for (let gy = 0; gy < canvas.height; gy += 48) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(canvas.width, gy); ctx.stroke(); }
-
-    targets.forEach((t) => {
-      ctx.beginPath();
-      ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
-      ctx.fillStyle = '#fbbf24';
-      ctx.fill();
-    });
-    hazards.forEach((h) => {
-      ctx.beginPath();
-      ctx.arc(h.x, h.y, h.r, 0, Math.PI * 2);
-      ctx.fillStyle = '#f43f5e';
-      ctx.fill();
-    });
-    ctx.beginPath();
-    ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
-    ctx.fillStyle = window.GAME_CONFIG.accent;
-    ctx.fill();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 3;
-    ctx.stroke();
-    requestAnimationFrame(loop);
-  }
-  requestAnimationFrame(loop);
-});`;
-
-        const workingFiles: VirtualFiles = finalizeExtractedFiles({
-          'index.html': indexHtml,
-          'styles.css': stylesCss,
-          'app.js': appJs,
-          'CodeBlueprint.json': JSON.stringify(bp, null, 2),
-          'TDD.json': compiled.tddJson,
-          'gameData.json': compiled.gameDataJson,
-        });
-        const workingBundled = preFlightSanitizeHtml(bundleVirtualFiles(workingFiles, 'game'));
-        callbacks?.onStepPhase?.('done');
-        return {
-          code: workingBundled,
-          files: workingFiles,
-          effectiveType: 'game' as CreationType,
-          codeChanged: true,
-          reply: `Built **${bp.title}** locally with CodeForgeEngine (${compiled.compileMs}ms · 0 AI tokens)${reasonNote ? ` — ${reasonNote}` : ''}.`,
-          suggestions: ['Add more enemy waves', 'Increase arena speed & obstacles', 'Switch to Arabic HUD layout'],
-        };
       }
 
       const compiledApp = CodeForgeEngine.compileApp(bp);
@@ -6967,7 +6192,7 @@ document.addEventListener('DOMContentLoaded', () => {
       };
     };
 
-    // Instant Local-First Synthesis (<0.2s): ZERO blocking wait on external OpenRouter / Puter streams!
+    // Instant Local-First Synthesis (<0.2s): ZERO blocking wait on external streams!
     void engineerSystem;
     void engineerUserPrompt;
     return await buildLocalCodeForgeFallbackResult('Instant local synthesis (<0.2s)');
@@ -7023,27 +6248,30 @@ export async function generatePlan(
         ? `\n\nLANGUAGE:\n- Respond natively in ${promptLocale.source !== 'default' ? `${promptLocale.meta.name} (${promptLocale.meta.nativeLabel})` : `${langOption.label} (${langOption.nativeLabel})`} for all conversational text, explanations, headings, bullets, and prompt descriptions.\n- Keep technical code identifiers, filenames, and JS/JSON keys in English.${localeDirective}`
         : `\n\nLANGUAGE:\n- Default to English (en-US, LTR) unless the creator writes in or requests another language.${localeDirective}`;
 
-    // Automatically fetch live structured facts & clickable URLs (tries /api/reference-search with CORS-safe Wikipedia/DuckDuckGo fallback)
+    // Trigger live web search ONLY when prompt explicitly requests real-world places/entities/facts/brands
     let referenceGrounding = '';
     let liveSources: Array<{ title: string; url: string; snippet: string; provider: 'ReferenceSearch' | 'Wikipedia' | 'Wikidata' | 'DuckDuckGo' }> = [];
-    try {
-      const { fetchLiveKnowledgeSources } = await import('./zeroKeyBrainRouter');
-      const [refAnalysis, webSources] = await Promise.all([
-        Promise.race([
-          ReferenceSearchEngine.analyzePrompt(prompt, { mode: effectiveType }),
-          new Promise<null>(resolve => setTimeout(() => resolve(null), 2200)),
-        ]),
-        fetchLiveKnowledgeSources(prompt, effectiveLocaleCode === 'ar', 2400),
-      ]);
-      liveSources = webSources;
-      if (refAnalysis && refAnalysis.summary) {
-        referenceGrounding += `\n\n[LIVE_REFERENCE_FACTS from /api/reference-search]:\n- Subject: ${refAnalysis.title || prompt.slice(0, 60)}\n- Summary: ${refAnalysis.summary}\n${refAnalysis.traits && refAnalysis.traits.length ? `- Key Facts: ${refAnalysis.traits.slice(0, 6).join(' | ')}\n` : ''}- Use these verified facts naturally and accurately in your answer.\n`;
+    const needsSearch = ZeroKeyBrainRouter.shouldTriggerLiveSearch(prompt);
+    if (needsSearch) {
+      try {
+        const { fetchLiveKnowledgeSources } = await import('./zeroKeyBrainRouter');
+        const [refAnalysis, webSources] = await Promise.all([
+          Promise.race([
+            ReferenceSearchEngine.analyzePrompt(prompt, { mode: effectiveType }),
+            new Promise<null>(resolve => setTimeout(() => resolve(null), 1300)),
+          ]),
+          fetchLiveKnowledgeSources(prompt, effectiveLocaleCode === 'ar', 1400),
+        ]);
+        liveSources = webSources;
+        if (refAnalysis && refAnalysis.summary) {
+          referenceGrounding += `\n\n[LIVE_REFERENCE_FACTS from /api/reference-search]:\n- Subject: ${refAnalysis.title || prompt.slice(0, 60)}\n- Summary: ${refAnalysis.summary}\n${refAnalysis.traits && refAnalysis.traits.length ? `- Key Facts: ${refAnalysis.traits.slice(0, 6).join(' | ')}\n` : ''}- Use these verified facts naturally and accurately in your answer.\n`;
+        }
+        if (webSources.length > 0) {
+          referenceGrounding += `\n\n[VERIFIED_WEB_SOURCES]:\n${webSources.map(s => `- [${s.title}](${s.url}): ${s.snippet}`).join('\n')}\n- Cite relevant sources inline using exact markdown links [Title](https://...) so the user can click them.\n`;
+        }
+      } catch {
+        // Safe fallback: continue seamlessly without blocking Plan Mode
       }
-      if (webSources.length > 0) {
-        referenceGrounding += `\n\n[VERIFIED_WEB_SOURCES]:\n${webSources.map(s => `- [${s.title}](${s.url}): ${s.snippet}`).join('\n')}\n- Cite relevant sources inline using exact markdown links [Title](https://...) so the user can click them.\n`;
-      }
-    } catch {
-      // Safe fallback: continue seamlessly without blocking Plan Mode
     }
 
     const craftFocus =
@@ -7093,6 +6321,9 @@ Focused, build-ready prompt tailored for our 6-Stage studio...
       ],
       maxTokens: 900,
       timeoutMs: 4000,
+      stream: Boolean(callbacks?.onStreamChunk),
+      onChunk: callbacks?.onStreamChunk,
+      skipSearch: !needsSearch,
       signal: callbacks?.signal,
       sources: liveSources,
     });
@@ -7109,7 +6340,7 @@ Focused, build-ready prompt tailored for our 6-Stage studio...
 }
 
 // ---------------------------------------------------------------------------
-// 1-Pass Auto-Heal Error Patcher (via OpenRouter OAuth PKCE Waterfall)
+// 1-Pass Auto-Heal Error Patcher (2-Layer Local Hybrid Brain)
 // ---------------------------------------------------------------------------
 
 export async function repairGameError(

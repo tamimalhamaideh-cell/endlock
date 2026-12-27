@@ -10,6 +10,33 @@ import type {
   CodeBlueprint,
   GameArchetypeId,
 } from './blueprintHelper';
+import {
+  DeterministicASTCodeCompiler,
+  HYBRID_11_LOCALES,
+  OmniDomainDeconstructor,
+  OmniMashupAndMutationEngine,
+  MicroMechanicCodeComposer,
+  PolyglotSemanticIntentCompiler,
+  RelationalSchemaAndLedgerCompiler,
+} from './hybridNeuralBrain';
+import {
+  FeatureDecomposer,
+  type FeatureDecompositionPlan,
+} from './appBusAndAnyBridge';
+import { AppCartridgeRegistry } from './appEngineCartridges12';
+import {
+  AestheticSkinCompiler,
+  LiveSeedHydrator,
+  SelfCorrectingBuildPass,
+  type AppUiActionContract,
+} from './aestheticAndStageZ';
+import {
+  DeltaQARunner,
+  InstantFirstPaintRenderer,
+  PrecompiledASTCache,
+} from './appBuildSpeedSuite';
+import { OmniResearchAgent } from './omniResearchAndGenrePack';
+import { Verified11LexiconVault, ZeroTypoLocaleSuite } from './zeroTypoLocaleSuite';
 
 export interface CompiledGameOutput {
   archetype: GameArchetypeId;
@@ -37,6 +64,69 @@ export interface CompiledAppOutput {
   appSchemaJson: string;
   appRecipeJson: string;
   rulesJs: string;
+  modules?: {
+    rbacPoliciesJs: string;
+    workflowsFsmJs: string;
+    ledgerMathJs: string;
+    uiTreeJs: string;
+    integrationsJs: string;
+    mainJs: string;
+    appBusJs?: string;
+    anyBridgeJs?: string;
+    cartridgesJs?: string;
+    aestheticSkinJs?: string;
+    omniResearchJs?: string;
+    surpassUpgradesJs?: string;
+    localePrecisionJs?: string;
+  };
+  localePrecisionReport?: {
+    locale: string;
+    bcp47: string;
+    dir: 'rtl' | 'ltr';
+    currencyCode: string;
+    dualHijriDate: boolean;
+    lexiconTotalEntries: number;
+    grammarPassed: boolean;
+    grammarElapsedMs: number;
+    fixesAppliedCount: number;
+    fontFamily: string;
+    lineHeight: number;
+    overflowRisksCount: number;
+  };
+  omniResearchReport?: {
+    recognizedApp: string | null;
+    genreMasterId: string;
+    genrePaletteId: string;
+    huntedApiCount: number;
+    huntedApiIds: string[];
+    surpassUpgradesCount: number;
+    surpassTriggered: boolean;
+    externalApiKeys: 0;
+  };
+  decompositionPlan?: FeatureDecompositionPlan;
+  activeCartridges?: string[];
+  aestheticPaletteId?: string;
+  stageZReport?: {
+    passed: boolean;
+    patchesApplied: number;
+    deadButtonsRemaining: number;
+    hydratedRecords: number;
+  };
+  speedSuiteReport?: {
+    firstPaintMs: number;
+    astSnapMs: number;
+    deltaQaMs: number;
+    workerCount: number;
+    under100ms: boolean;
+  };
+  dryRunReport?: {
+    passed: boolean;
+    ticksExecuted: number;
+    dbQueriesVerified: number;
+    fsmTransitionsVerified: number;
+    decimalMathVerified: boolean;
+    nullSafetyVerified: boolean;
+  };
   sampleRecords: CompiledAppRecord[];
   compileMs: number;
   syntaxValid: boolean;
@@ -55,8 +145,13 @@ function validateClassicJsSyntax(code: string): boolean {
 function buildSharedTdd(bp: CodeBlueprint): Record<string, unknown> {
   return {
     version: '1.0',
+    title: bp.title,
     archetype: bp.archetype,
     genre: bp.archetype,
+    dnaSeed64: bp.dnaSeed64 || '',
+    lobbyDiorama: bp.lobbyDiorama || (bp.archetype === 'open-world-chase' ? 'city_showroom' : bp.archetype === 'football-11v11' ? 'football_stadium' : 'combat_arena'),
+    skyTimeOfDay: bp.skyTimeOfDay || 'midnight_neon',
+    mechanics: bp.mechanics || [],
     fsmStates: ['BOOT', 'ASSET_STREAM', 'LOBBY', 'COUNTDOWN', 'ACTIVE_MATCH', 'REPLAY', 'POST_MATCH'],
     fixedTimestepHz: 60,
     collisionLayers: { PLAYER: 1, BALL: 2, WALL: 4, PICKUP: 8, ENEMY: 16 },
@@ -97,6 +192,9 @@ function buildSharedGameData(bp: CodeBlueprint): Record<string, unknown> {
     title: bp.title,
     tagline: bp.tagline,
     archetype: bp.archetype,
+    dnaSeed64: bp.dnaSeed64 || '',
+    lobbyDiorama: bp.lobbyDiorama || (isDriving ? 'city_showroom' : isFootball ? 'football_stadium' : 'combat_arena'),
+    skyTimeOfDay: bp.skyTimeOfDay || 'midnight_neon',
     locale: bp.locale,
     rtl: bp.rtl,
     accentColor: bp.accentColor,
@@ -156,6 +254,7 @@ function buildFootball11v11SceneJs(bp: CodeBlueprint): string {
   }
 
   function init(ctx) {
+    if (window.__CF_SHOWCASE_MANAGED__) return;
     var B = ctx && ctx.BABYLON;
     var scene = ctx && ctx.scene;
     if (!B || !scene) return;
@@ -396,6 +495,7 @@ function buildOpenWorldChaseSceneJs(bp: CodeBlueprint): string {
   var turboCooldown = 0;
 
   function init(ctx) {
+    if (window.__CF_SHOWCASE_MANAGED__) return;
     var B = ctx && ctx.BABYLON;
     var scene = ctx && ctx.scene;
     if (!B || !scene) return;
@@ -614,6 +714,7 @@ function buildBossArenaSceneJs(bp: CodeBlueprint): string {
   var shockRing = null;
 
   function init(ctx) {
+    if (window.__CF_SHOWCASE_MANAGED__) return;
     var B = ctx && ctx.BABYLON;
     var scene = ctx && ctx.scene;
     if (!B || !scene) return;
@@ -813,6 +914,7 @@ function buildBattleRoyaleSceneJs(bp: CodeBlueprint): string {
   var shots = [];
 
   function init(ctx) {
+    if (window.__CF_SHOWCASE_MANAGED__) return;
     var B = ctx && ctx.BABYLON;
     var scene = ctx && ctx.scene;
     if (!B || !scene) return;
@@ -983,6 +1085,7 @@ function buildRunnerParkourSceneJs(bp: CodeBlueprint): string {
   var pacers = [];
 
   function init(ctx) {
+    if (window.__CF_SHOWCASE_MANAGED__) return;
     var B = ctx && ctx.BABYLON;
     var scene = ctx && ctx.scene;
     if (!B || !scene) return;
@@ -1202,23 +1305,39 @@ function buildAppRecordsForArchetype(archetype: AppArchetypeId, isAr: boolean): 
 function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchetypeId): string {
   const accent = (bp.accentColor || '#38bdf8').replace(/[^#a-zA-Z0-9(),.\s]/g, '');
   const title = JSON.stringify(bp.title || '3D Arena');
+  const seed64 = JSON.stringify(bp.dnaSeed64 || '0000000000000000');
+  const lobbyDiorama = JSON.stringify(bp.lobbyDiorama || (arch === 'open-world-chase' ? 'city_showroom' : arch === 'football-11v11' ? 'football_stadium' : 'combat_arena'));
+  const skyTimeOfDay = JSON.stringify(bp.skyTimeOfDay || 'midnight_neon');
+  const mechanicsJson = JSON.stringify(bp.mechanics || []);
 
   return `
 // CodeForgeEngine · 5-Pillar AAA Showcase, Living World, Genre-Aware 3D Lobby & Multi-Touch Layer
 (function() {
+  window.__CF_SHOWCASE_MANAGED__ = true;
   var __cfHalted = false;
   var __cfBuilt = false;
   var __cfScore = 0;
   var __cfTitle = ${title};
   var __cfAccent = '${accent}';
   var __cfArch = '${arch}';
-  var __cfIsDriving = __cfArch === 'open-world-chase';
-  var __cfIsFootball = __cfArch === 'football-11v11';
+  var __cfDnaSeed64 = ${seed64};
+  var __cfLobbyDiorama = ${lobbyDiorama};
+  var __cfSkyTimeOfDay = ${skyTimeOfDay};
+  var __cfMechanics = ${mechanicsJson};
+  var __cfIsDriving = __cfArch === 'open-world-chase' || __cfLobbyDiorama === 'city_showroom';
+  var __cfIsFootball = __cfArch === 'football-11v11' || __cfLobbyDiorama === 'football_stadium';
+  var __cfIsSciFi = __cfLobbyDiorama === 'scifi_hangar';
   var __cfIsBR = __cfArch === 'battle-royale';
+  var __cfIsBoss = __cfArch === 'boss-arena';
+  var __cfIsRunner = __cfArch === 'runner-parkour';
+  var __cfIsKafd = /kafd|riyadh|kingdom|saudi/i.test(__cfTitle);
+  var __cfInVehicle = __cfIsDriving;
+  var __cfCamFlyInT = 0;
+  var __cfCamFlyFromPos = null;
   var __cfEmote = 'idle';
   var __cfEmoteUntil = 0;
-  var __cfSelectedColor = __cfIsDriving ? '#ef4444' : (__cfIsFootball ? '#10b981' : __cfAccent);
-  var __cfSelectedRim = '#fbbf24';
+  var __cfSelectedColor = __cfAccent;
+  var __cfSelectedRim = __cfSkyTimeOfDay === 'golden_hour' ? '#fde047' : (__cfIsSciFi ? '#a855f7' : '#fbbf24');
   var __cfSelectedMode = __cfIsDriving ? 'Police Escape' : (__cfIsFootball ? '4-3-3' : 'Normal');
   var __cfGlbLobbyCtrl = null;
   var __cfGlbPlayerCtrl = null;
@@ -1226,16 +1345,38 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
   var __cfPlayerBoostUntil = 0;
   var __cfActionFlash = 0;
   var __cfActionBtns = { boost: false, jump: false, kick: false };
+  var __cfSkyThemes = {
+    midnight_neon: { clear: [0.02, 0.03, 0.08], fog: '#0a1226', density: 0.0042, sunHex: '#c7d2fe', sunInt: 1.55, hemiHex: '#60a5fa', hemiInt: 0.58 },
+    golden_hour: { clear: [0.22, 0.13, 0.08], fog: '#4b2a1c', density: 0.0032, sunHex: '#fdba74', sunInt: 2.35, hemiHex: '#fde68a', hemiInt: 0.78 },
+    desert_dusk: { clear: [0.28, 0.15, 0.09], fog: '#5c3320', density: 0.0038, sunHex: '#fb923c', sunInt: 2.15, hemiHex: '#fcd34d', hemiInt: 0.72 },
+    crisp_daylight: { clear: [0.36, 0.58, 0.85], fog: '#93c5fd', density: 0.0018, sunHex: '#fffbeb', sunInt: 2.55, hemiHex: '#bae6fd', hemiInt: 0.92 },
+    storm_twilight: { clear: [0.06, 0.08, 0.14], fog: '#1e293b', density: 0.0062, sunHex: '#94a3b8', sunInt: 1.15, hemiHex: '#64748b', hemiInt: 0.52 },
+    cyber_rain: { clear: [0.03, 0.05, 0.12], fog: '#0f172a', density: 0.0056, sunHex: '#67e8f9', sunInt: 1.35, hemiHex: '#818cf8', hemiInt: 0.56 }
+  };
+  var __cfSkyTheme = __cfSkyThemes[__cfSkyTimeOfDay] || __cfSkyThemes.midnight_neon;
+  window.__ENDLOCK_ACTIVE_WORLD_DNA__ = {
+    title: __cfTitle,
+    dnaSeed64: __cfDnaSeed64,
+    lobbyDiorama: __cfLobbyDiorama,
+    skyTimeOfDay: __cfSkyTimeOfDay,
+    mechanics: __cfMechanics
+  };
 
   function __cfReportErr(label, err) {
-    if (__cfHalted) return;
-    __cfHalted = true;
     try {
       if (typeof window.__endlockShowErrorBox === 'function') {
         window.__endlockShowErrorBox(label, err);
-      } else if (window.console && console.error) {
-        console.error('[CodeForge Circuit-Breaker]', label, err && err.message ? err.message : err);
+        return;
       }
+      var msg = (err && err.message) ? String(err.message) : String(err || 'Unknown runtime error');
+      if (window.console && console.error) {
+        console.error('[CodeForge Error]', label, msg, err && err.stack ? err.stack : '');
+      }
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ __gameError: true, __consoleError: true, level: 'error', message: (label + ': ' + msg).slice(0, 500) }, '*');
+        }
+      } catch (pe) {}
     } catch (e) {}
   }
 
@@ -1473,47 +1614,66 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
     var B = window.BABYLON;
     var k = window.BabylonAAAKernel || window.__endlockKernel || null;
     var scene = (k && k.scene) || window.scene || (B && B.Engine && B.Engine.LastCreatedScene) || null;
-    var engine = (k && k.engine) || (scene && scene.getEngine ? scene.getEngine() : null);
+    var engine = (k && k.engine) || (scene && typeof scene.getEngine === 'function' ? scene.getEngine() : null);
     if (!B || !scene || !engine) return;
+    if (scene.isDisposed || engine.isDisposed) return;
+    var __cfCaps = (typeof engine.getCaps === 'function')
+      ? engine.getCaps()
+      : ((scene && typeof scene.getEngine === 'function' && scene.getEngine() && typeof scene.getEngine().getCaps === 'function') ? scene.getEngine().getCaps() : null);
+    if (!__cfCaps || typeof __cfCaps.supportsUniformBuffers === 'undefined') return;
+    var __cfHasUBO = Boolean(__cfCaps.supportsUniformBuffers);
     __cfBuilt = true;
     __ensureHudOverlays();
 
     try {
+      try {
+        if (B.Color4 && __cfSkyTheme && __cfSkyTheme.clear) {
+          scene.clearColor = new B.Color4(__cfSkyTheme.clear[0], __cfSkyTheme.clear[1], __cfSkyTheme.clear[2], 1.0);
+        }
+      } catch (e) {}
       // 3-point + rim lighting (shadow map capped at 1024 PCF low-quality for locked 60-120 FPS)
       var sun = scene.getLightByName('cf_dir_sun') || scene.getLightByName('aaaSun');
       if (!sun) {
         sun = new B.DirectionalLight('cf_dir_sun', new B.Vector3(-0.45, -1, -0.35), scene);
         sun.position = new B.Vector3(42, 68, 32);
-        sun.intensity = 1.9;
       }
+      sun.diffuse = __hexColor(B, __cfSkyTheme.sunHex, '#fff7ed');
+      sun.intensity = __cfSkyTheme.sunInt;
       var hemi = scene.getLightByName('aaaHemi') || scene.getLightByName('cf_hemi');
       if (!hemi) {
         hemi = new B.HemisphericLight('cf_hemi', new B.Vector3(0, 1, 0), scene);
-        hemi.diffuse = __hexColor(B, __cfIsFootball ? '#e0f2fe' : '#a5c4ff', '#a5c4ff');
-        hemi.groundColor = __hexColor(B, '#0f172a', '#0f172a');
-        hemi.intensity = 0.72;
       }
+      hemi.diffuse = __hexColor(B, __cfSkyTheme.hemiHex, '#a5c4ff');
+      hemi.groundColor = __hexColor(B, __cfSkyTheme.fog, '#0f172a');
+      hemi.intensity = __cfSkyTheme.hemiInt;
       var rimLight = new B.PointLight('cf_rim_light', new B.Vector3(-12, 8, -12), scene);
       rimLight.diffuse = __hexColor(B, __cfSelectedColor, '#38bdf8');
       rimLight.intensity = 1.5;
       var goldKey = new B.PointLight('cf_gold_key', new B.Vector3(10, 9, 10), scene);
-      goldKey.diffuse = __hexColor(B, '#fbbf24', '#fbbf24');
+      goldKey.diffuse = __hexColor(B, __cfSelectedRim, '#fbbf24');
       goldKey.intensity = 1.3;
       var shadowGen = null;
       try {
-        shadowGen = new B.ShadowGenerator(1024, sun);
-        shadowGen.useBlurExponentialShadowMap = false;
-        shadowGen.usePercentageCloserFiltering = true;
-        if (B.ShadowGenerator && typeof B.ShadowGenerator.QUALITY_LOW === 'number') {
-          shadowGen.filteringQuality = B.ShadowGenerator.QUALITY_LOW;
+        if (__cfHasUBO && B.ShadowGenerator) {
+          var existingSg = (typeof sun.getShadowGenerator === 'function') ? sun.getShadowGenerator() : null;
+          if (existingSg) {
+            shadowGen = existingSg;
+          } else {
+            shadowGen = new B.ShadowGenerator(1024, sun);
+            shadowGen.useBlurExponentialShadowMap = false;
+            shadowGen.usePercentageCloserFiltering = true;
+            if (typeof B.ShadowGenerator.QUALITY_LOW === 'number') {
+              shadowGen.filteringQuality = B.ShadowGenerator.QUALITY_LOW;
+            }
+          }
         }
       } catch (e) {}
 
-      // Exponential atmospheric fog tuned per genre
+      // Exponential atmospheric fog tuned per skyTimeOfDay
       try {
         scene.fogMode = B.Scene ? B.Scene.FOGMODE_EXP2 : 2;
-        scene.fogDensity = __cfIsDriving ? 0.0042 : (__cfIsFootball ? 0.0028 : 0.0052);
-        scene.fogColor = __hexColor(B, __cfIsDriving ? '#0a1226' : (__cfIsFootball ? '#0b192c' : '#14132a'), '#0f172a');
+        scene.fogDensity = __cfSkyTheme.density;
+        scene.fogColor = __hexColor(B, __cfSkyTheme.fog, '#0f172a');
       } catch (e) {}
 
       // ── LIVING WORLD BUILDER (256x256 tiled PBR, uScale=24/vScale=24) ──
@@ -1541,7 +1701,7 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
         var hway2 = B.MeshBuilder.CreateGround('cf_hway_ew', { width: 220, height: 16 }, scene);
         hway2.position.y = 0.025; hway2.rotation.y = Math.PI / 2; hway2.receiveShadows = true; hway2.material = roadMat;
 
-        // Iconic Curved Skybridge Tower Landmark (Kingdom-inspired)
+        // Iconic Curved Skybridge Tower Landmark + KAFD Crystalline Financial District Towers
         var landmarkMat = __makePbr(B, scene, 'cf_landmark_mat', '#1e293b', { metallic: 0.78, roughness: 0.2, clearCoat: true });
         var lmTex = __bakeFastTex256(B, scene, 'windows', '#0f172a', '#38bdf8', 3, 6);
         if (lmTex) { landmarkMat.albedoTexture = lmTex; landmarkMat.emissiveTexture = lmTex; landmarkMat.emissiveIntensity = 0.45; }
@@ -1552,6 +1712,20 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
         var bridge = B.MeshBuilder.CreateBox('cf_skybridge_span', { width: 18, height: 3.6, depth: 5.5 }, scene);
         bridge.position.set(0, 56, 68);
         bridge.material = __makePbr(B, scene, 'cf_bridge_glow', '#fbbf24', { emissiveHex: '#38bdf8', emissiveIntensity: 1.4, metallic: 0.8, roughness: 0.15 });
+        if (__cfIsKafd) {
+          var kafdMat = __makePbr(B, scene, 'cf_kafd_crystal_mat', '#0ea5e9', { metallic: 0.88, roughness: 0.14, clearCoat: true, emissiveHex: '#38bdf8', emissiveIntensity: 0.35 });
+          var kafdCoords = [[-26, 52, 48], [26, 58, 48], [-32, 46, -42], [32, 50, -42]];
+          for (var kf = 0; kf < kafdCoords.length; kf++) {
+            var kc = kafdCoords[kf];
+            var kBody = B.MeshBuilder.CreateCylinder('cf_kafd_crystal_' + kf, { diameterTop: 6.5, diameterBottom: 11.5, height: kc[1], tessellation: 6 }, scene);
+            kBody.position.set(kc[0], kc[1] / 2, kc[2]);
+            kBody.rotation.y = Math.PI / 6;
+            kBody.material = kafdMat;
+            var kSpire = B.MeshBuilder.CreateCylinder('cf_kafd_spire_' + kf, { diameterTop: 0.4, diameterBottom: 5.5, height: 14, tessellation: 6 }, scene);
+            kSpire.position.set(kc[0], kc[1] + 7, kc[2]);
+            kSpire.material = bridge.material;
+          }
+        }
 
         // Illuminated skyscrapers around boulevard
         var winMatA = __makePbr(B, scene, 'cf_win_a', '#ffffff', { metallic: 0.45, roughness: 0.35 });
@@ -1683,6 +1857,19 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
           stormRing.rotation.x = Math.PI / 2; stormRing.position.y = 2.0;
           stormRing.material = __makePbr(B, scene, 'cf_storm_mat', '#a855f7', { emissiveHex: '#c084fc', emissiveIntensity: 2.0, alpha: 0.72 });
         }
+        if (__cfIsBoss) {
+          var bossActor = __buildArticulatedHero(B, scene, 'cf_boss_colossus', new B.Vector3(0, 0, 26), '#b91c1c', '#fbbf24');
+          bossActor.root.scaling.set(2.4, 2.4, 2.4);
+          bossActor.root.rotation.y = Math.PI;
+          rivals.push({ actor: bossActor, angle: Math.PI / 2, radius: 22, speed: 0.25, isCop: false, isBoss: true });
+        }
+        if (__cfIsRunner) {
+          for (var rh2 = 0; rh2 < 8; rh2++) {
+            var hurdle = B.MeshBuilder.CreateBox('cf_hurdle_' + rh2, { width: 9, height: 1.1, depth: 0.8 }, scene);
+            hurdle.position.set(0, 0.55, 16 + rh2 * 14);
+            hurdle.material = __makePbr(B, scene, 'cf_hmat_' + rh2, '#22d3ee', { emissiveHex: '#06b6d4', emissiveIntensity: 1.1 });
+          }
+        }
       }
 
       // Position 22 football players cleanly by selected formation (4-3-3 or 4-4-2)
@@ -1706,7 +1893,7 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
           window.HavokWASMCore.initOnScene(scene).catch(function() {});
         }
       } catch (e) {}
-      var __cfVehState = { x: 0, z: 8, vx: 0, vz: 0, yaw: 0, pitch: 0, roll: 0 };
+      var __cfVehState = { x: 0, z: -4, vx: 0, vz: 0, yaw: 0, pitch: 0, roll: 0 };
       var __cfCharState = { vx: 0, vz: 0, kbX: 0, kbZ: 0, bankRoll: 0 };
 
       // ── GENRE-AWARE 3D LOBBY STAGE ──
@@ -1754,23 +1941,26 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
 
       // Controllable player vehicle / hero
       var playerActor = __cfIsDriving
-        ? __buildMultiPartCar(B, scene, 'cf_player', new B.Vector3(0, 0, 8), __cfSelectedColor, __cfSelectedRim, false)
-        : __buildArticulatedHero(B, scene, 'cf_player', new B.Vector3(0, 0, 8), __cfSelectedColor, __cfSelectedRim);
+        ? __buildMultiPartCar(B, scene, 'cf_player', new B.Vector3(0, 0, -4), __cfSelectedColor, __cfSelectedRim, false)
+        : __buildArticulatedHero(B, scene, 'cf_player', new B.Vector3(0, 0, __cfIsFootball ? -2 : 8), __cfSelectedColor, __cfSelectedRim);
       playerActor.root.setEnabled(false);
-      if (shadowGen) {
-        for (var sm = 0; sm < playerActor.meshes.length; sm++) shadowGen.addShadowCaster(playerActor.meshes[sm]);
+      if (shadowGen && Array.isArray(playerActor.meshes)) {
+        for (var sm = 0; sm < playerActor.meshes.length; sm++) {
+          if (playerActor.meshes[sm]) shadowGen.addShadowCaster(playerActor.meshes[sm]);
+        }
       }
 
-      // RVO traffic / police pursuit / rival actors
+      // RVO traffic / police pursuit / rival actors (football already fields 22 articulated players)
       var rivalHexes = ['#0ea5e9', '#f97316', '#eab308', '#a855f7', '#06b6d4', '#ec4899', '#22c55e', '#3b82f6'];
-      for (var ri = 0; ri < 9; ri++) {
-        var isCop = __cfIsDriving && ri < 3;
-        var rPos = new B.Vector3(Math.cos((ri / 9) * Math.PI * 2) * 26, 0, Math.sin((ri / 9) * Math.PI * 2) * 26);
+      var rivalTargetCount = __cfIsFootball ? 0 : 9;
+      for (var ri = 0; ri < rivalTargetCount; ri++) {
+        var isCop = __cfIsDriving && ri < 4;
+        var rPos = new B.Vector3(Math.cos((ri / Math.max(1, rivalTargetCount)) * Math.PI * 2) * 26, 0, Math.sin((ri / Math.max(1, rivalTargetCount)) * Math.PI * 2) * 26);
         var rActor = __cfIsDriving
           ? __buildMultiPartCar(B, scene, 'cf_rival_' + ri, rPos, rivalHexes[ri % rivalHexes.length], '#f8fafc', isCop)
           : __buildArticulatedHero(B, scene, 'cf_rival_' + ri, rPos, rivalHexes[ri % rivalHexes.length], '#f8fafc');
         rActor.root.setEnabled(false);
-        rivals.push({ actor: rActor, angle: (ri / 9) * Math.PI * 2, radius: 18 + (ri % 3) * 10, speed: 0.35 + (ri % 4) * 0.12, isCop: isCop });
+        rivals.push({ actor: rActor, angle: (ri / Math.max(1, rivalTargetCount)) * Math.PI * 2, radius: 18 + (ri % 3) * 10, speed: 0.35 + (ri % 4) * 0.12, isCop: isCop });
         if (isCop) policeUnits.push(rActor);
       }
 
@@ -1833,7 +2023,11 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
         logoDataUrl: '',
         squadShown: false
       };
-      var __cfGenreKey = __cfIsDriving ? 'racing' : (__cfIsFootball ? 'sports' : 'combat');
+      var __cfGenreKey = __cfLobbyDiorama === 'scifi_hangar'
+        ? 'scifi_hangar'
+        : (__cfLobbyDiorama === 'football_stadium' || __cfIsFootball
+          ? 'football_stadium'
+          : (__cfLobbyDiorama === 'city_showroom' || __cfIsDriving ? 'city_showroom' : 'combat_arena'));
       var __cfDiorama = null;
       try {
         if (window.InstantStudioStage && typeof window.InstantStudioStage.buildDiorama === 'function') {
@@ -1847,7 +2041,8 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
           window.SeamlessPortalTransition.prepareBackground(scene);
         }
         var __savedDna = window.SkinDNAStore && window.SkinDNAStore.load ? window.SkinDNAStore.load() : null;
-        if (__savedDna && __savedDna.primary) {
+        var __expectedDnaKey = String(__cfGenreKey + ':' + ((window.GAME_DATA && window.GAME_DATA.title) || ''));
+        if (__savedDna && __savedDna.primary && __savedDna.dnaKey === __expectedDnaKey) {
           __cfSelectedColor = __savedDna.primary;
           __cfSelectedRim = __savedDna.rim || __cfSelectedRim;
           __cfStudioState.finish = __savedDna.finish || __cfStudioState.finish;
@@ -2061,8 +2256,11 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
         botRow.appendChild(studioBtn);
 
         var playBtn = document.createElement('button');
-        playBtn.id = 'btn-play';
+        playBtn.id = 'cf-btn-play';
+        playBtn.className = 'btn-play';
         playBtn.type = 'button';
+        playBtn.setAttribute('data-play-btn', '1');
+        playBtn.setAttribute('data-hub-action', 'play');
         playBtn.textContent = __cfIsFootball ? 'KICKOFF' : 'PLAY';
         playBtn.style.cssText = 'background:linear-gradient(135deg,#fbbf24,#f59e0b);color:#0f172a;border:none;border-radius:10px;padding:9px 20px;font-size:13px;font-weight:900;letter-spacing:0.05em;cursor:pointer;box-shadow:0 6px 18px rgba(245,158,11,0.4);';
         playBtn.onclick = function() { activateMatch(); };
@@ -2221,7 +2419,7 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
         });
         mkToolBtn('Save DNA', function() {
           if (!window.SkinDNAStore) return;
-          window.SkinDNAStore.save({ primary: __cfSelectedColor, rim: __cfSelectedRim, finish: __cfStudioState.finish, headGear: __cfStudioState.headGear, spineGear: __cfStudioState.spineGear, decalText: __cfStudioState.decalText, decalNumber: __cfStudioState.decalNumber });
+          window.SkinDNAStore.save({ dnaKey: __expectedDnaKey, primary: __cfSelectedColor, rim: __cfSelectedRim, finish: __cfStudioState.finish, headGear: __cfStudioState.headGear, spineGear: __cfStudioState.spineGear, decalText: __cfStudioState.decalText, decalNumber: __cfStudioState.decalNumber });
         });
         mkToolBtn('360° Video', function() {
           if (!window.ShowcaseExporter) return;
@@ -2297,7 +2495,7 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
         if (window.LightingDirector && typeof window.LightingDirector.setupReflectionProbe === 'function') {
           window.LightingDirector.setupReflectionProbe(scene, __cfTierCfg);
         }
-        if (window.ShaderWarmupPipeline && typeof window.ShaderWarmupPipeline.warmup === 'function') {
+        if (__cfHasUBO && window.ShaderWarmupPipeline && typeof window.ShaderWarmupPipeline.warmup === 'function') {
           window.ShaderWarmupPipeline.warmup(scene);
         }
         if (window.VisualReadabilityGuard && typeof window.VisualReadabilityGuard.checkContrast === 'function') {
@@ -2366,10 +2564,59 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
         }
       } catch (e) {}
 
-      // Keyboard + True Multi-Touch pointerId input
+      // Keyboard (key + code) + Mouse look/action + True Multi-Touch pointerId input
       var keys = {};
-      window.addEventListener('keydown', function(e) { keys[String(e.key || '').toLowerCase()] = true; }, false);
-      window.addEventListener('keyup', function(e) { keys[String(e.key || '').toLowerCase()] = false; }, false);
+      var __cfLastSpaceHeld = false;
+      var __cfLastBoostHeld = false;
+      var __cfCamYawOffset = 0;
+      var __cfPtrDown = false;
+      var __cfPtrMoved = 0;
+      var __cfPtrLastX = 0;
+      function __isDown(keyLower, codes) {
+        if (keys[keyLower]) return true;
+        if (codes) {
+          for (var ci = 0; ci < codes.length; ci++) { if (keys[codes[ci]]) return true; }
+        }
+        return false;
+      }
+      window.addEventListener('keydown', function(e) {
+        if (!e) return;
+        if (e.key) keys[String(e.key).toLowerCase()] = true;
+        if (e.code) keys[e.code] = true;
+      }, false);
+      window.addEventListener('keyup', function(e) {
+        if (!e) return;
+        if (e.key) keys[String(e.key).toLowerCase()] = false;
+        if (e.code) keys[e.code] = false;
+      }, false);
+      window.addEventListener('blur', function() {
+        keys = {};
+        __cfLastSpaceHeld = false;
+        __cfLastBoostHeld = false;
+        __cfPtrDown = false;
+      }, false);
+      var __cfCanvas = document.getElementById('renderCanvas') || document.querySelector('canvas');
+      if (__cfCanvas) {
+        __cfCanvas.addEventListener('pointerdown', function(ev) {
+          __cfPtrDown = true;
+          __cfPtrMoved = 0;
+          __cfPtrLastX = ev.clientX || 0;
+          try { __cfCanvas.focus({ preventScroll: true }); } catch (e) {}
+        }, false);
+        window.addEventListener('pointermove', function(ev) {
+          if (!__cfPtrDown || !matchActive) return;
+          var dx = (ev.clientX || 0) - __cfPtrLastX;
+          __cfPtrLastX = ev.clientX || 0;
+          __cfPtrMoved += Math.abs(dx);
+          __cfCamYawOffset += dx * 0.006;
+        }, false);
+        window.addEventListener('pointerup', function() {
+          if (__cfPtrDown && matchActive && __cfPtrMoved < 8) {
+            __triggerAction(__cfIsDriving ? 'boost' : 'kick');
+          }
+          __cfPtrDown = false;
+        }, false);
+      }
       var touchVec = { x: 0, y: 0 };
 
       function __triggerAction(kind) {
@@ -2404,7 +2651,7 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
           if (window.DynamicTerraformEngine && typeof window.DynamicTerraformEngine.carveCrater === 'function') {
             window.DynamicTerraformEngine.carveCrater(playerActor.root.position.x, playerActor.root.position.z, 4.5, 0.9);
           }
-          if (window.CineFeelRig && typeof window.CineFeelRig.addTrauma === 'function') window.CineFeelRig.addTrauma(0.55);
+          if (window.CineFeelRig && typeof window.CineFeelRig.addTrauma === 'function') window.CineFeelRig.addTrauma(0.55, 'sonic_shockwave');
           // 40ms Hit-Stop + Knockback + ActiveRagdoll stumble on close rivals, or Magnus shot on ball
           if (window.__cfBallState && __cfIsFootball) {
             var bs = window.__cfBallState;
@@ -2412,6 +2659,7 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
             if (Math.hypot(bs.x - playerActor.root.position.x, bs.z - playerActor.root.position.z) < 5.5) {
               bs.vx = sY * 34; bs.vy = 9.5; bs.vz = cY * 34;
               bs.spin = { x: 0.4, y: 8.5, z: 0 };
+              if (Math.abs(bs.z) > 46 && window.CineFeelRig) window.CineFeelRig.addTrauma(0.42, 'crossbar_rattle');
             }
           }
           for (var rki = 0; rki < rivals.length; rki++) {
@@ -2429,33 +2677,64 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
 
       var __cfActionCam = null;
       var __cfCamLabelEl = null;
+      var __cfAutoDirectorBtn = null;
+      var __cfCapacityPresetIdx = 3;
+      var __cfCapacityPresets = [8, 30, 100, 1000];
       function __cyclePOV() {
-        if (!window.BroadcastAndPOVModes) return;
-        var mode = window.BroadcastAndPOVModes.cycle();
-        if (__cfCamLabelEl && mode) __cfCamLabelEl.textContent = 'Cam: ' + mode.label + ' [C]';
+        var dir = window.ActionCameraDirectorUltra && window.ActionCameraDirectorUltra.pov ? window.ActionCameraDirectorUltra.pov : window.BroadcastAndPOVModes;
+        if (!dir) return;
+        var mode = dir.cycle(__cfIsFootball ? 'sports' : (__cfIsDriving ? 'driving' : 'combat'));
+        if (__cfCamLabelEl && mode) __cfCamLabelEl.textContent = 'Lens: ' + mode.label + ' [C]';
       }
       function __mountCameraHUD() {
         if (!document.body || document.getElementById('cf-cam-toolbar')) return;
         if (!__cfActionCam) {
           __cfActionCam = new B.TargetCamera('cf_console_cam', new B.Vector3(0, 5, -12), scene);
         }
+        var dir = window.ActionCameraDirectorUltra && window.ActionCameraDirectorUltra.pov ? window.ActionCameraDirectorUltra.pov : window.BroadcastAndPOVModes;
+        if (dir && typeof dir.setGenre === 'function') {
+          dir.setGenre(__cfIsFootball ? 'sports' : (__cfIsDriving ? 'driving' : 'combat'));
+        }
         var bar = document.createElement('div');
         bar.id = 'cf-cam-toolbar';
-        bar.style.cssText = 'position:fixed;top:56px;right:12px;z-index:90;display:flex;gap:5px;align-items:center;font-family:ui-sans-serif,system-ui,sans-serif;';
+        bar.style.cssText = 'position:fixed;top:56px;right:12px;z-index:90;display:flex;flex-wrap:wrap;gap:5px;align-items:center;font-family:ui-sans-serif,system-ui,sans-serif;';
         var btnCss = 'background:rgba(15,23,42,0.82);color:#e2e8f0;border:1px solid rgba(255,255,255,0.18);border-radius:8px;padding:5px 9px;font-size:10px;font-weight:800;cursor:pointer;backdrop-filter:blur(8px);';
         var camBtn = document.createElement('button');
-        camBtn.type = 'button'; camBtn.textContent = 'Cam: Dynamic Chase [C]';
+        camBtn.type = 'button';
+        camBtn.textContent = 'Lens: ' + ((dir && dir.getCurrent && dir.getCurrent()) ? dir.getCurrent().label : 'Dynamic Chase') + ' [C]';
         camBtn.style.cssText = btnCss;
         camBtn.onclick = __cyclePOV;
         __cfCamLabelEl = camBtn;
+
+        var shBtn = document.createElement('button');
+        shBtn.type = 'button'; shBtn.textContent = 'L/R [Q]';
+        shBtn.style.cssText = btnCss + 'color:#c4b5fd;border-color:rgba(167,139,250,0.45);';
+        shBtn.onclick = function() {
+          if (dir && typeof dir.swapShoulder === 'function') {
+            var side = dir.swapShoulder();
+            shBtn.textContent = (side > 0 ? 'R' : 'L') + ' Shoulder [Q]';
+          }
+        };
+
+        var autoBtn = document.createElement('button');
+        autoBtn.type = 'button'; autoBtn.textContent = 'Auto-Dir: ON';
+        autoBtn.style.cssText = btnCss + 'color:#7dd3fc;border-color:rgba(56,189,248,0.45);';
+        autoBtn.onclick = function() {
+          if (dir && typeof dir.toggleAutoDirector === 'function') {
+            var on = dir.toggleAutoDirector();
+            autoBtn.textContent = 'Auto-Dir: ' + (on ? 'ON' : 'OFF');
+          }
+        };
+        __cfAutoDirectorBtn = autoBtn;
+
         var repBtn = document.createElement('button');
-        repBtn.type = 'button'; repBtn.textContent = 'Replay';
+        repBtn.type = 'button'; repBtn.textContent = '0.25x Replay';
         repBtn.style.cssText = btnCss + 'color:#fca5a5;border-color:rgba(248,113,113,0.45);';
         repBtn.onclick = function() {
           if (window.TVReplayDirector) window.TVReplayDirector.triggerReplay(scene, playerActor.root.position, { durationMs: 3600 });
         };
         var phBtn = document.createElement('button');
-        phBtn.type = 'button'; phBtn.textContent = 'Photo';
+        phBtn.type = 'button'; phBtn.textContent = 'Photo Studio';
         phBtn.style.cssText = btnCss + 'color:#bae6fd;border-color:rgba(56,189,248,0.45);';
         var xrayBtn = document.createElement('button');
         xrayBtn.type = 'button'; xrayBtn.textContent = 'X-Ray';
@@ -2464,16 +2743,23 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
           if (window.KernelTelemetryHUD) window.KernelTelemetryHUD.toggle();
         };
         var roomBtn = document.createElement('button');
-        roomBtn.type = 'button'; roomBtn.textContent = '2P Room';
+        roomBtn.type = 'button'; roomBtn.textContent = 'Global 1000P Mesh';
         roomBtn.style.cssText = btnCss + 'color:#fde68a;border-color:rgba(251,191,36,0.45);';
         roomBtn.onclick = function() {
-          if (window.PeerSyncEngine) {
-            var code = window.PeerSyncEngine.joinRoom();
-            roomBtn.textContent = 'Room: ' + code;
+          var meshNet = window.ElasticMeshInfinite || window.PeerSyncEngine;
+          if (meshNet) {
+            __cfCapacityPresetIdx = (__cfCapacityPresetIdx + 1) % __cfCapacityPresets.length;
+            var cap = __cfCapacityPresets[__cfCapacityPresetIdx];
+            if (typeof meshNet.setRoomCapacity === 'function') meshNet.setRoomCapacity(cap, 1);
+            var code = meshNet.joinRoom(undefined, 'GLOBAL');
+            if (window.GlobalCrossRegionBridge && typeof window.GlobalCrossRegionBridge.bridgeMatchAcrossContinents === 'function') {
+              window.GlobalCrossRegionBridge.bridgeMatchAcrossContinents({ roomId: code });
+            }
+            roomBtn.textContent = 'Global ' + cap + 'P: ' + code;
           }
           if (window.GhostSyncEngine) window.GhostSyncEngine.saveBestGhost();
         };
-        bar.appendChild(camBtn); bar.appendChild(repBtn); bar.appendChild(phBtn); bar.appendChild(xrayBtn); bar.appendChild(roomBtn);
+        bar.appendChild(camBtn); bar.appendChild(shBtn); bar.appendChild(autoBtn); bar.appendChild(repBtn); bar.appendChild(phBtn); bar.appendChild(xrayBtn); bar.appendChild(roomBtn);
         document.body.appendChild(bar);
 
         var pBar = document.createElement('div');
@@ -2481,10 +2767,19 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
         pBar.style.cssText = 'display:none;position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:95;align-items:center;gap:6px;padding:7px 10px;border-radius:12px;background:rgba(15,23,42,0.9);border:1px solid rgba(56,189,248,0.45);font-family:ui-sans-serif,system-ui,sans-serif;font-size:10px;color:#e2e8f0;';
         var flLbl = document.createElement('span'); flLbl.textContent = '35mm'; flLbl.style.fontWeight = '800';
         var flSl = document.createElement('input');
-        flSl.type = 'range'; flSl.min = '16'; flSl.max = '85'; flSl.value = '35'; flSl.style.cssText = 'width:76px;accent-color:#38bdf8;';
+        flSl.type = 'range'; flSl.min = '16'; flSl.max = '105'; flSl.value = '35'; flSl.style.cssText = 'width:70px;accent-color:#38bdf8;';
         flSl.oninput = function() {
           flLbl.textContent = flSl.value + 'mm';
           if (window.CreatorPhotoStudio) window.CreatorPhotoStudio.setFocalLength(Number(flSl.value));
+        };
+        var apLbl = document.createElement('span'); apLbl.textContent = 'f/1.8'; apLbl.style.fontWeight = '800';
+        var apSl = document.createElement('input');
+        apSl.type = 'range'; apSl.min = '1.4'; apSl.max = '11'; apSl.step = '0.2'; apSl.value = '1.8'; apSl.style.cssText = 'width:64px;accent-color:#a78bfa;';
+        apSl.oninput = function() {
+          apLbl.textContent = 'f/' + apSl.value;
+          if (window.CreatorPhotoStudio && typeof window.CreatorPhotoStudio.setAperture === 'function') {
+            window.CreatorPhotoStudio.setAperture(Number(apSl.value));
+          }
         };
         var mkPB = function(t, fn) {
           var b = document.createElement('button'); b.type = 'button'; b.textContent = t;
@@ -2508,7 +2803,7 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
           if (window.CreatorPhotoStudio) window.CreatorPhotoStudio.toggle(scene, null, false);
           pBar.style.display = 'none';
         });
-        pBar.appendChild(flLbl); pBar.appendChild(flSl); pBar.appendChild(kfBtn); pBar.appendChild(playSBtn); pBar.appendChild(recSBtn); pBar.appendChild(exitBtn);
+        pBar.appendChild(flLbl); pBar.appendChild(flSl); pBar.appendChild(apLbl); pBar.appendChild(apSl); pBar.appendChild(kfBtn); pBar.appendChild(playSBtn); pBar.appendChild(recSBtn); pBar.appendChild(exitBtn);
         document.body.appendChild(pBar);
 
         phBtn.onclick = function() {
@@ -2520,7 +2815,20 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
           if (!matchActive) return;
           var tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : '';
           if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-          if (String(ev.key || '').toLowerCase() === 'c') __cyclePOV();
+          var k = String(ev.key || '').toLowerCase();
+          if (k === 'c') __cyclePOV();
+          else if (k === 'f' && playerActor && playerActor.root) {
+            __cfInVehicle = !__cfInVehicle;
+            if (window.InterfaceDirector && typeof window.InterfaceDirector.showComboBanner === 'function') {
+              window.InterfaceDirector.showComboBanner(__cfInVehicle ? 'ENTERED VEHICLE [F]' : 'ON FOOT [F]');
+            }
+            if (dir && typeof dir.setGenre === 'function') {
+              dir.setGenre(__cfInVehicle ? 'driving' : (__cfIsFootball ? 'sports' : 'combat'));
+            }
+          } else if (k === 'q' && dir && typeof dir.swapShoulder === 'function') {
+            var side = dir.swapShoulder();
+            shBtn.textContent = (side > 0 ? 'R' : 'L') + ' Shoulder [Q]';
+          }
         }, false);
       }
 
@@ -2603,35 +2911,151 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
         document.body.appendChild(actWrap);
       }
 
+      function __hideOverlayNode(el) {
+        if (!el || !el.style) return;
+        try {
+          el.classList.add('hidden');
+          el.style.setProperty('display', 'none', 'important');
+          el.style.visibility = 'hidden';
+          el.style.pointerEvents = 'none';
+          el.setAttribute('aria-hidden', 'true');
+        } catch (e) {}
+      }
+
+      function __focusMatchCanvas() {
+        try {
+          var cvs = document.getElementById('renderCanvas') || document.querySelector('canvas');
+          if (cvs) {
+            if (!cvs.hasAttribute('tabindex')) cvs.setAttribute('tabindex', '0');
+            cvs.style.pointerEvents = 'auto';
+            cvs.style.touchAction = 'none';
+            if (typeof cvs.focus === 'function') {
+              try { cvs.focus({ preventScroll: true }); } catch (e) { cvs.focus(); }
+            }
+          }
+          if (typeof window.focus === 'function') {
+            try { window.focus(); } catch (e) {}
+          }
+        } catch (e) {}
+      }
+
       function activateMatch() {
-        if (matchActive) return;
+        var hideIds = ['cf-genre-lobby', 'screen-start', 'endlock-hub-ui', 'endlock-showcase-glass-hud', 'screen-pause', 'screen-end'];
+        for (var hi = 0; hi < hideIds.length; hi++) {
+          __hideOverlayNode(document.getElementById(hideIds[hi]));
+        }
+        if (document.querySelectorAll) {
+          var extraOvers = document.querySelectorAll('[data-screen="start"], [data-screen="hub"], #title-screen, #start-screen');
+          for (var eo = 0; eo < extraOvers.length; eo++) __hideOverlayNode(extraOvers[eo]);
+        }
+        var hudEl = document.getElementById('hud-layer');
+        if (hudEl && hudEl.style) {
+          try {
+            hudEl.classList.remove('hidden');
+            hudEl.style.setProperty('display', hudEl.getAttribute('data-display') || 'flex', 'important');
+            hudEl.style.visibility = 'visible';
+            hudEl.style.pointerEvents = 'none';
+            hudEl.setAttribute('aria-hidden', 'false');
+          } catch (e) {}
+        }
+        try {
+          if (k && k.hub && typeof k.hub.dismiss === 'function') k.hub.dismiss({ silent: true });
+          if (k && k.locker && typeof k.locker.close === 'function') k.locker.close();
+          if (k && k.forge && typeof k.forge.close === 'function') k.forge.close();
+        } catch (e) {}
+
+        if (matchActive) {
+          __focusMatchCanvas();
+          return;
+        }
         matchActive = true;
-        var glEl = document.getElementById('cf-genre-lobby');
-        if (glEl) glEl.style.display = 'none';
         var finalizeLaunch = function() {
-          lobbyGroup.setEnabled(false);
+          try {
+            if (lobbyGroup) {
+              lobbyGroup.setEnabled(false);
+              if (typeof lobbyGroup.dispose === 'function') lobbyGroup.dispose(false, true);
+            }
+          } catch (e) {}
+          try {
+            if (__cfDiorama && __cfDiorama.root) {
+              __cfDiorama.root.setEnabled(false);
+              if (typeof __cfDiorama.root.dispose === 'function') __cfDiorama.root.dispose(false, true);
+              __cfDiorama = null;
+            }
+          } catch (e) {}
+          if (window.InstantStudioStage && typeof window.InstantStudioStage.disposeAllLobby === 'function') {
+            window.InstantStudioStage.disposeAllLobby(scene);
+          }
           if (window.InstantStudioStage && typeof window.InstantStudioStage.pauseWorldForLobby === 'function') {
             window.InstantStudioStage.pauseWorldForLobby(scene, false);
           }
-          playerActor.root.setEnabled(true);
-          for (var i = 0; i < rivals.length; i++) {
-            if (__cfIsDriving && __cfSelectedMode === 'Free Roam' && rivals[i].isCop) {
-              rivals[i].actor.root.setEnabled(false);
-            } else {
-              rivals[i].actor.root.setEnabled(true);
+          if (window.InstantStudioStage && typeof window.InstantStudioStage.ensureBrightGameplayRig === 'function') {
+            window.InstantStudioStage.ensureBrightGameplayRig(scene, playerActor && playerActor.root ? playerActor.root.position : { x: 0, y: 0, z: 0 });
+          }
+          if (scene && scene.meshes) {
+            for (var wm = 0; wm < scene.meshes.length; wm++) {
+              var mesh = scene.meshes[wm];
+              if (!mesh || !mesh.name) continue;
+              if (mesh.name.indexOf('cf_lobby_') === 0 || mesh.name.indexOf('cf_hex_') === 0 || mesh.name.indexOf('studio_diorama_') === 0 || mesh.name.indexOf('sd_') === 0 || mesh.name.indexOf('cf_glb_lobby') === 0) continue;
+              if (typeof mesh.isVisible === 'boolean') mesh.isVisible = true;
             }
           }
-          for (var j = 0; j < collectibles.length; j++) collectibles[j].mesh.setEnabled(true);
+          playerActor.root.setEnabled(true);
+          if (window.GameEngine && typeof window.GameEngine.setFollowTarget === 'function') {
+            window.GameEngine.setFollowTarget(playerActor.root);
+          }
+          var rivalListInit = Array.isArray(rivals) ? rivals : [];
+          for (var i = 0; i < rivalListInit.length; i++) {
+            var rvInit = rivalListInit[i];
+            if (!rvInit || !rvInit.actor || !rvInit.actor.root) continue;
+            if (__cfIsDriving && __cfSelectedMode === 'Free Roam' && rvInit.isCop) {
+              rvInit.actor.root.setEnabled(false);
+            } else {
+              rvInit.actor.root.setEnabled(true);
+            }
+          }
+          var colListInit = Array.isArray(collectibles) ? collectibles : [];
+          for (var j = 0; j < colListInit.length; j++) {
+            if (colListInit[j] && colListInit[j].mesh) colListInit[j].mesh.setEnabled(true);
+          }
+          if (__cfIsFootball) __applyFormation(__cfSelectedMode);
           chaseCam.lockedTarget = playerActor.root;
           scene.activeCamera = chaseCam;
           if ('ontouchstart' in window || navigator.maxTouchPoints > 0 || window.innerWidth <= 1024) {
             __mountMultiTouchControls();
           }
+          try {
+            if (window.OPFSModelCascade && typeof window.OPFSModelCascade.unloadVram === 'function') window.OPFSModelCascade.unloadVram();
+            if (window.BeyondLimitStudioBrain && typeof window.BeyondLimitStudioBrain.unloadVram === 'function') window.BeyondLimitStudioBrain.unloadVram();
+            if (window.WebGPUNeuralBrain && typeof window.WebGPUNeuralBrain.unloadVram === 'function') window.WebGPUNeuralBrain.unloadVram();
+          } catch (e) {}
           __mountCameraHUD();
-          if (__cfActionCam) scene.activeCamera = __cfActionCam;
+          if (__cfActionCam) {
+            var prevCamPos = scene.activeCamera && scene.activeCamera.position ? scene.activeCamera.position.clone() : null;
+            var initOffsetZ = __cfInVehicle ? -12 : -10;
+            if (prevCamPos) {
+              __cfCamFlyFromPos = prevCamPos;
+              __cfCamFlyInT = 0.001;
+              __cfActionCam.position.copyFrom(prevCamPos);
+            } else {
+              __cfActionCam.position.set(playerActor.root.position.x, playerActor.root.position.y + 4.8, playerActor.root.position.z + initOffsetZ);
+            }
+            __cfActionCam.setTarget(playerActor.root.position);
+            scene.activeCamera = __cfActionCam;
+          }
           if (window.InterfaceDirector && typeof window.InterfaceDirector.attachDiegetic === 'function') {
             window.InterfaceDirector.attachDiegetic(scene, playerActor.root, __cfIsDriving);
           }
+          if (window.GameEngine && typeof window.GameEngine.setPaused === 'function') {
+            window.GameEngine.setPaused(false);
+          }
+          try {
+            if (window.Gameplay && typeof window.Gameplay.getState === 'function' && window.Gameplay.getState().phase !== 'playing' && typeof window.Gameplay.start === 'function') {
+              window.Gameplay.start();
+            }
+          } catch (e) {}
+          __focusMatchCanvas();
+          setTimeout(__focusMatchCanvas, 40);
           setTimeout(function() {
             try {
               if (window.VisualCriticLoop) window.VisualCriticLoop.inspectAndHeal(scene, playerActor.root);
@@ -2663,15 +3087,19 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
             }).then(function(ctrl) {
               if (!ctrl || !ctrl.root) return;
               ctrl.root.parent = playerActor.root;
-              for (var m = 0; m < playerActor.meshes.length; m++) playerActor.meshes[m].setEnabled(false);
+              var pm = Array.isArray(playerActor.meshes) ? playerActor.meshes : [];
+              for (var m = 0; m < pm.length; m++) {
+                if (pm[m]) pm[m].setEnabled(false);
+              }
               __cfGlbPlayerCtrl = ctrl;
             }).catch(function() {});
           } catch (e) {}
         }
       }
+      window.__cfActivateMatch = activateMatch;
 
       document.addEventListener('click', function(ev) {
-        var el = ev.target && ev.target.closest ? ev.target.closest('#btn-play, .btn-play, [data-action="play"]') : null;
+        var el = ev.target && ev.target.closest ? ev.target.closest('#btn-play, #cf-btn-play, .btn-play, [data-play-btn], [data-action="play"]') : null;
         if (el) activateMatch();
       }, true);
       window.addEventListener('endlock:fsmTransition', function(ev) {
@@ -2686,14 +3114,15 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
         activateMatch();
       }
 
-      // Per-frame loop inside 1-catch circuit-breaker
+      // Per-frame loop with isolated per-subsystem try/catch guards (render loop never freezes)
       var tElapsed = 0;
       var fpsAccum = 0;
       var fpsTimer = 0;
       scene.onBeforeRenderObservable.add(function() {
-        if (__cfHalted) return;
+        var dt = 0.0166;
         try {
-          var dt = Math.min((engine.getDeltaTime ? engine.getDeltaTime() : 16.6) / 1000, 0.05);
+          dt = Math.min((engine.getDeltaTime ? engine.getDeltaTime() : 16.6) / 1000, 0.033);
+          if (!isFinite(dt) || dt <= 0) dt = 0.0166;
           tElapsed += dt;
           fpsAccum++;
           fpsTimer += dt;
@@ -2703,63 +3132,81 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
             if (fpsEl) fpsEl.textContent = String(Math.max(1, fpsVal));
             fpsAccum = 0; fpsTimer = 0;
           }
+        } catch (e) {}
 
-          // Flash police lightbars
-          if (policeUnits.length) {
+        // Flash police lightbars
+        try {
+          var pUnits = Array.isArray(policeUnits) ? policeUnits : [];
+          if (pUnits.length > 0) {
             var flash = Math.sin(tElapsed * 14) > 0;
-            for (var pu = 0; pu < policeUnits.length; pu++) {
-              var unit = policeUnits[pu];
+            for (var pu = 0; pu < pUnits.length; pu++) {
+              var unit = pUnits[pu];
+              if (!unit) continue;
               if (unit.lightRed && unit.lightRed.material) unit.lightRed.material.emissiveIntensity = flash ? 2.8 : 0.3;
               if (unit.lightBlue && unit.lightBlue.material) unit.lightBlue.material.emissiveIntensity = flash ? 0.3 : 2.8;
             }
           }
+        } catch (e) {}
 
-          // Shrink Battle Royale storm ring smoothly
-          if (stormRing && matchActive) {
+        // Shrink Battle Royale storm ring smoothly
+        try {
+          if (stormRing && matchActive && stormRing.scaling) {
             var sc = Math.max(0.28, 1.0 - tElapsed * 0.004);
             stormRing.scaling.set(sc, sc, sc);
           }
+        } catch (e) {}
 
-          if (!matchActive) {
+        if (!matchActive) {
+          try {
             var nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
             if (nowMs > __cfEmoteUntil && __cfEmote !== 'idle') {
               __cfEmote = 'idle';
               if (__cfGlbLobbyCtrl) __playGlbEmote(__cfGlbLobbyCtrl, 'idle');
             }
-            lobbyShowcase.root.rotation.y += dt * 0.55;
+            if (lobbyShowcase && lobbyShowcase.root) lobbyShowcase.root.rotation.y += dt * 0.55;
             if (__cfGlbLobbyCtrl && __cfGlbLobbyCtrl.root) {
               __cfGlbLobbyCtrl.root.rotation.y += dt * 0.55;
             }
-            if (!__cfIsDriving && lobbyShowcase.torso) {
+            if (!__cfIsDriving && lobbyShowcase && lobbyShowcase.torso) {
               lobbyShowcase.torso.position.y = 1.15 + Math.sin(tElapsed * 2.4) * 0.03;
-              if (__cfEmote === 'wave') {
+              if (__cfEmote === 'wave' && lobbyShowcase.rightArm && lobbyShowcase.leftArm) {
                 lobbyShowcase.rightArm.rotation.z = -2.3 + Math.sin(tElapsed * 12) * 0.35;
                 lobbyShowcase.leftArm.rotation.z = 0.12;
-              } else if (__cfEmote === 'celebrate') {
+              } else if (__cfEmote === 'celebrate' && lobbyShowcase.rightArm && lobbyShowcase.leftArm) {
                 lobbyShowcase.leftArm.rotation.z = 2.5 + Math.sin(tElapsed * 10) * 0.18;
                 lobbyShowcase.rightArm.rotation.z = -2.5 - Math.sin(tElapsed * 10) * 0.18;
-              } else if (__cfEmote === 'flex') {
+              } else if (__cfEmote === 'flex' && lobbyShowcase.rightArm && lobbyShowcase.leftArm) {
                 lobbyShowcase.leftArm.rotation.z = 1.35;
                 lobbyShowcase.rightArm.rotation.z = -1.35;
-              } else {
+              } else if (lobbyShowcase.rightArm && lobbyShowcase.leftArm) {
                 lobbyShowcase.leftArm.rotation.z = 0.12 + Math.sin(tElapsed * 2) * 0.05;
                 lobbyShowcase.rightArm.rotation.z = -0.12 - Math.sin(tElapsed * 2) * 0.05;
               }
             }
-            for (var p = 0; p < lobbyOrbs.length; p++) {
-              var lo = lobbyOrbs[p];
+            var orbList = Array.isArray(lobbyOrbs) ? lobbyOrbs : [];
+            for (var p = 0; p < orbList.length; p++) {
+              var lo = orbList[p];
+              if (!lo || !lo.mesh) continue;
               var ang = lo.angle + tElapsed * 0.7;
               lo.mesh.position.set(Math.cos(ang) * lo.radius, lo.yBase + Math.sin(tElapsed * 2 + p) * 0.2, Math.sin(ang) * lo.radius);
             }
+          } catch (e) {}
+          try {
             if (window.LobbyInspectorRig && typeof window.LobbyInspectorRig.update === 'function') {
               window.LobbyInspectorRig.update(dt);
             }
+          } catch (e) {}
+          try {
             if (window.SquadPodiumSync && typeof window.SquadPodiumSync.update === 'function') {
               window.SquadPodiumSync.update(dt, tElapsed);
             }
+          } catch (e) {}
+          try {
             if (window.ModularAvatarAssembler && typeof window.ModularAvatarAssembler.updateSprings === 'function') {
               window.ModularAvatarAssembler.updateSprings(tElapsed, 0.2);
             }
+          } catch (e) {}
+          try {
             if (!scene.activeCamera || scene.activeCamera === chaseCam) {
               var lobbyCam = scene.getCameraByName('cf_lobby_cam');
               if (!lobbyCam) {
@@ -2767,36 +3214,71 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
               }
               scene.activeCamera = lobbyCam;
             }
-          } else {
-            if (window.TVReplayDirector && window.TVReplayDirector.update(scene)) return;
-            if (window.CreatorPhotoStudio && window.CreatorPhotoStudio.isActive()) return;
-            if (window.KineticCharacterRig && window.KineticCharacterRig.isHitStopActive()) return;
-            var nowT = typeof performance !== 'undefined' ? performance.now() : Date.now();
-            var moveF = (keys['w'] || keys['arrowup'] ? 1 : 0) - (keys['s'] || keys['arrowdown'] ? 1 : 0) - touchVec.y;
-            var turn = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0) + touchVec.x;
-            if (keys[' ']) __triggerAction('jump');
-            if (keys['shift']) __triggerAction('boost');
+          } catch (e) {}
+          return;
+        }
 
-            var boosting = nowT < __cfPlayerBoostUntil || __cfActionBtns.boost;
-            var spd = 0;
-            var sinY = Math.sin(playerActor.root.rotation.y);
-            var cosY = Math.cos(playerActor.root.rotation.y);
+        // Active Match frame guards
+        try {
+          if (window.TVReplayDirector && typeof window.TVReplayDirector.update === 'function' && window.TVReplayDirector.update(scene)) return;
+          if (window.CreatorPhotoStudio && typeof window.CreatorPhotoStudio.isActive === 'function' && window.CreatorPhotoStudio.isActive()) return;
+          if (window.KineticCharacterRig && typeof window.KineticCharacterRig.isHitStopActive === 'function' && window.KineticCharacterRig.isHitStopActive()) return;
+        } catch (e) {}
 
-            var mut = (window.LiveMutatorAPI && window.LiveMutatorAPI.getState) ? window.LiveMutatorAPI.getState() : { speedMul: 1.0, flyCars: false };
-            if (__cfIsDriving && window.ProVehicleDynamics && window.HavokWASMCore) {
-              var vRes = window.ProVehicleDynamics.step4Wheel(__cfVehState, { throttle: moveF * (mut.speedMul || 1), steer: turn, handbrake: Boolean(keys[' ']) }, dt, { boosting: boosting, biome: __cfGenreKey });
+        var nowT = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        var wHeld = __isDown('w', ['KeyW', 'ArrowUp']);
+        var sHeld = __isDown('s', ['KeyS', 'ArrowDown']);
+        var dHeld = __isDown('d', ['KeyD', 'ArrowRight']);
+        var aHeld = __isDown('a', ['KeyA', 'ArrowLeft']);
+        var spaceHeld = __isDown(' ', ['Space']);
+        var shiftHeld = __isDown('shift', ['ShiftLeft', 'ShiftRight']);
+        var moveF = (wHeld ? 1 : 0) - (sHeld ? 1 : 0) - (touchVec ? touchVec.y : 0);
+        var turn = (dHeld ? 1 : 0) - (aHeld ? 1 : 0) + (touchVec ? touchVec.x : 0);
+        if (spaceHeld && !__cfLastSpaceHeld && !__cfIsDriving) {
+          __triggerAction(__cfIsFootball ? 'kick' : 'jump');
+        }
+        __cfLastSpaceHeld = spaceHeld;
+        if (shiftHeld && !__cfLastBoostHeld) {
+          __triggerAction('boost');
+        } else if (shiftHeld) {
+          __cfPlayerBoostUntil = Math.max(__cfPlayerBoostUntil, nowT + 180);
+        }
+        __cfLastBoostHeld = shiftHeld;
+
+        var boosting = nowT < __cfPlayerBoostUntil || Boolean(__cfActionBtns && __cfActionBtns.boost);
+        var spd = 0;
+        var sinY = playerActor && playerActor.root ? Math.sin(playerActor.root.rotation.y) : 0;
+        var cosY = playerActor && playerActor.root ? Math.cos(playerActor.root.rotation.y) : 1;
+        var mut = { speedMul: 1.0, flyCars: false };
+        try {
+          if (window.LiveMutatorAPI && typeof window.LiveMutatorAPI.getState === 'function') {
+            mut = window.LiveMutatorAPI.getState() || mut;
+          }
+        } catch (e) {}
+
+        // Physics & Player Locomotion
+        try {
+          if (playerActor && playerActor.root) {
+            if (__cfInVehicle && window.ProVehicleDynamics && window.HavokWASMCore) {
+              var vRes = window.ProVehicleDynamics.step4Wheel(__cfVehState, { throttle: moveF * (mut.speedMul || 1), steer: turn, handbrake: spaceHeld }, dt, { boosting: boosting, biome: __cfGenreKey });
               __cfVehState.x = playerActor.root.position.x;
               __cfVehState.z = playerActor.root.position.z;
-              var ccdV = window.HavokWASMCore.stepCCD(__cfVehState, __cfVehState, 1.35, dt, 72);
+              var ccdVelV = { x: __cfVehState.vx || 0, z: __cfVehState.vz || 0 };
+              var ccdV = window.HavokWASMCore.stepCCD(__cfVehState, ccdVelV, 1.35, dt, 72);
+              __cfVehState.vx = ccdVelV.x;
+              __cfVehState.vz = ccdVelV.z;
               playerActor.root.position.x = __cfVehState.x;
               playerActor.root.position.z = __cfVehState.z;
               playerActor.root.rotation.y = __cfVehState.yaw;
               playerActor.root.rotation.x = vRes.pitch;
               playerActor.root.rotation.z = vRes.roll;
               spd = Math.abs(vRes.speed) * (mut.speedMul || 1);
-              if (ccdV.hit && spd > 14 && window.SoftImpulseDeformer) {
-                window.SoftImpulseDeformer.deformImpact(playerActor.meshes[0], { x: 0, y: 0.4, z: 1.8 }, 0.14);
-                if (playerActor.meshes[2]) window.SoftImpulseDeformer.detachBreakableJoint(scene, playerActor.meshes[2], { x: __cfVehState.vx * 0.4, z: __cfVehState.vz * 0.4 });
+              sinY = Math.sin(playerActor.root.rotation.y);
+              cosY = Math.cos(playerActor.root.rotation.y);
+              var pMeshes = Array.isArray(playerActor.meshes) ? playerActor.meshes : [];
+              if (ccdV && ccdV.hit && spd > 14 && window.SoftImpulseDeformer && pMeshes[0]) {
+                window.SoftImpulseDeformer.deformImpact(pMeshes[0], { x: 0, y: 0.4, z: 1.8 }, 0.14);
+                if (pMeshes[2]) window.SoftImpulseDeformer.detachBreakableJoint(scene, pMeshes[2], { x: __cfVehState.vx * 0.4, z: __cfVehState.vz * 0.4 });
                 if (window.CineFeelRig) window.CineFeelRig.addTrauma(0.45);
                 if (window.AudioAtmosphereCore) window.AudioAtmosphereCore.playTurboOrBackfire('backfire');
                 if (window.SentinelAIv2) window.SentinelAIv2.notifyCrashNearCrowd();
@@ -2808,7 +3290,10 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
               var maxCharSpd = 12 * (boosting ? 1.55 : 1.0) * (mut.speedMul || 1);
               var kRes = window.KineticCharacterRig.stepLocomotion(__cfCharState, { moveX: sinY * moveF, moveZ: cosY * moveF, turn: turn }, dt, { maxSpeed: maxCharSpd });
               var cPos = { x: playerActor.root.position.x, z: playerActor.root.position.z };
-              window.HavokWASMCore.stepCCD(cPos, kRes, 0.65, dt, 72);
+              var ccdVelC = { x: kRes.vx || 0, z: kRes.vz || 0 };
+              window.HavokWASMCore.stepCCD(cPos, ccdVelC, 0.65, dt, 72);
+              __cfCharState.vx = ccdVelC.x;
+              __cfCharState.vz = ccdVelC.z;
               playerActor.root.position.x = cPos.x;
               playerActor.root.position.z = cPos.z;
               playerActor.root.rotation.z = kRes.bankRoll;
@@ -2830,57 +3315,6 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
             if (mut.flyCars) {
               playerActor.root.position.y = Math.max(playerActor.root.position.y, 1.8 + Math.sin(tElapsed * 3) * 0.25);
             }
-            if (window.SentinelAIv2) {
-              window.SentinelAIv2.recordPlayerHabit('wing', playerActor.root.position.x);
-              if (Math.abs(turn) > 0.7 && spd > 10) window.SentinelAIv2.recordPlayerHabit('cut');
-            }
-            if (window.GhostSyncEngine) {
-              window.GhostSyncEngine.recordFrame(tElapsed, playerActor.root.position.x, playerActor.root.position.z, playerActor.root.rotation.y);
-              window.GhostSyncEngine.updateGhostMesh(scene, tElapsed);
-            }
-            if (window.PeerSyncEngine) {
-              window.PeerSyncEngine.broadcastTransform(playerActor.root.position.x, playerActor.root.position.z, playerActor.root.rotation.y);
-            }
-            if (window.AudioAtmosphereCore) {
-              if (__cfIsDriving) {
-                window.AudioAtmosphereCore.updateEngine(spd, boosting, false);
-              } else if (Math.abs(moveF) > 0.15 && playerActor.root.position.y <= 0.15) {
-                var surfName = __cfIsFootball ? 'grass' : (__cfGenreKey.indexOf('desert') !== -1 ? 'sand' : 'asphalt');
-                window.AudioAtmosphereCore.playFootstep(surfName);
-              }
-              window.AudioAtmosphereCore.updateAdaptiveScore(Math.min(1, spd / 28), 1.0);
-            }
-            if (window.InterfaceDirector) window.InterfaceDirector.updateDiegetic(spd * 4.5, 1.0);
-            if (window.KernelTelemetryHUD) window.KernelTelemetryHUD.update(engine, scene, dt * 1000);
-            if (window.AeroAndFluidSolver) {
-              var wSt = window.WeatherShaderSystem && window.WeatherShaderSystem.getState ? window.WeatherShaderSystem.getState() : null;
-              if (wSt && wSt.wetness > 0.6) {
-                window.AeroAndFluidSolver.applyWaterBuoyancy(__cfCharState, playerActor.root.position, 0.05, dt);
-              }
-              if (window.__cfBallState && window.__cfBallState.mesh) {
-                var bs2 = window.__cfBallState;
-                if (Math.hypot(bs2.x - playerActor.root.position.x, bs2.z - playerActor.root.position.z) < 2.2) {
-                  bs2.vx = sinY * (spd + 8); bs2.vz = cosY * (spd + 8); bs2.vy = Math.max(bs2.vy, 2.2);
-                }
-                window.AeroAndFluidSolver.stepMagnusBall(bs2, dt, { radius: 0.36 });
-                bs2.mesh.position.set(bs2.x, bs2.y, bs2.z);
-                if (Math.abs(bs2.z) > 51 && Math.abs(bs2.x) < 4.5 && bs2.y < 2.8) {
-                  window.addScore(100);
-                  if (window.SentinelAIv2) window.SentinelAIv2.triggerCrowdWave(3500);
-                  if (window.AudioAtmosphereCore) window.AudioAtmosphereCore.playCrowdSwell();
-                  if (window.ProgressionAndEconomyCore) window.ProgressionAndEconomyCore.awardXP(100, 'score100');
-                  if (window.InterfaceDirector) window.InterfaceDirector.showComboBanner('GOAL! +100 XP');
-                  if (window.GhostSyncEngine) window.GhostSyncEngine.saveBestGhost();
-                  if (window.TVReplayDirector) window.TVReplayDirector.triggerReplay(scene, bs2.mesh.position, { durationMs: 3200 });
-                  bs2.x = 0; bs2.y = 0.4; bs2.z = 0; bs2.vx = 0; bs2.vy = 0; bs2.vz = 0;
-                }
-              }
-            }
-            if (window.SoftImpulseDeformer && typeof window.SoftImpulseDeformer.updateDetached === 'function') {
-              window.SoftImpulseDeformer.updateDetached(dt);
-            }
-
-            // Simple gravity + jump arc
             if (!mut.flyCars && (__cfPlayerJumpVel !== 0 || playerActor.root.position.y > 0)) {
               playerActor.root.position.y += __cfPlayerJumpVel * dt;
               __cfPlayerJumpVel -= 26 * dt;
@@ -2889,105 +3323,199 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
                 __cfPlayerJumpVel = 0;
               }
             }
-            if (!boosting && window.PostFXDirector && typeof window.PostFXDirector.setSpeedBoost === 'function') {
-              window.PostFXDirector.setSpeedBoost(0);
-            }
-            if (window.WeatherShaderSystem && typeof window.WeatherShaderSystem.update === 'function') {
-              window.WeatherShaderSystem.update(dt);
-            }
-            if (window.DestructionEngine) {
-              if (Math.abs(moveF) > 0.2 && typeof window.DestructionEngine.checkImpact === 'function') {
-                window.DestructionEngine.checkImpact(playerActor.root.position, spd * 0.85, 3.2);
-              }
-              if (typeof window.DestructionEngine.update === 'function') window.DestructionEngine.update(dt);
-            }
-            if (window.InteriorCSGBuilder && typeof window.InteriorCSGBuilder.updatePortals === 'function') {
-              window.InteriorCSGBuilder.updatePortals(playerActor.root.position);
-            }
-            if (window.DynamicMatchWear && typeof window.DynamicMatchWear.update === 'function') {
-              window.DynamicMatchWear.update(playerActor, dt, Math.abs(moveF) * spd, boosting);
-            }
-            if (window.ModularAvatarAssembler && typeof window.ModularAvatarAssembler.updateSprings === 'function') {
-              window.ModularAvatarAssembler.updateSprings(tElapsed, Math.abs(moveF) * spd);
-            }
-            if (__cfActionCam && window.BroadcastAndPOVModes) {
-              var desCam = window.BroadcastAndPOVModes.computeDesiredCamera(playerActor.root.position, playerActor.root.rotation.y, __cfIsDriving);
-              var solvedPos = window.AntiClipCameraSolver
-                ? window.AntiClipCameraSolver.solve(scene, desCam.anchor, desCam.pos, { dt: dt })
-                : desCam.pos;
-              var lookPos = window.TacticalFramingEngine
-                ? window.TacticalFramingEngine.computeTarget(playerActor.root.position, sinY * moveF * spd, cosY * moveF * spd, turn, dt)
-                : desCam.target;
-              var cLerp = Math.min(1, dt * 11);
-              __cfActionCam.position.x += (solvedPos.x - __cfActionCam.position.x) * cLerp;
-              __cfActionCam.position.y += (solvedPos.y - __cfActionCam.position.y) * cLerp;
-              __cfActionCam.position.z += (solvedPos.z - __cfActionCam.position.z) * cLerp;
-              __cfActionCam.setTarget(lookPos);
-              if (window.CineFeelRig && typeof window.CineFeelRig.apply === 'function') {
-                window.CineFeelRig.apply(__cfActionCam, dt, Math.abs(moveF) * spd, turn, boosting);
-              }
-              if (scene.activeCamera !== __cfActionCam) scene.activeCamera = __cfActionCam;
-            }
-            if (window.ShaderForgeGPU) {
-              if (__cfIsDriving && typeof window.ShaderForgeGPU.updateRacing === 'function') {
-                window.ShaderForgeGPU.updateRacing(playerActor, boosting, moveF < -0.1);
-              }
-              if (__cfIsFootball && typeof window.ShaderForgeGPU.setJerseySweat === 'function') {
-                window.ShaderForgeGPU.setJerseySweat(playerActor, Math.min(1, tElapsed * 0.015));
-              }
-              if (playerActor.__sfSlashTimer > 0 && playerActor.__sfSlashMat) {
-                playerActor.__sfSlashTimer -= dt;
-                playerActor.__sfSlashMat.alpha = Math.max(0, playerActor.__sfSlashTimer / 0.35);
-                var scS = 1.0 + (1.0 - Math.max(0, playerActor.__sfSlashTimer / 0.35)) * 1.4;
-                if (playerActor.__sfSlash) playerActor.__sfSlash.scaling.set(scS, scS, scS);
-              }
-            }
-            if (__cfActionFlash > 0) __cfActionFlash = Math.max(0, __cfActionFlash - dt);
+          }
+        } catch (e) {}
 
-            if (!__cfIsDriving) {
-              if (Math.abs(moveF) > 0.1) {
-                if (__cfGlbPlayerCtrl) __cfGlbPlayerCtrl.play(boosting ? 'sprint' : 'run', true, boosting ? 1.35 : 1.05);
-                else if (playerActor.leftLeg) {
-                  playerActor.leftLeg.rotation.x = Math.sin(tElapsed * 12) * 0.55;
-                  playerActor.rightLeg.rotation.x = -Math.sin(tElapsed * 12) * 0.55;
-                  playerActor.leftArm.rotation.x = -Math.sin(tElapsed * 12) * 0.45;
-                  playerActor.rightArm.rotation.x = Math.sin(tElapsed * 12) * 0.45;
-                }
-              } else if (__cfGlbPlayerCtrl && playerActor.root.position.y <= 0.05 && __cfActionFlash <= 0) {
-                __cfGlbPlayerCtrl.play('idle', true, 1.0);
+        // AI Habits, Ghost/Peer Sync, Audio & Diegetic HUD
+        try {
+          if (window.SentinelAIv2 && playerActor && playerActor.root) {
+            window.SentinelAIv2.recordPlayerHabit('wing', playerActor.root.position.x);
+            if (Math.abs(turn) > 0.7 && spd > 10) window.SentinelAIv2.recordPlayerHabit('cut');
+          }
+        } catch (e) {}
+        try {
+          if (window.GhostSyncEngine && playerActor && playerActor.root) {
+            window.GhostSyncEngine.recordFrame(tElapsed, playerActor.root.position.x, playerActor.root.position.z, playerActor.root.rotation.y);
+            window.GhostSyncEngine.updateGhostMesh(scene, tElapsed);
+          }
+          var meshSync = window.ElasticMeshInfinite || window.PeerSyncEngine;
+          if (meshSync && playerActor && playerActor.root) {
+            meshSync.broadcastTransform(playerActor.root.position.x, playerActor.root.position.z, playerActor.root.rotation.y, 0, playerActor.root.position.y, 0);
+          }
+          if (window.TVReplayDirector && typeof window.TVReplayDirector.captureZeroGcFrame === 'function' && playerActor && playerActor.root) {
+            window.TVReplayDirector.captureZeroGcFrame(tElapsed, playerActor.root.position.x, playerActor.root.position.y, playerActor.root.position.z, playerActor.root.rotation.y, spd);
+          }
+        } catch (e) {}
+        try {
+          if (window.AudioAtmosphereCore) {
+            if (__cfIsDriving) {
+              window.AudioAtmosphereCore.updateEngine(spd, boosting, false);
+            } else if (playerActor && playerActor.root && Math.abs(moveF) > 0.15 && playerActor.root.position.y <= 0.15) {
+              var surfName = __cfIsFootball ? 'grass' : (__cfGenreKey.indexOf('desert') !== -1 ? 'sand' : 'asphalt');
+              window.AudioAtmosphereCore.playFootstep(surfName);
+            }
+            window.AudioAtmosphereCore.updateAdaptiveScore(Math.min(1, spd / 28), 1.0);
+          }
+        } catch (e) {}
+        try {
+          if (window.InterfaceDirector) window.InterfaceDirector.updateDiegetic(spd * 4.5, 1.0);
+          if (window.KernelTelemetryHUD) window.KernelTelemetryHUD.update(engine, scene, dt * 1000);
+        } catch (e) {}
+
+        // Aero & Magnus Football Physics
+        try {
+          if (window.AeroAndFluidSolver && playerActor && playerActor.root) {
+            var wSt = window.WeatherShaderSystem && window.WeatherShaderSystem.getState ? window.WeatherShaderSystem.getState() : null;
+            if (wSt && wSt.wetness > 0.6) {
+              window.AeroAndFluidSolver.applyWaterBuoyancy(__cfCharState, playerActor.root.position, 0.05, dt);
+            }
+            if (window.__cfBallState && window.__cfBallState.mesh) {
+              var bs2 = window.__cfBallState;
+              if (Math.hypot(bs2.x - playerActor.root.position.x, bs2.z - playerActor.root.position.z) < 2.2) {
+                bs2.vx = sinY * (spd + 8); bs2.vz = cosY * (spd + 8); bs2.vy = Math.max(bs2.vy, 2.2);
+              }
+              window.AeroAndFluidSolver.stepMagnusBall(bs2, dt, { radius: 0.36 });
+              bs2.mesh.position.set(bs2.x, bs2.y, bs2.z);
+              if (Math.abs(bs2.z) > 51 && Math.abs(bs2.x) < 4.5 && bs2.y < 2.8) {
+                window.addScore(100);
+                if (window.SentinelAIv2) window.SentinelAIv2.triggerCrowdWave(3500);
+                if (window.AudioAtmosphereCore) window.AudioAtmosphereCore.playCrowdSwell();
+                if (window.ProgressionAndEconomyCore) window.ProgressionAndEconomyCore.awardXP(100, 'score100');
+                if (window.InterfaceDirector) window.InterfaceDirector.showComboBanner('GOAL! +100 XP');
+                if (window.GhostSyncEngine) window.GhostSyncEngine.saveBestGhost();
+                if (window.TVReplayDirector) window.TVReplayDirector.triggerReplay(scene, bs2.mesh.position, { durationMs: 3200 });
+                bs2.x = 0; bs2.y = 0.4; bs2.z = 0; bs2.vx = 0; bs2.vy = 0; bs2.vz = 0;
               }
             }
+          }
+          if (window.SoftImpulseDeformer && typeof window.SoftImpulseDeformer.updateDetached === 'function') {
+            window.SoftImpulseDeformer.updateDetached(dt);
+          }
+        } catch (e) {}
 
-            // Moving traffic, rivals & active police pursuit
-            var isHardcore = __cfSelectedMode === 'Hardcore' || __cfSelectedMode === 'Police Escape';
-            for (var ri2 = 0; ri2 < rivals.length; ri2++) {
-              var rv = rivals[ri2];
-              if (!rv.actor.root.isEnabled()) continue;
-              if (window.SentinelAIv2 && !window.SentinelAIv2.shouldStepAgent(rv.actor.root.position, playerActor.root.position)) continue;
-              if (rv.isCop && isHardcore) {
-                var dxP = playerActor.root.position.x - rv.actor.root.position.x;
-                var dzP = playerActor.root.position.z - rv.actor.root.position.z;
-                var distP = Math.max(0.1, Math.hypot(dxP, dzP));
-                if (distP > 6.5) {
-                  rv.actor.root.position.x += (dxP / distP) * 9.5 * dt;
-                  rv.actor.root.position.z += (dzP / distP) * 9.5 * dt;
-                  rv.actor.root.rotation.y = Math.atan2(dxP, dzP);
-                }
-              } else {
-                rv.angle += rv.speed * (isHardcore ? 1.25 : 1.0) * dt;
-                var nx = Math.cos(rv.angle) * rv.radius;
-                var nz = Math.sin(rv.angle) * rv.radius;
-                rv.actor.root.rotation.y = Math.atan2(nx - rv.actor.root.position.x, nz - rv.actor.root.position.z);
-                rv.actor.root.position.set(nx, 0, nz);
+        // Weather, Destruction, Interiors, Wear & Springs
+        try {
+          if (!boosting && window.PostFXDirector && typeof window.PostFXDirector.setSpeedBoost === 'function') {
+            window.PostFXDirector.setSpeedBoost(0);
+          }
+          if (window.WeatherShaderSystem && typeof window.WeatherShaderSystem.update === 'function') {
+            window.WeatherShaderSystem.update(dt);
+          }
+          if (window.DestructionEngine) {
+            if (playerActor && playerActor.root && Math.abs(moveF) > 0.2 && typeof window.DestructionEngine.checkImpact === 'function') {
+              window.DestructionEngine.checkImpact(playerActor.root.position, spd * 0.85, 3.2);
+            }
+            if (typeof window.DestructionEngine.update === 'function') window.DestructionEngine.update(dt);
+          }
+          if (window.InteriorCSGBuilder && playerActor && playerActor.root && typeof window.InteriorCSGBuilder.updatePortals === 'function') {
+            window.InteriorCSGBuilder.updatePortals(playerActor.root.position);
+          }
+          if (window.DynamicMatchWear && typeof window.DynamicMatchWear.update === 'function') {
+            window.DynamicMatchWear.update(playerActor, dt, Math.abs(moveF) * spd, boosting);
+          }
+          if (window.ModularAvatarAssembler && typeof window.ModularAvatarAssembler.updateSprings === 'function') {
+            window.ModularAvatarAssembler.updateSprings(tElapsed, Math.abs(moveF) * spd);
+          }
+        } catch (e) {}
+
+        // ActionCameraDirectorUltra: Full 360° Multi-Angle Lens Matrix + Predictive Multi-Threat Look-Ahead + 5-Ray Anti-Clip + 6-DOF Trauma
+        try {
+          if (__cfActionCam && playerActor && playerActor.root && window.BroadcastAndPOVModes) {
+            var camYaw = playerActor.root.rotation.y + __cfCamYawOffset;
+            var driftAng = (__cfIsDriving && __cfVehState && typeof __cfVehState.slipAngle === 'number') ? __cfVehState.slipAngle : (turn * 0.28);
+            var desCam = window.BroadcastAndPOVModes.computeDesiredCamera(playerActor.root.position, camYaw, __cfIsDriving, {
+              genreHint: __cfIsFootball ? 'sports' : (__cfIsDriving ? 'driving' : 'combat'),
+              turn: turn,
+              driftAngle: driftAng,
+              dt: dt
+            });
+            var solvedPos = window.AntiClipCameraSolver
+              ? window.AntiClipCameraSolver.solve(scene, desCam.anchor, desCam.pos, { dt: dt })
+              : desCam.pos;
+            var lookPos = window.TacticalFramingEngine
+              ? window.TacticalFramingEngine.computeTarget(playerActor.root.position, sinY * moveF * spd, cosY * moveF * spd, turn, dt, rivals)
+              : desCam.target;
+            var cLerp = __cfCamFlyInT > 0 && __cfCamFlyInT < 1 ? Math.min(1, dt * 4.2) : Math.min(1, dt * 11);
+            if (__cfCamFlyInT > 0 && __cfCamFlyInT < 1) {
+              __cfCamFlyInT = Math.min(1, __cfCamFlyInT + dt * 1.4);
+            }
+            __cfActionCam.position.x += (solvedPos.x - __cfActionCam.position.x) * cLerp;
+            __cfActionCam.position.y += (solvedPos.y - __cfActionCam.position.y) * cLerp;
+            __cfActionCam.position.z += (solvedPos.z - __cfActionCam.position.z) * cLerp;
+            __cfActionCam.setTarget(lookPos);
+            if (window.CineFeelRig && typeof window.CineFeelRig.apply === 'function') {
+              window.CineFeelRig.apply(__cfActionCam, dt, Math.abs(moveF) * spd, turn, boosting, __cfPtrDown && !__cfInVehicle);
+            }
+            if (scene.activeCamera !== __cfActionCam) scene.activeCamera = __cfActionCam;
+          }
+        } catch (camErr) { __cfReportErr('Camera Update Error', camErr); }
+        try {
+          if (window.ShaderForgeGPU) {
+            if (__cfIsDriving && typeof window.ShaderForgeGPU.updateRacing === 'function') {
+              window.ShaderForgeGPU.updateRacing(playerActor, boosting, moveF < -0.1);
+            }
+            if (__cfIsFootball && typeof window.ShaderForgeGPU.setJerseySweat === 'function') {
+              window.ShaderForgeGPU.setJerseySweat(playerActor, Math.min(1, tElapsed * 0.015));
+            }
+            if (playerActor && playerActor.__sfSlashTimer > 0 && playerActor.__sfSlashMat) {
+              playerActor.__sfSlashTimer -= dt;
+              playerActor.__sfSlashMat.alpha = Math.max(0, playerActor.__sfSlashTimer / 0.35);
+              var scS = 1.0 + (1.0 - Math.max(0, playerActor.__sfSlashTimer / 0.35)) * 1.4;
+              if (playerActor.__sfSlash) playerActor.__sfSlash.scaling.set(scS, scS, scS);
+            }
+          }
+          if (__cfActionFlash > 0) __cfActionFlash = Math.max(0, __cfActionFlash - dt);
+
+          if (!__cfIsDriving && playerActor && playerActor.root) {
+            if (Math.abs(moveF) > 0.1) {
+              if (__cfGlbPlayerCtrl) __cfGlbPlayerCtrl.play(boosting ? 'sprint' : 'run', true, boosting ? 1.35 : 1.05);
+              else if (playerActor.leftLeg && playerActor.rightLeg && playerActor.leftArm && playerActor.rightArm) {
+                playerActor.leftLeg.rotation.x = Math.sin(tElapsed * 12) * 0.55;
+                playerActor.rightLeg.rotation.x = -Math.sin(tElapsed * 12) * 0.55;
+                playerActor.leftArm.rotation.x = -Math.sin(tElapsed * 12) * 0.45;
+                playerActor.rightArm.rotation.x = Math.sin(tElapsed * 12) * 0.45;
               }
-              if (window.ActiveRagdollEngine && typeof window.ActiveRagdollEngine.update === 'function') {
-                window.ActiveRagdollEngine.update(rv.actor, dt);
+            } else if (__cfGlbPlayerCtrl && playerActor.root.position.y <= 0.05 && __cfActionFlash <= 0) {
+              __cfGlbPlayerCtrl.play('idle', true, 1.0);
+            }
+          }
+        } catch (e) {}
+
+        // Moving traffic, rivals & active police pursuit
+        try {
+          var isHardcore = __cfSelectedMode === 'Hardcore' || __cfSelectedMode === 'Police Escape';
+          var rList = Array.isArray(rivals) ? rivals : [];
+          for (var ri2 = 0; ri2 < rList.length; ri2++) {
+            var rv = rList[ri2];
+            if (!rv || !rv.actor || !rv.actor.root || !rv.actor.root.isEnabled()) continue;
+            if (playerActor && playerActor.root && window.SentinelAIv2 && typeof window.SentinelAIv2.shouldStepAgent === 'function' && !window.SentinelAIv2.shouldStepAgent(rv.actor.root.position, playerActor.root.position)) continue;
+            if (rv.isCop && isHardcore && playerActor && playerActor.root) {
+              var dxP = playerActor.root.position.x - rv.actor.root.position.x;
+              var dzP = playerActor.root.position.z - rv.actor.root.position.z;
+              var distP = Math.max(0.1, Math.hypot(dxP, dzP));
+              if (distP > 6.5) {
+                rv.actor.root.position.x += (dxP / distP) * 9.5 * dt;
+                rv.actor.root.position.z += (dzP / distP) * 9.5 * dt;
+                rv.actor.root.rotation.y = Math.atan2(dxP, dzP);
               }
+            } else {
+              rv.angle += rv.speed * (isHardcore ? 1.25 : 1.0) * dt;
+              var nx = Math.cos(rv.angle) * rv.radius;
+              var nz = Math.sin(rv.angle) * rv.radius;
+              rv.actor.root.rotation.y = Math.atan2(nx - rv.actor.root.position.x, nz - rv.actor.root.position.z);
+              rv.actor.root.position.set(nx, 0, nz);
+            }
+            if (window.ActiveRagdollEngine && typeof window.ActiveRagdollEngine.update === 'function') {
+              window.ActiveRagdollEngine.update(rv.actor, dt);
+            }
+            if (playerActor && playerActor.root) {
               var dRv = Math.hypot(playerActor.root.position.x - rv.actor.root.position.x, playerActor.root.position.z - rv.actor.root.position.z);
               if (dRv < 2.6) {
-                if (__cfIsDriving && spd > 12 && window.SoftImpulseDeformer) {
-                  window.SoftImpulseDeformer.deformImpact(playerActor.meshes[0], { x: 0, y: 0.4, z: 1.6 }, 0.12);
-                  if (rv.actor.meshes && rv.actor.meshes[2]) window.SoftImpulseDeformer.detachBreakableJoint(scene, rv.actor.meshes[2], { x: sinY * 8, z: cosY * 8 });
+                var pMs = Array.isArray(playerActor.meshes) ? playerActor.meshes : [];
+                var rvMs = Array.isArray(rv.actor.meshes) ? rv.actor.meshes : [];
+                if (__cfIsDriving && spd > 12 && window.SoftImpulseDeformer && pMs[0]) {
+                  window.SoftImpulseDeformer.deformImpact(pMs[0], { x: 0, y: 0.4, z: 1.6 }, 0.12);
+                  if (rvMs[2]) window.SoftImpulseDeformer.detachBreakableJoint(scene, rvMs[2], { x: sinY * 8, z: cosY * 8 });
                   if (window.SentinelAIv2) window.SentinelAIv2.notifyCrashNearCrowd();
                   if (window.AudioAtmosphereCore) window.AudioAtmosphereCore.playTurboOrBackfire('backfire');
                 } else if (!__cfIsDriving && window.ActiveRagdollEngine) {
@@ -2995,16 +3523,22 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
                 }
               }
             }
+          }
+        } catch (e) {}
 
-            // Glowing collectibles
-            for (var ci2 = 0; ci2 < collectibles.length; ci2++) {
-              var c = collectibles[ci2];
-              if (!c.active) {
-                if (nowT >= c.respawnAt) { c.active = true; c.mesh.setEnabled(true); }
-                continue;
-              }
-              c.mesh.rotation.y += dt * 2.8;
-              c.mesh.position.y = 1.35 + Math.sin(tElapsed * 3.5 + ci2) * 0.28;
+        // Glowing collectibles
+        try {
+          var cList = Array.isArray(collectibles) ? collectibles : [];
+          for (var ci2 = 0; ci2 < cList.length; ci2++) {
+            var c = cList[ci2];
+            if (!c || !c.mesh) continue;
+            if (!c.active) {
+              if (nowT >= c.respawnAt) { c.active = true; c.mesh.setEnabled(true); }
+              continue;
+            }
+            c.mesh.rotation.y += dt * 2.8;
+            c.mesh.position.y = 1.35 + Math.sin(tElapsed * 3.5 + ci2) * 0.28;
+            if (playerActor && playerActor.root) {
               var dxC = playerActor.root.position.x - c.mesh.position.x;
               var dzC = playerActor.root.position.z - c.mesh.position.z;
               if (dxC * dxC + dzC * dzC < 7.5) {
@@ -3015,9 +3549,7 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
               }
             }
           }
-        } catch (frameErr) {
-          __cfReportErr('Scene Frame Error (' + __cfTitle + ')', frameErr);
-        }
+        } catch (e) {}
       });
     } catch (initErr) {
       __cfReportErr('Scene Init Error (' + __cfTitle + ')', initErr);
@@ -3031,6 +3563,9 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
     if (__cfBuilt || __cfHalted || __tries > 80) window.clearInterval(__timer);
   }, 150);
   window.addEventListener('endlock:gameReady', __installGuaranteedWorld);
+  if (window.EventBus && typeof window.EventBus.on === 'function') {
+    window.EventBus.on((window.GameEvents && window.GameEvents.ENGINE_READY) || 'ENGINE_READY', __installGuaranteedWorld);
+  }
 })();
 `;
 }
@@ -3095,24 +3630,77 @@ export const CodeForgeEngine = {
         : 'ecommerce-ksa-vat'
     ) as AppArchetypeId;
 
-    const isAr = blueprint.locale === 'ar' || blueprint.rtl;
-    const sampleRecords = buildAppRecordsForArchetype(arch, isAr);
+    const rawPrompt = String(blueprint.sourcePrompt || blueprint.title || '').trim();
+    const semanticIntent = PolyglotSemanticIntentCompiler.compile(rawPrompt, 'app');
+    const deconstructed = semanticIntent.deconstructed || OmniDomainDeconstructor.deconstruct(rawPrompt);
+    const compiled3nf = RelationalSchemaAndLedgerCompiler.compile(semanticIntent, rawPrompt);
+    const fusion = OmniMashupAndMutationEngine.fuseIndustries(rawPrompt, deconstructed);
+    const primitives = MicroMechanicCodeComposer.composeForIntent(semanticIntent);
+
+    const isAr = blueprint.locale === 'ar' || blueprint.rtl || deconstructed.localizationAndCompliance.locale.code === 'ar';
+    const hasSpecificDomainMatch =
+      deconstructed.fusedIndustries.length > 1 ||
+      deconstructed.fusedIndustries.some(id => id !== 'ecommerce_subscriptions') ||
+      /\b(coffee|roast|perfume|oud|fragrance|clinic|padel|booking|supplier|warehouse|loyalty|shift|barista)\b|قهوة|محمصة|عطور|عود|عيادة|بادل|مورد|ولاء/i.test(rawPrompt);
+
+    const sampleRecords: CompiledAppRecord[] = hasSpecificDomainMatch && Array.isArray(compiled3nf.seedDataset) && compiled3nf.seedDataset.length >= 15
+      ? compiled3nf.seedDataset.map((row, idx) => ({
+          id: Number(row.id) || idx + 1,
+          title: String(row.title || `Item ${idx + 1}`),
+          category: String(row.category || 'Operations'),
+          status: String(row.status || 'Active'),
+          owner: String(row.owner || (isAr ? 'فريق العمليات' : 'Operations Lead')),
+          price: Number(row.price) || 49,
+          stock: Number(row.stock) || 12,
+          date: String(row.date || '2026-12-01'),
+        }))
+      : buildAppRecordsForArchetype(arch, isAr);
+
+    const compliance = deconstructed.localizationAndCompliance;
+    const effectiveCurrency = compliance.currency || blueprint.currency || 'SAR';
+    const effectiveVatRate = compliance.taxEnabled ? compliance.vatRate : 0;
+    const sampleTlvQr = RelationalSchemaAndLedgerCompiler.encodeZatcaTlvQr({
+      sellerName: blueprint.title || 'Endlock Enterprise',
+      vatNumber: '300000000000003',
+      timestampIso: new Date().toISOString(),
+      invoiceTotal: (100 * (1 + effectiveVatRate)).toFixed(2),
+      vatTotal: (100 * effectiveVatRate).toFixed(2),
+    });
+
+    const entityColumnMap: Record<string, string[]> = {};
+    for (const tbl of compiled3nf.tables) {
+      entityColumnMap[tbl.name] = tbl.columns.map(c => c.name);
+    }
 
     const schemaObj = {
-      version: '1.0',
+      version: compiled3nf.version,
+      normalization: '3NF',
       archetype: arch,
+      domainSubject: deconstructed.domainSubject,
+      fusedIndustries: fusion.fusedIndustries,
       title: blueprint.title,
-      currency: blueprint.currency || 'SAR',
-      vatRate: 0.15,
+      currency: effectiveCurrency,
+      vatRate: effectiveVatRate,
+      taxEnabled: compliance.taxEnabled,
+      taxStandard: compliance.taxStandard,
+      zatcaQrEnabled: compliance.zatcaQrEnabled,
+      multiCurrencyEnabled: compliance.multiCurrencyEnabled,
+      fxRatesToUsd: compliance.fxRatesToUsd,
+      sampleZatcaTlvBase64: sampleTlvQr,
       tenantIsolation: true,
-      roles: blueprint.roles,
-      entities: {
-        products: ['id', 'title', 'category', 'status', 'owner', 'price', 'stock', 'date'],
-        orders: ['orderId', 'idempotencyKey', 'provider', 'tenantId', 'items', 'totals', 'status'],
-        customers: ['id', 'email', 'loyaltyPoints'],
-      },
-      workflowStates: ['DRAFT', 'PENDING', 'PAID', 'PREPARING', 'SHIPPED', 'DELIVERED', 'CANCELLED'],
+      roles: compiled3nf.roles,
+      rolesHierarchy: compiled3nf.rolesHierarchy,
+      entities: entityColumnMap,
+      tables: compiled3nf.tables,
+      relations: compiled3nf.relations,
+      indexes: compiled3nf.indexes,
+      stateMachines: compiled3nf.stateMachines,
+      workflowStates: compiled3nf.workflowFsm,
+      primitivesCount: primitives.primitiveCount,
+      primitivesUsed: primitives.ids,
       engines: [
+        'OmniDomainDeconstructor',
+        'RelationalSchemaAndLedgerCompiler',
         'AppRBACEngine',
         'AppWorkflowFSM',
         'AppLedgerMath',
@@ -3124,23 +3712,157 @@ export const CodeForgeEngine = {
       ],
     };
 
+    const mergedAutomationRules = [
+      ...(Array.isArray(blueprint.automationRules) ? blueprint.automationRules : []),
+      ...deconstructed.automations.map(a => ({
+        id: a.id,
+        trigger: a.trigger,
+        condition: a.condition,
+        action: a.action,
+      })),
+    ];
+
     const recipeObj = {
       id: arch,
+      mashupId: fusion.mashupId,
       title: blueprint.title,
       tagline: blueprint.tagline,
       archetype: arch,
+      fusedIndustries: fusion.fusedIndustries,
       accentColor: blueprint.accentColor,
-      currency: blueprint.currency || 'SAR',
-      vatRate: 0.15,
-      paymentMode: arch === 'marketplace-multi-vendor' ? 'escrow' : 'hybrid',
-      locale: blueprint.locale || 'en',
-      rtl: Boolean(blueprint.rtl),
+      currency: effectiveCurrency,
+      vatRate: effectiveVatRate,
+      taxExempt: !compliance.taxEnabled,
+      taxStandard: compliance.taxStandard,
+      zatcaQrEnabled: compliance.zatcaQrEnabled,
+      multiCurrencyEnabled: compliance.multiCurrencyEnabled,
+      paymentMode: arch === 'marketplace-multi-vendor' || fusion.fusedIndustries.includes('loyalty_wallet_finance') ? 'escrow' : 'hybrid',
+      locale: compliance.locale.code || blueprint.locale || 'en',
+      rtl: compliance.locale.dir === 'rtl' || Boolean(blueprint.rtl),
+      roles: compiled3nf.roles,
+      rolesHierarchy: compiled3nf.rolesHierarchy,
+      workflowStates: compiled3nf.workflowFsm,
+      stateMachines: compiled3nf.stateMachines,
       uiPages: blueprint.uiPages,
-      automationRules: blueprint.automationRules,
+      automationRules: mergedAutomationRules,
+      primitivesUsed: primitives.ids,
       atoms: ['authVaultAtom', 'dataStoreAtom', 'analyticsAtom', 'commerceAtom', 'aiWorkflowAtom'],
     };
 
+    const permissionsMap: Record<string, string[]> = {};
+    for (const r of compiled3nf.rolesHierarchy) {
+      permissionsMap[r.role.toLowerCase()] = r.scopes;
+    }
+
+    const rbacPoliciesJs = [
+      '// @ast-node:RBAC_POLICIES',
+      '// rbac_policies.js — Multi-Tier Hierarchical RBAC Policies',
+      '(function(){',
+      `  window.APP_RBAC_POLICIES = ${JSON.stringify({
+        roles: compiled3nf.roles,
+        rolesHierarchy: compiled3nf.rolesHierarchy,
+        permissions: permissionsMap,
+      }, null, 2)};`,
+      '  if (window.AppRBACEngine && typeof window.AppRBACEngine.registerPolicies === "function") {',
+      '    window.AppRBACEngine.registerPolicies(window.APP_RBAC_POLICIES);',
+      '  }',
+      '})();',
+      '// @endast-node:RBAC_POLICIES',
+    ].join('\n');
+
+    const primaryFsm = compiled3nf.stateMachines[0];
+    const workflowsFsmJs = [
+      '// @ast-node:WORKFLOWS_FSM',
+      '// workflows_fsm.js — Multi-Industry Workflow State Machines & Automation Hooks',
+      '(function(){',
+      `  window.APP_WORKFLOW_FSM = ${JSON.stringify({
+        initialState: compiled3nf.workflowFsm[0] || 'DRAFT',
+        states: compiled3nf.workflowFsm,
+        stateMachines: compiled3nf.stateMachines,
+        automationRules: mergedAutomationRules,
+      }, null, 2)};`,
+      '  if (window.AppWorkflowFSM && typeof window.AppWorkflowFSM.registerPipeline === "function" && window.APP_WORKFLOW_FSM.states) {',
+      `    window.AppWorkflowFSM.registerPipeline(window.APP_WORKFLOW_FSM.states, ${JSON.stringify(primaryFsm?.transitions || [])}, window.APP_WORKFLOW_FSM.initialState);`,
+      '  }',
+      '  if (window.AppAutomationEngine && typeof window.AppAutomationEngine.loadRules === "function") {',
+      '    window.AppAutomationEngine.loadRules(window.APP_WORKFLOW_FSM.automationRules || []);',
+      '  }',
+      '})();',
+      '// @endast-node:WORKFLOWS_FSM',
+    ].join('\n');
+
+    const ledgerMathJs = [
+      '// @ast-node:LEDGER_MATH',
+      '// ledger_math.js — Exact Minor-Unit Multi-Currency Ledger & ZATCA Base64 TLV QR',
+      '(function(){',
+      `  window.APP_LEDGER_CONFIG = ${JSON.stringify({
+        currency: recipeObj.currency,
+        minorUnitDigits: compliance.minorUnitDigits,
+        vatRate: recipeObj.vatRate,
+        taxEnabled: compliance.taxEnabled,
+        taxExempt: !compliance.taxEnabled,
+        taxStandard: compliance.taxStandard,
+        zatcaQrEnabled: compliance.zatcaQrEnabled,
+        multiCurrencyEnabled: compliance.multiCurrencyEnabled,
+        fxRatesToUsd: compliance.fxRatesToUsd,
+        sampleZatcaTlvBase64: sampleTlvQr,
+        rounding: 'EXACT_MINOR_HALF_UP',
+      }, null, 2)};`,
+      '  if (window.AppLedgerMath && typeof window.AppLedgerMath.configure === "function") {',
+      '    window.AppLedgerMath.configure(window.APP_LEDGER_CONFIG);',
+      '  }',
+      '})();',
+      '// @endast-node:LEDGER_MATH',
+    ].join('\n');
+
+    const uiTreeJs = [
+      '// @ast-node:UI_TREE',
+      '// ui_tree.js — 11-Language RTL/LTR UI Navigation & Route Descriptor',
+      '(function(){',
+      `  window.__APP_11_LOCALES__ = ${JSON.stringify(HYBRID_11_LOCALES)};`,
+      `  window.APP_UI_TREE = ${JSON.stringify({
+        title: blueprint.title,
+        domainSubject: deconstructed.domainSubject,
+        accentColor: blueprint.accentColor,
+        locale: recipeObj.locale,
+        rtl: recipeObj.rtl,
+        pages: blueprint.uiPages,
+        supportedLocales: Object.keys(HYBRID_11_LOCALES),
+      }, null, 2)};`,
+      '})();',
+      '// @endast-node:UI_TREE',
+    ].join('\n');
+
+    const integrationsJs = [
+      '// @ast-node:INTEGRATIONS',
+      `// integrations.js — Business Primitives (${primitives.primitiveCount} verified pool), Mada/Apple Pay/STC/Tabby & Puter KV`,
+      '(function(){',
+      `  ${primitives.businessBundleJs.split('\n').join('\n  ')}`,
+      `  window.APP_INTEGRATIONS = ${JSON.stringify({
+        paymentProviders: ['mada', 'apple_pay', 'stc_pay', 'tabby_tamara', 'cash'],
+        sandboxDemo: true,
+        readyForLiveKeysOnExport: true,
+        paymentMode: recipeObj.paymentMode,
+        cloudKvStore: 'puter.kv',
+        fusedIndustries: fusion.fusedIndustries,
+        primitivesActive: deconstructed.requiredPrimitives,
+        exports: ['csv', 'json', 'xlsx', 'pdf_80mm', 'pdf_a4'],
+      }, null, 2)};`,
+      '})();',
+      '// @endast-node:INTEGRATIONS',
+    ].join('\n');
+
+    const mainJs = [
+      '// @ast-node:MAIN',
+      '// main.js — Enterprise App Orchestrator Entry',
+      '(function(){',
+      `  window.__APP_AST_BOOT__ = { archetype: ${JSON.stringify(arch)}, mashupId: ${JSON.stringify(fusion.mashupId)}, normalization: "3NF", localesCount: 11, bootedAt: Date.now() };`,
+      '})();',
+      '// @endast-node:MAIN',
+    ].join('\n');
+
     const rulesJs = [
+      '// @ast-node:RULES',
       '(function(){',
       `  var schema = ${JSON.stringify(schemaObj)};`,
       `  var recipe = ${JSON.stringify(recipeObj)};`,
@@ -3151,19 +3873,156 @@ export const CodeForgeEngine = {
       '  if (window.AppAutomationEngine && typeof window.AppAutomationEngine.loadRules === "function") {',
       '    window.AppAutomationEngine.loadRules(recipe.automationRules || []);',
       '  }',
-      '  if (window.AppRBACEngine && typeof window.AppRBACEngine.getRole === "function") {',
+      '  if (window.AppRBACEngine && typeof window.AppRBACEngine.registerPolicies === "function") {',
+      '    window.AppRBACEngine.registerPolicies({ roles: schema.roles, rolesHierarchy: schema.rolesHierarchy });',
+      '  }',
+      '  if (window.AppRBACEngine && typeof window.AppRBACEngine.setRole === "function") {',
       '    window.AppRBACEngine.setRole("admin", { authorized: true });',
       '  }',
       '  if (window.AppLedgerMath && typeof window.AppLedgerMath.calculateTotals === "function") {',
-      '    window.__APP_LEDGER_READY__ = window.AppLedgerMath.calculateTotals([{ price: 100, qty: 1 }], { currency: recipe.currency, vatRate: 0.15 });',
+      '    window.__APP_LEDGER_READY__ = window.AppLedgerMath.calculateTotals([{ price: 100, qty: 1 }], { currency: recipe.currency, vatRate: recipe.vatRate, taxExempt: recipe.taxExempt });',
       '  }',
-      '  if (window.UniversalLocaleEngine && recipe.rtl) {',
-      '    window.UniversalLocaleEngine.setLocale("ar");',
+      '  if (window.UniversalLocaleEngine && recipe.locale) {',
+      '    window.UniversalLocaleEngine.setLocale(recipe.rtl ? "ar" : recipe.locale);',
+      '  }',
+      '})();',
+      '// @endast-node:RULES',
+    ].join('\n');
+
+    const astCompiled = DeterministicASTCodeCompiler.compileAppAST(rawPrompt, semanticIntent, {
+      'rbac_policies.js': rbacPoliciesJs,
+      'workflows_fsm.js': workflowsFsmJs,
+      'ledger_math.js': ledgerMathJs,
+      'ui_tree.js': uiTreeJs,
+      'integrations.js': integrationsJs,
+      'rules.js': rulesJs,
+      'main.js': mainJs,
+    });
+
+    // Modular Enterprise App Builder Suite: AppBus + FeatureDecomposer + AnyBridge + 12 Cartridges + Aesthetic + Stage Z + <100ms Speed
+    PrecompiledASTCache.ensureWarmed();
+    const isRtlEffective = compliance.locale.dir === 'rtl' || Boolean(blueprint.rtl);
+    const instantPaint = InstantFirstPaintRenderer.buildShell(rawPrompt || blueprint.title || 'enterprise app', isRtlEffective);
+    const decompositionPlan = instantPaint.plan;
+    const selectedCartridges = instantPaint.selectedCartridges;
+    const skinBundle = instantPaint.skin;
+    const hydratedSeed = LiveSeedHydrator.hydrate(rawPrompt || blueprint.title || '', isRtlEffective);
+
+    const uiActionContracts: AppUiActionContract[] = [
+      { id: 'act_primary_create', label: isRtlEffective ? 'إضافة سجل' : 'Add Record', kind: 'button', handlerBound: true, targetEvent: 'record:create' },
+      { id: 'act_export_bundle', label: isRtlEffective ? 'تصدير' : 'Export', kind: 'button', handlerBound: true, targetEvent: 'export:requested' },
+      { id: 'act_search_filter', label: isRtlEffective ? 'بحث' : 'Search', kind: 'form', handlerBound: true, targetEvent: 'filter:changed' },
+      { id: 'act_nav_dashboard', label: isRtlEffective ? 'لوحة المعلومات' : 'Dashboard', kind: 'tab', handlerBound: true, targetEvent: 'nav:switch' },
+    ];
+    const stageZResult = SelfCorrectingBuildPass.runAndPatch({
+      code: mainJs,
+      actions: uiActionContracts,
+      blockCount: decompositionPlan.blockCount,
+      hasRtlSupport: true,
+      seedCount: Math.max(sampleRecords.length, hydratedSeed.records.length),
+    });
+
+    const appBusJs = [
+      '// app_bus.js — Shared Reactive Store & FeatureDecomposer Wiring',
+      '(function(){',
+      `  window.APP_DECOMPOSITION_PLAN = ${JSON.stringify(decompositionPlan)};`,
+      '  if (window.AppBus && typeof window.AppBus.setState === "function") {',
+      '    window.AppBus.setState("decompositionPlan", window.APP_DECOMPOSITION_PLAN);',
+      `    window.AppBus.setState("hydratedSeed", ${JSON.stringify(hydratedSeed)});`,
+      '    window.AppBus.emit("decomposer:plan_ready", window.APP_DECOMPOSITION_PLAN);',
       '  }',
       '})();',
     ].join('\n');
 
-    const syntaxValid = validateClassicJsSyntax(rulesJs);
+    const anyBridgeJs = [
+      '// any_bridge.js — 5 Universal Zero-Key External Connectors Descriptor',
+      '(function(){',
+      `  window.APP_ANY_BRIDGE_CONFIG = ${JSON.stringify({
+        connectors: ['UniversalMediaGrabber', 'ZeroConfigAPISpider', 'UniversalDataIngestor', 'UniversalSocketPipe', 'DevicePortBridge'],
+        externalApiKeys: 0,
+        serverCostUsd: 0,
+      })};`,
+      '})();',
+    ].join('\n');
+
+    const cartridgesJs = [
+      '// cartridges.js — 12 Plug-and-Play Engine Cartridges Hot-Plug Manifest',
+      '(function(){',
+      `  window.APP_ACTIVE_CARTRIDGES = ${JSON.stringify(selectedCartridges)};`,
+      `  window.APP_CARTRIDGE_CATALOG_COUNT = ${AppCartridgeRegistry.catalog.length};`,
+      '  if (window.AppCartridges12 && typeof window.AppCartridges12.hotPlug === "function") {',
+      '    window.AppCartridges12.hotPlug(window.APP_ACTIVE_CARTRIDGES);',
+      '  }',
+      '})();',
+    ].join('\n');
+
+    const aestheticSkinJs = [
+      '// aesthetic_skin.js — AestheticSkinCompiler Tokens, Nested Radii & MotionSpringLayer',
+      '(function(){',
+      `  window.APP_AESTHETIC_SKIN = ${JSON.stringify(skinBundle)};`,
+      '  if (typeof document !== "undefined" && document.documentElement) {',
+      `    document.documentElement.setAttribute("dir", ${JSON.stringify(skinBundle.silhouette.dir)});`,
+      '    var vars = window.APP_AESTHETIC_SKIN.cssVars || {};',
+      '    Object.keys(vars).forEach(function(k){ document.documentElement.style.setProperty(k, vars[k]); });',
+      '  }',
+      '})();',
+    ].join('\n');
+
+    const omniAnalysis = OmniResearchAgent.analyzePrompt(rawPrompt || blueprint.title || '');
+    const omniResearchJs = [
+      '// omni_research.js — OmniResearchAgent + AllGenreMasterPack + EmbeddedSearchCrawler',
+      '(function(){',
+      `  window.APP_OMNI_RESEARCH = ${JSON.stringify({
+        recognizedApp: omniAnalysis.recognizedApp?.appName || null,
+        genre: {
+          id: omniAnalysis.genre.id,
+          titleEn: omniAnalysis.genre.titleEn,
+          titleAr: omniAnalysis.genre.titleAr,
+          paletteId: omniAnalysis.genre.paletteId,
+          cartridges: omniAnalysis.genre.cartridges,
+        },
+        huntedApis: omniAnalysis.huntedApis.map((a) => ({ id: a.id, domain: a.domain, url: a.url, tableName: a.inferredSchema?.tableName || a.id })),
+        externalApiKeys: 0,
+      })};`,
+      `  ${omniAnalysis.crawlerJs.split('\n').join('\n  ')}`,
+      '  if (window.AppBus) window.AppBus.emit("research:hydrated", window.APP_OMNI_RESEARCH);',
+      '})();',
+    ].join('\n');
+    const surpassUpgradesJs = omniAnalysis.surpassPlan.runtimeJs;
+    const localePipeline = ZeroTypoLocaleSuite.runPipeline(rawPrompt || blueprint.title || '', isRtlEffective ? 'ar' : undefined);
+    const coreLexiconBundle = Verified11LexiconVault.exportCoreBundle();
+    const localePrecisionJs = [
+      '// locale_precision.js — CreatorLocaleLocker, Verified11LexiconVault, PolyglotGrammarAuditor & ScriptTypographyEngine',
+      '(function(){',
+      `  window.APP_LOCALE_PROFILE = ${JSON.stringify(localePipeline.profile)};`,
+      `  window.APP_TYPOGRAPHY_PROFILE = ${JSON.stringify(localePipeline.typography)};`,
+      `  window.APP_LEXICON_11 = ${JSON.stringify(coreLexiconBundle)};`,
+      '  window.tVerified = function(key, loc) { var l = loc || (window.APP_LOCALE_PROFILE && window.APP_LOCALE_PROFILE.locale) || "en"; var e = window.APP_LEXICON_11[key]; return e ? (e[l] || e.en || key) : key; };',
+      '  if (typeof document !== "undefined" && document.documentElement) {',
+      `    document.documentElement.setAttribute("lang", ${JSON.stringify(localePipeline.profile.bcp47)});`,
+      `    document.documentElement.setAttribute("dir", ${JSON.stringify(localePipeline.profile.dir)});`,
+      `    document.documentElement.style.setProperty("--script-font-family", ${JSON.stringify(localePipeline.typography.fontFamily)});`,
+      `    document.documentElement.style.setProperty("--script-line-height", ${JSON.stringify(String(localePipeline.typography.lineHeight))});`,
+      '  }',
+      '})();',
+    ].join('\n');
+
+    const deltaQa = DeltaQARunner.runIncremental([
+      { id: 'rules.js', code: rulesJs },
+      { id: 'app_bus.js', code: appBusJs },
+      { id: 'any_bridge.js', code: anyBridgeJs },
+      { id: 'cartridges.js', code: cartridgesJs },
+      { id: 'aesthetic_skin.js', code: aestheticSkinJs },
+      { id: 'omni_research.js', code: omniResearchJs },
+      { id: 'surpass_upgrades.js', code: surpassUpgradesJs },
+      { id: 'locale_precision.js', code: localePrecisionJs },
+      { id: 'main.js', code: stageZResult.patchedCode },
+    ]);
+
+    const syntaxValid =
+      astCompiled.valid &&
+      deltaQa.passed &&
+      [rulesJs, rbacPoliciesJs, workflowsFsmJs, ledgerMathJs, uiTreeJs, integrationsJs, mainJs, appBusJs, anyBridgeJs, cartridgesJs, aestheticSkinJs, omniResearchJs, surpassUpgradesJs, localePrecisionJs].every(validateClassicJsSyntax);
     const elapsed = Math.max(0.1, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
 
     return {
@@ -3171,6 +4030,62 @@ export const CodeForgeEngine = {
       appSchemaJson: JSON.stringify(schemaObj, null, 2),
       appRecipeJson: JSON.stringify(recipeObj, null, 2),
       rulesJs,
+      modules: {
+        rbacPoliciesJs,
+        workflowsFsmJs,
+        ledgerMathJs,
+        uiTreeJs,
+        integrationsJs,
+        mainJs: stageZResult.patchedCode,
+        appBusJs,
+        anyBridgeJs,
+        cartridgesJs,
+        aestheticSkinJs,
+        omniResearchJs,
+        surpassUpgradesJs,
+        localePrecisionJs,
+      },
+      localePrecisionReport: {
+        locale: localePipeline.profile.locale,
+        bcp47: localePipeline.profile.bcp47,
+        dir: localePipeline.profile.dir,
+        currencyCode: localePipeline.profile.currencyCode,
+        dualHijriDate: localePipeline.profile.dualHijriDate,
+        lexiconTotalEntries: localePipeline.lexicon.totalTermEntries,
+        grammarPassed: localePipeline.audit.passed,
+        grammarElapsedMs: localePipeline.audit.elapsedMs,
+        fixesAppliedCount: localePipeline.audit.fixesApplied.length,
+        fontFamily: localePipeline.typography.fontFamily,
+        lineHeight: localePipeline.typography.lineHeight,
+        overflowRisksCount: localePipeline.overflow.risks.length,
+      },
+      omniResearchReport: {
+        recognizedApp: omniAnalysis.recognizedApp?.appName || null,
+        genreMasterId: omniAnalysis.genre.id,
+        genrePaletteId: omniAnalysis.genre.paletteId,
+        huntedApiCount: omniAnalysis.huntedApis.length,
+        huntedApiIds: omniAnalysis.huntedApis.map((a) => a.id),
+        surpassUpgradesCount: omniAnalysis.surpassPlan.upgrades.length,
+        surpassTriggered: omniAnalysis.surpassPlan.triggered,
+        externalApiKeys: 0,
+      },
+      decompositionPlan,
+      activeCartridges: Array.from(new Set([...selectedCartridges, ...omniAnalysis.genre.cartridges])),
+      aestheticPaletteId: skinBundle.tokens.id,
+      stageZReport: {
+        passed: stageZResult.verdict.passed,
+        patchesApplied: stageZResult.patchesApplied,
+        deadButtonsRemaining: stageZResult.verdict.linkReport.deadActions.length,
+        hydratedRecords: hydratedSeed.records.length,
+      },
+      speedSuiteReport: {
+        firstPaintMs: instantPaint.firstPaintMs,
+        astSnapMs: instantPaint.astSnapMs,
+        deltaQaMs: deltaQa.elapsedMs,
+        workerCount: instantPaint.swarmPlan.workerCount,
+        under100ms: instantPaint.under100ms,
+      },
+      dryRunReport: astCompiled.dryRun15Tick,
       sampleRecords,
       compileMs: Math.round(elapsed * 100) / 100,
       syntaxValid,

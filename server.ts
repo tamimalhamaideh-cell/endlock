@@ -18,9 +18,9 @@ async function startServer(): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
     res.status(410).json({
       ok: false,
-      code: 'OPENROUTER_OAUTH_REQUIRED',
+      code: 'IN_BROWSER_HYBRID_BRAIN',
       error:
-        'Server AI proxy has been removed. Sign in with Email via OpenRouter OAuth PKCE in your browser (50 free daily builds).',
+        'AI runs directly in your browser via the 2-Layer Hybrid Neural Brain (WebGPU + 10-Engine Titan Core). Zero server proxy or API keys required.',
     });
   });
 

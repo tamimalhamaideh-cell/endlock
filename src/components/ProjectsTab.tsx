@@ -12,9 +12,13 @@ import {
   Clock,
   AlertCircle,
   Plus,
+  Download,
+  Upload,
 } from 'lucide-react';
 import type { SavedProject, CreationType } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
+import { exportProjectsBundleJson, parseImportedProjectsJson } from '@/utils/projectExport';
+import { AutoTitleAndEmblemForge } from '@/services/blueprintHelper';
 
 interface ProjectsTabProps {
   creationType: CreationType;
@@ -25,6 +29,7 @@ interface ProjectsTabProps {
   onLoadProject: (project: SavedProject) => void;
   onDeleteProject: (id: string) => void;
   onRenameProject: (id: string, title: string) => void;
+  onImportProjects?: (projects: SavedProject[]) => number;
   onCreateNew: () => void;
 }
 
@@ -62,16 +67,20 @@ export function ProjectsTab({
   onLoadProject,
   onDeleteProject,
   onRenameProject,
+  onImportProjects,
   onCreateNew,
 }: ProjectsTabProps) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const isAr = language === 'ar';
   const isGame = creationType === 'game';
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<'all' | CreationType>('all');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (editingId && editInputRef.current) {
@@ -112,6 +121,47 @@ export function ProjectsTab({
     setConfirmDeleteId(null);
   };
 
+  const handleExportAllJson = () => {
+    if (projects.length === 0) return;
+    exportProjectsBundleJson(projects);
+    setBackupNotice({
+      ok: true,
+      text: isAr
+        ? `تم تصدير ${projects.length} مشروع كملف JSON`
+        : `Exported ${projects.length} project(s) to .JSON`,
+    });
+    window.setTimeout(() => setBackupNotice(null), 3000);
+  };
+
+  const handleImportJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseImportedProjectsJson(text);
+      if (!parsed.ok) {
+        setBackupNotice({ ok: false, text: parsed.error || 'Invalid JSON file.' });
+        window.setTimeout(() => setBackupNotice(null), 3500);
+        return;
+      }
+      const importedCount = onImportProjects ? onImportProjects(parsed.projects as SavedProject[]) : 0;
+      setBackupNotice({
+        ok: true,
+        text: isAr
+          ? `تم استيراد ${importedCount} مشروع بنجاح`
+          : `Imported ${importedCount} project(s) from .JSON`,
+      });
+      window.setTimeout(() => setBackupNotice(null), 3500);
+    } catch {
+      setBackupNotice({
+        ok: false,
+        text: isAr ? 'تعذر قراءة ملف JSON' : 'Could not read JSON file.',
+      });
+      window.setTimeout(() => setBackupNotice(null), 3500);
+    }
+  };
+
   const filterLabels: Record<string, string> = {
     all: t.projects.filterAll,
     game: t.projects.filterGames,
@@ -121,7 +171,7 @@ export function ProjectsTab({
   return (
     <div className="flex h-full flex-col bg-[#F8FAFC]">
       {/* Header */}
-      <div className="flex items-center gap-3 border-b border-slate-200/80 bg-white/95 px-5 py-4 backdrop-blur-sm">
+      <div className="flex flex-wrap items-center gap-3 border-b border-slate-200/80 bg-white/95 px-5 py-4 backdrop-blur-sm">
         <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-50 ring-1 ring-amber-200/80">
           <FolderClock size={18} className="text-amber-600" />
         </div>
@@ -131,10 +181,48 @@ export function ProjectsTab({
             {isGame ? t.projects.savedGames : t.projects.savedApps}
           </p>
         </div>
-        <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold tabular-nums text-slate-600">
-          {filtered.length} {filtered.length === 1 ? t.projects.projectCount : t.projects.projectCountPlural}
-        </span>
+        <div className="flex items-center gap-1.5">
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleImportJsonFile}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={handleExportAllJson}
+            disabled={projects.length === 0}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-40"
+          >
+            <Download size={12} />
+            <span>{isAr ? 'تصدير JSON' : 'Export .JSON'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
+            disabled={!onImportProjects}
+            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:border-indigo-300 hover:bg-indigo-100 disabled:opacity-40"
+          >
+            <Upload size={12} />
+            <span>{isAr ? 'استيراد JSON' : 'Import .JSON'}</span>
+          </button>
+          <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold tabular-nums text-slate-600">
+            {filtered.length} {filtered.length === 1 ? t.projects.projectCount : t.projects.projectCountPlural}
+          </span>
+        </div>
       </div>
+      {backupNotice && (
+        <div
+          className={`border-b px-5 py-2 text-xs font-semibold ${
+            backupNotice.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-700'
+          }`}
+        >
+          {backupNotice.text}
+        </div>
+      )}
 
       {/* Search + filter bar */}
       <div className="flex items-center gap-3 border-b border-slate-200/80 bg-white px-5 py-3">
@@ -231,15 +319,22 @@ export function ProjectsTab({
                   <div className="flex flex-1 flex-col p-4">
                     {/* Title + type badge */}
                     <div className="mb-3 flex items-start gap-3">
-                      <div
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                          projectIsGame
-                            ? 'bg-indigo-50 text-indigo-600 ring-1 ring-indigo-100'
-                            : 'bg-emerald-50 text-emerald-600 ring-1 ring-emerald-100'
-                        }`}
-                      >
-                        {projectIsGame ? <Layers size={17} /> : <Gamepad2 size={17} />}
-                      </div>
+                      {projectIsGame ? (
+                        <img
+                          src={
+                            AutoTitleAndEmblemForge.generate({
+                              prompt: project.title || project.prompt || 'game',
+                              accentColor: '#6366f1',
+                            }).emblemDataUri
+                          }
+                          alt=""
+                          className="h-9 w-9 shrink-0 rounded-xl shadow-xs ring-1 ring-indigo-200/70"
+                        />
+                      ) : (
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 ring-1 ring-emerald-100">
+                          <Gamepad2 size={17} />
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1">
                         {isEditing ? (
                           <div className="flex items-center gap-1.5">

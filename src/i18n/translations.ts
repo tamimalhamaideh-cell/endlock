@@ -296,7 +296,7 @@ export interface TranslationKeys {
   settings: {
     aiConfig: string;
     zeroKeys: string;
-    openRouterActive: string;
+    hybridBrainActive: string;
     save: string;
     saved: string;
     language: string;
@@ -685,7 +685,7 @@ const en: TranslationKeys = {
   settings: {
     aiConfig: 'AI Engine & Preferences',
     zeroKeys: 'Zero API Keys Required',
-    openRouterActive: 'Smart Creation Ready',
+    hybridBrainActive: 'Local Hybrid Brain Ready',
     save: 'Save',
     saved: 'Saved',
     language: 'Language',
@@ -1075,7 +1075,7 @@ const ar: TranslationKeys = {
   settings: {
     aiConfig: 'محرك الذكاء الاصطناعي والتفضيلات',
     zeroKeys: 'لا يتطلب مفاتيح API',
-    openRouterActive: 'جاهز للبناء التلقائي',
+    hybridBrainActive: 'العقل الهجين المحلي جاهز',
     save: 'حفظ',
     saved: 'تم الحفظ',
     language: 'اللغة',

@@ -167,7 +167,7 @@ document.addEventListener('DOMContentLoaded', () => {
   camera.position.set(0, 4.5, window.GAME_CONFIG.cameraDistance);
   camera.lookAt(0, 0.8, 0);
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default', failIfMajorPerformanceCaveat: false });
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   container.appendChild(renderer.domElement);

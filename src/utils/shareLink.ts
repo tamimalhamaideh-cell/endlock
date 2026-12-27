@@ -11,11 +11,18 @@ import { injectEndlockDbIntoHtml, sanitizeEndlockAppId } from '@/utils/endlockDb
 import {
   buildPreviewRuntimeHelpersScript,
   buildThreeJsScriptTags,
-  buildZeroTrustCspMetaTag,
   buildZeroTrustShieldScript,
+  prependLine1ZeroTrustCsp,
   sanitizeUntrustedHtmlForZeroTrust,
   ZERO_TRUST_IFRAME_SANDBOX,
 } from '@/utils/gameRuntimeHelpers';
+
+import { ViralLZShareVault } from '@/services/elasticMeshAndShardRouter';
+import {
+  ShardedHubAndVault,
+  type CompactBlueprintDNA,
+} from '@/services/studioHyperScaleCore';
+import { shouldStripAdsAndWatermarks } from '@/services/titanModeGate';
 
 export { ZERO_TRUST_IFRAME_SANDBOX };
 
@@ -26,6 +33,8 @@ export interface SharedAppData {
   prompt: string;
   code: string;
   files?: VirtualFiles;
+  room?: string;
+  region?: string;
 }
 
 interface CompactSharePayload {
@@ -113,12 +122,165 @@ export async function encodeShareParam(input: {
       : { h: input.code }),
   };
 
-  const jsonBytes = new TextEncoder().encode(JSON.stringify(compact));
+  const jsonText = JSON.stringify(compact);
+  const jsonBytes = new TextEncoder().encode(jsonText);
   const compressed = await deflateBytes(jsonBytes);
   if (compressed && compressed.length < jsonBytes.length) {
     return `z.${bytesToBase64Url(compressed)}`;
   }
+  const lzEncoded = ViralLZShareVault.compress(jsonText);
+  if (lzEncoded.length < jsonBytes.length * 1.15) {
+    return lzEncoded;
+  }
   return `u.${bytesToBase64Url(jsonBytes)}`;
+}
+
+export interface CloudPublishResult {
+  url: string;
+  shortId: string;
+  cloudSaved: boolean;
+  captions: {
+    whatsapp: string;
+    x: string;
+    tiktok: string;
+  };
+}
+
+export function buildShareSocialCaptions(
+  title: string,
+  url: string,
+  creationType: CreationType
+): { whatsapp: string; x: string; tiktok: string } {
+  const cleanTitle = (title || (creationType === 'game' ? '3D Game' : 'Interactive App')).trim().slice(0, 65);
+  const noun = creationType === 'game' ? '3D game' : 'web app';
+  return {
+    whatsapp: `Check out "${cleanTitle}" — play/open my live ${noun} right in your browser: ${url}`,
+    x: `Just built "${cleanTitle}" — play/try this live ${noun} in browser (60 FPS, 0 install): ${url} #GameDev #3D #WebApp`,
+    tiktok: `Built "${cleanTitle}" in seconds — tap to play my live ${noun} in your browser! Link: ${url}`,
+  };
+}
+
+function makeShortShareId(appId?: string): string {
+  const baseSlug = sanitizeEndlockAppId(appId, 'build').slice(0, 14);
+  const rand = Math.random().toString(36).slice(2, 7);
+  return `${baseSlug}-${rand}`;
+}
+
+export async function publishCloudSnapshotToPuter(input: {
+  appId?: string;
+  title?: string;
+  creationType: CreationType;
+  prompt?: string;
+  code: string;
+  files?: VirtualFiles;
+  room?: string;
+  region?: string;
+}): Promise<CloudPublishResult> {
+  const shortId = makeShortShareId(input.appId);
+  const cleanFiles =
+    input.files && Object.keys(input.files).length > 0
+      ? sanitizeVirtualFiles(input.files, input.creationType)
+      : undefined;
+
+  const compact: CompactSharePayload = {
+    v: 1,
+    a: sanitizeEndlockAppId(input.appId, input.title || input.prompt || 'Endlock Live App'),
+    t: (input.title || input.prompt || 'Endlock Live App').trim().slice(0, 80),
+    c: input.creationType,
+    p: (input.prompt || '').trim().slice(0, 260),
+    ...(cleanFiles && Object.keys(cleanFiles).length > 0
+      ? { f: cleanFiles }
+      : { h: input.code }),
+  };
+
+  const payloadJson = JSON.stringify(compact);
+  let cloudSaved = false;
+
+  // Save in local browser cache for instant single-device fallback
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(`endlock_share_cache_${shortId}`, payloadJson);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+
+  // Save in Puter.js KV & FS when Puter SDK is loaded
+  try {
+    const w = window as unknown as {
+      puter?: {
+        kv?: { set?: (k: string, v: string) => Promise<unknown> };
+        fs?: { write?: (path: string, data: string, opts?: Record<string, unknown>) => Promise<unknown> };
+      };
+    };
+    if (w.puter?.kv && typeof w.puter.kv.set === 'function') {
+      await w.puter.kv.set(`endlock_share_${shortId}`, payloadJson);
+      cloudSaved = true;
+    }
+    if (w.puter?.fs && typeof w.puter.fs.write === 'function') {
+      await w.puter.fs.write(`endlock_shares/${shortId}.json`, payloadJson, { createMissingParents: true }).catch(() => {});
+      cloudSaved = true;
+    }
+  } catch {
+    // graceful fallback below
+  }
+
+  // Save in OPFSDiskVault / IndexedDB viral blueprint cache for $0 edge launches
+  void ViralLZShareVault.putCachedBlueprint(shortId, payloadJson).catch(() => {});
+
+  const baseUrl = `${window.location.origin}${window.location.pathname}`;
+  const queryKey = input.creationType === 'game' ? 'play' : 'app';
+  const roomQuery = input.room ? `&room=${encodeURIComponent(input.room.toUpperCase().slice(0, 8))}` : '';
+  const regionQuery = input.region ? `&region=${encodeURIComponent(input.region.toUpperCase().slice(0, 10))}` : '';
+  let url = `${baseUrl}?${queryKey}=${encodeURIComponent(shortId)}${roomQuery}${regionQuery}`;
+
+  // Layer 2: Serverless LZ-String URL DNA (?play=lz.<dna> / ?app=lz.<dna>) when Puter cloud is inactive or compact DNA fits
+  if (!cloudSaved) {
+    const encoded = await encodeShareParam(input);
+    if (encoded.startsWith('lz.') && encoded.length <= 4500) {
+      url = `${baseUrl}?${queryKey}=${encodeURIComponent(encoded)}${roomQuery}${regionQuery}`;
+    } else if (encoded.length <= 28000) {
+      url = `${baseUrl}?${queryKey}=${encodeURIComponent(shortId)}${roomQuery}${regionQuery}#code=${encoded}`;
+    }
+  }
+
+  return {
+    url,
+    shortId,
+    cloudSaved,
+    captions: buildShareSocialCaptions(compact.t || 'Endlock Live App', url, input.creationType),
+  };
+}
+
+export function buildBlueprintDnaShareUrl(input: {
+  appId?: string;
+  title?: string;
+  creationType: CreationType;
+  prompt?: string;
+  lang?: string;
+  tdd?: Record<string, unknown>;
+  schema?: Record<string, unknown>;
+  room?: string;
+  region?: string;
+}): string {
+  const dna: CompactBlueprintDNA = {
+    v: 2,
+    k: 'blueprint_dna',
+    a: sanitizeEndlockAppId(input.appId, input.title || input.prompt || 'Endlock DNA'),
+    t: (input.title || input.prompt || 'Endlock Live Build').trim().slice(0, 80),
+    c: input.creationType,
+    p: (input.prompt || '').trim().slice(0, 260),
+    ...(input.lang ? { l: input.lang } : {}),
+    ...(input.tdd ? { tdd: input.tdd } : {}),
+    ...(input.schema ? { schema: input.schema } : {}),
+  };
+  const lzDna = ShardedHubAndVault.compressBlueprintDNA(dna);
+  const queryKey = input.creationType === 'game' ? 'play' : 'app';
+  const baseUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '/';
+  const roomQuery = input.room ? `&room=${encodeURIComponent(input.room.toUpperCase().slice(0, 8))}` : '';
+  const regionQuery = input.region ? `&region=${encodeURIComponent(input.region.toUpperCase().slice(0, 10))}` : '';
+  return `${baseUrl}?${queryKey}=${encodeURIComponent(lzDna)}${roomQuery}${regionQuery}`;
 }
 
 export async function buildLiveAppShareUrl(input: {
@@ -128,10 +290,11 @@ export async function buildLiveAppShareUrl(input: {
   prompt?: string;
   code: string;
   files?: VirtualFiles;
+  room?: string;
+  region?: string;
 }): Promise<string> {
-  const encoded = await encodeShareParam(input);
-  const baseUrl = `${window.location.origin}${window.location.pathname}`;
-  return `${baseUrl}#code=${encoded}`;
+  const res = await publishCloudSnapshotToPuter(input);
+  return res.url;
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -187,24 +350,22 @@ function injectSharedRuntimeHelpers(html: string, title?: string): string {
     );
   const threeScriptTag = needsThreeScript ? buildThreeJsScriptTags() : '';
 
-  const cspMetaTag = /http-equiv\s*=\s*["']Content-Security-Policy["']/i.test(nextHtml)
-    ? ''
-    : buildZeroTrustCspMetaTag();
   const zeroTrustScript = nextHtml.includes('__ENDLOCK_ZERO_TRUST_SHIELD__')
     ? ''
-    : buildZeroTrustShieldScript({ showBadge: true, appTitle: title });
+    : buildZeroTrustShieldScript({ showBadge: !shouldStripAdsAndWatermarks(), appTitle: title });
 
   // Never pass private creator secrets into public shared bundles
   const helpersScript = nextHtml.includes('__ENDLOCK_RUNTIME_HELPERS_INSTALLED__')
     ? ''
     : buildPreviewRuntimeHelpersScript({});
 
-  const headPayload = `${cspMetaTag}${zeroTrustScript}${threeScriptTag}${helpersScript}`;
-  if (!headPayload) return nextHtml;
-  if (/<head[^>]*>/i.test(nextHtml)) {
-    return nextHtml.replace(/<head[^>]*>/i, m => `${m}${headPayload}`);
-  }
-  return headPayload + nextHtml;
+  const headPayload = `${zeroTrustScript}${threeScriptTag}${helpersScript}`;
+  const assembled = !headPayload
+    ? nextHtml
+    : /<head[^>]*>/i.test(nextHtml)
+      ? nextHtml.replace(/<head[^>]*>/i, m => `${m}${headPayload}`)
+      : headPayload + nextHtml;
+  return prependLine1ZeroTrustCsp(assembled);
 }
 
 export function prepareStandalonePlayHtml(input: {
@@ -320,9 +481,45 @@ export async function parseSharedProjectFromLocation(): Promise<SharedAppData | 
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
   const hashToken = extractHashCodeToken(window.location.hash);
-  const rawToken = hashToken || params.get('share') || params.get('app');
+  const rawToken = hashToken || params.get('play') || params.get('share') || params.get('app');
   if (!rawToken || !rawToken.trim()) return null;
   const token = rawToken.trim();
+
+  const roomParam = params.get('room') ? params.get('room')!.trim().toUpperCase().slice(0, 12) : undefined;
+  const regionParam = params.get('region') ? params.get('region')!.trim().toUpperCase().slice(0, 12) : undefined;
+  const attachRoom = (res: SharedAppData | null): SharedAppData | null => {
+    if (!res) return null;
+    if (roomParam) res.room = roomParam;
+    if (regionParam) res.region = regionParam;
+    return res;
+  };
+
+  if (token.startsWith('lz.')) {
+    try {
+      const dna = ShardedHubAndVault.decompressBlueprintDNA(token);
+      if (dna) {
+        return attachRoom(
+          finalizeSharedOutput({
+            v: 1,
+            a: dna.a,
+            t: dna.t,
+            c: dna.c,
+            p: dna.p,
+            h: ShardedHubAndVault.hydrateBlueprintDnaToHtml(dna),
+          })
+        );
+      }
+      const jsonText = ViralLZShareVault.decompress(token);
+      if (jsonText) {
+        const parsed = JSON.parse(jsonText) as CompactSharePayload;
+        if (parsed && typeof parsed === 'object') {
+          return attachRoom(finalizeSharedOutput(parsed));
+        }
+      }
+    } catch {
+      return null;
+    }
+  }
 
   if (token.startsWith('z.') || token.startsWith('u.')) {
     try {
@@ -334,24 +531,73 @@ export async function parseSharedProjectFromLocation(): Promise<SharedAppData | 
       const jsonText = new TextDecoder().decode(decodedBytes);
       const parsed = JSON.parse(jsonText) as CompactSharePayload;
       if (parsed && typeof parsed === 'object') {
-        return finalizeSharedOutput(parsed);
+        return attachRoom(finalizeSharedOutput(parsed));
       }
     } catch {
       return null;
     }
   }
 
-  return findLocalProjectById(token);
+  // Try OPFSDiskVault / IndexedDB local SSD cache first for instant $0 edge launches
+  try {
+    const cachedBp = await ViralLZShareVault.getCachedBlueprint(token);
+    if (cachedBp) {
+      const parsed = JSON.parse(cachedBp) as CompactSharePayload;
+      if (parsed && typeof parsed === 'object') {
+        return attachRoom(finalizeSharedOutput(parsed));
+      }
+    }
+  } catch {
+    // fall through to puter.kv / fs
+  }
+
+  // Try Puter.js KV / FS cloud share first for ?play=<id> or ?app=<id>
+  try {
+    const w = window as unknown as {
+      puter?: {
+        kv?: { get?: (k: string) => Promise<string | null> };
+        fs?: { read?: (path: string) => Promise<Blob | string> };
+      };
+    };
+    let cloudJson: string | null = null;
+    if (w.puter?.kv && typeof w.puter.kv.get === 'function') {
+      const val = await w.puter.kv.get(`endlock_share_${token}`).catch(() => null);
+      if (typeof val === 'string' && val.trim()) cloudJson = val;
+    }
+    if (!cloudJson && w.puter?.fs && typeof w.puter.fs.read === 'function') {
+      const fileData = await w.puter.fs.read(`endlock_shares/${token}.json`).catch(() => null);
+      if (typeof fileData === 'string') cloudJson = fileData;
+      else if (fileData && typeof (fileData as Blob).text === 'function') {
+        cloudJson = await (fileData as Blob).text().catch(() => null);
+      }
+    }
+    if (!cloudJson && typeof localStorage !== 'undefined') {
+      cloudJson = localStorage.getItem(`endlock_share_cache_${token}`);
+    }
+    if (cloudJson) {
+      void ViralLZShareVault.putCachedBlueprint(token, cloudJson).catch(() => {});
+      const parsed = JSON.parse(cloudJson) as CompactSharePayload;
+      if (parsed && typeof parsed === 'object') {
+        return attachRoom(finalizeSharedOutput(parsed));
+      }
+    }
+  } catch {
+    // fallback to local project match
+  }
+
+  return attachRoom(findLocalProjectById(token));
 }
 
 export function clearShareParamsFromUrl(): void {
   if (typeof window === 'undefined') return;
   const url = new URL(window.location.href);
-  const hasSearchShare = url.searchParams.has('share') || url.searchParams.has('app');
+  const hasSearchShare =
+    url.searchParams.has('share') || url.searchParams.has('app') || url.searchParams.has('play');
   const hasHashCode = Boolean(extractHashCodeToken(url.hash));
   if (!hasSearchShare && !hasHashCode) return;
   url.searchParams.delete('share');
   url.searchParams.delete('app');
+  url.searchParams.delete('play');
   const nextSearch = url.searchParams.toString();
   const nextHash = hasHashCode ? '' : url.hash;
   const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${nextHash}`;

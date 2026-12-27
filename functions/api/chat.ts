@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
-// Cloudflare Worker + Assets Handler (Zero-Key OpenRouter Browser OAuth Edition)
-// - Holds zero server AI keys (browser uses OpenRouter OAuth PKCE directly)
+// Cloudflare Worker + Assets Handler (Zero-Key Local Hybrid Brain Edition)
+// - Holds zero server AI keys (browser runs WebGPU Neural AI + 10-Engine Titan Core)
 // - Handles /api/reference-search, /api/multiplayer, /api/db, /api/db/query,
 //   /api/feedback, /api/notify, /api/webhooks/payment, and static env.ASSETS
 // ---------------------------------------------------------------------------
@@ -110,10 +110,9 @@ async function handleApiRequest(_request: Request, url: URL): Promise<Response> 
       410,
       {
         ok: false,
-        code: 'OPENROUTER_OAUTH_REQUIRED',
-        connectUrl: 'https://openrouter.ai/auth',
+        code: 'LOCAL_HYBRID_BRAIN_ONLY',
         error:
-          'Server AI proxy has been removed. Sign in with Email via OpenRouter OAuth PKCE in your browser (50 free daily builds).',
+          'Server AI proxy has been removed. All generation runs locally in your browser via the 2-Layer Hybrid Brain (0 API keys, $0 server cost).',
       },
       { 'Cache-Control': 'no-store' }
     );

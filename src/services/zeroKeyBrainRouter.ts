@@ -1,25 +1,27 @@
 /**
  * zeroKeyBrainRouter.ts
- * 100% Key-Free Dual-Tier AI & Local Synthesis Router (window.ZeroKeyBrainRouter)
+ * 100% Key-Free 2-Layer In-Browser Hybrid AI Router (window.ZeroKeyBrainRouter)
  *
- * Tier 1: 1-Click OpenRouter Email OAuth PKCE (openrouter/free -> glm-5.3:free -> deepseek-chat)
- * Tier 2: Instant Zero-Login Guest Mode (window.puter.ai.chat -> CodeForgeEngine / BlueprintHelper deterministic fallback)
+ * Layer A: Embedded WebGPU Neural Brain (OPFSDiskVault-cached, auto-tiered by NeuralHardwareGovernor)
+ * Layer B: 10-Engine Titan Core (< 50ms deterministic execution across all 11 languages)
  *
- * Guarantees frame-1 usability across Game Builder, App Builder, and Plan Mode with zero API keys.
+ * Zero API keys, zero OAuth popups, zero rate limits, $0 server cost.
  */
 
-import {
-  clearStudioOpenRouterKey,
-  getStudioOpenRouterKey,
-  isOpenRouterAuthError,
-  OPENROUTER_FREE_WATERFALL_MODELS,
-  OpenRouterAuthRequiredError,
-  postOpenRouterChatWithWaterfall,
-} from '@/utils/openRouterOAuth';
 import { BlueprintHelper, type CodeBlueprint } from './blueprintHelper';
 import { CodeForgeEngine } from './codeForgeEngine';
 import { ReferenceSearchEngine } from './referenceSearchEngine';
 import { detectPromptLocale } from './universalLocaleEngine';
+import {
+  HybridNeuralBrain,
+  NeuralHardwareGovernor,
+  TitanCore10,
+  WebGPUNeuralBrain,
+} from './hybridNeuralBrain';
+import {
+  StudioHyperScaleCore,
+  StudioWorkerPipeline,
+} from './studioHyperScaleCore';
 
 export interface BrainMessage {
   role: 'system' | 'user' | 'assistant';
@@ -28,139 +30,32 @@ export interface BrainMessage {
 
 export interface ZeroKeyRouteResult {
   text: string;
-  tier: 'tier1-openrouter' | 'tier2-puter-guest' | 'tier2-local-forge';
+  tier: 'layer-a-webgpu' | 'layer-b-titan-core' | 'tier2-local-forge';
   provider: string;
   modelUsed: string;
 }
 
 export interface ZeroKeyRouterStatus {
   tier: 1 | 2;
-  mode: 'openrouter-oauth' | 'guest-hybrid';
-  signedInOpenRouter: boolean;
+  mode: 'webgpu-neural' | 'titan-core-instant';
+  webGpuReady: boolean;
   guestModeReady: boolean;
   localEngines: string[];
 }
 
-interface PuterAiWindowLike {
-  puter?: {
-    ai?: {
-      chat?: (input: unknown, options?: Record<string, unknown>) => Promise<unknown>;
-    };
-  };
-}
-
-const PUTER_FREE_SAFE_MODELS = [
-  'openrouter:openrouter/free',
-  'deepseek-chat',
-  'gpt-4o-mini',
-];
-
-async function extractPuterTextSafe(raw: unknown): Promise<string> {
-  if (typeof raw === 'string') return raw.trim();
-  if (!raw || typeof raw !== 'object') return '';
-  const obj = raw as Record<string, unknown>;
-  if (typeof obj.text === 'string') return obj.text.trim();
-  if (obj.message && typeof obj.message === 'object') {
-    const m = obj.message as Record<string, unknown>;
-    if (typeof m.content === 'string') return m.content.trim();
-    if (Array.isArray(m.content)) {
-      return m.content
-        .map(part =>
-          typeof part === 'string'
-            ? part
-            : part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
-            ? (part as { text: string }).text
-            : ''
-        )
-        .join('')
-        .trim();
-    }
+export function shouldTriggerLiveSearch(prompt: string): boolean {
+  const clean = (prompt || '').trim();
+  if (!clean || clean.length < 6) return false;
+  // Casual greetings or short general coding/design questions should stream immediately without web latency
+  if (/^(?:hi|hello|hey|yo|sup|thanks|thank you|ok|okay|مرحبا|هلا|أهلا|السلام عليكم|شكرا)[!.?\s]*$/i.test(clean)) {
+    return false;
   }
-  if (Array.isArray(obj.choices) && obj.choices[0] && typeof obj.choices[0] === 'object') {
-    const ch0 = obj.choices[0] as { message?: { content?: string }; text?: string };
-    return String(ch0.message?.content || ch0.text || '').trim();
-  }
-  if (Symbol.asyncIterator in obj && typeof (obj as AsyncIterable<unknown>)[Symbol.asyncIterator] === 'function') {
-    let acc = '';
-    for await (const chunk of obj as AsyncIterable<unknown>) {
-      if (typeof chunk === 'string') acc += chunk;
-      else if (chunk && typeof chunk === 'object') {
-        const c = chunk as Record<string, unknown>;
-        if (typeof c.text === 'string') acc += c.text;
-        else if (typeof c.content === 'string') acc += c.content;
-      }
-    }
-    return acc.trim();
-  }
-  return '';
-}
-
-function toPlainPromptMessages(messages: BrainMessage[]): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
-  return messages.map(m => ({
-    role: m.role,
-    content:
-      typeof m.content === 'string'
-        ? m.content
-        : Array.isArray(m.content)
-        ? m.content
-            .map(p =>
-              p && typeof p === 'object' && typeof (p as { text?: unknown }).text === 'string'
-                ? (p as { text: string }).text
-                : ''
-            )
-            .join('\n')
-        : String(m.content ?? ''),
-  }));
-}
-
-export async function tryGuestPuterChat(
-  messages: BrainMessage[],
-  options?: { signal?: AbortSignal; timeoutMs?: number }
-): Promise<ZeroKeyRouteResult | null> {
-  if (typeof window === 'undefined') return null;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
-  if (options?.signal?.aborted) return null;
-
-  const pw = window as unknown as PuterAiWindowLike;
-  const chatFn = typeof pw.puter?.ai?.chat === 'function' ? pw.puter.ai.chat.bind(pw.puter.ai) : null;
-  if (!chatFn) return null;
-
-  const plain = toPlainPromptMessages(messages);
-  const input = plain.length === 1 ? plain[0].content : plain;
-  const totalBudgetMs = Math.max(1000, Math.min(options?.timeoutMs ?? 4000, 4000));
-  const deadline = Date.now() + totalBudgetMs;
-
-  for (const model of PUTER_FREE_SAFE_MODELS.slice(0, 2)) {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 250 || options?.signal?.aborted) return null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const racePromise = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Guest Puter AI timeout')), remainingMs);
-      });
-      const callPromise = Promise.resolve().then(() =>
-        model ? chatFn(input, { model }) : chatFn(input)
-      );
-      const raw = await Promise.race([callPromise, racePromise]);
-      if (raw && typeof raw === 'object' && ((raw as Record<string, unknown>).error || (raw as Record<string, unknown>).success === false)) {
-        continue;
-      }
-      const text = await extractPuterTextSafe(raw);
-      if (text && !/^<!doctype html|^<html/i.test(text)) {
-        return {
-          text,
-          tier: 'tier2-puter-guest',
-          provider: 'Guest AI (Puter Free)',
-          modelUsed: model || 'puter:default-free',
-        };
-      }
-    } catch {
-      continue;
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
-  }
-  return null;
+  const explicitSearchOrEntity =
+    /\b(?:search|look up|find info|research|facts|statistics|stats|history of|who is|what is the|population|real[- ]world|specs|specifications|wikipedia|stadium|district|city|landmark)\b/i.test(clean) ||
+    /(?:ابحث|معلومات عن|حقائق|إحصائيات|تاريخ|مواصفات|من هو|مدينة|ملعب|حي|برج)/i.test(clean) ||
+    /\b(?:riyadh|kafd|jeddah|dubai|abu dhabi|doha|cairo|paris|london|tokyo|new york|manhattan|madrid|barcelona|bernabeu|camp nou|wembley|maracana|lusail|monaco|nurburgring|suzuka|shibuya|mbappe|messi|ronaldo|haaland|neymar|verstappen|hamilton|ferrari|lamborghini|porsche|bugatti|mclaren|koenigsegg|bmw|mercedes|tesla|spacex|nasa|fifa|uefa|real madrid|al hilal|al nassr|zatca)\b/i.test(clean) ||
+    /(?:الرياض|جدة|دبي|أبوظبي|الدوحة|القاهرة|باريس|لندن|طوكيو|مدريد|برشلونة|لوسيل|مبابي|ميسي|رونالدو|هالاند|فيراري|لامبورجيني|بورش|الهلال|النصر|ريال مدريد|ناسا|الزكاة والضريبة)/i.test(clean);
+  return explicitSearchOrEntity;
 }
 
 export interface PlanKnowledgeSource {
@@ -337,7 +232,8 @@ export async function synthesizePlanFallback(
   prompt: string,
   creationType: 'game' | 'app' | string,
   historyMessages?: BrainMessage[],
-  prefetchedSources?: PlanKnowledgeSource[]
+  prefetchedSources?: PlanKnowledgeSource[],
+  skipSearch = false
 ): Promise<string> {
   const effectiveMode: 'game' | 'app' = creationType === 'game' ? 'game' : 'app';
   const localeInfo = detectPromptLocale(prompt);
@@ -355,20 +251,22 @@ export async function synthesizePlanFallback(
 
   let refSpec = null;
   let liveSources: PlanKnowledgeSource[] = prefetchedSources || [];
-  try {
-    const [refOut, webOut] = await Promise.all([
-      Promise.race([
-        ReferenceSearchEngine.analyzePrompt(prompt, { mode: effectiveMode }),
-        new Promise<null>(resolve => setTimeout(() => resolve(null), 1500)),
-      ]),
-      liveSources.length > 0
-        ? Promise.resolve(liveSources)
-        : fetchLiveKnowledgeSources(prompt, isAr, 2000),
-    ]);
-    refSpec = refOut;
-    if (webOut.length > 0) liveSources = webOut;
-  } catch {
-    refSpec = null;
+  if (!skipSearch && shouldTriggerLiveSearch(prompt)) {
+    try {
+      const [refOut, webOut] = await Promise.all([
+        Promise.race([
+          ReferenceSearchEngine.analyzePrompt(prompt, { mode: effectiveMode }),
+          new Promise<null>(resolve => setTimeout(() => resolve(null), 1200)),
+        ]),
+        liveSources.length > 0
+          ? Promise.resolve(liveSources)
+          : fetchLiveKnowledgeSources(prompt, isAr, 1400),
+      ]);
+      refSpec = refOut;
+      if (webOut.length > 0) liveSources = webOut;
+    } catch {
+      refSpec = null;
+    }
   }
 
   const bp: CodeBlueprint = BlueprintHelper.analyze(prompt, {
@@ -497,13 +395,22 @@ export async function synthesizePlanFallback(
 
 export const ZeroKeyBrainRouter = {
   getStatus(): ZeroKeyRouterStatus {
-    const signedInOpenRouter = Boolean(getStudioOpenRouterKey());
+    const hw = NeuralHardwareGovernor.getCachedProfile();
+    const isWebGpu = hw.tier === 'webgpu-neural';
     return {
-      tier: signedInOpenRouter ? 1 : 2,
-      mode: signedInOpenRouter ? 'openrouter-oauth' : 'guest-hybrid',
-      signedInOpenRouter,
+      tier: isWebGpu ? 1 : 2,
+      mode: hw.tier,
+      webGpuReady: isWebGpu,
       guestModeReady: true,
-      localEngines: ['BlueprintHelper', 'CodeForgeEngine', 'BabylonAAAKernel', 'EnterpriseAppKernel'],
+      localEngines: [
+        'WebGPUNeuralBrain',
+        'NeuralHardwareGovernor',
+        'TitanCore10',
+        'BlueprintHelper',
+        'CodeForgeEngine',
+        'BabylonAAAKernel',
+        'EnterpriseAppKernel',
+      ],
     };
   },
 
@@ -512,46 +419,39 @@ export const ZeroKeyBrainRouter = {
     options?: {
       maxTokens?: number;
       timeoutMs?: number;
+      stream?: boolean;
+      onChunk?: (partialText: string) => void;
       signal?: AbortSignal;
       preferredModel?: string;
       onModelAttempt?: (modelId: string, attemptIndex: number) => void;
     }
   ): Promise<ZeroKeyRouteResult | null> {
-    const strictTimeoutMs = Math.max(1000, Math.min(options?.timeoutMs ?? 4000, 4000));
-    const openRouterKey = getStudioOpenRouterKey();
-    if (openRouterKey) {
-      try {
-        const res = await postOpenRouterChatWithWaterfall({
-          messages: messages.map(m => ({ role: m.role, content: m.content })),
-          maxTokens: options?.maxTokens ?? 4096,
-          timeoutMs: strictTimeoutMs,
-          signal: options?.signal,
-          preferredModel: options?.preferredModel || OPENROUTER_FREE_WATERFALL_MODELS[0],
-          onModelAttempt: options?.onModelAttempt,
-        });
-        if (res.text && res.text.trim()) {
-          return {
-            text: res.text.trim(),
-            tier: 'tier1-openrouter',
-            provider: 'OpenRouter',
-            modelUsed: res.modelUsed,
-          };
-        }
-      } catch (err) {
-        if (options?.signal?.aborted) throw err;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (err instanceof OpenRouterAuthRequiredError || isOpenRouterAuthError(msg)) {
-          clearStudioOpenRouterKey();
-        }
-        // Seamlessly cascade into Tier 2 Instant Guest Mode instead of dead-ending!
+    void options?.timeoutMs;
+    const userMsg = [...messages].reverse().find(m => m.role === 'user');
+    const promptText =
+      typeof userMsg?.content === 'string'
+        ? userMsg.content
+        : Array.isArray(userMsg?.content)
+          ? userMsg.content
+              .map(p => (p && typeof p === 'object' && typeof (p as { text?: unknown }).text === 'string' ? (p as { text: string }).text : ''))
+              .join('\n')
+          : '';
+
+    // Strictly execute via Layer A (WebGPUNeuralBrain) + Layer B (TitanCore10 via dedicated Worker)
+    if (promptText.trim() && !options?.signal?.aborted) {
+      await StudioWorkerPipeline.offloadIntentCompile(promptText).catch(() => null);
+      const creative = await WebGPUNeuralBrain.synthesizeCreativeText(promptText);
+      options?.onModelAttempt?.(creative.model, 0);
+      if (creative.text) {
+        options?.onChunk?.(creative.text);
+        return {
+          text: creative.text,
+          tier: creative.tier === 'webgpu-neural' ? 'layer-a-webgpu' : 'layer-b-titan-core',
+          provider: creative.tier === 'webgpu-neural' ? 'WebGPU Neural Brain (Worker)' : '10-Engine Titan Core (Worker)',
+          modelUsed: creative.model,
+        };
       }
     }
-
-    const puterRes = await tryGuestPuterChat(messages, {
-      signal: options?.signal,
-      timeoutMs: strictTimeoutMs,
-    });
-    if (puterRes) return puterRes;
 
     return null;
   },
@@ -563,6 +463,9 @@ export const ZeroKeyBrainRouter = {
       messages: BrainMessage[];
       maxTokens?: number;
       timeoutMs?: number;
+      stream?: boolean;
+      onChunk?: (partialText: string) => void;
+      skipSearch?: boolean;
       signal?: AbortSignal;
       sources?: PlanKnowledgeSource[];
     }
@@ -570,6 +473,8 @@ export const ZeroKeyBrainRouter = {
     const aiRes = await this.routeChat(options.messages, {
       maxTokens: options.maxTokens ?? 900,
       timeoutMs: Math.min(options.timeoutMs ?? 4000, 4000),
+      stream: options.stream,
+      onChunk: options.onChunk,
       signal: options.signal,
     });
     if (aiRes && aiRes.text.trim()) {
@@ -590,8 +495,10 @@ export const ZeroKeyBrainRouter = {
       prompt,
       options.creationType,
       options.messages,
-      options.sources
+      options.sources,
+      Boolean(options.skipSearch)
     );
+    options.onChunk?.(localPlanText);
     return {
       text: localPlanText,
       tier: 'tier2-local-forge',
@@ -600,6 +507,12 @@ export const ZeroKeyBrainRouter = {
     };
   },
 
+  shouldTriggerLiveSearch,
+  hybridBrain: HybridNeuralBrain,
+  titanCore: TitanCore10,
+  webGpuBrain: WebGPUNeuralBrain,
+  hyperScale: StudioHyperScaleCore,
+  workerPipeline: StudioWorkerPipeline,
   BlueprintHelper,
   CodeForgeEngine,
 };

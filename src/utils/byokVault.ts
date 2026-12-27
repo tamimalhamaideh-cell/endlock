@@ -1,4 +1,4 @@
-export type ByokProvider = 'gemini' | 'openrouter';
+export type ByokProvider = 'gemini';
 
 export interface ByokConfig {
   id?: string;
@@ -61,12 +61,11 @@ function emitVaultUpdate(): void {
 }
 
 export function isValidByokProvider(raw: string): raw is ByokProvider {
-  return raw === 'gemini' || raw === 'openrouter';
+  return raw === 'gemini';
 }
 
-export function getByokProviderLabel(provider: ByokProvider): string {
-  if (provider === 'gemini') return 'Google AI Studio';
-  return 'OpenRouter';
+export function getByokProviderLabel(_provider: ByokProvider): string {
+  return 'Local Hybrid Engine';
 }
 
 export function maskByokApiKey(apiKey: string): string {

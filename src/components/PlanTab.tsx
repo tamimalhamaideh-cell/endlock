@@ -1,9 +1,11 @@
 import { useState, useRef, useEffect } from 'react';
-import { Lightbulb, Loader2, Send, Sparkles, RotateCcw, Globe } from 'lucide-react';
+import { Lightbulb, Loader2, Send, Sparkles, RotateCcw, Globe, Mic, MicOff, Database } from 'lucide-react';
 import type { CreationType, PlanMessage } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { generatePlan } from '@/services/aiService';
 import { PlanMessageBody } from '@/components/PlanPromptActions';
+import { useVoiceInput } from '@/hooks/useVoiceInput';
+import { ERDiagramPreview } from '@/components/AppArchitectTabs';
 
 interface PlanTabProps {
   creationType: CreationType;
@@ -40,11 +42,36 @@ export function PlanTab({
 
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
   const [lastPrompt, setLastPrompt] = useState('');
+  const [showErDiagram, setShowErDiagram] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  const {
+    isRecording,
+    activeVoiceOption,
+    voiceOptions,
+    isRtlVoice,
+    interimText,
+    voiceError,
+    toggleRecording,
+    setVoiceLanguage,
+    stopRecording,
+  } = useVoiceInput({
+    language,
+    onTranscript: spoken => {
+      setInput(prev => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
+    },
+  });
 
   const isGame = creationType === 'game';
   const isAr = language === 'ar';
+  const erPromptContext =
+    lastPrompt ||
+    messages
+      .slice(-4)
+      .map(m => m.text)
+      .join(' ');
   const starters = isGame
     ? [
         t.plan.starterGame4,
@@ -76,6 +103,7 @@ export function PlanTab({
   const handleSend = async (text?: string) => {
     const prompt = (text || input).trim();
     if (!prompt || loading) return;
+    if (isRecording) stopRecording();
 
     const userMsg: PlanMessage = {
       id: `${Date.now()}-u`,
@@ -86,14 +114,27 @@ export function PlanTab({
     const nextWithUser = [...messages, userMsg];
     setMessages(nextWithUser);
     setInput('');
+    setStreamingText('');
     setLoading(true);
     setLastPrompt(prompt);
 
     const history = messages
       .filter(m => !m.isError)
       .map(m => ({ role: m.role, text: m.text }));
-    const result = await generatePlan(prompt, creationType, undefined, history, existingFiles, language);
+    const result = await generatePlan(
+      prompt,
+      creationType,
+      {
+        onStreamChunk: partial => {
+          setStreamingText(partial);
+        },
+      },
+      history,
+      existingFiles,
+      language
+    );
 
+    setStreamingText('');
     if (result.error) {
       setMessages([
         ...nextWithUser,
@@ -137,7 +178,7 @@ export function PlanTab({
   return (
     <div className="flex h-full flex-col bg-[#F8FAFC] text-slate-900">
       {/* Header */}
-      <div className="flex shrink-0 items-center gap-3 border-b border-slate-200/80 bg-white/95 px-5 py-3.5 backdrop-blur-sm">
+      <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-slate-200/80 bg-white/95 px-5 py-3.5 backdrop-blur-sm">
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 ring-1 ring-amber-200/80">
           <Lightbulb size={18} className="text-amber-600" />
         </div>
@@ -147,14 +188,43 @@ export function PlanTab({
           </h2>
           <p className="truncate text-xs text-slate-500">
             {isAr
-              ? 'مساحة نقاش وبحث مباشر وتخطيط بدون استهلاك رصيد البناء'
-              : 'Distraction-free brainstorm, live web research & honest engineering feedback'}
+              ? 'مساحة نقاش وبحث مباشر وتخطيط غير محدود مع معاينة مخطط قاعدة البيانات'
+              : 'Unlimited brainstorming, schema planning & interactive ER Diagram preview at 0 credits'}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowErDiagram(prev => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+              showErDiagram
+                ? 'border-indigo-500 bg-indigo-600 text-white'
+                : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+            }`}
+          >
+            <Database size={12} />
+            <span>{isAr ? 'مخطط ER' : 'ER Diagram'}</span>
+          </button>
+
+          {existingFiles && Object.keys(existingFiles).length > 0 && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() =>
+                void handleSend(
+                  isAr
+                    ? 'اشرح لي بنية هذا الكود والنظام بالكامل بلغة بسيطة: الملفات الأساسية، كيف تتواصل المحركات، وأين أعدّل لإضافة ميزة جديدة.'
+                    : 'Explain this entire code and system architecture in plain English: core files, how the engines connect, and where to edit to add a new feature.'
+                )
+              }
+              className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:border-indigo-300 hover:bg-indigo-100 disabled:opacity-45"
+            >
+              {isAr ? '🎓 اشرح الكود / النظام' : '🎓 Explain This Code / System'}
+            </button>
+          )}
           <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-semibold text-emerald-700">
             <Globe size={11} />
-            <span>{isAr ? '0 رصيد · بدون مفاتيح' : '0 Credits · Key-Free'}</span>
+            <span>{isAr ? '0 رصيد · بدون مفاتيح' : '0 Credits · Unlimited'}</span>
           </span>
           {messages.length > 0 && (
             <button
@@ -168,11 +238,25 @@ export function PlanTab({
         </div>
       </div>
 
+      {/* Collapsible Visual ER-Diagram Preview Panel */}
+      {showErDiagram && (
+        <div className="max-h-80 shrink-0 overflow-y-auto border-b border-slate-200 bg-slate-50/90 p-4">
+          <div className="mx-auto max-w-4xl">
+            <ERDiagramPreview
+              files={existingFiles}
+              promptContext={erPromptContext}
+              isRtl={isAr}
+              compact
+            />
+          </div>
+        </div>
+      )}
+
       {/* Messages */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-5 py-6">
         <div className="mx-auto w-full max-w-3xl">
           {messages.length === 0 ? (
-            <div className="flex min-h-[360px] flex-col items-center justify-center gap-5 py-8">
+            <div className="flex min-h-[340px] flex-col items-center justify-center gap-5 py-8">
               <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-200/80 bg-white shadow-sm">
                 <Sparkles size={26} className="text-amber-500" />
               </div>
@@ -182,8 +266,8 @@ export function PlanTab({
                 </p>
                 <p className="mt-1 max-w-md text-sm text-slate-500">
                   {isAr
-                    ? 'اسأل أي سؤال، ابحث عن حقائق ومراجع، أو اطلب مراجعة صريحة لفكرتك قبل البناء.'
-                    : 'Ask anything, search live references, or stress-test your idea before sending it to the builder.'}
+                    ? 'اسأل أي سؤال بلا حدود، استعرض مخطط ER، ثم اضغط ترجمة وبناء التطبيق الكامل في الاستوديو.'
+                    : 'Brainstorm across unlimited turns, preview the relational ER Diagram, and compile straight into Studio.'}
                 </p>
               </div>
               <div className="grid w-full max-w-2xl gap-2 sm:grid-cols-2">
@@ -230,14 +314,28 @@ export function PlanTab({
                 </div>
               ))}
               {loading && (
-                <div className="flex justify-start">
-                  <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
-                    <Loader2 size={14} className="animate-spin text-amber-500" />
-                    <span className="text-sm text-slate-600">
-                      {isAr ? 'جارٍ البحث والتفكير…' : 'Thinking & searching live sources…'}
-                    </span>
+                streamingText ? (
+                  <div className="flex justify-start">
+                    <div className="max-w-[88%] rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm leading-relaxed text-slate-800 shadow-xs">
+                      <PlanMessageBody
+                        messageText={streamingText}
+                        onSendToBuilder={onSendToBuilder}
+                        onBuildInGameStudio={onBuildInGameStudio}
+                        onBuildInAppStudio={onBuildInAppStudio}
+                        builderBusy={builderBusy}
+                      />
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="flex justify-start">
+                    <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+                      <Loader2 size={14} className="animate-spin text-amber-500" />
+                      <span className="text-sm text-slate-600">
+                        {isAr ? 'جارٍ الرد السريع…' : 'Streaming response…'}
+                      </span>
+                    </div>
+                  </div>
+                )
               )}
               {hasError && !loading && (
                 <div className="flex items-center gap-2">
@@ -256,21 +354,69 @@ export function PlanTab({
         </div>
       </div>
 
-      {/* Bottom Chat & Search Input Bar */}
+      {/* Bottom Chat & 11-Language Voice Dictation Bar */}
       <div className="shrink-0 border-t border-slate-200/80 bg-white p-4">
+        {(isRecording || voiceError) && (
+          <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 px-1 text-xs">
+            {isRecording ? (
+              <span className="flex items-center gap-1.5 font-medium text-red-600">
+                <span className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-red-600" />
+                </span>
+                <span className="truncate">
+                  {interimText
+                    ? interimText
+                    : `Listening (${activeVoiceOption.nativeLabel})...`}
+                </span>
+              </span>
+            ) : (
+              <span className="font-medium text-amber-600">{voiceError}</span>
+            )}
+          </div>
+        )}
         <div className="mx-auto flex max-w-3xl items-center gap-2">
           <input
             value={input}
             onChange={e => setInput(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && handleSend()}
+            dir={isRtlVoice && !input ? 'rtl' : 'auto'}
             placeholder={
               isAr
-                ? 'اسأل أي شيء، ابحث في المصادر الحية، أو خطط لميزتك القادمة…'
-                : 'Ask anything, search live references, or plan your next feature...'
+                ? 'اسأل أي شيء، عدّل الجداول أو سير العمل، أو ابدأ البناء…'
+                : 'Ask anything, refine tables & workflows, or plan your next feature...'
             }
             disabled={loading}
             className="flex-1 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-sm text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-amber-400 focus:bg-white focus:ring-2 focus:ring-amber-500/15"
           />
+          <select
+            value={activeVoiceOption.bcp47}
+            onChange={e => setVoiceLanguage(e.target.value)}
+            disabled={loading}
+            aria-label="Voice dictation language (11 languages)"
+            title="Select 11-language voice dictation locale"
+            className="flex h-11 shrink-0 items-center justify-center rounded-xl border border-sky-200 bg-sky-50 px-2.5 text-xs font-bold text-sky-700 transition-colors hover:border-sky-300 hover:bg-sky-100 focus:outline-none disabled:opacity-40"
+          >
+            {voiceOptions.map(opt => (
+              <option key={opt.bcp47} value={opt.bcp47}>
+                {opt.shortLabel}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={toggleRecording}
+            disabled={loading}
+            aria-label={isRecording ? 'Stop voice input' : 'Start voice input'}
+            title={isRecording ? 'Stop voice input' : `Speak (${activeVoiceOption.nativeLabel})`}
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-all disabled:opacity-40 ${
+              isRecording
+                ? 'border-red-300 bg-red-50 text-red-600 shadow-xs'
+                : 'border-sky-200 bg-sky-50 text-sky-700 hover:border-sky-300 hover:bg-sky-100'
+            }`}
+          >
+            {isRecording ? <MicOff size={16} /> : <Mic size={16} />}
+          </button>
           <button
             type="button"
             onClick={() => handleSend()}

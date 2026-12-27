@@ -160,7 +160,7 @@ function PromptBoxCard({
             className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-sm shadow-indigo-500/25 transition-all duration-150 hover:-translate-y-0.5 hover:brightness-110 active:translate-y-0 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Rocket size={12} />
-            <span>{isAr ? '← ابنِ هذا في استوديو التطبيقات' : 'Build This in App Studio →'}</span>
+            <span>{isAr ? '← ترجمة وبناء التطبيق الكامل في الاستوديو' : 'Compile Full App in Studio →'}</span>
           </button>
         )}
 

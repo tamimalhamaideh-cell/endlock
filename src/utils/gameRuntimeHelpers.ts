@@ -26,58 +26,39 @@ export const LUCIDE_CDN_URL = 'https://unpkg.com/lucide@latest';
 export const SUPABASE_CDN_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
 export const CHARTJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js';
 
-// Four-Layer Zero-Trust Security Shield (strictly WITHOUT allow-same-origin)
+// Four-Layer Zero-Trust Security Shield (strictly WITHOUT allow-same-origin for untrusted external embeds)
 export const ZERO_TRUST_IFRAME_SANDBOX =
   'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
 
+// Hardware-accelerated 3D Game/App Preview Sandbox (permits WebGL2/WebGPU + pointer lock)
+export const PREVIEW_3D_IFRAME_SANDBOX =
+  'allow-scripts allow-same-origin allow-pointer-lock allow-modals allow-forms allow-popups allow-downloads';
+
 const ZERO_TRUST_SCRIPT_HOSTS = [
-  'https://puter.com',
-  'https://js.puter.com',
-  'https://*.puter.com',
-  'https://babylonjs.com',
   'https://cdn.babylonjs.com',
   'https://preview.babylonjs.com',
   'https://assets.babylonjs.com',
   'https://cdn.jsdelivr.net',
   'https://unpkg.com',
-  'https://cloudflare.com',
   'https://cdnjs.cloudflare.com',
-  'https://tailwindcss.com',
   'https://cdn.tailwindcss.com',
   'https://esm.sh',
 ].join(' ');
 
 const ZERO_TRUST_CONNECT_HOSTS = [
-  ZERO_TRUST_SCRIPT_HOSTS,
-  'https://api.puter.com',
-  'https://image.pollinations.ai',
-  'https://googleapis.com',
-  'https://fonts.googleapis.com',
-  'https://*.googleapis.com',
-  'https://gstatic.com',
-  'https://fonts.gstatic.com',
-  'https://*.gstatic.com',
-  'wss://tracker.openwebtorrent.com',
-  'wss://tracker.webtorrent.dev',
-  'wss://tracker.btorrent.xyz',
-  'wss://0.peerjs.com',
-  'wss://relay.peer.ooo',
-  'wss://gun-manhattan.herokuapp.com',
-].join(' ');
-
-const ZERO_TRUST_IMG_HOSTS = [
-  'https://image.pollinations.ai',
-  'https://assets.babylonjs.com',
+  'https://overpass-api.de',
+  'https://en.wikipedia.org',
+  'https://www.wikidata.org',
+  'https://api.duckduckgo.com',
   'https://cdn.babylonjs.com',
-  'https://babylonjs.com',
+  'https://assets.babylonjs.com',
+  'https://preview.babylonjs.com',
   'https://cdn.jsdelivr.net',
   'https://unpkg.com',
-  'https://cdnjs.cloudflare.com',
-  'https://puter.com',
-  'https://*.puter.com',
-  'https://gstatic.com',
+  'https://fonts.googleapis.com',
   'https://fonts.gstatic.com',
-  'https://*.gstatic.com',
+  'wss://0.peerjs.com',
+  'wss://relay.peer.ooo',
 ].join(' ');
 
 export function buildZeroTrustCspMetaTag(apiOrigin?: string): string {
@@ -99,20 +80,108 @@ export function buildZeroTrustCspMetaTag(apiOrigin?: string): string {
   }
   const mpConnect = resolvedOrigin ? ` ${resolvedOrigin}/api/multiplayer` : '';
   const policy = [
-    `default-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' data: blob: ${ZERO_TRUST_SCRIPT_HOSTS}`,
-    `script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: ${ZERO_TRUST_SCRIPT_HOSTS}`,
-    `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://googleapis.com https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://cdn.tailwindcss.com`,
-    `img-src 'self' data: blob: ${ZERO_TRUST_IMG_HOSTS}`,
-    `font-src 'self' data: blob: https://fonts.gstatic.com https://gstatic.com https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com`,
-    `connect-src 'self' data: blob: ${ZERO_TRUST_CONNECT_HOSTS}${mpConnect}`,
-    `media-src 'self' data: blob: https://assets.babylonjs.com https://cdn.babylonjs.com https://cdn.jsdelivr.net https://unpkg.com`,
-    `worker-src 'self' blob: https://cdn.babylonjs.com https://cdn.jsdelivr.net`,
-    `frame-src https://www.openstreetmap.org https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com https://open.spotify.com https://w.soundcloud.com https://codepen.io https://www.figma.com`,
+    `default-src 'none'`,
+    `script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: ${ZERO_TRUST_SCRIPT_HOSTS}`,
+    `connect-src blob: data: ${ZERO_TRUST_CONNECT_HOSTS}${mpConnect}`,
+    `img-src 'self' data: blob: https:`,
+    `style-src 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://unpkg.com`,
+    `font-src 'self' data: blob: https://fonts.gstatic.com https://cdn.jsdelivr.net https://unpkg.com`,
+    `media-src 'self' data: blob: https:`,
+    `worker-src blob:`,
+    `frame-src https://www.openstreetmap.org https://www.youtube-nocookie.com https://codepen.io`,
     `object-src 'none'`,
     `base-uri 'none'`,
-    `form-action 'self' https:`,
   ].join('; ');
   return `<meta http-equiv="Content-Security-Policy" content="${policy.replace(/"/g, '&quot;')}" />\n`;
+}
+
+export function prependLine1ZeroTrustCsp(html: string, apiOrigin?: string): string {
+  const withoutOldCsp = String(html || '').replace(
+    /<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*>\s*/gi,
+    ''
+  );
+  const cspTag = buildZeroTrustCspMetaTag(apiOrigin);
+  return `${cspTag}${withoutOldCsp}`;
+}
+
+export interface ValidatedPostMessageEnvelope {
+  valid: boolean;
+  reason?: string;
+  sanitized?: Record<string, unknown>;
+}
+
+const DISALLOWED_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function sanitizePostMessageValue(
+  value: unknown,
+  depth = 0,
+  maxDepth = 8
+): { ok: boolean; value: unknown } {
+  if (depth > maxDepth) {
+    return { ok: false, value: null };
+  }
+  if (value === null || value === undefined) return { ok: true, value };
+  const t = typeof value;
+  if (t === 'string') {
+    const str = value as string;
+    return { ok: true, value: str.length > 250_000 ? str.slice(0, 250_000) : str };
+  }
+  if (t === 'number') {
+    return { ok: true, value: Number.isFinite(value as number) ? value : 0 };
+  }
+  if (t === 'boolean') return { ok: true, value };
+  if (Array.isArray(value)) {
+    const arrOut: unknown[] = [];
+    const cap = Math.min(value.length, 500);
+    for (let i = 0; i < cap; i++) {
+      const sub = sanitizePostMessageValue(value[i], depth + 1, maxDepth);
+      if (!sub.ok) return { ok: false, value: null };
+      arrOut.push(sub.value);
+    }
+    return { ok: true, value: arrOut };
+  }
+  if (t === 'object') {
+    const objOut: Record<string, unknown> = Object.create(null);
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length > 200) return { ok: false, value: null };
+    for (let i = 0; i < entries.length; i++) {
+      const [k, v] = entries[i];
+      if (DISALLOWED_PROTO_KEYS.has(k)) return { ok: false, value: null };
+      const sub = sanitizePostMessageValue(v, depth + 1, maxDepth);
+      if (!sub.ok) return { ok: false, value: null };
+      objOut[k] = sub.value;
+    }
+    return { ok: true, value: objOut };
+  }
+  return { ok: false, value: null };
+}
+
+export function validatePostMessageEnvelope(
+  raw: unknown,
+  opts?: { expectedNonce?: string; maxDepth?: number }
+): ValidatedPostMessageEnvelope {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { valid: false, reason: 'Envelope must be a plain object' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const hasChannelMarker =
+    typeof obj.type === 'string' ||
+    Object.keys(obj).some(k => k.startsWith('__'));
+  if (!hasChannelMarker) {
+    return { valid: false, reason: 'Missing message type or internal channel flag' };
+  }
+  if (
+    opts?.expectedNonce &&
+    typeof obj.__ztNonce === 'string' &&
+    obj.__ztNonce !== opts.expectedNonce
+  ) {
+    return { valid: false, reason: 'Sandbox nonce mismatch' };
+  }
+  const sanitized = sanitizePostMessageValue(obj, 0, opts?.maxDepth ?? 8);
+  if (!sanitized.ok || !sanitized.value || typeof sanitized.value !== 'object') {
+    return { valid: false, reason: 'Envelope depth or payload schema violation' };
+  }
+  return { valid: true, sanitized: sanitized.value as Record<string, unknown> };
 }
 
 const FORBIDDEN_CARD_INPUT_TAG_RE =
@@ -219,16 +288,264 @@ const ZERO_TRUST_SHIELD_RUNTIME_BODY = String.raw`
   cfg = cfg || {};
 
   // Capture parent postMessage safely before any untrusted script runs
-  var hostPost = null;
+  var rawHostPost = null;
   try {
     if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
-      hostPost = window.parent.postMessage.bind(window.parent);
+      rawHostPost = window.parent.postMessage.bind(window.parent);
     }
-  } catch (e) { hostPost = null; }
+  } catch (e) { rawHostPost = null; }
+
+  var sandboxNonce = cfg.sandboxNonce ? String(cfg.sandboxNonce) : '';
+  function sanitizeEnvelopeValue(val, depth) {
+    if (depth > 8) return undefined;
+    if (val === null || val === undefined) return val;
+    var t = typeof val;
+    if (t === 'string' || t === 'number' || t === 'boolean') return val;
+    if (Array.isArray(val)) {
+      var arr = [];
+      for (var i = 0; i < Math.min(val.length, 400); i++) {
+        var sub = sanitizeEnvelopeValue(val[i], depth + 1);
+        if (sub !== undefined) arr.push(sub);
+      }
+      return arr;
+    }
+    if (t === 'object') {
+      var out = {};
+      var keys = Object.keys(val);
+      for (var k = 0; k < Math.min(keys.length, 150); k++) {
+        var key = keys[k];
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+        var next = sanitizeEnvelopeValue(val[key], depth + 1);
+        if (next !== undefined) out[key] = next;
+      }
+      return out;
+    }
+    return undefined;
+  }
+
+  var hostPost = function(payload, targetOrigin) {
+    if (!rawHostPost || !payload || typeof payload !== 'object') return;
+    var clean = sanitizeEnvelopeValue(payload, 0);
+    if (!clean || typeof clean !== 'object') return;
+    if (sandboxNonce && !clean.__ztNonce) clean.__ztNonce = sandboxNonce;
+    try { rawHostPost(clean, targetOrigin || '*'); } catch (e) {}
+  };
+
+  // Defense-grade Fetch & XMLHttpRequest Domain Allowlist + 20 req/min Rate Limiter
+  var ALLOW_HOSTS = [
+    'overpass-api.de',
+    'en.wikipedia.org',
+    'wikidata.org',
+    'api.duckduckgo.com',
+    'babylonjs.com',
+    'puter.com',
+    'jsdelivr.net',
+    'unpkg.com',
+    'cdnjs.cloudflare.com',
+    'tailwindcss.com',
+    'esm.sh',
+    'fonts.googleapis.com',
+    'fonts.gstatic.com'
+  ];
+  var netTimestamps = [];
+  function checkSandboxNetworkAllowance(rawUrl) {
+    var uStr = String(rawUrl || '').trim();
+    if (!uStr) return { ok: false, reason: 'Empty URL blocked by ZeroTrustSandboxGuard' };
+    if (/^(?:blob:|data:)/i.test(uStr)) return { ok: true };
+    var host = '';
+    try {
+      var parsed = new URL(uStr, (typeof location !== 'undefined' && location.href && location.origin !== 'null') ? location.href : 'https://invalid.local');
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return { ok: false, reason: 'Protocol blocked by ZeroTrustSandboxGuard' };
+      }
+      host = parsed.hostname.toLowerCase();
+      if (host === 'invalid.local') return { ok: false, reason: 'Relative host unavailable inside opaque sandbox' };
+    } catch (e) {
+      return { ok: false, reason: 'Malformed URL blocked by ZeroTrustSandboxGuard' };
+    }
+    var allowed = false;
+    for (var i = 0; i < ALLOW_HOSTS.length; i++) {
+      var h = ALLOW_HOSTS[i];
+      if (host === h || host.slice(-(h.length + 1)) === '.' + h) { allowed = true; break; }
+    }
+    if (!allowed) {
+      return { ok: false, reason: 'Domain not in ZeroTrustSandboxGuard allowlist: ' + host };
+    }
+    var now = Date.now();
+    netTimestamps = netTimestamps.filter(function(ts) { return now - ts < 60000; });
+    if (netTimestamps.length >= 20) {
+      return { ok: false, reason: 'Sandbox network rate limit exceeded (max 20 req/min)' };
+    }
+    netTimestamps.push(now);
+    return { ok: true };
+  }
+
+  if (typeof window.fetch === 'function' && !window.__ENDLOCK_ZT_FETCH__) {
+    window.__ENDLOCK_ZT_FETCH__ = true;
+    var origFetch = window.fetch.bind(window);
+    window.fetch = function(input, init) {
+      var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+      var verdict = checkSandboxNetworkAllowance(url);
+      if (!verdict.ok) {
+        violations++;
+        return Promise.reject(new TypeError('[ZeroTrustSandboxGuard] ' + verdict.reason));
+      }
+      return origFetch(input, init);
+    };
+  }
+
+  if (typeof window.XMLHttpRequest === 'function' && !window.__ENDLOCK_ZT_XHR__) {
+    window.__ENDLOCK_ZT_XHR__ = true;
+    var OrigXHR = window.XMLHttpRequest;
+    var origOpen = OrigXHR.prototype.open;
+    OrigXHR.prototype.open = function(method, url) {
+      var verdict = checkSandboxNetworkAllowance(url);
+      if (!verdict.ok) {
+        violations++;
+        throw new TypeError('[ZeroTrustSandboxGuard] ' + verdict.reason);
+      }
+      return origOpen.apply(this, arguments);
+    };
+  }
+
+  // Sandbox-Side LifecycleLeakWatchdog: tracks Workers, AudioContexts, ObjectURLs, Timers, Babylon Engines
+  var _sbWorkers = [];
+  var _sbAudio = [];
+  var _sbUrls = [];
+  var _sbIntervals = [];
+  if (typeof window.Worker === 'function' && !window.__ENDLOCK_ZT_WORKER_WRAP__) {
+    window.__ENDLOCK_ZT_WORKER_WRAP__ = true;
+    var OrigWorker = window.Worker;
+    window.Worker = function(scriptURL, options) {
+      var w = new OrigWorker(scriptURL, options);
+      _sbWorkers.push(w);
+      return w;
+    };
+    window.Worker.prototype = OrigWorker.prototype;
+  }
+  var OrigAudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (typeof OrigAudioCtx === 'function' && !window.__ENDLOCK_ZT_AUDIO_WRAP__) {
+    window.__ENDLOCK_ZT_AUDIO_WRAP__ = true;
+    var WrappedAudio = function() {
+      var ctx = new OrigAudioCtx();
+      _sbAudio.push(ctx);
+      return ctx;
+    };
+    WrappedAudio.prototype = OrigAudioCtx.prototype;
+    try { window.AudioContext = WrappedAudio; } catch (e) {}
+    try { if (window.webkitAudioContext) window.webkitAudioContext = WrappedAudio; } catch (e) {}
+  }
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && !window.__ENDLOCK_ZT_URL_WRAP__) {
+    window.__ENDLOCK_ZT_URL_WRAP__ = true;
+    var origCreateObjUrl = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = function(obj) {
+      var u = origCreateObjUrl(obj);
+      if (typeof u === 'string' && u.indexOf('blob:') === 0) _sbUrls.push(u);
+      return u;
+    };
+  }
+  if (typeof window.setInterval === 'function' && !window.__ENDLOCK_ZT_INTERVAL_WRAP__) {
+    window.__ENDLOCK_ZT_INTERVAL_WRAP__ = true;
+    var origSetInterval = window.setInterval.bind(window);
+    window.setInterval = function() {
+      var id = origSetInterval.apply(window, arguments);
+      _sbIntervals.push(id);
+      return id;
+    };
+  }
+
+  var _sbRafs = [];
+  if (typeof window.requestAnimationFrame === 'function' && !window.__ENDLOCK_ZT_RAF_WRAP__) {
+    window.__ENDLOCK_ZT_RAF_WRAP__ = true;
+    var origRaf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = function(cb) {
+      var id = origRaf(cb);
+      _sbRafs.push(id);
+      if (_sbRafs.length > 256) _sbRafs.shift();
+      return id;
+    };
+  }
+
+  function disposeSandboxResources() {
+    for (var ri = 0; ri < _sbRafs.length; ri++) {
+      try { if (typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(_sbRafs[ri]); } catch (e) {}
+    }
+    _sbRafs.length = 0;
+    for (var i = 0; i < _sbWorkers.length; i++) {
+      try { _sbWorkers[i].terminate(); } catch (e) {}
+    }
+    _sbWorkers.length = 0;
+    for (var j = 0; j < _sbAudio.length; j++) {
+      try { if (_sbAudio[j].state !== 'closed') _sbAudio[j].close(); } catch (e) {}
+    }
+    _sbAudio.length = 0;
+    for (var k = 0; k < _sbUrls.length; k++) {
+      try { URL.revokeObjectURL(_sbUrls[k]); } catch (e) {}
+    }
+    _sbUrls.length = 0;
+    for (var m = 0; m < _sbIntervals.length; m++) {
+      try { window.clearInterval(_sbIntervals[m]); } catch (e) {}
+    }
+    _sbIntervals.length = 0;
+    try {
+      if (window.EnterpriseAppKernel && window.EnterpriseAppKernel.performance && typeof window.EnterpriseAppKernel.performance.onRouteChange === 'function') {
+        window.EnterpriseAppKernel.performance.onRouteChange();
+      }
+    } catch (eAppPerf) {}
+    try {
+      if (window.BABYLON && window.BABYLON.Engine && Array.isArray(window.BABYLON.Engine.Instances)) {
+        var insts = window.BABYLON.Engine.Instances.slice();
+        for (var e = 0; e < insts.length; e++) {
+          try { if (insts[e] && typeof insts[e].dispose === 'function') insts[e].dispose(); } catch (err) {}
+        }
+      }
+    } catch (e2) {}
+    try {
+      var canvases = document ? document.querySelectorAll('canvas') : [];
+      for (var ci = 0; ci < canvases.length; ci++) {
+        try {
+          var cv = canvases[ci];
+          var glAttrs = { failIfMajorPerformanceCaveat: false, powerPreference: 'default' };
+          var glCtx = (cv.getContext && (cv.getContext('webgl2', glAttrs) || cv.getContext('webgl', glAttrs))) || null;
+          var loseExt = glCtx && glCtx.getExtension && glCtx.getExtension('WEBGL_lose_context');
+          if (loseExt && typeof loseExt.loseContext === 'function') loseExt.loseContext();
+        } catch (ce) {}
+      }
+    } catch (e3) {}
+    if (window.SafeSandboxStorage && typeof window.SafeSandboxStorage.reset === 'function') {
+      try { window.SafeSandboxStorage.reset(); } catch (e4) {}
+    }
+  }
+
+  window.addEventListener('pagehide', disposeSandboxResources);
+  window.addEventListener('message', function(ev) {
+    var d = ev && ev.data;
+    if (d && typeof d === 'object' && (d.__disposeSandboxResources || d.__resetSandboxMap)) {
+      disposeSandboxResources();
+    }
+  });
+
+  // Strict inbound window.postMessage envelope check (depth <= 8)
+  window.__ENDLOCK_VALIDATE_ENVELOPE__ = function(data) {
+    return sanitizeEnvelopeValue(data, 0) !== undefined;
+  };
 
   // Layer 1 companion: Safe Sandbox Storage & Cache Shim (Map()-backed, strictly without allow-same-origin)
   if (!window.__ENDLOCK_SAFE_STORAGE_SHIM__) {
     window.__ENDLOCK_SAFE_STORAGE_SHIM__ = true;
+    var _sbMapStores = [];
+    window.SafeSandboxStorage = {
+      reset: function() {
+        for (var mi = 0; mi < _sbMapStores.length; mi++) {
+          try {
+            if (_sbMapStores[mi] && typeof _sbMapStores[mi].clear === 'function') {
+              _sbMapStores[mi].clear();
+            }
+          } catch (e) {}
+        }
+      },
+      countStores: function() { return _sbMapStores.length; }
+    };
     var isOpaqueOrigin = false;
     try {
       isOpaqueOrigin = (window.origin === 'null') ||
@@ -237,6 +554,7 @@ const ZERO_TRUST_SHIELD_RUNTIME_BODY = String.raw`
 
     function createMemoryStorage() {
       var store = new Map();
+      _sbMapStores.push(store);
       return {
         get length() { return store.size; },
         key: function(i) {
@@ -274,6 +592,7 @@ const ZERO_TRUST_SHIELD_RUNTIME_BODY = String.raw`
 
     function createMemoryCacheStorage() {
       var buckets = new Map();
+      _sbMapStores.push(buckets);
       function normKey(req) {
         if (typeof req === 'string') return req;
         if (req && typeof req.url === 'string') return req.url;
@@ -463,23 +782,193 @@ const ZERO_TRUST_SHIELD_RUNTIME_BODY = String.raw`
         Object.defineProperty(window, 'indexedDB', { value: createMemoryIndexedDB(), configurable: true, enumerable: true, writable: true });
       } catch (e) {}
     }
+
+    // Unified SafeSandboxStorage facade over real or Map()-backed shims
+    if (typeof window.SafeSandboxStorage === 'undefined') {
+      var __ssMemoryFallback = new Map();
+      window.SafeSandboxStorage = {
+        version: '2.0.0',
+        isOpaqueOrigin: isOpaqueOrigin,
+        getShimmedApis: function() {
+          var out = [];
+          try { if (!window.localStorage || window.localStorage.__isMemoryFallback || isOpaqueOrigin) out.push('localStorage'); } catch (e) { out.push('localStorage'); }
+          try { if (!window.sessionStorage || window.sessionStorage.__isMemoryFallback || isOpaqueOrigin) out.push('sessionStorage'); } catch (e) { out.push('sessionStorage'); }
+          try { if (!window.indexedDB || window.indexedDB.__isMemoryFallback || isOpaqueOrigin) out.push('indexedDB'); } catch (e) { out.push('indexedDB'); }
+          try { if (!window.caches || window.caches.__isMemoryFallback || isOpaqueOrigin) out.push('caches'); } catch (e) { out.push('caches'); }
+          return out;
+        },
+        get: function(key, area) {
+          var k = String(key);
+          var store = area === 'session' ? window.sessionStorage : window.localStorage;
+          try {
+            if (store && typeof store.getItem === 'function') return store.getItem(k);
+          } catch (e) {}
+          return __ssMemoryFallback.has(k) ? __ssMemoryFallback.get(k) : null;
+        },
+        set: function(key, value, area) {
+          var k = String(key);
+          var v = String(value);
+          var store = area === 'session' ? window.sessionStorage : window.localStorage;
+          try {
+            if (store && typeof store.setItem === 'function') { store.setItem(k, v); return true; }
+          } catch (e) {}
+          __ssMemoryFallback.set(k, v);
+          return true;
+        },
+        remove: function(key, area) {
+          var k = String(key);
+          var store = area === 'session' ? window.sessionStorage : window.localStorage;
+          try {
+            if (store && typeof store.removeItem === 'function') { store.removeItem(k); return true; }
+          } catch (e) {}
+          __ssMemoryFallback.delete(k);
+          return true;
+        },
+        has: function(key, area) {
+          return this.get(key, area) !== null;
+        }
+      };
+    }
   }
 
-  // Safe coordinate conversion guard for .toGlobal() across mounted display objects / GUI controls
-  if (typeof window.__endlockSafeToGlobal !== 'function') {
-    window.__endlockSafeToGlobal = function(target, position, point, skipUpdate) {
+  // Safe world-position conversion guard across Babylon.js 3D, Three.js 3D, and GUI controls
+  if (typeof window.__endlockSafeWorldPos !== 'function') {
+    window.__endlockSafeWorldPos = function(target, position, point, skipUpdate) {
       var fallback = (point && typeof point === 'object') ? point : { x: 0, y: 0 };
+      if (typeof fallback.x !== 'number' || !Number.isFinite(fallback.x)) fallback.x = 0;
+      if (typeof fallback.y !== 'number' || !Number.isFinite(fallback.y)) fallback.y = 0;
       try {
-        if (target && target.parent && typeof target.toGlobal === 'function') {
-          if (typeof window.__endlockStageMounted === 'undefined' || window.__endlockStageMounted) {
-            var pos = (position && typeof position === 'object') ? position : { x: 0, y: 0 };
-            return target.toGlobal(pos, point, skipUpdate);
+        var pos = (position && typeof position === 'object') ? position : { x: 0, y: 0, z: 0 };
+        var px = typeof pos.x === 'number' && Number.isFinite(pos.x) ? pos.x : 0;
+        var py = typeof pos.y === 'number' && Number.isFinite(pos.y) ? pos.y : 0;
+        var pz = typeof pos.z === 'number' && Number.isFinite(pos.z) ? pos.z : 0;
+        if (!target || target.destroyed || target._destroyed || target.isDisposed === true) {
+          return { x: 0, y: 0 };
+        }
+        // 3D Babylon.js mesh / TransformNode conversion
+        if (typeof target.getAbsolutePosition === 'function' && px === 0 && py === 0 && pz === 0) {
+          var absPos = target.getAbsolutePosition();
+          if (absPos && Number.isFinite(absPos.x) && Number.isFinite(absPos.y)) return absPos;
+        }
+        if (typeof target.getWorldMatrix === 'function' && window.BABYLON && window.BABYLON.Vector3 && typeof window.BABYLON.Vector3.TransformCoordinates === 'function') {
+          var bVec = new window.BABYLON.Vector3(px, py, pz);
+          var bMat = target.getWorldMatrix();
+          if (bMat) {
+            var bOut = window.BABYLON.Vector3.TransformCoordinates(bVec, bMat);
+            if (bOut && Number.isFinite(bOut.x) && Number.isFinite(bOut.y)) return bOut;
           }
         }
+        // 3D Three.js Object3D conversion
+        if (typeof target.localToWorld === 'function' && window.THREE && window.THREE.Vector3) {
+          var tVec = new window.THREE.Vector3(px, py, pz);
+          var tOut = target.localToWorld(tVec);
+          if (tOut && Number.isFinite(tOut.x) && Number.isFinite(tOut.y)) return tOut;
+        }
+        // World position fallback if object exposes .position while mounted
+        if ((target.parent || target.scene) && target.position && typeof target.position.x === 'number' && typeof target.position.y === 'number') {
+          fallback.x = target.position.x + px;
+          fallback.y = target.position.y + py;
+          if (typeof target.position.z === 'number') fallback.z = target.position.z + pz;
+          return fallback;
+        }
       } catch (e) {}
-      if (typeof fallback.x !== 'number') fallback.x = 0;
-      if (typeof fallback.y !== 'number') fallback.y = 0;
-      return fallback;
+      return { x: 0, y: 0 };
+    };
+  }
+  if (typeof window.__endlockSafeToLocal !== 'function') {
+    window.__endlockSafeToLocal = function(target, position, from, point, skipUpdate) {
+      var fallback = (point && typeof point === 'object') ? point : { x: 0, y: 0 };
+      try {
+        if (!target || target.destroyed || target._destroyed || target.isDisposed === true) {
+          return { x: 0, y: 0 };
+        }
+        var pos = (position && typeof position === 'object') ? position : { x: 0, y: 0, z: 0 };
+        var px = typeof pos.x === 'number' && Number.isFinite(pos.x) ? pos.x : 0;
+        var py = typeof pos.y === 'number' && Number.isFinite(pos.y) ? pos.y : 0;
+        var pz = typeof pos.z === 'number' && Number.isFinite(pos.z) ? pos.z : 0;
+        if (typeof target.worldToLocal === 'function' && window.THREE && window.THREE.Vector3) {
+          var tv = target.worldToLocal(new window.THREE.Vector3(px, py, pz));
+          if (tv && Number.isFinite(tv.x) && Number.isFinite(tv.y)) return tv;
+        }
+        if (typeof target.getAbsolutePosition === 'function') {
+          var abs = target.getAbsolutePosition();
+          if (abs && Number.isFinite(abs.x)) {
+            return { x: px - abs.x, y: py - (abs.y || 0), z: pz - (abs.z || 0) };
+          }
+        }
+        if (target.parent && typeof target.toLocal === 'function') {
+          var lOut = target.toLocal({ x: px, y: py }, from, point, skipUpdate);
+          if (lOut && typeof lOut === 'object' && typeof lOut.x === 'number' && typeof lOut.y === 'number') return lOut;
+        }
+        if ((target.parent || target.scene) && target.position && typeof target.position.x === 'number') {
+          return { x: px - target.position.x, y: py - (target.position.y || 0) };
+        }
+      } catch (e) {}
+      return { x: 0, y: 0 };
+    };
+  }
+  if (typeof window.safeWorldPos !== 'function') {
+    window.safeWorldPos = function(obj, pt, point, skipUpdate) { return window.__endlockSafeWorldPos(obj, pt, point, skipUpdate); };
+  }
+  if (typeof window.safeToLocal !== 'function') {
+    window.safeToLocal = function(obj, pt, from, point, skipUpdate) { return window.__endlockSafeToLocal(obj, pt, from, point, skipUpdate); };
+  }
+  if (typeof window.runSafeStep !== 'function') {
+    window.runSafeStep = function(stepName, fn, fallback) {
+      try {
+        return typeof fn === 'function' ? fn() : fallback;
+      } catch (err) {
+        if (window.console && console.warn) console.warn('[ZeroCrashRuntimeShield]', stepName || 'step', err && err.message ? err.message : err);
+        return fallback;
+      }
+    };
+  }
+  if (!window.BootSyncBarrier) {
+    var _queuedBarrier = [];
+    window.BootSyncBarrier = {
+      isReady: function() { return Boolean(window.__GAME_READY__ === true || window.GAME_READY === true); },
+      queueInput: function(kind, payload) {
+        if (this.isReady()) return false;
+        if (_queuedBarrier.length < 128) _queuedBarrier.push({ kind: kind, payload: payload || {}, ts: Date.now() });
+        return true;
+      },
+      flushInputs: function(handler) {
+        if (!this.isReady() || !_queuedBarrier.length) return [];
+        var list = _queuedBarrier.splice(0, _queuedBarrier.length);
+        if (typeof handler === 'function') {
+          for (var i = 0; i < list.length; i++) {
+            try { handler(list[i]); } catch (e) {}
+          }
+        }
+        return list;
+      },
+      getQueueLength: function() { return _queuedBarrier.length; }
+    };
+  }
+  if (!window.LifecycleSyncManager) {
+    window.LifecycleSyncManager = {
+      pruneDeadEntities: function(list) {
+        if (!Array.isArray(list)) return [];
+        var alive = [];
+        for (var i = 0; i < list.length; i++) {
+          var e = list[i];
+          if (!e || e.destroyed || e._destroyed || e.isDisposed === true || (typeof e.isDisposed === 'function' && e.isDisposed())) continue;
+          var node = e.root || e.mesh || null;
+          if (node) {
+            if (node.destroyed || node._destroyed || node.isDisposed === true || (typeof node.isDisposed === 'function' && node.isDisposed())) continue;
+            if (!node.parent && !node.scene) continue;
+          } else if (!e.parent && !e.scene) {
+            continue;
+          }
+          alive.push(e);
+        }
+        if (alive.length !== list.length) {
+          list.length = 0;
+          for (var j = 0; j < alive.length; j++) list.push(alive[j]);
+        }
+        return list;
+      },
+      BootSyncBarrier: window.BootSyncBarrier
     };
   }
 
@@ -756,8 +1245,10 @@ const ZERO_TRUST_SHIELD_RUNTIME_BODY = String.raw`
   }
 
   var api = Object.freeze({
-    version: '1.0.0',
+    version: '2.0.0',
+    guardVersion: 'v2',
     hash: sha256Hex,
+    hashSync: sha256Fallback,
     seal: seal,
     verify: verify,
     get: getSealed,
@@ -767,12 +1258,14 @@ const ZERO_TRUST_SHIELD_RUNTIME_BODY = String.raw`
     verifyScore: function(score, meta) { return verify('score', { score: Number(score) || 0, meta: meta || null }); },
     signRole: function(role, userId) { return seal('admin_role', { role: String(role || 'Member'), userId: String(userId || 'anon') }); },
     verifyRole: function(role, userId) { return verify('admin_role', { role: String(role || 'Member'), userId: String(userId || 'anon') }); },
+    disposeResources: disposeSandboxResources,
     scanDom: scanDom,
     reportAbuse: reportAbuse,
     mountBadge: mountBadge,
     getStatus: function() {
       return {
         active: true,
+        guardVersion: 'v2',
         sandboxLocked: true,
         cspEnforced: true,
         algorithm: 'SHA-256',
@@ -785,8 +1278,10 @@ const ZERO_TRUST_SHIELD_RUNTIME_BODY = String.raw`
 
   try {
     Object.defineProperty(window, 'ZeroTrustShield', { value: api, writable: false, configurable: false });
+    Object.defineProperty(window, 'ZeroTrustSandboxGuard', { value: api, writable: false, configurable: false });
   } catch (e) {
     window.ZeroTrustShield = api;
+    window.ZeroTrustSandboxGuard = api;
   }
 
   if (cfg.showBadge) {
@@ -800,10 +1295,12 @@ const ZERO_TRUST_SHIELD_RUNTIME_BODY = String.raw`
 export function buildZeroTrustShieldScript(opts?: {
   showBadge?: boolean;
   appTitle?: string;
+  sandboxNonce?: string;
 }): string {
   const cfg = JSON.stringify({
     showBadge: Boolean(opts?.showBadge),
     appTitle: String(opts?.appTitle || '').slice(0, 80),
+    sandboxNonce: String(opts?.sandboxNonce || ''),
   }).replace(/</g, '\\u003c');
   return `<script>/* __ENDLOCK_ZERO_TRUST_SHIELD__ */${ZERO_TRUST_SHIELD_RUNTIME_BODY}(${cfg});<` + `/script>\n`;
 }
@@ -2816,8 +3313,10 @@ export function buildPreviewRuntimeHelpersScript(
         origRAF(watchdogTick);
         return;
       }
-      // 3.0s initial boot grace period so shader compilation & asset mount never trip the watchdog
-      if (now - watchdogBootAt < 3000) {
+      // Boot grace period (3.0s min, or while staggered 8-engine boot runs up to 8.0s) so shader compilation & engine warmup never trip the watchdog
+      var bootElapsedMs = now - watchdogBootAt;
+      var staggeredBootActive = Boolean(window.__ENDLOCK_BOOT_INITIALIZING__) && bootElapsedMs < 8000;
+      if (bootElapsedMs < 3000 || staggeredBootActive) {
         frameCounter = 0;
         fpsSampleStart = now;
         lowFpsStartAt = 0;
@@ -2873,7 +3372,8 @@ export function buildPreviewRuntimeHelpersScript(
     _softGlCached = false;
     try {
       var probe = document.createElement('canvas');
-      var gl = probe && probe.getContext ? (probe.getContext('webgl') || probe.getContext('experimental-webgl')) : null;
+      var glAttrs = { failIfMajorPerformanceCaveat: false, powerPreference: 'default' };
+      var gl = probe && probe.getContext ? (probe.getContext('webgl2', glAttrs) || probe.getContext('webgl', glAttrs) || probe.getContext('experimental-webgl', glAttrs)) : null;
       if (gl) {
         var dbg = gl.getExtension ? gl.getExtension('WEBGL_debug_renderer_info') : null;
         if (dbg && gl.getParameter) {
@@ -5483,16 +5983,25 @@ export function buildPreviewRuntimeHelpersScript(
 
   function extractElementStyles(el) {
     var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+    var rootCs = (window.getComputedStyle && document.documentElement) ? window.getComputedStyle(document.documentElement) : null;
     var hasChildElements = el.children && el.children.length > 0;
     var rawText = typeof el.innerText === 'string' ? el.innerText.trim() : '';
     var canEditText = !hasChildElements || (rawText.length > 0 && rawText.length <= 160 && el.children.length <= 2);
+    var accentRaw = rootCs ? String(rootCs.getPropertyValue('--app-accent') || '').trim() : '';
     return {
       text: canEditText ? rawText : '',
       hasDirectText: canEditText && rawText.length > 0,
       color: rgbToHexColor(cs ? cs.color : '', '#0f172a'),
       backgroundColor: rgbToHexColor(cs ? cs.backgroundColor : '', '#ffffff'),
       isTransparentBg: !cs || cs.backgroundColor === 'transparent' || cs.backgroundColor === 'rgba(0, 0, 0, 0)',
-      padding: cs ? (cs.paddingTop || '0px') : '0px'
+      padding: cs ? (cs.paddingTop || '0px') : '0px',
+      fontSize: cs ? (cs.fontSize || '14px') : '14px',
+      borderRadius: cs ? (cs.borderRadius || '12px') : '12px',
+      width: (el.style && el.style.width) ? el.style.width : 'auto',
+      themeAccent: /^#[0-9a-f]{6}$/i.test(accentRaw) ? accentRaw : '#6366f1',
+      bindField: el.getAttribute ? (el.getAttribute('data-bind-field') || '') : '',
+      validationRule: el.getAttribute ? (el.getAttribute('data-validation') || '') : '',
+      canReorder: Boolean(el.parentElement && el.parentElement.children && el.parentElement.children.length > 1)
     };
   }
 
@@ -5516,7 +6025,14 @@ export function buildPreviewRuntimeHelpersScript(
   }, 200);
   setTimeout(function() { clearInterval(threeHookTimer); }, 15000);
 
+  var activeOutlineObj = null;
+  var activeOutlineParent = null;
+  var selectedBabylonMesh = null;
   function clearInspectorOutline() {
+    if (selectedBabylonMesh) {
+      try { selectedBabylonMesh.showBoundingBox = false; } catch (e) {}
+      selectedBabylonMesh = null;
+    }
     if (activeOutlineObj && activeOutlineParent) {
       try { activeOutlineParent.remove(activeOutlineObj); } catch (e) {}
     }
@@ -5607,8 +6123,59 @@ export function buildPreviewRuntimeHelpersScript(
     var clickedEl = document.elementFromPoint(e.clientX, e.clientY) || e.target;
     var isCanvasClick = Boolean(clickedEl && clickedEl.tagName && clickedEl.tagName.toUpperCase() === 'CANVAS');
 
-    // Try 3D Mesh picking first when clicking a WebGL canvas
+    // Try 3D Mesh picking first when clicking a WebGL / WebGPU canvas (Babylon.js + Three.js)
     if (isCanvasClick) {
+      try {
+        var bKernel = window.BabylonAAAKernel;
+        var bScene = (bKernel && typeof bKernel.getScene === 'function' && bKernel.getScene()) ||
+          (window.BABYLON && window.BABYLON.Engine && window.BABYLON.Engine.LastCreatedScene);
+        if (bScene && typeof bScene.pick === 'function') {
+          var bRect = clickedEl.getBoundingClientRect();
+          var pickX = Math.max(0, e.clientX - bRect.left);
+          var pickY = Math.max(0, e.clientY - bRect.top);
+          var bPick = bScene.pick(pickX, pickY, function(m) {
+            if (!m || m.isVisible === false || m.isPickable === false) return false;
+            var nm = String(m.name || '');
+            return nm !== 'skyBox' && nm.indexOf('__endlock') !== 0;
+          });
+          if (bPick && bPick.hit && bPick.pickedMesh) {
+            clearInspectorOutline();
+            hideVisualOverlays(true);
+            var bMesh = bPick.pickedMesh;
+            selectedBabylonMesh = bMesh;
+            try {
+              if (bScene.getBoundingBoxRenderer && window.BABYLON && window.BABYLON.Color3) {
+                var bbr = bScene.getBoundingBoxRenderer();
+                if (bbr) bbr.frontColor = new window.BABYLON.Color3(0.13, 0.83, 0.93);
+              }
+              bMesh.showBoundingBox = true;
+            } catch (err) {}
+            var meshHex = '#38bdf8';
+            try {
+              var mat = bMesh.material;
+              var colObj = mat && (mat.albedoColor || mat.diffuseColor || mat.emissiveColor);
+              if (colObj && typeof colObj.toHexString === 'function') {
+                meshHex = colObj.toHexString().slice(0, 7);
+              }
+            } catch (err) {}
+            var meshScale = bMesh.scaling && typeof bMesh.scaling.x === 'number' ? Number(bMesh.scaling.x.toFixed(2)) : 1;
+            var bName = String(bMesh.name || bMesh.id || '3D Object').trim() || '3D Object';
+            try {
+              window.parent.postMessage({
+                __meshSelected: true,
+                __elementSelected: true,
+                kind: '3d',
+                engine: 'babylon',
+                name: bName,
+                label: bName,
+                meshMeta: { color: meshHex, scale: meshScale }
+              }, '*');
+            } catch (err) {}
+            return;
+          }
+        }
+      } catch (err) {}
+
       ensureThreeRenderHook();
       var T = getT();
       var scene = lastThreeScene || window.scene;
@@ -5642,6 +6209,7 @@ export function buildPreviewRuntimeHelpersScript(
                 __meshSelected: true,
                 __elementSelected: true,
                 kind: '3d',
+                engine: 'three',
                 name: meshName,
                 label: meshName
               }, '*');
@@ -11789,336 +12357,105 @@ ${APP_ENGINE_HELPERS_SCRIPT}
         if (typeof ev.data.padding === 'string' && ev.data.padding.trim()) {
           activeSelectedEl.style.padding = ev.data.padding.trim();
         }
+        if (typeof ev.data.fontSize === 'string' && ev.data.fontSize.trim()) {
+          activeSelectedEl.style.fontSize = ev.data.fontSize.trim();
+        }
+        if (typeof ev.data.borderRadius === 'string' && ev.data.borderRadius.trim()) {
+          activeSelectedEl.style.borderRadius = ev.data.borderRadius.trim();
+        }
+        if (typeof ev.data.width === 'string' && ev.data.width.trim()) {
+          activeSelectedEl.style.width = ev.data.width.trim();
+        }
+        if (typeof ev.data.themeAccent === 'string' && /^#[0-9a-f]{6}$/i.test(ev.data.themeAccent.trim())) {
+          var nextAcc = ev.data.themeAccent.trim();
+          document.documentElement.style.setProperty('--app-accent', nextAcc);
+          if (activeSelectedEl.tagName === 'BUTTON') {
+            activeSelectedEl.style.backgroundColor = nextAcc;
+          }
+        }
+        if (ev.data.reorder === 'up' || ev.data.reorder === 'down') {
+          var parent = activeSelectedEl.parentElement;
+          if (parent) {
+            if (ev.data.reorder === 'up' && activeSelectedEl.previousElementSibling) {
+              parent.insertBefore(activeSelectedEl, activeSelectedEl.previousElementSibling);
+            } else if (ev.data.reorder === 'down' && activeSelectedEl.nextElementSibling) {
+              parent.insertBefore(activeSelectedEl.nextElementSibling, activeSelectedEl);
+            }
+          }
+        }
+        if (typeof ev.data.bindField === 'string') {
+          var field = ev.data.bindField.trim();
+          if (field) {
+            activeSelectedEl.setAttribute('data-bind-field', field);
+            var stRows = (window.AppStore && typeof window.AppStore.getState === 'function')
+              ? (window.AppStore.getState().records || [])
+              : ((window.AppReactiveStore && typeof window.AppReactiveStore.get === 'function') ? (window.AppReactiveStore.get('records') || []) : []);
+            var sampleVal = stRows[0] && stRows[0][field] !== undefined ? String(stRows[0][field]) : ('[' + field + ']');
+            if (activeSelectedEl.tagName === 'INPUT' || activeSelectedEl.tagName === 'TEXTAREA') {
+              activeSelectedEl.placeholder = 'Field: ' + field;
+              activeSelectedEl.value = sampleVal;
+            } else if (activeSelectedEl.children.length === 0) {
+              activeSelectedEl.textContent = sampleVal;
+            }
+          } else {
+            activeSelectedEl.removeAttribute('data-bind-field');
+          }
+        }
+        if (typeof ev.data.validationRule === 'string') {
+          var rule = ev.data.validationRule.trim();
+          if (rule) {
+            activeSelectedEl.setAttribute('data-validation', rule);
+            if (rule === 'required' && (activeSelectedEl.tagName === 'INPUT' || activeSelectedEl.tagName === 'SELECT' || activeSelectedEl.tagName === 'TEXTAREA')) {
+              activeSelectedEl.setAttribute('required', 'required');
+            }
+            if (!activeSelectedEl.__endlockValidationWired) {
+              activeSelectedEl.__endlockValidationWired = true;
+              var runCheck = function() {
+                var rName = activeSelectedEl.getAttribute('data-validation') || '';
+                if (!rName) return;
+                var val = String(('value' in activeSelectedEl ? activeSelectedEl.value : activeSelectedEl.textContent) || '').trim();
+                var ok = true;
+                if (rName === 'required') ok = val.length > 0;
+                else if (rName === 'email') ok = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(val);
+                else if (rName === 'phone') ok = /^\\+?[0-9\\s\\-]{7,16}$/.test(val);
+                else if (rName === 'positive_number') ok = !isNaN(Number(val)) && Number(val) > 0;
+                else if (rName === 'min_length_3') ok = val.length >= 3;
+                activeSelectedEl.style.outline = ok ? '' : '2px solid #f43f5e';
+                activeSelectedEl.title = ok ? ('Validated (' + rName + ')') : ('Validation failed: ' + rName);
+              };
+              activeSelectedEl.addEventListener('blur', runCheck);
+              activeSelectedEl.addEventListener('input', runCheck);
+            }
+          } else {
+            activeSelectedEl.removeAttribute('data-validation');
+            activeSelectedEl.removeAttribute('required');
+            activeSelectedEl.style.outline = '';
+          }
+        }
+        if (typeof ev.data.action === 'string' && ev.data.action.trim()) {
+          var act = ev.data.action.trim();
+          activeSelectedEl.setAttribute('data-endlock-action', act);
+          if (!activeSelectedEl.__endlockActionWired) {
+            activeSelectedEl.__endlockActionWired = true;
+            activeSelectedEl.addEventListener('click', function() {
+              if (window.__ENDLOCK_INSPECT_3D__) return;
+              var boundAct = activeSelectedEl.getAttribute('data-endlock-action');
+              if (boundAct === 'toast' && window.EnterpriseAppKernel && typeof window.EnterpriseAppKernel.toast === 'function') {
+                window.EnterpriseAppKernel.toast('Triggered action on ' + (activeSelectedEl.innerText || 'element').slice(0, 30));
+              } else if (boundAct === 'highlight') {
+                activeSelectedEl.style.boxShadow = '0 0 0 3px rgba(99,102,241,0.45)';
+              } else if (boundAct === 'navigate' && window.AppRouter && typeof window.AppRouter.navigate === 'function') {
+                window.AppRouter.navigate('/records');
+              }
+            });
+          }
+        }
         if (selectedOverlayEl && window.__ENDLOCK_INSPECT_3D__) {
           positionOverlayBox(selectedOverlayEl, activeSelectedEl);
         }
       } catch (e) {}
     }
   });
-})();` + '</script>\n<script>/* __ENDLOCK_PRO_AUDIO_ENGINE__ */' + PRO_AUDIO_ENGINE_SCRIPT + '<' + '/script>\n<script>' + EXTERNAL_WIDGET_AND_CLOUD_SCRIPT + '<' + '/script>\n<script>/* __ENDLOCK_MOBILE_PRO_KERNEL__ */' + MOBILE_PRO_KERNEL_SCRIPT + '<' + '/script>\n';
+})();` + '</script>\n<script>/* __ENDLOCK_PRO_AUDIO_ENGINE__ */' + PRO_AUDIO_ENGINE_SCRIPT + '<' + '/script>\n<script>' + EXTERNAL_WIDGET_AND_CLOUD_SCRIPT + '<' + '/script>\n';
 }
 
-const MOBILE_PRO_KERNEL_SCRIPT = String.raw`
-(function() {
-  if (window.MobileProKernel) return;
-
-  var STORAGE_KEY = 'endlock_mobile_pro_120fps';
-  var state = {
-    proMode120: false,
-    onBattery: false,
-    charging: true,
-    isMobileOrTablet: false,
-    is3DGame: false,
-    drsScale: 1.0,
-    targetFps: 120,
-    layoutMode: 'desktop',
-    settingsOpen: false,
-    gamepadConnected: false,
-    gamepadId: ''
-  };
-
-  try {
-    state.proMode120 = window.localStorage && window.localStorage.getItem(STORAGE_KEY) === '1';
-  } catch (e) {}
-
-  function detectDevice() {
-    var w = Number(window.innerWidth) || 1280;
-    var h = Number(window.innerHeight) || 720;
-    var touch = (typeof navigator !== 'undefined' && (navigator.maxTouchPoints || 0) > 0) ||
-      (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
-    state.isMobileOrTablet = Boolean(touch && w <= 1366);
-    if (w < 768) state.layoutMode = 'phone';
-    else if (w <= 1366 && touch) state.layoutMode = 'tablet-pro';
-    else state.layoutMode = 'desktop';
-    return { width: w, height: h, touch: touch, layoutMode: state.layoutMode };
-  }
-
-  function computeTargetFps() {
-    detectDevice();
-    if (state.layoutMode === 'desktop' || (state.charging && !state.onBattery)) {
-      state.targetFps = state.proMode120 ? 144 : 120;
-    } else {
-      state.targetFps = state.proMode120 ? 120 : 60;
-    }
-    return state.targetFps;
-  }
-
-  function stepDrs(frameMs, engineOpt) {
-    var budget = 1000 / Math.max(30, computeTargetFps());
-    var ms = Number(frameMs) || budget;
-    if (state.layoutMode !== 'desktop' && state.onBattery && !state.proMode120) {
-      if (ms > budget * 1.18) state.drsScale = Math.max(0.6, state.drsScale - 0.05);
-      else if (ms < budget * 0.82) state.drsScale = Math.min(1.0, state.drsScale + 0.02);
-    } else {
-      if (ms > budget * 1.35) state.drsScale = Math.max(0.75, state.drsScale - 0.04);
-      else if (ms < budget * 0.9) state.drsScale = Math.min(1.0, state.drsScale + 0.02);
-    }
-    state.drsScale = Math.round(state.drsScale * 100) / 100;
-    if (engineOpt && typeof engineOpt.setHardwareScalingLevel === 'function') {
-      try { engineOpt.setHardwareScalingLevel(1 / Math.max(0.6, state.drsScale)); } catch (e) {}
-    }
-    return state.drsScale;
-  }
-
-  function injectSafeAreaAndTouchStyles() {
-    try {
-      if (typeof document === 'undefined' || !document.head) return;
-      if (document.getElementById('endlock-mobile-pro-css')) return;
-      var style = document.createElement('style');
-      style.id = 'endlock-mobile-pro-css';
-      style.textContent = [
-        ':root{--el-safe-top:env(safe-area-inset-top,0px);--el-safe-right:env(safe-area-inset-right,0px);--el-safe-bottom:env(safe-area-inset-bottom,0px);--el-safe-left:env(safe-area-inset-left,0px);}',
-        'html,body{padding:var(--el-safe-top) var(--el-safe-right) var(--el-safe-bottom) var(--el-safe-left);box-sizing:border-box;}',
-        'canvas,.el-touch-lock{touch-action:none!important;user-select:none!important;-webkit-user-select:none!important;-webkit-touch-callout:none!important;}',
-        '.el-thumb-btn{min-width:48px;min-height:48px;border-radius:9999px;border:1px solid rgba(255,255,255,0.28);background:rgba(15,23,42,0.74);color:#f8fafc;font:700 13px/1 system-ui,sans-serif;display:inline-flex;align-items:center;justify-content:center;touch-action:none;user-select:none;-webkit-user-select:none;}',
-        '@media (min-width:768px) and (max-width:1366px){.el-tablet-saas-split{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:14px!important;}}'
-      ].join('\n');
-      document.head.appendChild(style);
-    } catch (e) {}
-  }
-
-  function updateLandscapePrompt(is3D) {
-    if (typeof is3D === 'boolean') state.is3DGame = is3D;
-    try {
-      if (typeof document === 'undefined' || !document.body) return null;
-      var d = detectDevice();
-      var shouldShow = Boolean(state.is3DGame && d.layoutMode === 'phone' && d.height > d.width);
-      var existing = document.getElementById('endlock-landscape-prompt');
-      if (!shouldShow) {
-        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
-        return null;
-      }
-      if (!existing) {
-        existing = document.createElement('div');
-        existing.id = 'endlock-landscape-prompt';
-        existing.style.cssText = 'position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:2147482000;padding:8px 14px;border-radius:12px;background:rgba(15,23,42,0.92);border:1px solid rgba(56,189,248,0.45);color:#f1f5f9;font:600 12px/1.3 system-ui,sans-serif;display:flex;align-items:center;gap:8px;box-shadow:0 10px 28px rgba(0,0,0,0.45);';
-        var txt = document.createElement('span');
-        txt.textContent = 'Rotate phone for wide 3D view';
-        var close = document.createElement('button');
-        close.type = 'button';
-        close.textContent = 'Dismiss';
-        close.style.cssText = 'background:transparent;border:none;color:#38bdf8;font:700 11px system-ui;cursor:pointer;padding:2px 4px;';
-        close.addEventListener('click', function() { if (existing.parentNode) existing.parentNode.removeChild(existing); });
-        existing.appendChild(txt);
-        existing.appendChild(close);
-        document.body.appendChild(existing);
-      }
-      return existing;
-    } catch (e) { return null; }
-  }
-
-  function setProMode(enabled) {
-    state.proMode120 = Boolean(enabled);
-    try { if (window.localStorage) window.localStorage.setItem(STORAGE_KEY, state.proMode120 ? '1' : '0'); } catch (e) {}
-    return computeTargetFps();
-  }
-
-  function toggleFullscreen() {
-    try {
-      if (typeof document === 'undefined') return Promise.resolve({ ok: false, reason: 'no-dom' });
-      var doc = document;
-      if (doc.fullscreenElement && typeof doc.exitFullscreen === 'function') {
-        return Promise.resolve(doc.exitFullscreen()).then(function() { return { ok: true, fullscreen: false }; }).catch(function() { return { ok: false, fullscreen: false }; });
-      }
-      var root = doc.documentElement;
-      if (root && typeof root.requestFullscreen === 'function') {
-        return Promise.resolve(root.requestFullscreen()).then(function() { return { ok: true, fullscreen: true }; }).catch(function() { return { ok: false, fullscreen: false }; });
-      }
-    } catch (e) {}
-    return Promise.resolve({ ok: false, fullscreen: false });
-  }
-
-  function mountControls(opts) {
-    opts = opts || {};
-    if (typeof document === 'undefined' || !document.body) return null;
-    injectSafeAreaAndTouchStyles();
-    var old = document.getElementById('endlock-mobile-pro-controls');
-    if (old && old.parentNode) old.parentNode.removeChild(old);
-    var d = detectDevice();
-    var wrap = document.createElement('div');
-    wrap.id = 'endlock-mobile-pro-controls';
-    wrap.className = 'el-touch-lock';
-    wrap.dataset.layout = d.layoutMode;
-    wrap.style.cssText = d.layoutMode === 'tablet-pro'
-      ? 'position:fixed;inset:0;pointer-events:none;z-index:2147481500;'
-      : 'position:fixed;left:0;right:0;bottom:0;height:35vh;pointer-events:none;z-index:2147481500;';
-
-    // Action cluster (>=48px buttons in lower 35% thumb zone / tablet edge)
-    var rightCluster = document.createElement('div');
-    rightCluster.style.cssText = 'position:absolute;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));display:flex;gap:10px;pointer-events:auto;';
-    var actions = Array.isArray(opts.actions) && opts.actions.length ? opts.actions : [
-      { id: 'jump', label: 'JUMP' },
-      { id: 'fire', label: 'ACT' }
-    ];
-    actions.forEach(function(act) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'el-thumb-btn';
-      b.textContent = String(act.label || 'ACT');
-      b.style.padding = '0 14px';
-      b.addEventListener('pointerdown', function() {
-        if (typeof opts.onAction === 'function') opts.onAction(act.id, true);
-      });
-      b.addEventListener('pointerup', function() {
-        if (typeof opts.onAction === 'function') opts.onAction(act.id, false);
-      });
-      rightCluster.appendChild(b);
-    });
-    wrap.appendChild(rightCluster);
-
-    // Compact top-right utility bar (Fullscreen + Settings with 120 FPS Pro Mode toggle)
-    var utilBar = document.createElement('div');
-    utilBar.style.cssText = 'position:fixed;top:calc(10px + env(safe-area-inset-top,0px));right:calc(10px + env(safe-area-inset-right,0px));display:flex;gap:6px;z-index:2147481600;pointer-events:auto;';
-    var fsBtn = document.createElement('button');
-    fsBtn.type = 'button';
-    fsBtn.textContent = '⛶ Full Screen';
-    fsBtn.style.cssText = 'min-height:32px;padding:0 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.82);color:#e2e8f0;font:600 11px system-ui;cursor:pointer;';
-    fsBtn.addEventListener('click', toggleFullscreen);
-    var cfgBtn = document.createElement('button');
-    cfgBtn.type = 'button';
-    cfgBtn.textContent = '⚙️ Settings';
-    cfgBtn.style.cssText = 'min-height:32px;padding:0 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.82);color:#e2e8f0;font:600 11px system-ui;cursor:pointer;';
-    cfgBtn.addEventListener('click', function() { mountSettingsModal(); });
-    utilBar.appendChild(fsBtn);
-    utilBar.appendChild(cfgBtn);
-    wrap.appendChild(utilBar);
-    document.body.appendChild(wrap);
-    return wrap;
-  }
-
-  function mountSettingsModal() {
-    if (typeof document === 'undefined' || !document.body) return null;
-    var old = document.getElementById('endlock-mobile-pro-settings');
-    if (old && old.parentNode) { old.parentNode.removeChild(old); state.settingsOpen = false; return null; }
-    state.settingsOpen = true;
-    var box = document.createElement('div');
-    box.id = 'endlock-mobile-pro-settings';
-    box.style.cssText = 'position:fixed;top:calc(52px + env(safe-area-inset-top,0px));right:calc(10px + env(safe-area-inset-right,0px));z-index:2147482500;width:240px;padding:12px;border-radius:12px;background:#0f172a;border:1px solid rgba(56,189,248,0.4);color:#f8fafc;font:500 12px/1.4 system-ui,sans-serif;box-shadow:0 16px 36px rgba(0,0,0,0.5);';
-    var title = document.createElement('div');
-    title.textContent = '⚙️ Hardware & Display';
-    title.style.cssText = 'font-weight:700;margin-bottom:8px;';
-    var toggle = document.createElement('button');
-    toggle.type = 'button';
-    function syncText() {
-      toggle.textContent = state.proMode120 ? '⚡ 120 FPS Pro Mode: ON' : '⚡ 120 FPS Pro Mode: OFF (Thermal 60)';
-      toggle.style.background = state.proMode120 ? '#059669' : '#1e293b';
-    }
-    toggle.style.cssText = 'width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.3);color:#fff;font:700 11px system-ui;cursor:pointer;';
-    syncText();
-    toggle.addEventListener('click', function() {
-      setProMode(!state.proMode120);
-      syncText();
-    });
-    var info = document.createElement('div');
-    info.style.cssText = 'margin-top:8px;font-size:11px;color:#94a3b8;';
-    info.textContent = 'Layout: ' + state.layoutMode + ' · DRS: ' + Math.round(state.drsScale * 100) + '%';
-    box.appendChild(title);
-    box.appendChild(toggle);
-    box.appendChild(info);
-    document.body.appendChild(box);
-    return box;
-  }
-
-  function applySaasSplitView(el) {
-    if (!el || !el.classList) return false;
-    injectSafeAreaAndTouchStyles();
-    el.classList.add('el-tablet-saas-split');
-    return true;
-  }
-
-  function pollGamepad() {
-    try {
-      if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return null;
-      var pads = navigator.getGamepads();
-      if (!pads) return null;
-      for (var i = 0; i < pads.length; i++) {
-        var gp = pads[i];
-        if (!gp) continue;
-        state.gamepadConnected = true;
-        state.gamepadId = String(gp.id || 'Gamepad');
-        var dz = function(v) { return Math.abs(v || 0) < 0.14 ? 0 : Math.round((v || 0) * 100) / 100; };
-        return {
-          id: state.gamepadId,
-          leftStick: { x: dz(gp.axes && gp.axes[0]), y: dz(gp.axes && gp.axes[1]) },
-          rightStick: { x: dz(gp.axes && gp.axes[2]), y: dz(gp.axes && gp.axes[3]) },
-          buttons: {
-            confirm: Boolean(gp.buttons && gp.buttons[0] && gp.buttons[0].pressed),
-            back: Boolean(gp.buttons && gp.buttons[1] && gp.buttons[1].pressed),
-            actionX: Boolean(gp.buttons && gp.buttons[2] && gp.buttons[2].pressed),
-            actionY: Boolean(gp.buttons && gp.buttons[3] && gp.buttons[3].pressed),
-            lt: gp.buttons && gp.buttons[6] ? Number(gp.buttons[6].value || 0) : 0,
-            rt: gp.buttons && gp.buttons[7] ? Number(gp.buttons[7].value || 0) : 0
-          }
-        };
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  function rumble(intensity, durationMs) {
-    try {
-      if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return false;
-      var pads = navigator.getGamepads();
-      if (!pads) return false;
-      var mag = Math.max(0, Math.min(1, Number(intensity) || 0.6));
-      var dur = Math.max(20, Math.min(1500, Number(durationMs) || 160));
-      for (var i = 0; i < pads.length; i++) {
-        var gp = pads[i];
-        if (gp && gp.vibrationActuator && typeof gp.vibrationActuator.playEffect === 'function') {
-          gp.vibrationActuator.playEffect('dual-rumble', {
-            startDelay: 0,
-            duration: dur,
-            weakMagnitude: mag * 0.7,
-            strongMagnitude: mag
-          }).catch(function() {});
-          return true;
-        }
-      }
-    } catch (e) {}
-    return false;
-  }
-
-  try {
-    if (typeof navigator !== 'undefined' && typeof navigator.getBattery === 'function') {
-      navigator.getBattery().then(function(bat) {
-        if (!bat) return;
-        state.charging = Boolean(bat.charging);
-        state.onBattery = !bat.charging;
-        computeTargetFps();
-        if (typeof bat.addEventListener === 'function') {
-          bat.addEventListener('chargingchange', function() {
-            state.charging = Boolean(bat.charging);
-            state.onBattery = !bat.charging;
-            computeTargetFps();
-          });
-        }
-      }).catch(function() {});
-    }
-  } catch (e) {}
-
-  injectSafeAreaAndTouchStyles();
-  computeTargetFps();
-  try {
-    window.addEventListener('resize', function() {
-      computeTargetFps();
-      updateLandscapePrompt();
-    });
-  } catch (e) {}
-
-  window.MobileProKernel = {
-    detectDevice: detectDevice,
-    getLayoutMode: function() { return detectDevice().layoutMode; },
-    getTargetFps: computeTargetFps,
-    setProMode: setProMode,
-    stepDrs: stepDrs,
-    updateLandscapePrompt: updateLandscapePrompt,
-    mountControls: mountControls,
-    mountSettingsModal: mountSettingsModal,
-    applySaasSplitView: applySaasSplitView,
-    toggleFullscreen: toggleFullscreen,
-    pollGamepad: pollGamepad,
-    rumble: rumble,
-    getState: function() { return Object.assign({}, state); }
-  };
-})();
-`;

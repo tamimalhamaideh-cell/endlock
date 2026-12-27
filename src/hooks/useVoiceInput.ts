@@ -1,6 +1,44 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 
-export type VoiceLang = 'en-US' | 'ar-SA';
+export interface VoiceLocaleOption {
+  code: string;
+  bcp47: string;
+  shortLabel: string;
+  nativeLabel: string;
+  rtl?: boolean;
+}
+
+export const VOICE_LOCALE_OPTIONS: VoiceLocaleOption[] = [
+  { code: 'en', bcp47: 'en-US', shortLabel: 'EN', nativeLabel: 'English' },
+  { code: 'ar', bcp47: 'ar-SA', shortLabel: 'AR', nativeLabel: 'العربية', rtl: true },
+  { code: 'es', bcp47: 'es-ES', shortLabel: 'ES', nativeLabel: 'Español' },
+  { code: 'fr', bcp47: 'fr-FR', shortLabel: 'FR', nativeLabel: 'Français' },
+  { code: 'de', bcp47: 'de-DE', shortLabel: 'DE', nativeLabel: 'Deutsch' },
+  { code: 'ru', bcp47: 'ru-RU', shortLabel: 'RU', nativeLabel: 'Русский' },
+  { code: 'nl', bcp47: 'nl-NL', shortLabel: 'NL', nativeLabel: 'Nederlands' },
+  { code: 'zh', bcp47: 'zh-CN', shortLabel: 'ZH', nativeLabel: '中文' },
+  { code: 'ja', bcp47: 'ja-JP', shortLabel: 'JA', nativeLabel: '日本語' },
+  { code: 'pt-BR', bcp47: 'pt-BR', shortLabel: 'PT', nativeLabel: 'Português' },
+  { code: 'it', bcp47: 'it-IT', shortLabel: 'IT', nativeLabel: 'Italiano' },
+];
+
+export type VoiceLang = string;
+
+export function resolveVoiceBcp47(langOrBcp47?: string): string {
+  const raw = String(langOrBcp47 || 'en').trim();
+  const byExact = VOICE_LOCALE_OPTIONS.find(
+    o => o.bcp47.toLowerCase() === raw.toLowerCase() || o.code.toLowerCase() === raw.toLowerCase()
+  );
+  if (byExact) return byExact.bcp47;
+  const prefix = raw.toLowerCase().split('-')[0];
+  const byPrefix = VOICE_LOCALE_OPTIONS.find(o => o.code.toLowerCase().split('-')[0] === prefix);
+  return byPrefix ? byPrefix.bcp47 : 'en-US';
+}
+
+export function getVoiceLocaleOption(bcp47: string): VoiceLocaleOption {
+  const resolved = resolveVoiceBcp47(bcp47);
+  return VOICE_LOCALE_OPTIONS.find(o => o.bcp47 === resolved) || VOICE_LOCALE_OPTIONS[0];
+}
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -39,6 +77,7 @@ declare global {
 
 interface UseVoiceInputOptions {
   onTranscript: (finalText: string) => void;
+  language?: string;
 }
 
 function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
@@ -46,11 +85,17 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return window.SpeechRecognition || window.webkitSpeechRecognition || null;
 }
 
-export function useVoiceInput({ onTranscript }: UseVoiceInputOptions) {
+export function useVoiceInput({ onTranscript, language }: UseVoiceInputOptions) {
   const [isRecording, setIsRecording] = useState(false);
-  const [voiceLang, setVoiceLang] = useState<VoiceLang>('en-US');
+  const [voiceLang, setVoiceLang] = useState<VoiceLang>(() => resolveVoiceBcp47(language));
   const [interimText, setInterimText] = useState('');
   const [voiceError, setVoiceError] = useState('');
+
+  useEffect(() => {
+    if (!language) return;
+    const synced = resolveVoiceBcp47(language);
+    setVoiceLang(prev => (prev === synced ? prev : synced));
+  }, [language]);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const onTranscriptRef = useRef(onTranscript);
@@ -140,9 +185,22 @@ export function useVoiceInput({ onTranscript }: UseVoiceInputOptions) {
     }
   }, [isRecording, voiceLang, stopCleanup]);
 
+  const setVoiceLanguage = useCallback((langOrBcp47: string) => {
+    const resolved = resolveVoiceBcp47(langOrBcp47);
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    setVoiceLang(resolved);
+  }, []);
+
   const toggleLanguage = useCallback(() => {
     setVoiceLang(prev => {
-      const next: VoiceLang = prev === 'en-US' ? 'ar-SA' : 'en-US';
+      const idx = VOICE_LOCALE_OPTIONS.findIndex(o => o.bcp47 === prev);
+      const next = VOICE_LOCALE_OPTIONS[(idx + 1) % VOICE_LOCALE_OPTIONS.length]?.bcp47 || 'en-US';
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop();
@@ -154,13 +212,19 @@ export function useVoiceInput({ onTranscript }: UseVoiceInputOptions) {
     });
   }, []);
 
+  const activeVoiceOption = getVoiceLocaleOption(voiceLang);
+
   return {
     isRecording,
     voiceLang,
+    activeVoiceOption,
+    voiceOptions: VOICE_LOCALE_OPTIONS,
+    isRtlVoice: Boolean(activeVoiceOption.rtl),
     interimText,
     voiceError,
     toggleRecording,
     toggleLanguage,
+    setVoiceLanguage,
     stopRecording: stopCleanup,
   };
 }

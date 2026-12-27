@@ -17,7 +17,15 @@ import {
 import type { CreationType, VirtualFiles } from '@/types';
 import { maskApiKey, maskUserEmail, sanitizeClientErrorMessage } from '@/services/aiService';
 import { buildSafeEnvExampleContent, getCreatorSecretKeyNames } from '@/utils/creatorSecrets';
-import { buildCleanHeaders } from '@/utils/openRouterOAuth';
+function buildCleanHeaders(raw: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!v) continue;
+    const clean = v.replace(/[^\x20-\x7E]/g, '').trim();
+    if (clean) out[k] = clean;
+  }
+  return out;
+}
 
 interface GitHubSyncModalProps {
   open: boolean;

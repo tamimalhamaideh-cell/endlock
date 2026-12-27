@@ -33,68 +33,169 @@ export const QUICK_POLISH_CHIPS: QuickPolishChip[] = [
   },
 ];
 
+export const GAME_GENRES = [
+  'open_world_racing',
+  'football_sports_11v11',
+  'boss_arena_action_rpg',
+  'battle_royale_shooter',
+  'parkour_obby_runner',
+  'interactive_story_quest',
+  'multiplayer_webrtc_32p',
+] as const;
+
+export const APP_ARCHETYPES = [
+  'saudi_ecommerce_vat_mada',
+  'booking_saas_clinic_court',
+  'crm_kanban_analytics',
+  'ai_study_community',
+  'offline_html_share_link',
+] as const;
+
+export type GameGenreId = (typeof GAME_GENRES)[number];
+export type AppArchetypeId = (typeof APP_ARCHETYPES)[number];
+
 function detectDomainHint(text: string, creationType?: CreationType | null): {
   category: 'game' | 'dashboard' | 'landing' | 'tool' | 'app';
+  archetype: GameGenreId | AppArchetypeId | 'general';
   sections: string;
   interactions: string;
 } {
   const lower = text.toLowerCase();
 
+  // 7 Game Genres
+  if (/\b(football|soccer|11v11|stadium|penalty|fifa|fc\s?\d+|sports|basketball|كورة|كرة\s*قدم|ملعب)\b/i.test(text)) {
+    return {
+      category: 'game',
+      archetype: 'football_sports_11v11',
+      sections:
+        'Full-viewport 3D stadium pitch with 11v11 AI teammates & opponents, broadcast TV camera, scoreboard HUD (clock, home/away score, stamina), and instant Play/Replay overlay.',
+      interactions:
+        'Responsive pass/shoot/sprint/tackle controls (keyboard + touch), SpatialHashGrid O(1) ball/player collision, FlavorSeasoningEngine goal freeze & celebration bursts, and animated CutsceneDirector replay.',
+    };
+  }
+  if (/\b(multiplayer|pvp|co-?op|room|lobby|webrtc|32\s*p|online|versus|party|أونلاين|جماعي|متعدد)\b/i.test(text)) {
+    return {
+      category: 'game',
+      archetype: 'multiplayer_webrtc_32p',
+      sections:
+        '3D lobby with 6-character room code join/host, live player roster (2–32P WebRTC mesh), synchronized scoreboard HUD, and spectator/reconnect overlay.',
+      interactions:
+        'PeerSyncEngine delta-compressed state sync, client-side prediction & interpolation, ghost replays, and graceful offline bot fallback when solo.',
+    };
+  }
+  if (/\b(battle\s*royale|shooter|fps|tps|sniper|gun|zombies?|arena\s*shooter|warzone|fortnite|شوتر|تصويب|باتل\s*رويال)\b/i.test(text)) {
+    return {
+      category: 'game',
+      archetype: 'battle_royale_shooter',
+      sections:
+        'Shrinking storm-zone arena, tactical minimap, ammo/shield/kills HUD, crisp reticle, loot drops, and victory/elimination summary screen.',
+      interactions:
+        'Smooth aiming + shoot/reload/dash controls, hit-stop micro-freezes, floating damage popups, SpatialHashGrid O(1) projectile/loot checks, and directional audio feedback.',
+    };
+  }
+  if (/\b(boss|souls|rpg|dungeon|sword|dragon|knight|arena|hack\s*and\s*slash|بوس|أرينا|سيوف|تنين|أكشن)\b/i.test(text)) {
+    return {
+      category: 'game',
+      archetype: 'boss_arena_action_rpg',
+      sections:
+        'Atmospheric boss arena with telegraphed ground AoE rings, player HP/stamina/mana bars, multi-phase boss health bar, combo counter, and victory loot modal.',
+      interactions:
+        'Dodge roll i-frames, light/heavy combo chains, parry timing, 40ms hit-stop freezes, floating damage numbers, and dramatic boss-phase CutsceneDirector cameras.',
+    };
+  }
+  if (/\b(parkour|obby|runner|platformer|climb|jump|tower|endless|باركور|أوبي|قفز|جري)\b/i.test(text)) {
+    return {
+      category: 'game',
+      archetype: 'parkour_obby_runner',
+      sections:
+        'Skyline obstacle course with checkpoints, moving/crumbling platforms, height/timer/best-time HUD, and 1-tap respawn/restart.',
+      interactions:
+        'Coyote time + jump buffering, wall-run/dash feel, speed lines, SpatialHashGrid O(1) checkpoint/hazard checks, and ghost best-run racing.',
+    };
+  }
+  if (/\b(story|quest|campaign|adventure|mystery|dialogue|npc|detective|visual\s*novel|قصة|مغامرة|مهمة|حوار)\b/i.test(text)) {
+    return {
+      category: 'game',
+      archetype: 'interactive_story_quest',
+      sections:
+        'Explorable 3D/2.5D scene with 3D quest waypoints, StoryAndQuestDirector branching NPC dialogue modal with portraits & AR/EN subtitles, chapter tracker, and animated CutsceneDirector intros.',
+      interactions:
+        'Branching choices that alter quests/reputation, multi-chapter objectives, CulturalWorldDirector radio & reactive narration, and persistent checkpoint saves.',
+    };
+  }
   if (
     creationType === 'game' ||
-    /\b(game|shooter|arcade|platformer|rpg|puzzle|snake|tetris|chess|racing|runner)\b/.test(lower)
+    /\b(game|open\s*world|city|racing|drift|car|highway|riyadh|dubai|gta|arcade|puzzle|snake|tetris|chess|لعبة|سباق|هجولة|دريفت|مدينة|عالم\s*مفتوح)\b/i.test(text)
   ) {
     return {
       category: 'game',
+      archetype: 'open_world_racing',
       sections:
-        'Full-viewport responsive HTML5 Canvas + clean floating HUD (score, lives/health, level, sound toggle), centered start overlay with 1-click Play, and crisp restart screen.',
+        'Full-viewport 3D city/track with CinematicBootLoader & auto-generated metallic emblem, speedometer/drift/nitro/minimap HUD, traffic & AI rivals, and crisp lobby/garage screen.',
       interactions:
-        'Smooth 60fps requestAnimationFrame loop, responsive keyboard + touch/mouse controls, juicy particle effects, Web Audio API SFX wrapped in try/catch on user gesture, and localStorage high-score persistence.',
+        'Locked 60–120 FPS vehicle physics with drift tire smoke trails, speed lines, combo multipliers, multi-cylinder engine audio, SpatialHashGrid O(1) collisions, and localStorage high-score/tune persistence.',
     };
   }
 
-  if (
-    /\b(dashboard|analytics|crm|admin|tracker|finance|budget|kanban|metrics|monitor)\b/.test(lower)
-  ) {
+  // 5 Enterprise App Archetypes
+  if (/\b(ecommerce|e-commerce|store|shop|vat|mada|cart|checkout|catalog|invoice|متجر|تسوق|سلة|ضريبة|مدى|فاتورة)\b/i.test(text)) {
+    return {
+      category: 'app',
+      archetype: 'saudi_ecommerce_vat_mada',
+      sections:
+        'Modern storefront header with AR/EN RTL toggle, AppRBACEngine role switcher (Admin/Staff/Customer), product catalog grid, slide-over cart, Mada/Apple Pay checkout flow, and SAR + 15% KSA VAT QR tax invoice view.',
+      interactions:
+        'AppLedgerMath exact integer VAT math, AppCheckoutEngine payment state machine, AppIntegrityVault PII masking & audit log, and persistent cart/order ledger.',
+    };
+  }
+  if (/\b(clinic|court|padel|salon|hotel|booking|appointment|reservation|calendar|schedule|عيادة|حجز|ملعب\s*بادل|مواعيد|تقويم)\b/i.test(text)) {
+    return {
+      category: 'app',
+      archetype: 'booking_saas_clinic_court',
+      sections:
+        'Multi-role booking portal with live Calendar widget, service/practitioner/court selector, slot availability grid, booking confirmation with VAT QR receipt, and Staff schedule view.',
+      interactions:
+        'AppWorkflowFSM booking lifecycle (Pending → Confirmed → Checked-In → Completed), conflict prevention, Mada/Apple Pay checkout stub, and CSV/JSON export.',
+    };
+  }
+  if (/\b(dashboard|analytics|crm|admin|tracker|finance|budget|kanban|metrics|monitor|erp|ledger|لوحة\s*تحكم|تحليلات|كانبان|مبيعات|محاسبة)\b/i.test(text)) {
     return {
       category: 'dashboard',
+      archetype: 'crm_kanban_analytics',
       sections:
-        'Top app header with search & quick actions, KPI summary stat cards, interactive data visualizations or charts, filterable table/board view, and slide-over detail/create modal.',
+        'Executive header with search, AppRBACEngine role switcher, KPI summary cards, live Charts, interactive Kanban pipeline board, and 5,000-row virtualized data ledger.',
       interactions:
-        'Real create/edit/delete flows, instant search and category filters, clean empty states, toast feedback, and persistent storage (localStorage or window.EndlockDB for shared items).',
+        'AppWorkflowFSM status transitions, instant search & filters, AppCloudBridge persistence + CSV/JSON export, and AppIntegrityVault audit logging.',
     };
   }
-
-  if (
-    /\b(landing|portfolio|agency|marketing|showcase|saas site|website|homepage|store|shop)\b/.test(lower)
-  ) {
+  if (/\b(study|flashcard|course|lms|community|forum|tutor|quiz|notes|education|تعليم|دراسة|مجتمع|مذاكرة|اختبار)\b/i.test(text)) {
     return {
-      category: 'landing',
+      category: 'app',
+      archetype: 'ai_study_community',
       sections:
-        'Sticky glass navigation bar, high-impact hero section with primary CTA, bento feature grid, interactive live preview/pricing toggle, testimonials/social proof, and clean footer.',
+        'Course/community hub with module progress tracker, interactive flashcards/quiz workspace, discussion feed, saved notes, and EmbeddedAppAI domain helper panel.',
       interactions:
-        'Interactive billing/tab switchers, working contact/newsletter form with validation & confirmation state, smooth section scrolling, and responsive mobile drawer navigation.',
+        'Zero-key client-side EmbeddedAppAI study assistant, spaced-repetition tracking, streak counters, Arabic RTL/English LTR toggle, and persistent progress storage.',
     };
   }
-
-  if (
-    /\b(calculator|converter|timer|pomodoro|generator|editor|formatter|tool|quiz)\b/.test(lower)
-  ) {
+  if (/\b(offline|html|share|export|portable|calculator|converter|timer|pomodoro|generator|editor|formatter|tool|أداة|تصدير|مشاركة)\b/i.test(text)) {
     return {
       category: 'tool',
+      archetype: 'offline_html_share_link',
       sections:
-        'Focused single-screen workspace card with clear header, structured input controls on one side, live instant output/preview panel with copy/export actions, and saved history drawer.',
+        'Self-contained focused workspace card with structured inputs, instant live preview/output panel, 1-click offline .HTML export, and Live Share Link (?app=<id>) actions.',
       interactions:
-        'Instant zero-lag live recalculation, preset examples, keyboard shortcuts, copy-to-clipboard feedback toast, and localStorage saved history.',
+        'Zero-lag reactive updates, SafeSandboxStorage persistence, copy/export/import .JSON snapshot support, and crisp responsive layout.',
     };
   }
 
   return {
-    category: 'app',
+    category: lower.includes('landing') || lower.includes('portfolio') ? 'landing' : 'app',
+    archetype: 'general',
     sections:
       'Clean top navigation header with primary CTA, organized summary bar, main interactive workspace grid/list with search and status filters, and slide-over/modal creation form.',
     interactions:
-      'Full interactive CRUD (add, edit, complete/toggle, filter, search, delete), clear empty states, instant toast feedback, and automatic localStorage persistence.',
+      'Full interactive CRUD (add, edit, complete/toggle, filter, search, delete), clear empty states, instant toast feedback, and SafeSandboxStorage persistence.',
   };
 }
 
@@ -122,7 +223,7 @@ export function enhanceUserPrompt(
       '',
       'Visual & Layout Polish:',
       '- Preserve existing working features while elevating visual hierarchy, card spacing, contrast, and typography.',
-      '- Ensure clean mobile (390px), tablet (768px), and desktop responsiveness using modern Tailwind CSS.',
+      '- Ensure clean mobile (375px), tablet (1024px), and desktop responsiveness using modern Tailwind CSS.',
       '',
       'Interactive States & Micro-Interactions:',
       '- Add crisp hover/active transitions, clear loading/empty/success states, and smooth modal/panel feedback.',
@@ -131,15 +232,63 @@ export function enhanceUserPrompt(
 
   return [
     `Build: ${trimmed}`,
+    `Archetype: ${hint.archetype}`,
     '',
     'Layout & Sections:',
     `- ${hint.sections}`,
     '',
     'Visual System:',
-    '- Modern SaaS aesthetic with crisp Tailwind CSS styling, cohesive indigo/slate/emerald accent palette, generous whitespace, high-contrast typography, and elevated rounded cards.',
+    '- Modern high-craft aesthetic with crisp Tailwind CSS styling, cohesive palette, generous whitespace, high-contrast typography, and elevated rounded cards.',
     '',
     'Interactive Features & States:',
     `- ${hint.interactions}`,
-    '- Smooth micro-interactions (hover lift, subtle transitions, active button feedback) and zero-overflow responsive design across mobile (390px), tablet (768px), and desktop.',
+    '- Smooth micro-interactions (hover lift, subtle transitions, active button feedback) and zero-overflow responsive design across mobile (375px), tablet (1024px), and desktop.',
   ].join('\n');
 }
+
+/**
+ * SmartPromptExpander — expands ultra-short 1–3 word prompts (English or Arabic)
+ * across all 7 Game Genres and 5 Enterprise App Archetypes in < 5ms with zero API calls.
+ */
+export const SmartPromptExpander = {
+  GAME_GENRES,
+  APP_ARCHETYPES,
+  detectArchetype(rawPrompt: string, creationType?: CreationType | null) {
+    return detectDomainHint(rawPrompt, creationType).archetype;
+  },
+  expandShortPrompt(
+    rawPrompt: string,
+    options?: { creationType?: CreationType | null; language?: 'en' | 'ar'; force?: boolean }
+  ): {
+    expanded: string;
+    wasExpanded: boolean;
+    elapsedMs: number;
+    wordCount: number;
+    archetype: GameGenreId | AppArchetypeId | 'general';
+  } {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const trimmed = rawPrompt.trim();
+    const words = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
+    const hint = detectDomainHint(trimmed, options?.creationType);
+    const shouldExpand = Boolean(options?.force) || (words.length >= 1 && words.length <= 3);
+    if (!shouldExpand || !trimmed) {
+      const elapsedMs = Math.max(0, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
+      return { expanded: trimmed, wasExpanded: false, elapsedMs, wordCount: words.length, archetype: hint.archetype };
+    }
+
+    const isAr = options?.language === 'ar' || /[\u0600-\u06FF]/.test(trimmed);
+    const base = enhanceUserPrompt(trimmed, { creationType: options?.creationType });
+    const localeSuffix = isAr
+      ? '\n\nRTL & Arabic Support:\n- Use dir="rtl", Arabic typography, SAR currency with 15% VAT formatting where applicable, and clean Arabic/English toggle.'
+      : '';
+    const expanded = base + localeSuffix;
+    const elapsedMs = Math.max(0, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
+    return { expanded, wasExpanded: true, elapsedMs, wordCount: words.length, archetype: hint.archetype };
+  },
+};
+
+if (typeof window !== 'undefined') {
+  (window as unknown as { SmartPromptExpander?: typeof SmartPromptExpander }).SmartPromptExpander =
+    SmartPromptExpander;
+}
+

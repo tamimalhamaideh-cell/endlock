@@ -26,6 +26,12 @@ import { countProjectComments } from '@/hooks/useCreatorChannel';
 import { useLanguage } from '@/i18n/LanguageContext';
 import type { Comment, CommentReply, ProjectVote, PublishedProject } from '@/types';
 import { buildLiveAppShareUrl, copyTextToClipboard } from '@/utils/shareLink';
+import {
+  DISCOVER_PAGE_SIZE,
+  DISCOVER_SHARDS,
+  ShardedHubAndVault,
+  type DiscoverShardId,
+} from '@/services/studioHyperScaleCore';
 
 const SAMPLE_STATS_KEY = 'endlock_arcade_sample_stats';
 const SAMPLE_VOTES_KEY = 'endlock_arcade_sample_votes';
@@ -151,9 +157,14 @@ export function PlayArcadeView({
   onLaunchFullScreenPlayer,
   scrollable = true,
 }: PlayArcadeViewProps) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const isArabic = language === 'ar';
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
+  const [shardId, setShardId] = useState<DiscoverShardId>('all');
+  const [shardPage, setShardPage] = useState(1);
+  const [shardedIds, setShardedIds] = useState<string[] | null>(null);
+  const [shardHasMore, setShardHasMore] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>('newest');
   const [activeGameId, setActiveGameId] = useState<string | null>(null);
   const [editingGameId, setEditingGameId] = useState<string | null>(null);
@@ -265,6 +276,7 @@ export function PlayArcadeView({
   const filteredCatalog = useMemo<PublishedProject[]>(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = baseCatalog.filter(item => {
+      if (shardId !== 'all' && shardedIds && !shardedIds.includes(item.id)) return false;
       if (filterMode === 'game' && item.creationType !== 'game') return false;
       if (filterMode === 'app' && item.creationType !== 'app') return false;
       if (q) {
@@ -276,12 +288,29 @@ export function PlayArcadeView({
       return true;
     });
 
-    return [...filtered].sort((a, b) => {
+    const sorted = [...filtered].sort((a, b) => {
       if (sortMode === 'plays') return b.views - a.views || b.createdAt - a.createdAt;
       if (sortMode === 'likes') return b.likes - a.likes || b.views - a.views;
       return b.createdAt - a.createdAt;
     });
-  }, [baseCatalog, filterMode, searchQuery, sortMode]);
+    return sorted.slice(0, shardPage * DISCOVER_PAGE_SIZE);
+  }, [baseCatalog, filterMode, searchQuery, sortMode, shardId, shardedIds, shardPage]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void ShardedHubAndVault.fetchDiscoverShard(baseCatalog, {
+      shardId,
+      page: shardPage,
+      pageSize: DISCOVER_PAGE_SIZE,
+    }).then(res => {
+      if (cancelled) return;
+      setShardedIds(res.items.map(i => i.id));
+      setShardHasMore(res.hasMore);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [baseCatalog, shardId, shardPage]);
 
   const activeGame = useMemo(() => {
     if (!activeGameId) return null;
@@ -779,6 +808,27 @@ export function PlayArcadeView({
               </select>
             </div>
           </div>
+
+          {/* Layer 3 Sharded Regional & Category Filter Bar */}
+          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3">
+            {DISCOVER_SHARDS.map(shard => (
+              <button
+                key={shard.id}
+                type="button"
+                onClick={() => {
+                  setShardId(shard.id);
+                  setShardPage(1);
+                }}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  shardId === shard.id
+                    ? 'bg-indigo-600 text-white shadow-2xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                }`}
+              >
+                {isArabic ? shard.labelAr : shard.labelEn}
+              </button>
+            ))}
+          </div>
         </section>
 
         {/* Arcade Grid */}
@@ -1015,6 +1065,18 @@ export function PlayArcadeView({
                 </article>
               );
             })}
+          </div>
+        )}
+
+        {shardHasMore && (
+          <div className="flex justify-center pt-2">
+            <button
+              type="button"
+              onClick={() => setShardPage(p => p + 1)}
+              className="rounded-full border border-indigo-200 bg-white px-5 py-2 text-xs font-bold text-indigo-700 shadow-xs transition-all hover:-translate-y-0.5 hover:bg-indigo-50"
+            >
+              {isArabic ? 'تحميل 20 عنصراً إضافياً' : 'Load 20 More'}
+            </button>
           </div>
         )}
       </div>

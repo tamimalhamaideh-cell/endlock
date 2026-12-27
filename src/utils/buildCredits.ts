@@ -1,4 +1,6 @@
-export const WELCOME_BUILD_CREDITS = 6.0;
+import { isTitanUnlimitedActive } from '@/services/titanModeGate';
+
+export const WELCOME_BUILD_CREDITS = 10.0;
 export const REWARDED_AD_CREDITS = 3.0;
 export const BUILD_CREDITS_STORAGE_KEY = 'endlock_build_credits';
 export const LAST_RESET_DATE_STORAGE_KEY = 'lastResetDate';
@@ -130,7 +132,7 @@ export const PROMO_CODES_STORAGE_KEY = 'endlock_redeemed_promo_codes';
 const PROMO_CODE_BONUSES: Record<string, number> = {
   ENDLOCK3: 3.0,
   FREE3: 3.0,
-  OPENROUTER3: 3.0,
+  HYBRID3: 3.0,
   BOOST3: 3.0,
   CREATOR6: 6.0,
 };
@@ -249,12 +251,14 @@ export function calculatePromptCost(
     };
   }
 
-  if (options?.hasByokKey) {
+  if (options?.hasByokKey || isTitanUnlimitedActive()) {
     return {
       cost: 0,
       tier: 'free',
-      badgeText: 'Free • Keyless',
-      tierHint: '100% Key-Free Hybrid Creation Engine (0.0 credits deducted)',
+      badgeText: 'Unlimited · ∞',
+      tierHint: isTitanUnlimitedActive()
+        ? 'TitanEngine Pro/Agency Unlimited Mode Active (0.0 credits deducted)'
+        : '100% Key-Free Hybrid Creation Engine (0.0 credits deducted)',
       isFree: true,
     };
   }

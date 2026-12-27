@@ -1,4 +1,4 @@
-export type ModelTierId = 'openrouter/free' | 'z-ai/glm-4.5-air:free' | 'deepseek/deepseek-chat-v3-0324:free' | string;
+export type ModelTierId = 'titan-core-instant' | 'webgpu-neural' | string;
 
 interface ModelTierPillProps {
   model?: ModelTierId;

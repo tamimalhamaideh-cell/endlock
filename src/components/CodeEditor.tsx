@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -6,8 +6,11 @@ import {
   FolderOpen,
   Layers,
   Loader2,
+  Pencil,
+  Eye,
   ScanSearch,
   Sparkles,
+  Zap,
   X,
 } from 'lucide-react';
 import type { VirtualFiles } from '@/types';
@@ -15,6 +18,10 @@ import type { LanguageCode } from '@/i18n/translations';
 import { getLanguageOption } from '@/i18n/translations';
 import { explainCodeBlock } from '@/services/aiService';
 import { sortVirtualPaths } from '@/utils/virtualBundler';
+import {
+  OPFSVirtualFileSystem,
+  Virtualized60FPSCodeViewer,
+} from '@/services/scale500kVirtualizationAndFirewall';
 
 export interface CodeSection {
   id: string;
@@ -31,6 +38,7 @@ interface CodeEditorProps {
   language: LanguageCode;
   copiedCode: boolean;
   onCopyCode: () => void;
+  onUpdateFileContent?: (filePath: string, nextContent: string) => void;
   labels: {
     files: string;
     copy: string;
@@ -79,6 +87,7 @@ export function CodeEditor({
   language,
   copiedCode,
   onCopyCode,
+  onUpdateFileContent,
   labels,
 }: CodeEditorProps) {
   const orderedFilePaths = useMemo(
@@ -87,7 +96,7 @@ export function CodeEditor({
   );
 
   const activeFileKey =
-    selectedFilePath && files[selectedFilePath]
+    selectedFilePath && files[selectedFilePath] !== undefined
       ? selectedFilePath
       : files['App.tsx']
       ? 'App.tsx'
@@ -105,13 +114,28 @@ export function CodeEditor({
   const [xrayExplanation, setXrayExplanation] = useState<string>('');
   const [xrayError, setXrayError] = useState<string>('');
   const [xrayTitle, setXrayTitle] = useState<string>('');
+  const [isEditing, setIsEditing] = useState(false);
+  const [draftContent, setDraftContent] = useState(activeFileContent);
+  const [hotReloadSaved, setHotReloadSaved] = useState(false);
 
   useEffect(() => {
     setSelectedSectionId('all');
     setXrayExplanation('');
     setXrayError('');
     setXrayTitle('');
+    setDraftContent(activeFileContent);
   }, [activeFileKey, activeFileContent]);
+
+  const hasUnsavedChanges = Boolean(
+    onUpdateFileContent && isEditing && draftContent !== activeFileContent
+  );
+
+  const handleApplyHotReload = () => {
+    if (!onUpdateFileContent || !activeFileKey) return;
+    onUpdateFileContent(activeFileKey, draftContent);
+    setHotReloadSaved(true);
+    setTimeout(() => setHotReloadSaved(false), 1800);
+  };
 
   const activeSection = useMemo(
     () =>
@@ -120,6 +144,11 @@ export function CodeEditor({
         : sections.find(s => s.id === selectedSectionId) || null,
     [sections, selectedSectionId]
   );
+
+  const ROW_HEIGHT_PX = Virtualized60FPSCodeViewer.ROW_HEIGHT_PX;
+  const codeScrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTopPx, setScrollTopPx] = useState(0);
+  const [viewportHeightPx, setViewportHeightPx] = useState(640);
 
   const displayedLines = useMemo(() => {
     if (!activeFileContent) return [];
@@ -131,6 +160,35 @@ export function CodeEditor({
       .slice(activeSection.startLine - 1, activeSection.endLine)
       .map((line, i) => ({ lineNumber: activeSection.startLine + i, text: line }));
   }, [activeFileContent, activeSection]);
+
+  useEffect(() => {
+    setScrollTopPx(0);
+    if (codeScrollRef.current) {
+      codeScrollRef.current.scrollTop = 0;
+      setViewportHeightPx(codeScrollRef.current.clientHeight || 640);
+    }
+  }, [activeFileKey, selectedSectionId]);
+
+  useEffect(() => {
+    const el = codeScrollRef.current;
+    if (!el || typeof ResizeObserver !== 'function') return;
+    const ro = new ResizeObserver(() => {
+      if (el.clientHeight > 0) setViewportHeightPx(el.clientHeight);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const totalLineCount = displayedLines.length;
+  const vWin = Virtualized60FPSCodeViewer.computeWindow(totalLineCount, scrollTopPx, viewportHeightPx);
+  const startRowIdx = vWin.startIdx;
+  const endRowIdx = vWin.endIdx;
+  const visibleSlice = useMemo(
+    () => displayedLines.slice(startRowIdx, endRowIdx),
+    [displayedLines, startRowIdx, endRowIdx]
+  );
+  const topSpacerPx = vWin.topSpacerPx;
+  const bottomSpacerPx = vWin.bottomSpacerPx;
 
   const langOption = getLanguageOption(language);
 
@@ -204,7 +262,7 @@ export function CodeEditor({
         </div>
       </div>
 
-      {/* Selected File Viewer + Section Selector + Code X-Ray */}
+      {/* Selected File Viewer / Live Hot-Reload AST Editor + Section Selector + Code X-Ray */}
       <div className="flex min-w-0 flex-1 flex-col bg-white">
         {/* Top File Tabs & Actions */}
         <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
@@ -244,6 +302,45 @@ export function CodeEditor({
             )}
           </div>
 
+          {onUpdateFileContent && activeFileKey && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isEditing) setDraftContent(activeFileContent);
+                  setIsEditing(prev => !prev);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-all ${
+                  isEditing
+                    ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:text-indigo-700'
+                }`}
+              >
+                {isEditing ? <Eye size={12} /> : <Pencil size={12} />}
+                <span>{isEditing ? 'Read Mode' : 'Live Edit'}</span>
+              </button>
+
+              {isEditing && (
+                <button
+                  type="button"
+                  onClick={handleApplyHotReload}
+                  disabled={!hasUnsavedChanges && !hotReloadSaved}
+                  title="Save edits & hot-reload preview (Ctrl/Cmd+S)"
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${
+                    hotReloadSaved
+                      ? 'bg-emerald-600 text-white'
+                      : hasUnsavedChanges
+                      ? 'bg-indigo-600 text-white shadow-sm hover:bg-indigo-700'
+                      : 'border border-slate-200 bg-slate-100 text-slate-400'
+                  }`}
+                >
+                  {hotReloadSaved ? <Check size={12} /> : <Zap size={12} />}
+                  <span>{hotReloadSaved ? 'Hot-Reloaded' : 'Apply & Hot-Reload'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             data-tour="code-xray"
@@ -276,7 +373,7 @@ export function CodeEditor({
         </div>
 
         {/* Section Selector Chips (parsed from // [SECTION: ...] markers) */}
-        {sections.length > 0 && (
+        {!isEditing && sections.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200/80 bg-white px-3 py-2">
             <span className="me-1 inline-flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
               <Layers size={11} className="text-indigo-500" />
@@ -368,29 +465,62 @@ export function CodeEditor({
           </div>
         )}
 
-        {/* Source Code Viewer with Line Numbers */}
-        {!activeFileContent ? (
+        {/* Source Code Viewer OR Live AST Hot-Reload Editor */}
+        {!activeFileKey ? (
           <pre className="flex-1 overflow-auto bg-white p-4 text-[11px] leading-relaxed text-slate-500">
             <code>
               // Describe any app, website, tool, or game in the chat panel to generate multi-file project code here
             </code>
           </pre>
+        ) : isEditing && onUpdateFileContent ? (
+          <div className="flex flex-1 flex-col overflow-hidden bg-slate-950">
+            <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-1.5 text-[11px] text-slate-400">
+              <span className="font-mono">
+                Editing <strong className="text-slate-200">{activeFileKey}</strong> · Press Ctrl/Cmd+S or click Apply &amp; Hot-Reload
+              </span>
+              {hasUnsavedChanges && (
+                <span className="font-semibold text-amber-400">Unsaved changes</span>
+              )}
+            </div>
+            <textarea
+              value={draftContent}
+              onChange={e => setDraftContent(e.target.value)}
+              onKeyDown={e => {
+                if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                  e.preventDefault();
+                  handleApplyHotReload();
+                }
+              }}
+              spellCheck={false}
+              className="flex-1 resize-none border-0 bg-slate-950 p-4 font-mono text-[12px] leading-relaxed text-slate-100 focus:outline-none"
+            />
+          </div>
         ) : (
-          <div className="flex-1 overflow-auto bg-white p-3 font-mono text-[11.5px] leading-relaxed text-slate-800">
+          <div
+            ref={codeScrollRef}
+            onScroll={e => setScrollTopPx(e.currentTarget.scrollTop)}
+            className="flex-1 overflow-auto bg-white p-3 font-mono text-[11.5px] leading-[20px] text-slate-800"
+          >
             <table className="w-full border-collapse">
               <tbody>
-                {displayedLines.map(item => {
+                {topSpacerPx > 0 && (
+                  <tr aria-hidden="true" style={{ height: `${topSpacerPx}px` }}>
+                    <td colSpan={2} className="p-0" />
+                  </tr>
+                )}
+                {visibleSlice.map(item => {
                   const isSectionLine = SECTION_MARKER_RE.test(item.text);
                   return (
                     <tr
                       key={item.lineNumber}
+                      style={{ height: `${ROW_HEIGHT_PX}px` }}
                       className={isSectionLine ? 'bg-violet-50/70' : 'hover:bg-slate-50/80'}
                     >
-                      <td className="w-11 select-none pe-3 text-right align-top text-[10.5px] tabular-nums text-slate-400">
+                      <td className="w-12 select-none pe-3 text-right align-top text-[10.5px] leading-[20px] tabular-nums text-slate-400">
                         {item.lineNumber}
                       </td>
                       <td
-                        className={`whitespace-pre align-top ${
+                        className={`whitespace-pre align-top leading-[20px] ${
                           isSectionLine ? 'font-bold text-violet-700' : 'text-slate-800'
                         }`}
                       >
@@ -399,11 +529,128 @@ export function CodeEditor({
                     </tr>
                   );
                 })}
+                {bottomSpacerPx > 0 && (
+                  <tr aria-hidden="true" style={{ height: `${bottomSpacerPx}px` }}>
+                    <td colSpan={2} className="p-0" />
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+interface VirtualizedOpfsCodePaneProps {
+  fileName: string;
+  fallbackCode: string;
+  lineCountHint?: number;
+}
+
+/**
+ * Virtualized60FPSCodeViewer pane for the 32-file 500,000+ line Game Studio Explorer.
+ * Mounts only ~45 visible rows on screen (< 5 MB RAM) and reads slices from OPFSVirtualFileSystem.
+ */
+export function VirtualizedOpfsCodePane({
+  fileName,
+  fallbackCode,
+  lineCountHint = 0,
+}: VirtualizedOpfsCodePaneProps) {
+  const ROW_H = Virtualized60FPSCodeViewer.ROW_HEIGHT_PX;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportH, setViewportH] = useState(640);
+  const [sliceLines, setSliceLines] = useState<{ lineNumber: number; text: string }[]>([]);
+  const [totalLines, setTotalLines] = useState(lineCountHint);
+
+  const fallbackLines = useMemo(
+    () => (fallbackCode ? fallbackCode.split('\n') : []),
+    [fallbackCode]
+  );
+
+  useEffect(() => {
+    setScrollTop(0);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+      setViewportH(scrollRef.current.clientHeight || 640);
+    }
+  }, [fileName]);
+
+  useEffect(() => {
+    const effectiveTotal = Math.max(lineCountHint, fallbackLines.length);
+    setTotalLines(effectiveTotal);
+    if (effectiveTotal === 0) {
+      setSliceLines([]);
+      return;
+    }
+    const win = Virtualized60FPSCodeViewer.computeWindow(effectiveTotal, scrollTop, viewportH);
+    const opfsEntry = OPFSVirtualFileSystem.getManifestEntry(fileName);
+    if (opfsEntry) {
+      let cancelled = false;
+      void Virtualized60FPSCodeViewer.loadSlice(fileName, win.startIdx + 1, Math.max(45, win.mountedRows)).then((res) => {
+        if (cancelled) return;
+        if (res.lines.length > 0) {
+          setTotalLines(res.totalLines);
+          setSliceLines(res.lines);
+        } else if (fallbackLines.length > 0) {
+          const out: { lineNumber: number; text: string }[] = [];
+          for (let i = win.startIdx; i < win.endIdx && i < fallbackLines.length; i++) {
+            out.push({ lineNumber: i + 1, text: fallbackLines[i] });
+          }
+          setSliceLines(out);
+        }
+      });
+      return () => { cancelled = true; };
+    }
+    const out: { lineNumber: number; text: string }[] = [];
+    for (let i = win.startIdx; i < win.endIdx && i < fallbackLines.length; i++) {
+      out.push({ lineNumber: i + 1, text: fallbackLines[i] });
+    }
+    setSliceLines(out);
+  }, [fileName, fallbackLines, lineCountHint, scrollTop, viewportH]);
+
+  const vWin = Virtualized60FPSCodeViewer.computeWindow(totalLines, scrollTop, viewportH);
+
+  if (!totalLines) {
+    return (
+      <pre className="min-h-0 flex-1 overflow-auto p-4 font-mono text-[12px] leading-relaxed text-slate-400 whitespace-pre">
+        <code>{`// ${fileName} will stream here via OPFSVirtualFileSystem once built.`}</code>
+      </pre>
+    );
+  }
+
+  return (
+    <div
+      ref={scrollRef}
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      className="min-h-0 flex-1 overflow-auto bg-slate-950 p-3 font-mono text-[11.5px] leading-[20px] text-slate-200"
+    >
+      <table className="w-full border-collapse">
+        <tbody>
+          {vWin.topSpacerPx > 0 && (
+            <tr aria-hidden="true" style={{ height: `${vWin.topSpacerPx}px` }}>
+              <td colSpan={2} className="p-0" />
+            </tr>
+          )}
+          {sliceLines.map((item) => (
+            <tr key={item.lineNumber} style={{ height: `${ROW_H}px` }} className="hover:bg-slate-900/70">
+              <td className="w-16 select-none pe-3 text-right align-top text-[10.5px] leading-[20px] tabular-nums text-slate-500">
+                {item.lineNumber}
+              </td>
+              <td className="whitespace-pre align-top leading-[20px] text-slate-200">
+                {item.text || ' '}
+              </td>
+            </tr>
+          ))}
+          {vWin.bottomSpacerPx > 0 && (
+            <tr aria-hidden="true" style={{ height: `${vWin.bottomSpacerPx}px` }}>
+              <td colSpan={2} className="p-0" />
+            </tr>
+          )}
+        </tbody>
+      </table>
     </div>
   );
 }

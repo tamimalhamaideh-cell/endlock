@@ -1,12 +1,24 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Check, Undo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight, ArrowLeft, Flame, Square, Copy, FileCode2, SlidersHorizontal, CheckCircle2, Loader2, Clock, LogIn, LogOut, Mail, ShieldCheck, Trophy, Target, Vote, Medal, Award, Lock, Flag, Bot, Crown, Compass, Layers, Gift, Dna, Globe, RefreshCw, ListChecks, Cpu, Lightbulb } from 'lucide-react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Tablet, Smartphone, Check, Undo2, Redo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight, ArrowLeft, Flame, Square, Copy, FileCode2, SlidersHorizontal, CheckCircle2, Loader2, Clock, LogIn, LogOut, Mail, ShieldCheck, Trophy, Target, Vote, Medal, Award, Lock, Flag, Bot, Crown, Compass, Layers, Gift, Dna, Globe, RefreshCw, ListChecks, Cpu, Lightbulb, Mic, MicOff, Settings, Database, GitBranch, FolderTree } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
 import { InfoSafetyModal } from '@/components/InfoSafetyModal';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
 import { PreviewFrame } from '@/components/PreviewFrame';
 import { CodeEditor } from '@/components/CodeEditor';
 import { PlanTab } from '@/components/PlanTab';
+import { DataAndSchemaPanel, WorkflowsPanel, FilesExplorerPanel } from '@/components/AppArchitectTabs';
 import { isShortLanguageSwitchCommand } from '@/services/universalLocaleEngine';
+import {
+  getTitanModeState,
+  subscribeTitanMode,
+  type TitanModeState,
+} from '@/services/titanModeGate';
+import { bundleAppFiles } from '@/services/appEngine';
+import {
+  MAX_OPFS_TIMELINE_SNAPSHOTS,
+  ShardedHubAndVault,
+  StudioWorkerPipeline,
+} from '@/services/studioHyperScaleCore';
 import { SocialFeed } from '@/components/SocialFeed';
 import { ProjectsTab } from '@/components/ProjectsTab';
 import { ChannelView } from '@/components/ChannelView';
@@ -20,17 +32,16 @@ import { GitHubSyncModal } from '@/components/GitHubSyncModal';
 import { SecretsModal } from '@/components/SecretsModal';
 import { ShareDropdown } from '@/components/ShareDropdown';
 import { BuildHealthModal } from '@/components/BuildHealthModal';
+import { FounderRadarModal } from '@/components/FounderRadarModal';
+import { TitanOSUnifiedShell } from '@/components/TitanOSUnifiedShell';
+import { EndlockChatWorkspace } from '@/components/EndlockChatWorkspace';
+import { FounderRadarPrivate } from '@/services/FounderRadarPrivate';
+import { OPFSDiskVault } from '@/services/hybridNeuralBrain';
+import { PrecompiledASTCache } from '@/services/appBuildSpeedSuite';
 import { ENDLOCK_TOUR_STORAGE_KEY } from '@/components/GhostTourOverlay';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { ReferenceSearchPill } from '@/components/ReferenceSearchPill';
 import { PWAInstallButton, OfflineIndicator } from '@/components/PWAInstallButton';
-import { OpenRouterSignInCard } from '@/components/OpenRouterSignInCard';
-import {
-  consumeOpenRouterCallbackFromUrl,
-  isOpenRouterAuthError,
-  isOpenRouterConnected,
-  OPENROUTER_KEY_UPDATED_EVENT,
-} from '@/utils/openRouterOAuth';
 import { enhanceUserPrompt, QUICK_POLISH_CHIPS } from '@/utils/promptEnhancer';
 import { autoFixBuildHealthIssues, scanBuildHealth, type BuildHealthReport } from '@/utils/buildHealthScanner';
 import {
@@ -45,6 +56,7 @@ import type { LanguageCode } from '@/i18n/translations';
 import { TOUR_TRANSLATIONS } from '@/i18n/tourTranslations';
 import { useProjects } from '@/hooks/useProjects';
 import { useCreatorChannel } from '@/hooks/useCreatorChannel';
+import { useVoiceInput } from '@/hooks/useVoiceInput';
 import {
   buildSprintPrompt,
   decomposePromptIntoSprints,
@@ -99,6 +111,13 @@ import {
 } from '@/services/unstoppableEngine';
 import humanAssetsRaw from '@/data/humanAssets.json';
 import {
+  purgeAllStaleBuildCaches,
+  THIRTY_TWO_PROJECT_FILES,
+  type ThirtyTwoProjectFileName,
+} from '@/services/multiWave12FileCompiler';
+import { OPFSVirtualFileSystem } from '@/services/scale500kVirtualizationAndFirewall';
+import { VirtualizedOpfsCodePane } from '@/components/CodeEditor';
+import {
   addBuildCredits,
   calculatePromptCost,
   checkAndApplyDailyCreditReset,
@@ -111,7 +130,8 @@ import {
   syncPuterEconomyRead,
   syncPuterEconomyWrite,
 } from '@/utils/buildCredits';
-import { ZERO_TRUST_IFRAME_SANDBOX } from '@/utils/gameRuntimeHelpers';
+import { PREVIEW_3D_IFRAME_SANDBOX, ZERO_TRUST_IFRAME_SANDBOX } from '@/utils/gameRuntimeHelpers';
+import { AtomicLedgerAndChecksumGuard } from '@/utils/atomicLedger';
 import {
   bundleVirtualFiles,
   sanitizeHtmlPreview,
@@ -170,7 +190,7 @@ function createInitialBuildSteps(now = Date.now()): BuildChecklistStep[] {
 
 const CREATION_KEY = 'endlock_creation_type';
 const VERSION_HISTORY_KEY = 'endlock_version_history_v1';
-const MAX_VERSION_SNAPSHOTS = 15;
+const MAX_VERSION_SNAPSHOTS = MAX_OPFS_TIMELINE_SNAPSHOTS;
 
 const LOBBY_VIBES: Record<'game' | 'app', string[]> = {
   game: ['Cyberpunk', 'Realistic 3D', 'Twilight', 'Emerald', 'Desert', 'Retro Arcade'],
@@ -217,13 +237,41 @@ function genId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+let versionHistoryRev = 0;
+
+function mergeVersionHistoryMaps(
+  remote: Record<string, ProjectVersionSnapshot[]>,
+  local: Record<string, ProjectVersionSnapshot[]>
+): Record<string, ProjectVersionSnapshot[]> {
+  const merged: Record<string, ProjectVersionSnapshot[]> = { ...remote };
+  for (const [scope, list] of Object.entries(local)) {
+    if (!Array.isArray(list)) continue;
+    const prevList = Array.isArray(merged[scope]) ? merged[scope] : [];
+    const byId = new Map<string, ProjectVersionSnapshot>();
+    for (const s of prevList) {
+      if (s && s.id) byId.set(s.id, s);
+    }
+    for (const s of list) {
+      if (s && s.id) byId.set(s.id, s);
+    }
+    merged[scope] = Array.from(byId.values())
+      .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+      .slice(-MAX_VERSION_SNAPSHOTS);
+  }
+  return merged;
+}
+
 function readAllVersionHistories(): Record<string, ProjectVersionSnapshot[]> {
   try {
-    const raw = localStorage.getItem(VERSION_HISTORY_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, ProjectVersionSnapshot[]>;
+    const res = AtomicLedgerAndChecksumGuard.read<Record<string, ProjectVersionSnapshot[]>>(
+      VERSION_HISTORY_KEY
+    );
+    if (res.corrupted) {
+      return {};
+    }
+    if (res.ok && res.data && typeof res.data === 'object' && !Array.isArray(res.data)) {
+      versionHistoryRev = res.rev;
+      return res.data;
     }
   } catch {
     // ignore corrupted storage
@@ -232,16 +280,36 @@ function readAllVersionHistories(): Record<string, ProjectVersionSnapshot[]> {
 }
 
 function writeAllVersionHistories(map: Record<string, ProjectVersionSnapshot[]>): void {
+  // Layer 1: Mirror full 120-snapshot timelines asynchronously to OPFSDiskVault (<5ms NVMe)
+  for (const [scopeKey, list] of Object.entries(map)) {
+    if (Array.isArray(list)) {
+      void ShardedHubAndVault.opfsVault.saveTimelineSnapshots(scopeKey, list).catch(() => {});
+    }
+  }
   try {
-    localStorage.setItem(VERSION_HISTORY_KEY, JSON.stringify(map));
+    const result = AtomicLedgerAndChecksumGuard.write<Record<string, ProjectVersionSnapshot[]>>(
+      VERSION_HISTORY_KEY,
+      map,
+      {
+        expectedRev: versionHistoryRev,
+        mergeOnConflict: mergeVersionHistoryMaps,
+        mirrorToPuterKv: true,
+      }
+    );
+    versionHistoryRev = result.rev;
   } catch {
-    // Trim oldest entries across projects if localStorage quota is tight
+    // Trim oldest localStorage mirror entries if quota is tight; full 100+ history remains in OPFSDiskVault
     try {
       const trimmed: Record<string, ProjectVersionSnapshot[]> = {};
       for (const [k, list] of Object.entries(map)) {
-        trimmed[k] = list.slice(-5);
+        trimmed[k] = list.slice(-15);
       }
-      localStorage.setItem(VERSION_HISTORY_KEY, JSON.stringify(trimmed));
+      const fallback = AtomicLedgerAndChecksumGuard.write<Record<string, ProjectVersionSnapshot[]>>(
+        VERSION_HISTORY_KEY,
+        trimmed,
+        { mirrorToPuterKv: false }
+      );
+      versionHistoryRev = fallback.rev;
     } catch {
       // ignore storage failure
     }
@@ -1370,8 +1438,8 @@ function StudioGuidedTour({
   active: boolean;
   language: LanguageCode;
   replayNonce: number;
-  studioSection: 'fast' | 'unstoppable' | 'challenge';
-  onSwitchSection: (next: 'fast' | 'unstoppable' | 'challenge') => void;
+  studioSection: 'fast' | 'unstoppable' | 'chat' | 'challenge';
+  onSwitchSection: (next: 'fast' | 'unstoppable' | 'chat' | 'challenge') => void;
   onComplete: () => void;
 }) {
   const [stepIndex, setStepIndex] = useState(0);
@@ -1774,6 +1842,7 @@ export default function App() {
     updateProjectPlanMessages,
     deleteProject,
     renameProject,
+    importProjects,
   } = useProjects();
 
   const {
@@ -1798,11 +1867,23 @@ export default function App() {
 
   const [creationType, setCreationType] = useState<CreationType | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('build');
-  const [studioSection, setStudioSection] = useState<'fast' | 'unstoppable' | 'challenge'>('fast');
+  const [studioSection, setStudioSection] = useState<'fast' | 'unstoppable' | 'chat' | 'challenge'>('fast');
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('build');
 
   // Dedicated Unstoppable Engine (6-stage AAA 3D Game Studio) state
   const [unstoppablePrompt, setUnstoppablePrompt] = useState<string>(UNSTOPPABLE_GENRE_PRESETS[0].prompt);
+  const unstoppableVoice = useVoiceInput({
+    language,
+    onTranscript: spoken => {
+      setUnstoppablePrompt(prev => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
+    },
+  });
+  const lobbyVoice = useVoiceInput({
+    language,
+    onTranscript: spoken => {
+      setPrompt(prev => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
+    },
+  });
   const [unstoppablePresetId, setUnstoppablePresetId] = useState<string>(UNSTOPPABLE_GENRE_PRESETS[0].id);
   const [unstoppableVaultId, setUnstoppableVaultId] = useState<string>('');
   const [storyScript, setStoryScript] = useState<StoryScript | null>(null);
@@ -1811,15 +1892,20 @@ export default function App() {
   const [storyExpanded, setStoryExpanded] = useState(false);
   const [storyDismissedForPrompt, setStoryDismissedForPrompt] = useState('');
   const [unstoppableRunning, setUnstoppableRunning] = useState(false);
+  const [unstoppableWarmingModel, setUnstoppableWarmingModel] = useState(false);
+  const [unstoppableWarmupLabel, setUnstoppableWarmupLabel] = useState('');
   const [unstoppableElapsedMs, setUnstoppableElapsedMs] = useState(0);
+  const [unstoppableModular12Files, setUnstoppableModular12Files] = useState<Record<string, string>>({});
+  const [unstoppableTotalLines, setUnstoppableTotalLines] = useState(0);
   const [unstoppableStages, setUnstoppableStages] = useState<PipelineStageState[]>(() =>
     UNSTOPPABLE_STAGE_DEFS.map(d => ({ id: d.id, status: 'pending', detail: d.outputs }))
   );
   const [unstoppableFiles, setUnstoppableFiles] = useState<Partial<Record<UnstoppableFileName, string>>>({});
   const [unstoppableFileMeta, setUnstoppableFileMeta] = useState<Partial<Record<UnstoppableFileName, FileVerificationMeta>>>({});
-  const [unstoppableSelectedFile, setUnstoppableSelectedFile] = useState<UnstoppableFileName>('GDD.json');
+  const [unstoppableSelectedFile, setUnstoppableSelectedFile] = useState<string>('TDD.json');
   const [unstoppableView, setUnstoppableView] = useState<'preview' | 'files' | 'plan'>('files');
   const [unstoppableBundledHtml, setUnstoppableBundledHtml] = useState('');
+  const [unstoppableBuildSeq, setUnstoppableBuildSeq] = useState(0);
   const [unstoppableProjectId, setUnstoppableProjectId] = useState<string | null>(null);
   const unstoppableProjectIdRef = useRef<string | null>(null);
   const [unstoppableIsFinal, setUnstoppableIsFinal] = useState(false);
@@ -1830,6 +1916,7 @@ export default function App() {
   const [unstoppableCopiedFile, setUnstoppableCopiedFile] = useState(false);
   const unstoppableAbortRef = useRef<AbortController | null>(null);
   const unstoppableStartRef = useRef<number>(0);
+  const unstoppableWave1StartedRef = useRef<boolean>(false);
   const unstoppablePreviewWrapRef = useRef<HTMLDivElement>(null);
 
   // Silent background homepage asset pre-warmer (Babylon.js, Havok WASM & safe CC0 archetypes)
@@ -1948,11 +2035,36 @@ export default function App() {
   const [prompt, setPrompt] = useState('');
   const [lastPrompt, setLastPrompt] = useState('');
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
+  useEffect(() => {
+    const trimmed = prompt.trim();
+    if (trimmed.length < 3) return;
+    const timer = window.setTimeout(() => {
+      try {
+        StudioWorkerPipeline.prefetchAppIntent(trimmed);
+      } catch {
+        // Non-blocking speculative prefetch
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [prompt]);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const [workspaceView, setWorkspaceView] = useState<'preview' | 'code'>('preview');
+  const [workspaceView, setWorkspaceView] = useState<'preview' | 'plan' | 'data' | 'workflows' | 'files' | 'code'>('preview');
+  const [showFounderRadar, setShowFounderRadar] = useState(false);
+  const [showTitanOSShell, setShowTitanOSShell] = useState(false);
+  useEffect(() => {
+    const isGamePreview = studioSection === 'unstoppable' && unstoppableView === 'preview';
+    const isAppPreview = studioSection !== 'unstoppable' && activeTab === 'build' && workspaceView === 'preview';
+    const muted = !(isGamePreview || isAppPreview);
+    try {
+      const iframes = document.querySelectorAll('iframe');
+      iframes.forEach((fr) => {
+        try {
+          fr.contentWindow?.postMessage({ type: 'endlock:audioFocus', muted }, '*');
+        } catch {}
+      });
+    } catch {}
+  }, [activeTab, studioSection, workspaceView, unstoppableView]);
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
-  const [showDeviceMenu, setShowDeviceMenu] = useState(false);
-  const deviceMenuRef = useRef<HTMLDivElement>(null);
   const [showCreditsMenu, setShowCreditsMenu] = useState(false);
   const creditsMenuRef = useRef<HTMLDivElement>(null);
   const [showRankMenu, setShowRankMenu] = useState(false);
@@ -1977,8 +2089,8 @@ export default function App() {
   const [aiStatus, setAiStatus] = useState('');
   const [buildCredits, setBuildCredits] = useState<number>(() => getStoredBuildCredits());
   const [byokConfig, setByokConfig] = useState<ByokConfig | null>(() => getStoredByokConfig());
+  const [titanMode, setTitanMode] = useState<TitanModeState>(() => getTitanModeState());
   const [selectedModel, setSelectedModel] = useState<FrontierModelId>(() => getSelectedModelTier());
-  const [openRouterConnected, setOpenRouterConnected] = useState<boolean>(() => isOpenRouterConnected());
   const [showAdRewardModal, setShowAdRewardModal] = useState(false);
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [feedbackInitialTab, setFeedbackInitialTab] = useState<'submit' | 'inbox'>('submit');
@@ -2070,6 +2182,16 @@ export default function App() {
   const [filesHistory, setFilesHistory] = useState<VirtualFiles[]>([]);
   const [versionHistory, setVersionHistory] = useState<ProjectVersionSnapshot[]>([]);
   const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
+  useEffect(() => {
+    return AtomicLedgerAndChecksumGuard.onCrossTabUpdate((key) => {
+      if (key !== VERSION_HISTORY_KEY) return;
+      const scopeKey = currentProjectIdRef.current || '__draft_project__';
+      const synced = getScopedVersionHistory(scopeKey);
+      if (synced.length > 0) {
+        setVersionHistory(synced);
+      }
+    });
+  }, []);
   const [livePlanBullets, setLivePlanBullets] = useState<string[]>([]);
   const activePlanBulletsRef = useRef<string[]>([]);
   const [nextStepSuggestions, setNextStepSuggestions] = useState<string[]>([]);
@@ -2121,9 +2243,23 @@ export default function App() {
   );
   const rankRewardInFlightRef = useRef<boolean>(false);
 
-  // Hydrate signed progression from local IndexedDB vault on mount (zero Puter.js call on load)
+  // Hydrate signed progression from local IndexedDB vault on mount & purge stale build caches
   useEffect(() => {
     let cancelled = false;
+    try {
+      PrecompiledASTCache.clearBuildCache();
+      void OPFSDiskVault.clearStaleBuilds();
+      if (typeof localStorage !== 'undefined') {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const k = localStorage.key(i);
+          if (k && /^(?:endlock_ast_cache_|endlock_stale_build_|endlock_last_build_)/.test(k)) {
+            localStorage.removeItem(k);
+          }
+        }
+      }
+    } catch {
+      // ignore startup cache cleanup errors
+    }
     (async () => {
       try {
         const raw = await readLocalIdbValue(CREATOR_PROGRESSION_STORAGE_KEY);
@@ -2602,7 +2738,7 @@ export default function App() {
       setBuildCredits(getStoredBuildCredits());
       if (!hasExtByok) {
         const currentTier = getSelectedModelTier();
-        setSelectedModel(currentTier || 'openrouter/free');
+        setSelectedModel(currentTier || 'titan-core-instant');
       } else {
         setSelectedModel(getSelectedModelTier());
       }
@@ -2615,36 +2751,29 @@ export default function App() {
       }
     };
     refreshFromStore();
-    const syncOpenRouterAuth = () => {
-      const connected = isOpenRouterConnected();
-      setOpenRouterConnected(connected);
-      if (connected) {
-        resetWaterfallCooldown();
-        setError(prev => (isOpenRouterAuthError(prev) ? '' : prev));
-        setUnstoppableError(prev => (isOpenRouterAuthError(prev) ? '' : prev));
-        setIsTokenErrorBanner(false);
-      }
-    };
-    void consumeOpenRouterCallbackFromUrl().then(res => {
-      setOpenRouterConnected(isOpenRouterConnected());
-      if (res.connected) {
-        resetWaterfallCooldown();
-        setError(prev => (isOpenRouterAuthError(prev) ? '' : prev));
-        setUnstoppableError(prev => (isOpenRouterAuthError(prev) ? '' : prev));
-      } else if (res.error) {
-        setError(res.error);
-      }
-    });
-    window.addEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncOpenRouterAuth);
     const unsubQuota = subscribeQuotaUpdates(refreshFromStore);
     const unsubCredits = subscribeBuildCreditUpdates(() => {
       setBuildCredits(getStoredBuildCredits());
+    });
+    const unsubTitan = subscribeTitanMode(() => {
+      setTitanMode(getTitanModeState());
     });
     const handleVisibilityOrFocus = () => {
       checkAndApplyDailyCreditReset();
       setBuildCredits(getStoredBuildCredits());
     };
     const handleOwnerInboxShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        void FounderRadarPrivate;
+        setShowFounderRadar((prev) => !prev);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.altKey && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        setShowTitanOSShell((prev) => !prev);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         setFeedbackInitialTab('inbox');
@@ -2656,33 +2785,15 @@ export default function App() {
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     const dailyCheckInterval = window.setInterval(handleVisibilityOrFocus, 60 * 1000);
     return () => {
-      window.removeEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncOpenRouterAuth);
       unsubQuota();
       unsubCredits();
+      unsubTitan();
       window.removeEventListener('focus', handleVisibilityOrFocus);
       window.removeEventListener('keydown', handleOwnerInboxShortcut);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.clearInterval(dailyCheckInterval);
     };
   }, []);
-
-  useEffect(() => {
-    if (!showDeviceMenu) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (deviceMenuRef.current && !deviceMenuRef.current.contains(e.target as Node)) {
-        setShowDeviceMenu(false);
-      }
-    };
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowDeviceMenu(false);
-    };
-    document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleEsc);
-    return () => {
-      document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleEsc);
-    };
-  }, [showDeviceMenu]);
 
   useEffect(() => {
     if (!showCreditsMenu) return;
@@ -2795,6 +2906,9 @@ export default function App() {
       const updatedList = [...baseList, nextSnap].slice(-MAX_VERSION_SNAPSHOTS);
       all[scopeKey] = updatedList;
       writeAllVersionHistories(all);
+      void ShardedHubAndVault.opfsVault
+        .saveDraft(scopeKey, { prompt: snapshotInput.prompt, code: snapshotInput.code, files: snapshotInput.files })
+        .catch(() => {});
       setVersionHistory(updatedList);
       setActiveVersionId(nextSnap.id);
     },
@@ -3223,8 +3337,21 @@ export default function App() {
           : null;
       const seq = ++generationSeqRef.current;
 
-      const previousCode = options?.baseCode !== undefined ? options.baseCode : gameCode;
-      const previousFiles = options?.baseFiles !== undefined ? options.baseFiles : virtualFiles;
+      const isFreshGamePrompt =
+        creationType === 'game' &&
+        options?.baseCode === undefined &&
+        options?.baseFiles === undefined &&
+        !/^(?:add|change|make\s+it|update|fix|increase|decrease|turn|switch|remove|patch|tweak|give|set|improve|adjust|replace|enable|disable|boost|slow)\b/i.test(
+          genPrompt.trim()
+        );
+      const previousCode = isFreshGamePrompt ? '' : (options?.baseCode !== undefined ? options.baseCode : gameCode);
+      const previousFiles = isFreshGamePrompt ? {} : (options?.baseFiles !== undefined ? options.baseFiles : virtualFiles);
+      if (isFreshGamePrompt) {
+        setGameCode('');
+        setVirtualFiles({});
+        setUnstoppableBundledHtml('');
+        setUnstoppableFiles({});
+      }
       setPendingClarification(null);
       pendingClarificationRef.current = null;
       setClarificationCustomReply('');
@@ -3991,7 +4118,11 @@ export default function App() {
     const useUnstoppable = studioSection === 'unstoppable' || (!gameCode && Boolean(unstoppableBundledHtml));
     const exportCode = useUnstoppable ? unstoppableBundledHtml : gameCode;
     const exportFiles = useUnstoppable
-      ? (Object.keys(unstoppableFiles).length > 0 ? { ...(unstoppableFiles as VirtualFiles), 'index.html': unstoppableBundledHtml } : { 'index.html': unstoppableBundledHtml })
+      ? (Object.keys(unstoppableModular12Files).length > 0
+          ? { ...(unstoppableModular12Files as VirtualFiles), 'index.html': unstoppableBundledHtml }
+          : (Object.keys(unstoppableFiles).length > 0
+              ? { ...(unstoppableFiles as VirtualFiles), 'index.html': unstoppableBundledHtml }
+              : { 'index.html': unstoppableBundledHtml }))
       : virtualFiles;
     const exportPrompt = useUnstoppable ? unstoppablePrompt : (lastPrompt || prompt);
     const exportType: CreationType = useUnstoppable ? 'game' : 'app';
@@ -4021,7 +4152,7 @@ export default function App() {
     } finally {
       setExportingToolbarZip(false);
     }
-  }, [studioSection, unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, gameCode, exportingToolbarZip, lastPrompt, prompt, virtualFiles]);
+  }, [studioSection, unstoppableBundledHtml, unstoppableModular12Files, unstoppableFiles, unstoppablePrompt, gameCode, exportingToolbarZip, lastPrompt, prompt, virtualFiles]);
 
   const buildHealthReport = useMemo<BuildHealthReport | null>(() => {
     if (!gameCode && Object.keys(virtualFiles).length === 0) return null;
@@ -4123,6 +4254,11 @@ export default function App() {
         .map(m => ({ role: m.role, text: m.text }));
       const msgsAfterUser = [...planMessagesRef.current, userPlanMsg];
       updatePlan(msgsAfterUser);
+      try {
+        StudioWorkerPipeline.prefetchFromPlanChat(msgsAfterUser);
+      } catch {
+        // Non-blocking speculative prefetch while chatting in PlanModeCoArchitect
+      }
 
       let targetProjectId = currentProjectIdRef.current;
       if (!targetProjectId) {
@@ -4145,10 +4281,31 @@ export default function App() {
       }
 
       try {
+        const streamReplyId = genId();
         const result = await generatePlan(
           trimmed,
           creationType,
-          { signal: controller.signal },
+          {
+            signal: controller.signal,
+            onStreamChunk: partial => {
+              if (
+                controller.signal.aborted ||
+                seq !== planSeqRef.current ||
+                (targetProjectId && currentProjectIdRef.current !== targetProjectId)
+              ) {
+                return;
+              }
+              updatePlan([
+                ...msgsAfterUser,
+                {
+                  id: streamReplyId,
+                  role: 'assistant',
+                  text: partial,
+                  createdAt: Date.now(),
+                },
+              ]);
+            },
+          },
           priorHistory,
           Object.keys(virtualFiles).length > 0 ? virtualFiles : undefined,
           language
@@ -4276,18 +4433,31 @@ export default function App() {
       (project.code ? sanitizeHtmlPreview(project.code) : '');
 
     if (project.creation_type === 'game') {
-      const nextUnstoppableFiles: Partial<Record<UnstoppableFileName, string>> = {};
-      for (const fname of UNSTOPPABLE_FILES) {
+      const nextModular12: Record<string, string> = {};
+      let mod12Lines = 0;
+      for (const fname of THIRTY_TWO_PROJECT_FILES) {
         if (typeof loadedFiles[fname] === 'string' && loadedFiles[fname]) {
-          nextUnstoppableFiles[fname] = loadedFiles[fname];
+          nextModular12[fname] = loadedFiles[fname];
+          mod12Lines += loadedFiles[fname].split('\n').length;
         }
       }
-      if (!nextUnstoppableFiles['index.html'] && cleanBundledCode) {
-        nextUnstoppableFiles['index.html'] = cleanBundledCode;
+      const nextUnstoppableFiles: Partial<Record<UnstoppableFileName, string>> = {};
+      if (Object.keys(nextModular12).length < 12) {
+        for (const fname of UNSTOPPABLE_FILES) {
+          if (typeof loadedFiles[fname] === 'string' && loadedFiles[fname]) {
+            nextUnstoppableFiles[fname] = loadedFiles[fname];
+          }
+        }
+        if (!nextUnstoppableFiles['index.html'] && cleanBundledCode) {
+          nextUnstoppableFiles['index.html'] = cleanBundledCode;
+        }
       }
       setCreationType('game');
       localStorage.setItem(CREATION_KEY, 'game');
       setUnstoppableFiles(nextUnstoppableFiles);
+      setUnstoppableModular12Files(Object.keys(nextModular12).length >= 12 ? nextModular12 : {});
+      setUnstoppableTotalLines(mod12Lines);
+      setUnstoppableSelectedFile('TDD.json');
       setUnstoppableBundledHtml(cleanBundledCode);
       setUnstoppablePrompt(project.prompt || project.title || '');
       setUnstoppableError('');
@@ -4339,6 +4509,12 @@ export default function App() {
       setVersionHistory([]);
       setActiveVersionId(null);
     }
+    void ShardedHubAndVault.opfsVault.loadTimelineSnapshots(project.id).then(opfsSnaps => {
+      if (opfsSnaps.length > restoredVersions.length && currentProjectIdRef.current === project.id) {
+        setVersionHistory(opfsSnaps);
+        setActiveVersionId(opfsSnaps[opfsSnaps.length - 1]?.id || null);
+      }
+    }).catch(() => {});
     setNextStepSuggestions([]);
     setPendingClarification(null);
     pendingClarificationRef.current = null;
@@ -4463,6 +4639,10 @@ export default function App() {
           : { 'index.html': snapshot.code };
       setGameCode(snapshot.code);
       setVirtualFiles(nextFiles);
+      if (snapshot.files && (snapshot.files['gameScene.js'] || snapshot.files['GDD.json'])) {
+        setUnstoppableBundledHtml(snapshot.code);
+        setUnstoppableFiles(snapshot.files as Partial<Record<UnstoppableFileName, string>>);
+      }
       setActiveVersionId(snapshot.id);
       setSelectedFilePath(prev =>
         prev && nextFiles[prev]
@@ -4489,7 +4669,21 @@ export default function App() {
     [loading, gameCode, virtualFiles, currentProjectId, creationType, lastPrompt, prompt, saveProject]
   );
 
+  const activeTimelineIndex = useMemo(() => {
+    if (versionHistory.length === 0) return -1;
+    if (!activeVersionId) return versionHistory.length - 1;
+    const idx = versionHistory.findIndex(v => v.id === activeVersionId);
+    return idx >= 0 ? idx : versionHistory.length - 1;
+  }, [versionHistory, activeVersionId]);
+
+  const canTimelineUndo = activeTimelineIndex > 0 || codeHistory.length > 0;
+  const canTimelineRedo = activeTimelineIndex >= 0 && activeTimelineIndex < versionHistory.length - 1;
+
   const handleUndoEdit = () => {
+    if (activeTimelineIndex > 0 && versionHistory[activeTimelineIndex - 1]) {
+      handleRestoreVersion(versionHistory[activeTimelineIndex - 1]);
+      return;
+    }
     if (codeHistory.length === 0) return;
     const prevCode = codeHistory[codeHistory.length - 1];
     const prevFiles = filesHistory[filesHistory.length - 1] ?? { 'index.html': prevCode };
@@ -4518,6 +4712,12 @@ export default function App() {
     }
   };
 
+  const handleRedoEdit = () => {
+    if (canTimelineRedo && versionHistory[activeTimelineIndex + 1]) {
+      handleRestoreVersion(versionHistory[activeTimelineIndex + 1]);
+    }
+  };
+
   const handleRunPreview = () => {
     setWorkspaceView('preview');
     setActiveTab('build');
@@ -4538,6 +4738,40 @@ export default function App() {
       ? 'App.tsx'
       : orderedFilePaths[0] || '';
   const activeFileContent = activeFileKey ? displayFiles[activeFileKey] : '';
+
+  const handleHotReloadFile = useCallback(
+    (filePath: string, nextContent: string) => {
+      setVirtualFiles(prev => {
+        const base: VirtualFiles =
+          Object.keys(prev).length > 0
+            ? { ...prev }
+            : gameCode
+            ? { [creationType === 'game' ? 'game.html' : 'app.html']: gameCode }
+            : {};
+        base[filePath] = nextContent;
+        let rebundled = '';
+        if (
+          base['store.js'] ||
+          base['views.js'] ||
+          base['rules.js'] ||
+          base['rbac_policies.js']
+        ) {
+          rebundled = bundleAppFiles(base);
+        } else if (/\.html?$/i.test(filePath) && Object.keys(base).length === 1) {
+          rebundled = nextContent;
+        } else {
+          rebundled = bundleVirtualFiles(base, creationType ?? 'app');
+        }
+        if (rebundled) {
+          setGameCode(rebundled);
+          setReloadKey(k => k + 1);
+        }
+        return base;
+      });
+      setHasGenerated(true);
+    },
+    [creationType, gameCode]
+  );
 
   const handleCopyCode = async () => {
     const textToCopy = activeFileContent || gameCode;
@@ -4565,7 +4799,11 @@ export default function App() {
     const useUnstoppable = studioSection === 'unstoppable' || (!gameCode && Boolean(unstoppableBundledHtml));
     const shareCode = useUnstoppable ? unstoppableBundledHtml : gameCode;
     const shareFiles = useUnstoppable
-      ? (Object.keys(unstoppableFiles).length > 0 ? { ...(unstoppableFiles as VirtualFiles), 'index.html': unstoppableBundledHtml } : { 'index.html': unstoppableBundledHtml })
+      ? (Object.keys(unstoppableModular12Files).length > 0
+          ? { ...(unstoppableModular12Files as VirtualFiles), 'index.html': unstoppableBundledHtml }
+          : (Object.keys(unstoppableFiles).length > 0
+              ? { ...(unstoppableFiles as VirtualFiles), 'index.html': unstoppableBundledHtml }
+              : { 'index.html': unstoppableBundledHtml }))
       : virtualFiles;
     const sharePrompt = useUnstoppable ? unstoppablePrompt : (lastPrompt || prompt);
     const shareType: CreationType = useUnstoppable ? 'game' : 'app';
@@ -4589,7 +4827,7 @@ export default function App() {
     } catch {
       // clipboard unavailable
     }
-  }, [studioSection, unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, unstoppableProjectId, currentProjectId, gameCode, virtualFiles, lastPrompt, prompt]);
+  }, [studioSection, unstoppableBundledHtml, unstoppableModular12Files, unstoppableFiles, unstoppablePrompt, unstoppableProjectId, currentProjectId, gameCode, virtualFiles, lastPrompt, prompt]);
 
   const fullScreenPlayerApp = useMemo(() => {
     if (sharedLiveApp) {
@@ -4970,7 +5208,7 @@ export default function App() {
     setShowCreditsMenu(false);
   }, []);
 
-  const hasExternalByokKey = Boolean(byokConfig);
+  const hasExternalByokKey = Boolean(byokConfig) || titanMode.unlimited;
   const isPuterAccountVerified = Boolean(
     puterUser && !puterUser.is_temp && puterUser.username && isValidRealEmail(puterEmail)
   );
@@ -5015,14 +5253,15 @@ export default function App() {
     return installPuterOverlayGuard();
   }, []);
 
-  // Live elapsed timer for Unstoppable Engine builds
+  // Live elapsed timer for Unstoppable Engine builds (starts ONLY when Wave 1 begins, excludes model warmup)
   useEffect(() => {
-    if (!unstoppableRunning) return;
+    if (!unstoppableRunning || unstoppableWarmingModel) return;
     const id = window.setInterval(() => {
+      if (!unstoppableWave1StartedRef.current) return;
       setUnstoppableElapsedMs(Date.now() - unstoppableStartRef.current);
     }, 250);
     return () => window.clearInterval(id);
-  }, [unstoppableRunning]);
+  }, [unstoppableRunning, unstoppableWarmingModel]);
 
   useEffect(() => {
     return () => {
@@ -5033,13 +5272,22 @@ export default function App() {
   const unstoppableVirtualFiles = useMemo<VirtualFiles | undefined>(() => {
     if (!unstoppableIsFinal || !unstoppableBundledHtml) return undefined;
     const out: VirtualFiles = {};
+    const modKeys = Object.keys(unstoppableModular12Files);
+    if (modKeys.length > 0) {
+      for (const mName of modKeys) {
+        const mContent = unstoppableModular12Files[mName];
+        if (typeof mContent === 'string' && mContent) out[mName] = mContent;
+      }
+      out['index.html'] = unstoppableBundledHtml;
+      return out;
+    }
     for (const fname of UNSTOPPABLE_FILES) {
       const content = unstoppableFiles[fname];
       if (typeof content === 'string') out[fname] = content;
     }
     out['index.html'] = unstoppableBundledHtml;
     return out;
-  }, [unstoppableIsFinal, unstoppableBundledHtml, unstoppableFiles]);
+  }, [unstoppableIsFinal, unstoppableBundledHtml, unstoppableModular12Files, unstoppableFiles]);
 
   const formatElapsed = useCallback((ms: number) => {
     const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -5054,13 +5302,25 @@ export default function App() {
       bundled: string,
       filesMap: Partial<Record<UnstoppableFileName, string>>,
       visionPrompt: string,
-      _openInFast: boolean
+      _openInFast: boolean,
+      modular12Files?: Record<string, string>
     ) => {
       if (!bundled) return;
       const virtual: VirtualFiles = {};
-      for (const fname of UNSTOPPABLE_FILES) {
-        if (typeof filesMap[fname] === 'string' && filesMap[fname]) {
-          virtual[fname] = filesMap[fname] as string;
+      const modEntries = modular12Files ? Object.entries(modular12Files).filter(([, c]) => typeof c === 'string' && c.length > 0) : [];
+      if (modEntries.length >= 12) {
+        // Strictly bind studio project slot to the new 12-file dictionary (purging legacy 9-file state & gameplay.js)
+        for (const [mName, mContent] of modEntries) {
+          virtual[mName] = mContent;
+        }
+      } else {
+        for (const fname of UNSTOPPABLE_FILES) {
+          if (typeof filesMap[fname] === 'string' && filesMap[fname]) {
+            virtual[fname] = filesMap[fname] as string;
+          }
+        }
+        for (const [mName, mContent] of modEntries) {
+          virtual[mName] = mContent;
         }
       }
       virtual['index.html'] = bundled;
@@ -5080,14 +5340,24 @@ export default function App() {
           setUnstoppableProjectId(saved.id);
           unstoppableProjectIdRef.current = saved.id;
           setSaveStatus('saved');
+          recordVersionSnapshot(
+            saved.id || 'unstoppable_session',
+            { prompt: visionPrompt || '3D Game', code: bundled, files: virtual },
+            'unstoppable_session'
+          );
         } else {
           setSaveStatus('idle');
+          recordVersionSnapshot('unstoppable_session', {
+            prompt: visionPrompt || '3D Game',
+            code: bundled,
+            files: virtual,
+          });
         }
       } catch {
         setSaveStatus('error');
       }
     },
-    [saveProject]
+    [saveProject, recordVersionSnapshot]
   );
 
   const handleRunUnstoppable = useCallback(
@@ -5168,22 +5438,35 @@ export default function App() {
       }
 
       if (unstoppableAbortRef.current) unstoppableAbortRef.current.abort();
+      // Rule 1: Purge stale 9-file build caches (localStorage, sessionStorage, OPFSDiskVault) on build start
+      if (!runOpts?.isEvolve && !isRetry) {
+        void purgeAllStaleBuildCaches();
+      }
       const controller = new AbortController();
       unstoppableAbortRef.current = controller;
       unstoppableStartRef.current = Date.now();
+      unstoppableWave1StartedRef.current = false;
       setUnstoppableRunning(true);
+      setUnstoppableWarmingModel(true);
+      setUnstoppableWarmupLabel('Warming Local WebGPU Model...');
       setUnstoppableElapsedMs(0);
       setUnstoppableError('');
       setUnstoppableProvider('');
       setUnstoppableIsFinal(false);
       if (!runOpts?.isEvolve && !isRetry) {
+        setUnstoppableBuildSeq(seq => seq + 1);
         setUnstoppableBundledHtml('');
         setUnstoppableFiles({});
+        setUnstoppableModular12Files({});
+        setUnstoppableTotalLines(0);
+        setUnstoppableProjectId(null);
+        unstoppableProjectIdRef.current = null;
+        if (!useDirector) setUnstoppableDirectorMission(null);
         setUnstoppableView('files');
       }
       setUnstoppableQaLoops([]);
       setUnstoppableFileMeta({});
-      setUnstoppableSelectedFile('GDD.json');
+      setUnstoppableSelectedFile('TDD.json');
       setUnstoppableStages(UNSTOPPABLE_STAGE_DEFS.map(d => ({ id: d.id, status: 'pending', detail: d.outputs })));
 
       const saveUnstoppableSprintCheckpoint = (sprintIdx: number, allFiles: Partial<Record<UnstoppableFileName, string>>, bundled: string) => {
@@ -5264,9 +5547,15 @@ export default function App() {
             latestFiles = allFiles;
             setUnstoppableFiles(allFiles);
             setUnstoppableFileMeta(prev => ({ ...prev, [meta.name]: meta }));
-            if (meta.status === 'verified' || meta.status === 'repaired') {
-              setUnstoppableSelectedFile(meta.name);
-            }
+          },
+          onModular12Progress: (modularFiles, totalLines) => {
+            setUnstoppableFiles({});
+            setUnstoppableFileMeta({});
+            setUnstoppableModular12Files(modularFiles);
+            setUnstoppableTotalLines(totalLines);
+            setUnstoppableSelectedFile(prev =>
+              Object.prototype.hasOwnProperty.call(modularFiles, prev) ? prev : 'TDD.json'
+            );
           },
           onPreviewReady: (bundled, isFinal) => {
             latestBundled = bundled;
@@ -5276,6 +5565,17 @@ export default function App() {
           },
           onQALoop: report => setUnstoppableQaLoops(prev => [...prev, report]),
           onProviderChange: label => setUnstoppableProvider(label),
+          onWarmupChange: (warming, label) => {
+            setUnstoppableWarmingModel(warming);
+            setUnstoppableWarmupLabel(warming ? (label || 'Warming Local WebGPU Model...') : '');
+          },
+          onWave1Start: () => {
+            unstoppableWave1StartedRef.current = true;
+            unstoppableStartRef.current = Date.now();
+            setUnstoppableElapsedMs(0);
+            setUnstoppableWarmingModel(false);
+            setUnstoppableWarmupLabel('');
+          },
         });
         const storedByokNow = getStoredByokConfig();
         const hasExtByokNow = Boolean(storedByokNow);
@@ -5285,7 +5585,22 @@ export default function App() {
         if (result.bundledHtml) {
           recordVerifiedBuild(/\b(multiplayer|gun\.js|netSync|atoms|BabylonAAAKernel)\b/i.test(result.bundledHtml));
         }
+        setUnstoppableWarmingModel(false);
+        setUnstoppableWarmupLabel('');
         setUnstoppableElapsedMs(result.elapsedMs);
+        if (result.modular12Files && Object.keys(result.modular12Files).length >= 12) {
+          // Completely purge legacy 9-file state and cached gameplay.js when the 12-file bundle completes
+          setUnstoppableFiles({});
+          setUnstoppableFileMeta({});
+          setUnstoppableModular12Files(result.modular12Files);
+          setUnstoppableSelectedFile(prev =>
+            Object.prototype.hasOwnProperty.call(result.modular12Files, prev) ? prev : 'TDD.json'
+          );
+          setUnstoppableBuildSeq(seq => seq + 1);
+        }
+        if (typeof result.totalGeneratedLines === 'number') {
+          setUnstoppableTotalLines(result.totalGeneratedLines);
+        }
         saveUnstoppableSprintCheckpoint(3, result.files, result.bundledHtml);
         if (useDirector) {
           setUnstoppableDirectorMission(prev =>
@@ -5299,7 +5614,13 @@ export default function App() {
               : prev
           );
         }
-        await syncUnstoppableToStudio(result.bundledHtml, result.files, vision, false);
+        await syncUnstoppableToStudio(
+          result.bundledHtml,
+          result.modular12Files && Object.keys(result.modular12Files).length >= 12 ? {} : result.files,
+          vision,
+          false,
+          result.modular12Files
+        );
       } catch (err) {
         const rawMsg = err instanceof Error ? err.message : 'Unstoppable Engine build failed.';
         const isAbort = (err as Error)?.name === 'AbortError';
@@ -5440,7 +5761,7 @@ export default function App() {
 
   const handleOpenRewardModal = useCallback(() => {
     const storedByok = getStoredByokConfig();
-    const hasExt = Boolean(storedByok);
+    const hasExt = Boolean(storedByok) || getTitanModeState().unlimited;
     if (hasExt) return;
     setRateLimitReached(false);
     setShowCreditsMenu(false);
@@ -5473,20 +5794,23 @@ export default function App() {
         return;
       }
       if (showCreditsMenu) setShowCreditsMenu(false);
-      if (showDeviceMenu) setShowDeviceMenu(false);
     };
     window.addEventListener('keydown', onGlobalEscape);
     return () => window.removeEventListener('keydown', onGlobalEscape);
-  }, [changePuterEmailOpen, changeEmailBusy, showAdRewardModal, dismissRewardModalSafe, showCreditsMenu, showDeviceMenu]);
+  }, [changePuterEmailOpen, changeEmailBusy, showAdRewardModal, dismissRewardModalSafe, showCreditsMenu]);
 
-  const handleSwitchStudioSection = useCallback((next: 'fast' | 'unstoppable' | 'challenge') => {
+  const handleSwitchStudioSection = useCallback((next: 'fast' | 'unstoppable' | 'chat' | 'challenge') => {
     setStudioSection(next);
     setShowCreditsMenu(false);
-    setShowDeviceMenu(false);
     if (next === 'unstoppable') {
       if (!creationType) {
         setCreationType('game');
         localStorage.setItem(CREATION_KEY, 'game');
+      }
+    } else if (next === 'chat') {
+      if (!creationType) {
+        setCreationType('app');
+        localStorage.setItem(CREATION_KEY, 'app');
       }
     } else if (next === 'challenge') {
       if (!creationType) {
@@ -5547,7 +5871,7 @@ export default function App() {
         <iframe
           title={fullScreenPlayerApp.title}
           srcDoc={fullScreenPlayerApp.code}
-          sandbox={ZERO_TRUST_IFRAME_SANDBOX}
+          sandbox={PREVIEW_3D_IFRAME_SANDBOX}
           referrerPolicy="no-referrer"
           className={`h-full w-full border-0 outline-none ${
             fullScreenPlayerApp.creationType === 'game' ? 'bg-slate-950' : 'bg-white'
@@ -6045,9 +6369,10 @@ export default function App() {
         >
           {(
             [
-              { id: 'fast', label: '💻 App Builder', subtitle: '', tour: 'nav-app-builder' },
               { id: 'unstoppable', label: '🔥 Unstoppable Engine', subtitle: '(Game Builder)', tour: 'nav-unstoppable' },
+              { id: 'fast', label: '💻 App Builder', subtitle: '', tour: 'nav-app-builder' },
               { id: 'challenge', label: `🏆 ${parity.dailyChallengeTitle}`, subtitle: '', tour: 'nav-challenge' },
+              { id: 'chat', label: 'Endlock Chat', subtitle: '', tour: 'nav-endlock-chat' },
             ] as const
           ).map(tab => {
             const isActive = studioSection === tab.id;
@@ -6427,32 +6752,30 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setShowSettings(true)}
-            title={
-              openRouterConnected
-                ? 'Signed in with Email (50 Free Builds/Day) — click to manage'
-                : 'Sign in with Email to unlock 50 Free Builds/Day'
-            }
+            onClick={() => setShowTitanOSShell(true)}
+            title={language === 'ar' ? 'تايتن أو إس الموحد (Ctrl+Shift+Alt+T)' : 'Unified Titan OS Shell (Ctrl+Shift+Alt+T)'}
             className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-              openRouterConnected
-                ? isDarkNav
-                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:border-emerald-400/60'
-                  : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                : isDarkNav
-                  ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200 hover:border-indigo-400'
-                  : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+              isDarkNav
+                ? 'border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
             }`}
           >
-            <Mail size={12} />
-            <span>
-              {openRouterConnected
-                ? language === 'ar'
-                  ? 'البريد متصل'
-                  : 'Email Connected'
-                : language === 'ar'
-                ? 'دخول بالبريد'
-                : 'Email Sign-In'}
-            </span>
+            <Cpu size={12} />
+            <span>{language === 'ar' ? 'Titan OS' : 'Titan OS'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSettings(true)}
+            title={language === 'ar' ? 'الإعدادات والعقل الهجين المحلي' : 'Settings & Local Hybrid Brain'}
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              isDarkNav
+                ? 'border-slate-700 bg-slate-800/70 text-slate-200 hover:border-slate-600'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Settings size={12} />
+            <span>{language === 'ar' ? 'الإعدادات' : 'Settings'}</span>
           </button>
         </div>
       </header>
@@ -6494,6 +6817,8 @@ export default function App() {
           byokProviderLabel={
             byokConfig
               ? getByokProviderLabel(byokConfig.provider)
+              : titanMode.unlimited
+              ? titanMode.label
               : null
           }
           buildCredits={buildCredits}
@@ -6623,8 +6948,10 @@ export default function App() {
   const effectiveCreationType: CreationType = studioSection === 'unstoppable' ? 'game' : 'app';
   const activeModalUsesUnstoppable =
     studioSection === 'unstoppable' || (!gameCode && Boolean(unstoppableBundledHtml));
-  const completedUnstoppableCount = UNSTOPPABLE_FILES.filter(
-    f => unstoppableFileMeta[f]?.status === 'verified' || unstoppableFileMeta[f]?.status === 'repaired'
+  const completedTwelveCount = THIRTY_TWO_PROJECT_FILES.filter(
+    f =>
+      Boolean(OPFSVirtualFileSystem.getManifestEntry(f)) ||
+      (typeof unstoppableModular12Files[f] === 'string' && unstoppableModular12Files[f].length > 0)
   ).length;
 
   const unstoppableWordCount = countPromptWords(unstoppablePrompt);
@@ -6653,11 +6980,27 @@ export default function App() {
   return (
     <div
       className={`flex h-screen w-screen flex-col overflow-hidden transition-opacity duration-300 ${
-        studioSection === 'unstoppable' ? 'bg-slate-950 text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
+        studioSection === 'unstoppable' ? 'bg-slate-950 text-slate-100' : 'bg-[var(--studio-bg)] text-[var(--studio-text)]'
       } ${transitioning ? 'opacity-0' : 'opacity-100'}`}
     >
       {renderMainNavHeader()}
 
+      <div className={studioSection === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+        <EndlockChatWorkspace
+          language={language}
+          onSendToBuilder={(portalPrompt, targetMode) => {
+            if (targetMode === 'game') {
+              handleBuildFromPlanInGameStudio(portalPrompt);
+            } else {
+              handleSwitchStudioSection('fast');
+              setPrompt(portalPrompt);
+              setActiveTab('build');
+            }
+          }}
+        />
+      </div>
+
+      <div className={studioSection === 'chat' ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
       {studioSection === 'unstoppable' ? (
         <section
           aria-label="The Unstoppable Engine AAA 3D Game Studio"
@@ -6674,7 +7017,7 @@ export default function App() {
               </h1>
               <p className="mt-1 text-xs font-semibold text-orange-300">(Game Builder)</p>
               <p className="mt-1 text-xs text-slate-400">
-                Babylon.js WebGPU · Havok WASM · 7 AAA Engines · 9-file autonomous build
+                Babylon.js WebGPU · Havok WASM · 7 AAA Engines · 12-file autonomous build
               </p>
               <button
                 type="button"
@@ -6744,7 +7087,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                          await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false, unstoppableModular12Files);
                           setShowPublish(true);
                         }}
                         className="rounded-lg bg-gradient-to-r from-emerald-500 to-cyan-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 transition-all hover:brightness-110"
@@ -6809,11 +7152,65 @@ export default function App() {
                 id="unstoppable-concept"
                 rows={4}
                 value={unstoppablePrompt}
-                onChange={e => setUnstoppablePrompt(e.target.value)}
+                onChange={e => {
+                  setUnstoppablePrompt(e.target.value);
+                  if (unstoppableVaultId) setUnstoppableVaultId('');
+                }}
+                dir={unstoppableVoice.isRtlVoice && !unstoppablePrompt ? 'rtl' : 'auto'}
                 disabled={unstoppableRunning || isUnstoppableChallengeLocked}
                 placeholder="Describe your AAA 3D game world, camera feel, mechanics, AI tactics, progression, and HUD..."
                 className="w-full resize-none rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 focus:outline-none focus:ring-2 focus:ring-cyan-400/20 disabled:cursor-not-allowed disabled:border-amber-500/30 disabled:opacity-60"
               />
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 flex-1 text-[11px]">
+                  {unstoppableVoice.isRecording ? (
+                    <span className="flex items-center gap-1.5 font-medium text-rose-400">
+                      <span className="relative flex h-2 w-2">
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
+                        <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" />
+                      </span>
+                      <span className="truncate">
+                        {unstoppableVoice.interimText
+                          ? unstoppableVoice.interimText
+                          : `Listening (${unstoppableVoice.activeVoiceOption.nativeLabel})...`}
+                      </span>
+                    </span>
+                  ) : unstoppableVoice.voiceError ? (
+                    <span className="text-amber-300">{unstoppableVoice.voiceError}</span>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <select
+                    value={unstoppableVoice.activeVoiceOption.bcp47}
+                    onChange={e => unstoppableVoice.setVoiceLanguage(e.target.value)}
+                    disabled={unstoppableRunning || isUnstoppableChallengeLocked}
+                    aria-label="Voice dictation language (11 languages)"
+                    title="Select 11-language voice locale"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] font-bold text-slate-200 transition-colors hover:border-cyan-400/60 hover:text-white focus:outline-none disabled:opacity-40"
+                  >
+                    {unstoppableVoice.voiceOptions.map(opt => (
+                      <option key={opt.bcp47} value={opt.bcp47}>
+                        {opt.shortLabel}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={unstoppableVoice.toggleRecording}
+                    disabled={unstoppableRunning || isUnstoppableChallengeLocked}
+                    aria-label={unstoppableVoice.isRecording ? 'Stop voice input' : 'Speak game prompt'}
+                    title={unstoppableVoice.isRecording ? 'Stop voice input' : `Speak game prompt (${unstoppableVoice.activeVoiceOption.nativeLabel})`}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10px] font-bold transition-all disabled:opacity-40 ${
+                      unstoppableVoice.isRecording
+                        ? 'border-rose-400/80 bg-rose-500/20 text-rose-200'
+                        : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:border-cyan-400 hover:bg-cyan-500/20'
+                    }`}
+                  >
+                    {unstoppableVoice.isRecording ? <MicOff size={12} /> : <Mic size={12} />}
+                    <span>{unstoppableVoice.isRecording ? 'Listening' : 'Voice'}</span>
+                  </button>
+                </div>
+              </div>
 
               {/* Compact 🎮 Play & Feel Like... Pill Picker (15 Pre-Warmed Reference Vault Configs) */}
               <div className="space-y-1.5 pt-1">
@@ -6973,16 +7370,6 @@ export default function App() {
             </div>
 
             <div className="space-y-2.5">
-              {!openRouterConnected && (
-                <OpenRouterSignInCard
-                  variant="dark"
-                  compact
-                  onConnected={() => {
-                    setOpenRouterConnected(isOpenRouterConnected());
-                    setUnstoppableError('');
-                  }}
-                />
-              )}
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0 tabular-nums">
                   <Zap size={13} className="text-emerald-400 shrink-0" fill="currentColor" />
@@ -7021,7 +7408,9 @@ export default function App() {
                   )}
                   <span>
                     {unstoppableRunning
-                      ? 'Building 9-File AAA Game…'
+                      ? unstoppableWarmingModel
+                        ? 'Warming Local WebGPU Model…'
+                        : 'Building 12-File AAA Game…'
                       : isUnstoppableChallengeLocked
                         ? 'Prompt Limit Reached · Locked'
                         : unstoppableOverWordLimit
@@ -7042,14 +7431,29 @@ export default function App() {
               </div>
             </div>
 
-            {(unstoppableRunning || unstoppableElapsedMs > 0 || unstoppableProvider) && (
+            {(unstoppableRunning || unstoppableElapsedMs > 0 || unstoppableProvider || unstoppableWarmingModel) && (
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400 tabular-nums">
-                <span className="inline-flex items-center gap-1 text-slate-200 font-mono">
-                  <Clock size={12} className="text-slate-400" />
-                  {formatElapsed(unstoppableElapsedMs)}
-                </span>
+                {unstoppableWarmingModel ? (
+                  <span className="inline-flex items-center gap-1.5 text-amber-300 font-medium">
+                    <Loader2 size={12} className="animate-spin" />
+                    {unstoppableWarmupLabel || 'Warming Local WebGPU Model...'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-slate-200 font-mono">
+                    <Clock size={12} className="text-slate-400" />
+                    {formatElapsed(unstoppableElapsedMs)}
+                  </span>
+                )}
                 <span aria-hidden="true">·</span>
-                <span>{completedUnstoppableCount}/{UNSTOPPABLE_FILES.length} files</span>
+                <span>
+                  {`${completedTwelveCount}/${THIRTY_TWO_PROJECT_FILES.length} files`}
+                </span>
+                {unstoppableTotalLines > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-emerald-300 font-mono">{unstoppableTotalLines.toLocaleString()} lines</span>
+                  </>
+                )}
                 {unstoppableProvider && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -7095,17 +7499,6 @@ export default function App() {
                     </button>
                   )}
                 </div>
-                {isOpenRouterAuthError(unstoppableError) && (
-                  <OpenRouterSignInCard
-                    variant="dark"
-                    compact
-                    onConnected={() => {
-                      setUnstoppableError('');
-                      setOpenRouterConnected(isOpenRouterConnected());
-                      void handleRunUnstoppable();
-                    }}
-                  />
-                )}
               </div>
             )}
 
@@ -7187,7 +7580,7 @@ export default function App() {
             )}
           </div>
 
-          {/* Right Live Preview & 9-File Explorer */}
+          {/* Right Live Preview & 12-File Explorer */}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-slate-950">
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-4 py-2.5">
               <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-1">
@@ -7218,7 +7611,11 @@ export default function App() {
                   }`}
                 >
                   <FileCode2 size={13} />
-                  <span>9 Files ({completedUnstoppableCount}/9)</span>
+                  <span>
+                    {completedTwelveCount > 0
+                      ? `32 Files (${completedTwelveCount}/${THIRTY_TWO_PROJECT_FILES.length})`
+                      : `${completedTwelveCount}/${THIRTY_TWO_PROJECT_FILES.length} Files`}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -7268,14 +7665,14 @@ export default function App() {
                 <ShareDropdown
                   onOpenGitHub={async () => {
                     if (unstoppableBundledHtml) {
-                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false, unstoppableModular12Files);
                     }
                     setShowGitHubModal(true);
                   }}
                   onOpenSecrets={() => setShowSecretsModal(true)}
                   onCopyLiveLink={async () => {
                     if (unstoppableBundledHtml) {
-                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false, unstoppableModular12Files);
                     }
                     await handleCopyLiveAppLink();
                   }}
@@ -7288,7 +7685,7 @@ export default function App() {
                   data-tour="export-project"
                   disabled={!unstoppableBundledHtml || exportingToolbarZip}
                   onClick={async () => {
-                    await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                    await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false, unstoppableModular12Files);
                     await handleToolbarExportZip();
                   }}
                   className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white disabled:opacity-40"
@@ -7301,7 +7698,7 @@ export default function App() {
                   type="button"
                   disabled={!unstoppableBundledHtml}
                   onClick={async () => {
-                    await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                    await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false, unstoppableModular12Files);
                     setShowPublish(true);
                   }}
                   className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-500 px-3 py-1.5 text-xs font-bold text-slate-950 shadow-md shadow-cyan-500/20 transition-all hover:brightness-110 disabled:opacity-40"
@@ -7310,6 +7707,51 @@ export default function App() {
                   <span>Publish</span>
                 </button>
               </div>
+              {versionHistory.length > 0 && (
+                <div className="flex w-full items-center gap-1.5 overflow-x-auto border-t border-slate-800/80 pt-1.5">
+                  <button
+                    type="button"
+                    onClick={handleUndoEdit}
+                    disabled={!canTimelineUndo || unstoppableRunning}
+                    title="Undo snapshot (0 credits)"
+                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] font-semibold text-slate-200 hover:border-cyan-400 disabled:opacity-35"
+                  >
+                    <Undo2 size={11} />
+                    <span>Undo</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRedoEdit}
+                    disabled={!canTimelineRedo || unstoppableRunning}
+                    title="Redo snapshot (0 credits)"
+                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] font-semibold text-slate-200 hover:border-cyan-400 disabled:opacity-35"
+                  >
+                    <Redo2 size={11} />
+                    <span>Redo</span>
+                  </button>
+                  <div className="flex items-center gap-1 overflow-x-auto">
+                    {versionHistory.map((snap, idx) => {
+                      const isCur = idx === activeTimelineIndex;
+                      return (
+                        <button
+                          key={snap.id}
+                          type="button"
+                          onClick={() => handleRestoreVersion(snap)}
+                          disabled={isCur || unstoppableRunning}
+                          title={`v${snap.version}: ${snap.prompt || 'Snapshot'}`}
+                          className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-bold tabular-nums transition-all ${
+                            isCur
+                              ? 'bg-cyan-500 text-slate-950'
+                              : 'border border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-400 hover:text-white'
+                          }`}
+                        >
+                          v{snap.version}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             <StudioMissionChecklist
@@ -7354,7 +7796,7 @@ export default function App() {
             <div ref={unstoppablePreviewWrapRef} className={unstoppableView === 'preview' ? 'relative min-h-0 flex-1 bg-slate-950' : 'hidden'}>
                 {unstoppableBundledHtml ? (
                   <PreviewFrame
-                    key="unstoppable-live-preview"
+                    key={`unstoppable-live-preview-${unstoppableBuildSeq}`}
                     code={unstoppableBundledHtml}
                     files={unstoppableVirtualFiles}
                     creatorFiles={creatorFiles}
@@ -7362,7 +7804,7 @@ export default function App() {
                     hasGenerated={true}
                     creationType="game"
                     onPublish={async () => {
-                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                      await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false, unstoppableModular12Files);
                       setShowPublish(true);
                     }}
                     onRetry={() => void handleRunUnstoppable()}
@@ -7370,6 +7812,17 @@ export default function App() {
                     prompt={unstoppablePrompt}
                     projectId={unstoppableProjectId ?? currentProjectId}
                     creatorRank={activeCreatorRankPayload}
+                    onLiveMutationSnapshot={(summary) => {
+                      if (!unstoppableBundledHtml) return;
+                      recordVersionSnapshot(
+                        unstoppableProjectIdRef.current || 'unstoppable_session',
+                        {
+                          prompt: `Tweak: ${summary}`,
+                          code: unstoppableBundledHtml,
+                          files: (unstoppableVirtualFiles || unstoppableFiles) as VirtualFiles,
+                        }
+                      );
+                    }}
                     showStudioTools={unstoppableShowTools}
                     onToggleStudioTools={() => setUnstoppableShowTools(v => !v)}
                     onFixConsoleIssues={async errs => {
@@ -7439,44 +7892,40 @@ export default function App() {
               />
             </div>
             <div className={unstoppableView === 'files' ? 'flex min-h-0 flex-1 overflow-hidden' : 'hidden'}>
-                <aside className="w-52 shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-900/50 py-2">
-                  {UNSTOPPABLE_FILES.map((fname, idx) => {
-                    const meta = unstoppableFileMeta[fname];
+                <aside className="w-56 shrink-0 overflow-y-auto border-r border-slate-800 bg-slate-900/50 py-2">
+                  {THIRTY_TWO_PROJECT_FILES.map((fname: ThirtyTwoProjectFileName, idx) => {
+                    const opfsMeta = OPFSVirtualFileSystem.getManifestEntry(fname);
+                    const modContent = unstoppableModular12Files[fname];
+                    const lineCnt = opfsMeta?.lineCount ?? (typeof modContent === 'string' && modContent.length > 0 ? modContent.split('\n').length : 0);
+                    const hasContent = lineCnt > 0;
                     const active = unstoppableSelectedFile === fname;
-                    const statusLabel =
-                      meta?.status === 'verified'
-                        ? 'Verified'
-                        : meta?.status === 'repaired'
-                          ? 'Repaired'
-                          : meta?.status === 'generating'
-                            ? 'Building'
-                            : meta?.status === 'error'
-                              ? 'Error'
-                              : 'Pending';
+                    const statusLabel = hasContent
+                      ? `${lineCnt.toLocaleString()}L`
+                      : unstoppableRunning
+                        ? 'Building'
+                        : 'Pending';
                     return (
                       <button
                         key={fname}
                         type="button"
                         onClick={() => setUnstoppableSelectedFile(fname)}
-                        className={`flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs transition-colors ${
+                        className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
                           active
                             ? 'bg-slate-800 text-white font-semibold'
                             : 'text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'
                         }`}
                       >
-                        <span className="truncate font-mono text-[11.5px]">
+                        <span className="truncate font-mono text-[11px]">
                           <span className="mr-1.5 text-slate-600 tabular-nums">{idx + 1}.</span>
                           {fname}
                         </span>
                         <span
-                          className={`shrink-0 text-[10.5px] ${
-                            meta?.status === 'verified'
+                          className={`shrink-0 text-[10px] tabular-nums ${
+                            hasContent
                               ? 'text-emerald-400'
-                              : meta?.status === 'repaired'
-                                ? 'text-amber-300'
-                                : meta?.status === 'generating'
-                                  ? 'text-sky-300'
-                                  : 'text-slate-600'
+                              : unstoppableRunning
+                                ? 'text-sky-300'
+                                : 'text-slate-600'
                           }`}
                         >
                           {statusLabel}
@@ -7486,46 +7935,53 @@ export default function App() {
                   })}
                 </aside>
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-slate-950">
-                  <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-4 py-2 text-xs text-slate-400">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="font-mono font-semibold text-slate-100">{unstoppableSelectedFile}</span>
-                      {unstoppableFileMeta[unstoppableSelectedFile]?.lines ? (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">
-                            {unstoppableFileMeta[unstoppableSelectedFile]?.lines} lines
-                          </span>
-                        </>
-                      ) : null}
-                      {unstoppableFileMeta[unstoppableSelectedFile]?.source && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate">{unstoppableFileMeta[unstoppableSelectedFile]?.source}</span>
-                        </>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      disabled={!unstoppableFiles[unstoppableSelectedFile]}
-                      onClick={() => {
-                        const txt = unstoppableFiles[unstoppableSelectedFile] || '';
-                        if (!txt) return;
-                        void copyTextToClipboard(txt);
-                        setUnstoppableCopiedFile(true);
-                        window.setTimeout(() => setUnstoppableCopiedFile(false), 1600);
-                      }}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:text-white disabled:opacity-40"
-                    >
-                      {unstoppableCopiedFile ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
-                      <span>{unstoppableCopiedFile ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  </div>
-                  <pre className="min-h-0 flex-1 overflow-auto p-4 font-mono text-[12px] leading-relaxed text-slate-200 whitespace-pre">
-                    <code>
-                      {unstoppableFiles[unstoppableSelectedFile] ||
-                        `// ${unstoppableSelectedFile} will stream here once its pipeline stage completes.`}
-                    </code>
-                  </pre>
+                  {(() => {
+                    const opfsMeta = OPFSVirtualFileSystem.getManifestEntry(unstoppableSelectedFile);
+                    const selectedCode = unstoppableModular12Files[unstoppableSelectedFile] || '';
+                    const selectedLines = opfsMeta?.lineCount ?? (selectedCode ? selectedCode.split('\n').length : 0);
+                    const selectedSource = selectedLines > 0 ? 'OPFSVirtualFileSystem · Virtualized60FPSCodeViewer' : undefined;
+                    return (
+                      <>
+                        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-4 py-2 text-xs text-slate-400">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="font-mono font-semibold text-slate-100">{unstoppableSelectedFile}</span>
+                            {selectedLines > 0 ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="tabular-nums">{selectedLines.toLocaleString()} lines</span>
+                              </>
+                            ) : null}
+                            {selectedSource && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate">{selectedSource}</span>
+                              </>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!selectedLines}
+                            onClick={async () => {
+                              const text = opfsMeta ? await OPFSVirtualFileSystem.readFile(unstoppableSelectedFile) : selectedCode;
+                              if (!text) return;
+                              void copyTextToClipboard(text);
+                              setUnstoppableCopiedFile(true);
+                              window.setTimeout(() => setUnstoppableCopiedFile(false), 1600);
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:text-white disabled:opacity-40"
+                          >
+                            {unstoppableCopiedFile ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                            <span>{unstoppableCopiedFile ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                        <VirtualizedOpfsCodePane
+                          fileName={unstoppableSelectedFile}
+                          fallbackCode={selectedCode}
+                          lineCountHint={selectedLines}
+                        />
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
           </div>
@@ -7567,7 +8023,7 @@ export default function App() {
                     type="button"
                     onClick={async () => {
                       if (!gameCode && unstoppableBundledHtml) {
-                        await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false);
+                        await syncUnstoppableToStudio(unstoppableBundledHtml, unstoppableFiles, unstoppablePrompt, false, unstoppableModular12Files);
                       }
                       setShowPublish(true);
                     }}
@@ -8192,7 +8648,7 @@ export default function App() {
             onSelectCodeFile={handleSelectCodeFile}
             projectScopeKey={currentProjectId || 'new'}
             buildCredits={buildCredits}
-            hasByokKey={Boolean(byokConfig)}
+            hasByokKey={hasExternalByokKey}
             onOpenRewardModal={handleOpenRewardModal}
             onEnhancePrompt={handleEnhancePrompt}
             onOpenFeedback={() => {
@@ -8323,44 +8779,70 @@ export default function App() {
             </div>
           )}
 
-          {/* Workspace toolbar */}
+          {/* 100% Laptop / PC Workstation Mode gate on phones (generated apps remain 100% mobile-responsive) */}
+          <div className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-slate-950 px-6 text-center text-slate-100 md:hidden">
+            <div className="flex max-w-sm flex-col items-center gap-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-7 shadow-2xl shadow-black/50 backdrop-blur-xl">
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-indigo-500/35 bg-indigo-500/15 text-indigo-300">
+                <Monitor size={24} />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="text-lg font-bold tracking-tight text-white">
+                  {language === 'ar'
+                    ? 'مطلوب حاسوب محمول أو مكتبي'
+                    : 'Desktop / PC Workstation Required'}
+                </h2>
+                <p className="text-xs leading-relaxed text-slate-300">
+                  {language === 'ar'
+                    ? 'يعمل محرر البناء بمحرك WebGPU وذاكرة OPFS على أجهزة الكمبيوتر واللابتوب. تظل التطبيقات والألعاب التي تنشئها متجاوبة 100% مع الهواتف ويمكنك معاينتها من خلال أزرار العرض داخل المحرر.'
+                    : 'The Studio Builder Workstation runs on Desktop & Laptop hardware for WebGPU Neural AI and OPFS NVMe speed. Generated apps remain 100% mobile-responsive with built-in Desktop, Tablet, and Mobile preview viewports on PC.'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Workspace toolbar — Zero-Unmount 6-Tab Matrix + 1-Click 4-Mode Viewport Switcher */}
           <div className="relative z-20 flex flex-wrap shrink-0 items-center gap-2 border-b border-slate-200 bg-white/95 px-3 py-2 backdrop-blur-md">
-            <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 p-0.5">
-              <button
-                onClick={() => { setWorkspaceView('preview'); setActiveTab('build'); }}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-200 ${
-                  workspaceView === 'preview' ? 'bg-white text-indigo-700 shadow-2xs ring-1 ring-slate-200/80' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Monitor size={13} />
-                {t.toolbar.preview}
-              </button>
-              <button
-                data-tour={workspaceView === 'code' ? undefined : 'code-xray'}
-                onClick={() => { setWorkspaceView('code'); setActiveTab('build'); }}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-200 ${
-                  workspaceView === 'code' ? 'bg-white text-indigo-700 shadow-2xs ring-1 ring-slate-200/80' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Code2 size={13} />
-                {t.toolbar.code}
-                {orderedFilePaths.length > 1 && (
-                  <span className="text-[10px] font-bold tabular-nums text-indigo-600">
-                    ({orderedFilePaths.length})
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('plan')}
-                title="Open Dedicated Plan Workspace (0 Credits)"
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all duration-200 ${
-                  activeTab === 'plan' ? 'bg-amber-50 text-amber-800 shadow-2xs ring-1 ring-amber-300/80' : 'text-amber-700 hover:bg-amber-50/70 hover:text-amber-900'
-                }`}
-              >
-                <Lightbulb size={13} className="text-amber-600" />
-                <span>Plan</span>
-              </button>
+            <div className="flex items-center gap-0.5 overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-0.5">
+              {(
+                [
+                  { id: 'preview' as const, label: t.toolbar.preview, icon: Monitor },
+                  { id: 'plan' as const, label: language === 'ar' ? 'التخطيط' : 'Plan', icon: Lightbulb },
+                  { id: 'data' as const, label: language === 'ar' ? 'البيانات' : 'Data & Schema', icon: Database },
+                  { id: 'workflows' as const, label: language === 'ar' ? 'سير العمل' : 'Workflows', icon: GitBranch },
+                  { id: 'files' as const, label: language === 'ar' ? 'الملفات' : 'Files', icon: FolderTree },
+                  { id: 'code' as const, label: t.toolbar.code, icon: Code2 },
+                ] as const
+              ).map(tabItem => {
+                const TabIcon = tabItem.icon;
+                const isSelected =
+                  tabItem.id === 'plan'
+                    ? activeTab === 'plan' || (activeTab === 'build' && workspaceView === 'plan')
+                    : activeTab === 'build' && workspaceView === tabItem.id;
+                return (
+                  <button
+                    key={tabItem.id}
+                    type="button"
+                    data-tour={tabItem.id === 'code' && !isSelected ? 'code-xray' : undefined}
+                    onClick={() => {
+                      setActiveTab('build');
+                      setWorkspaceView(tabItem.id);
+                    }}
+                    className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all duration-150 ${
+                      isSelected
+                        ? 'bg-white text-indigo-700 shadow-2xs ring-1 ring-slate-200/80'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <TabIcon size={13} className={tabItem.id === 'plan' ? 'text-amber-600' : ''} />
+                    <span>{tabItem.label}</span>
+                    {tabItem.id === 'files' && orderedFilePaths.length > 0 && (
+                      <span className="text-[10px] font-bold tabular-nums text-indigo-600">
+                        ({orderedFilePaths.length})
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
             {hasGenerated && gameCode.trim().length > 0 && (
@@ -8376,60 +8858,92 @@ export default function App() {
               </button>
             )}
 
-            {activeTab === 'build' && workspaceView === 'preview' && (
-              <div ref={deviceMenuRef} className="relative">
+            {hasGenerated && versionHistory.length > 0 && (
+              <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-1.5 py-0.5">
                 <button
                   type="button"
-                  onClick={() => setShowDeviceMenu(prev => !prev)}
-                  aria-expanded={showDeviceMenu}
-                  title="Switch preview viewport size (Laptop / Desktop, iPad / Tablet, Phone)"
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all duration-150 ${
-                    previewDevice !== 'desktop' || showDeviceMenu
-                      ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
-                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                  onClick={handleUndoEdit}
+                  disabled={!canTimelineUndo || loading}
+                  title="Undo snapshot (<0.1s, 0 credits)"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-600 hover:bg-white hover:text-slate-900 disabled:opacity-35"
+                >
+                  <Undo2 size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRedoEdit}
+                  disabled={!canTimelineRedo || loading}
+                  title="Redo snapshot (<0.1s, 0 credits)"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-600 hover:bg-white hover:text-slate-900 disabled:opacity-35"
+                >
+                  <Redo2 size={12} />
+                </button>
+                <div className="flex max-w-[220px] items-center gap-1 overflow-x-auto px-0.5">
+                  {versionHistory.map((snap, idx) => {
+                    const isCurrent = idx === activeTimelineIndex;
+                    return (
+                      <button
+                        key={snap.id}
+                        type="button"
+                        onClick={() => handleRestoreVersion(snap)}
+                        disabled={loading || isCurrent}
+                        title={`v${snap.version}: ${snap.prompt || 'Snapshot'} (instant restore)`}
+                        className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-bold tabular-nums transition-all ${
+                          isCurrent
+                            ? 'bg-indigo-600 text-white shadow-2xs'
+                            : 'border border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-700'
+                        }`}
+                      >
+                        v{snap.version}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 1-Click 4-Mode Viewport Switcher (Desktop 1920×1080 / Tablet 1024×1366 / Mobile 375×812 / Fullscreen) */}
+            {activeTab === 'build' && workspaceView === 'preview' && (
+              <div className="flex items-center gap-0.5 rounded-xl border border-slate-200 bg-slate-100 p-0.5">
+                {[
+                  { id: 'desktop' as const, label: '1920×1080', shortLabel: 'Desktop', icon: Monitor },
+                  { id: 'tablet' as const, label: '1024×1366', shortLabel: 'Tablet', icon: Tablet },
+                  { id: 'mobile' as const, label: '375×812', shortLabel: 'Mobile', icon: Smartphone },
+                ].map(vp => {
+                  const VpIcon = vp.icon;
+                  const active = previewDevice === vp.id;
+                  return (
+                    <button
+                      key={vp.id}
+                      type="button"
+                      onClick={() => {
+                        setPreviewDevice(vp.id);
+                      }}
+                      title={`${vp.shortLabel} (${vp.label})`}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold tabular-nums transition-all ${
+                        active
+                          ? 'bg-white text-indigo-700 shadow-2xs ring-1 ring-slate-200/80'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <VpIcon size={12} />
+                      <span className="hidden xl:inline">{vp.shortLabel}</span>
+                      <span className="hidden 2xl:inline text-[10px] text-slate-400">{vp.label}</span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={handleToggleFullscreen}
+                  title={isFullscreen ? t.toolbar.exitFullscreen : t.toolbar.fullscreen}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-all ${
+                    isFullscreen
+                      ? 'bg-indigo-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-white hover:text-slate-900'
                   }`}
                 >
-                  <Monitor size={12} className="text-indigo-600" />
-                  <span className="hidden sm:inline">
-                    {previewDevice === 'desktop' ? 'Laptop' : previewDevice === 'tablet' ? 'iPad' : 'Phone'}
-                  </span>
-                  <ChevronDown
-                    size={12}
-                    className={`text-slate-400 transition-transform duration-150 ${showDeviceMenu ? 'rotate-180' : ''}`}
-                  />
+                  {isFullscreen ? <Minimize size={12} /> : <Maximize size={12} />}
                 </button>
-                {showDeviceMenu && (
-                  <div className="absolute left-0 top-full z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-xl shadow-slate-900/10">
-                    {[
-                      { id: 'desktop' as const, label: '💻 Laptop / Desktop', size: '100%' },
-                      { id: 'tablet' as const, label: '📱 iPad / Tablet', size: '768px' },
-                      { id: 'mobile' as const, label: '📲 Phone', size: '390px' },
-                    ].map(opt => {
-                      const active = previewDevice === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => {
-                            setPreviewDevice(opt.id);
-                            setShowDeviceMenu(false);
-                          }}
-                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
-                            active
-                              ? 'bg-indigo-50 text-indigo-700'
-                              : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
-                          }`}
-                        >
-                          <span>{opt.label}</span>
-                          <span className="flex items-center gap-1.5 text-[10px] font-medium tabular-nums text-slate-400">
-                            {opt.size}
-                            {active && <Check size={12} className="text-indigo-600" />}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
               </div>
             )}
 
@@ -8441,15 +8955,17 @@ export default function App() {
                 aria-expanded={showCreditsMenu}
                 title="View build credits, cost tiers, refill & account status"
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition-all ${
-                  buildCredits < 3 && !byokConfig
+                  buildCredits < 3 && !hasExternalByokKey
                     ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
                     : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                 }`}
               >
                 <Zap size={12} className="text-emerald-600" fill="currentColor" />
                 <span className="tabular-nums">
-                  {byokConfig
-                    ? 'Unlimited · ∞'
+                  {hasExternalByokKey
+                    ? titanMode.unlimited
+                      ? `${titanMode.tier === 'agency' ? 'Agency' : 'Pro'} · ∞`
+                      : 'Unlimited · ∞'
                     : `${formatCredits(buildCredits)} Credits`}
                 </span>
                 <ChevronDown size={11} className={`opacity-75 transition-transform ${showCreditsMenu ? 'rotate-180' : ''}`} />
@@ -8464,8 +8980,8 @@ export default function App() {
                           Build Credits
                         </div>
                         <div className="text-sm font-extrabold tabular-nums text-slate-900">
-                          {byokConfig
-                            ? 'Unlimited (∞)'
+                          {hasExternalByokKey
+                            ? `Unlimited (∞) · ${titanMode.label}`
                             : `⚡ ${formatCredits(buildCredits)} Available`}
                         </div>
                       </div>
@@ -8675,10 +9191,13 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('plan')}
+                onClick={() => {
+                  setActiveTab('build');
+                  setWorkspaceView('plan');
+                }}
                 title="Open Dedicated Plan Workspace (0 Credits)"
                 className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.97] ${
-                  activeTab === 'plan'
+                  activeTab === 'plan' || (activeTab === 'build' && workspaceView === 'plan')
                     ? 'border-amber-300 bg-amber-100 text-amber-900'
                     : 'border-amber-200 bg-amber-50 text-amber-800 hover:border-amber-300 hover:bg-amber-100'
                 }`}
@@ -8687,35 +9206,10 @@ export default function App() {
                 <span className="hidden lg:inline">Plan</span>
               </button>
               <LanguageSwitcher variant="header" />
-              <button
-                type="button"
-                onClick={() => setShowSettings(true)}
-                title={
-                  openRouterConnected
-                    ? 'Signed in — click to manage your account'
-                    : 'Sign in with Email to unlock 50 Free Builds/Day'
-                }
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition-all ${
-                  openRouterConnected
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                    : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
-                }`}
-              >
-                <Mail size={12} />
-                <span>
-                  {openRouterConnected
-                    ? language === 'ar'
-                      ? 'البريد متصل'
-                      : 'Email Connected'
-                    : language === 'ar'
-                    ? 'دخول بالبريد'
-                    : 'Email Sign-In'}
-                </span>
-              </button>
             </div>
           </div>
 
-          {/* Error banner with retry, credit top-up & inline OpenRouter Email OAuth sign-in */}
+          {/* Error banner with retry & credit top-up */}
           {error && (
             <div className="border-b border-rose-200 bg-rose-50 px-5 py-2.5 text-rose-900">
               <div className="flex flex-wrap items-center gap-2.5">
@@ -8750,18 +9244,6 @@ export default function App() {
                   <X size={16} />
                 </button>
               </div>
-              {(isOpenRouterAuthError(error) || isTokenErrorBanner) && (
-                <OpenRouterSignInCard
-                  variant="light"
-                  compact
-                  onConnected={() => {
-                    setError('');
-                    setIsTokenErrorBanner(false);
-                    setOpenRouterConnected(isOpenRouterConnected());
-                    handleRetry();
-                  }}
-                />
-              )}
             </div>
           )}
 
@@ -8807,8 +9289,8 @@ export default function App() {
                         previewDevice === 'desktop'
                           ? 'w-full'
                           : previewDevice === 'tablet'
-                          ? 'w-[768px] max-w-full overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-xl shadow-slate-900/10'
-                          : 'w-[390px] max-w-full overflow-hidden rounded-[26px] border-4 border-slate-300 bg-white shadow-xl shadow-slate-900/15'
+                          ? 'w-[1024px] max-w-full overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-xl shadow-slate-900/10'
+                          : 'w-[375px] max-w-full overflow-hidden rounded-[26px] border-4 border-slate-300 bg-white shadow-xl shadow-slate-900/15'
                       }`}
                     >
                       {!hasGenerated && !loading && !error && !gameCode && Object.keys(virtualFiles).length === 0 ? (() => {
@@ -8867,17 +9349,41 @@ export default function App() {
                                   id="creation-lobby-prompt"
                                   rows={3}
                                   value={prompt}
+                                  dir={lobbyVoice.voiceLang === 'ar-SA' && !prompt ? 'rtl' : 'auto'}
                                   disabled={lobbyChallengeLocked}
                                   onChange={e => setPrompt(e.target.value)}
                                   onKeyDown={e => {
                                     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !lobbyChallengeLocked) {
                                       e.preventDefault();
+                                      if (lobbyVoice.isRecording) lobbyVoice.stopRecording();
                                       launchLobbyBuild();
                                     }
                                   }}
                                   placeholder="e.g. A clean SaaS revenue dashboard with live charts, Kanban deal board, and CSV export..."
                                   className="mt-2 w-full resize-none rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15 disabled:cursor-not-allowed disabled:opacity-60"
                                 />
+
+                                {(lobbyVoice.isRecording || lobbyVoice.voiceError) && (
+                                  <div className="mt-1.5 flex items-center gap-2 text-xs">
+                                    {lobbyVoice.isRecording ? (
+                                      <span className="flex items-center gap-1.5 font-medium text-red-600">
+                                        <span className="relative flex h-2 w-2">
+                                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
+                                          <span className="relative inline-flex h-2 w-2 rounded-full bg-red-600" />
+                                        </span>
+                                        <span className="truncate">
+                                          {lobbyVoice.interimText
+                                            ? lobbyVoice.interimText
+                                            : lobbyVoice.voiceLang === 'ar-SA'
+                                            ? 'جاري الاستماع (العربية)...'
+                                            : 'Listening (EN)...'}
+                                        </span>
+                                      </span>
+                                    ) : (
+                                      <span className="font-medium text-amber-600">{lobbyVoice.voiceError}</span>
+                                    )}
+                                  </div>
+                                )}
 
                                 <div className="mt-5">
                                   <span className="block text-xs font-bold uppercase tracking-[0.12em] text-slate-500">
@@ -8932,15 +9438,49 @@ export default function App() {
                                 </div>
 
                                 <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
-                                  <p className="text-xs text-slate-500 tabular-nums">
-                                    {lobbyVibes.length + lobbyFeatures.length > 0
-                                      ? `${lobbyVibes.length + lobbyFeatures.length} selected · Ctrl+Enter to build`
-                                      : 'Pick any vibe or feature · Ctrl+Enter to build'}
-                                  </p>
+                                  <div className="flex items-center gap-2">
+                                    <select
+                                      value={lobbyVoice.activeVoiceOption.bcp47}
+                                      onChange={e => lobbyVoice.setVoiceLanguage(e.target.value)}
+                                      disabled={loading || lobbyChallengeLocked}
+                                      aria-label="Voice recognition language (11 languages)"
+                                      title="Select 11-language voice dictation locale"
+                                      className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-[11px] font-bold text-sky-700 transition-colors hover:bg-sky-100 focus:outline-none disabled:opacity-40"
+                                    >
+                                      {lobbyVoice.voiceOptions.map(opt => (
+                                        <option key={opt.bcp47} value={opt.bcp47}>
+                                          {opt.shortLabel}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={lobbyVoice.toggleRecording}
+                                      disabled={loading || lobbyChallengeLocked}
+                                      aria-label={lobbyVoice.isRecording ? 'Stop voice input' : 'Speak app prompt'}
+                                      title={lobbyVoice.isRecording ? 'Stop voice input' : `Speak prompt (${lobbyVoice.activeVoiceOption.nativeLabel})`}
+                                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-all disabled:opacity-40 ${
+                                        lobbyVoice.isRecording
+                                          ? 'border-red-300 bg-red-50 text-red-600'
+                                          : 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100'
+                                      }`}
+                                    >
+                                      {lobbyVoice.isRecording ? <MicOff size={14} /> : <Mic size={14} />}
+                                      <span>{lobbyVoice.isRecording ? 'Listening' : 'Speak'}</span>
+                                    </button>
+                                    <p className="text-xs text-slate-500 tabular-nums">
+                                      {lobbyVibes.length + lobbyFeatures.length > 0
+                                        ? `${lobbyVibes.length + lobbyFeatures.length} selected · Ctrl+Enter to build`
+                                        : 'Pick any vibe or feature · Ctrl+Enter to build'}
+                                    </p>
+                                  </div>
                                   <button
                                     type="button"
                                     disabled={!prompt.trim() || loading || lobbyChallengeLocked}
-                                    onClick={launchLobbyBuild}
+                                    onClick={() => {
+                                      if (lobbyVoice.isRecording) lobbyVoice.stopRecording();
+                                      launchLobbyBuild();
+                                    }}
                                     className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-indigo-500/20 transition-all hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
                                   >
                                     {lobbyChallengeLocked ? <Lock className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
@@ -8997,6 +9537,13 @@ export default function App() {
                           void runGeneration(optPrompt, undefined, { skipClarification: true })
                         }
                         onSelect3DMesh={handleSelect3DMesh}
+                        onLiveMutationSnapshot={(summary) => {
+                          if (!gameCode) return;
+                          recordVersionSnapshot(
+                            currentProjectIdRef.current || 'unsaved_session',
+                            { prompt: `Tweak: ${summary}`, code: gameCode, files: virtualFiles }
+                          );
+                        }}
                         activeVibe={activeVibe}
                         onVibeChange={setActiveVibe}
                         showStudioTools={showStudioTools}
@@ -9132,7 +9679,68 @@ export default function App() {
                     </div>
                   )}
                 </div>
-                {activeTab === 'build' && workspaceView === 'code' && (
+                <div
+                  className={
+                    activeTab === 'build' && workspaceView === 'data'
+                      ? 'h-full min-h-0 overflow-hidden'
+                      : 'hidden'
+                  }
+                >
+                  <DataAndSchemaPanel
+                    files={displayFiles}
+                    promptContext={prompt || lastPrompt}
+                    isRtl={language === 'ar'}
+                    onUpdateFileContent={handleHotReloadFile}
+                    onOpenCodeFile={filePath => {
+                      setSelectedFilePath(filePath);
+                      setActiveTab('build');
+                      setWorkspaceView('code');
+                    }}
+                  />
+                </div>
+                <div
+                  className={
+                    activeTab === 'build' && workspaceView === 'workflows'
+                      ? 'h-full min-h-0 overflow-hidden'
+                      : 'hidden'
+                  }
+                >
+                  <WorkflowsPanel
+                    files={displayFiles}
+                    isRtl={language === 'ar'}
+                    onOpenCodeFile={filePath => {
+                      setSelectedFilePath(filePath);
+                      setActiveTab('build');
+                      setWorkspaceView('code');
+                    }}
+                  />
+                </div>
+                <div
+                  className={
+                    activeTab === 'build' && workspaceView === 'files'
+                      ? 'h-full min-h-0 overflow-hidden'
+                      : 'hidden'
+                  }
+                >
+                  <FilesExplorerPanel
+                    files={displayFiles}
+                    selectedFilePath={activeFileKey}
+                    onSelectFilePath={setSelectedFilePath}
+                    onOpenInCodeEditor={filePath => {
+                      setSelectedFilePath(filePath);
+                      setActiveTab('build');
+                      setWorkspaceView('code');
+                    }}
+                    isRtl={language === 'ar'}
+                  />
+                </div>
+                <div
+                  className={
+                    activeTab === 'build' && workspaceView === 'code'
+                      ? 'h-full min-h-0 overflow-hidden'
+                      : 'hidden'
+                  }
+                >
                   <CodeEditor
                     files={displayFiles}
                     selectedFilePath={activeFileKey}
@@ -9140,14 +9748,21 @@ export default function App() {
                     language={language}
                     copiedCode={copiedCode}
                     onCopyCode={handleCopyCode}
+                    onUpdateFileContent={handleHotReloadFile}
                     labels={{
                       files: t.toolbar.files,
                       copy: t.toolbar.copy,
                       copied: t.toolbar.copied,
                     }}
                   />
-                )}
-            {activeTab === 'plan' && (
+                </div>
+            <div
+              className={
+                activeTab === 'plan' || (activeTab === 'build' && workspaceView === 'plan')
+                  ? 'h-full min-h-0 overflow-hidden'
+                  : 'hidden'
+              }
+            >
               <PlanTab
                 creationType={effectiveCreationType}
                 planMessages={planMessages}
@@ -9163,7 +9778,7 @@ export default function App() {
                 existingFiles={displayFiles}
                 builderBusy={loading || unstoppableRunning}
               />
-            )}
+            </div>
             {activeTab === 'feed' && (
               <div className="flex h-full flex-col overflow-hidden">
                 <div className="min-h-0 flex-1 overflow-hidden">
@@ -9229,6 +9844,7 @@ export default function App() {
                 onLoadProject={handleLoadProject}
                 onDeleteProject={handleDeleteProject}
                 onRenameProject={handleRenameProject}
+                onImportProjects={importProjects}
                 onCreateNew={handleCreateNew}
               />
             )}
@@ -9239,6 +9855,7 @@ export default function App() {
         </main>
       </div>
       )}
+      </div>
 
       {/* Modals */}
       <div
@@ -9359,6 +9976,23 @@ export default function App() {
       <InfoSafetyModal
         open={showInfoSafetyModal}
         onClose={() => setShowInfoSafetyModal(false)}
+      />
+      <FounderRadarModal
+        open={showFounderRadar}
+        onClose={() => setShowFounderRadar(false)}
+        language={language}
+      />
+      <TitanOSUnifiedShell
+        open={showTitanOSShell}
+        onClose={() => setShowTitanOSShell(false)}
+        language={language}
+        onLaunchBuild={(portalPrompt, mode) => {
+          setShowTitanOSShell(false);
+          setCreationType(mode);
+          setPrompt(portalPrompt);
+          setActiveTab('build');
+          setStudioSection(mode === 'game' ? 'unstoppable' : 'fast');
+        }}
       />
       <StudioGuidedTour
         active={!showDay1EntryGate && !showMandatoryPuterGate && !showWelcome && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}

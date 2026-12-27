@@ -114,7 +114,7 @@ export function LiveProgressCard({
       a.kind === 'heal' ||
       a.kind === 'error' ||
       (a.kind === 'info' &&
-        /handing off|cooldown|retry|hook guard|openrouter|quota|compact/i.test(a.text))
+        /handing off|cooldown|retry|hook guard|hybrid|quota|compact/i.test(a.text))
   );
 
   const headerTitle = loading
@@ -362,3 +362,5 @@ export function LiveProgressCard({
     </div>
   );
 }
+
+export const InstantBootProgressHUD = LiveProgressCard;

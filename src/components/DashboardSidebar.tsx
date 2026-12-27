@@ -12,11 +12,6 @@ import { getFeedbackUiLabels } from '@/components/FeedbackModal';
 import { LiveCreditsStatusBar } from '@/components/LiveCreditsStatusBar';
 
 import { ReferenceSearchPill } from '@/components/ReferenceSearchPill';
-import { OpenRouterSignInCard } from '@/components/OpenRouterSignInCard';
-import {
-  isOpenRouterConnected,
-  OPENROUTER_KEY_UPDATED_EVENT,
-} from '@/utils/openRouterOAuth';
 import {
   WELCOME_BUILD_CREDITS,
   calculatePromptCost,
@@ -198,20 +193,13 @@ export function DashboardSidebar({
   onOpenFeedback,
   onOpenOwnerInbox,
   nextStepSuggestions = [],
-  selectedModel = 'openrouter/free',
+  selectedModel = 'titan-core-instant',
   onModelChange,
 }: Props) {
   const { t, language } = useLanguage();
   const feedbackCopy = getFeedbackUiLabels(language);
   const [planInput, setPlanInput] = useState('');
   const [isSuggestionsOpen, setIsSuggestionsOpen] = useState(false);
-  const [openRouterConnected, setOpenRouterConnected] = useState<boolean>(() => isOpenRouterConnected());
-
-  useEffect(() => {
-    const syncAuth = () => setOpenRouterConnected(isOpenRouterConnected());
-    window.addEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncAuth);
-    return () => window.removeEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncAuth);
-  }, []);
 
   useEffect(() => {
     setIsSuggestionsOpen(false);
@@ -232,13 +220,16 @@ export function DashboardSidebar({
 
   const {
     isRecording,
-    voiceLang,
+    activeVoiceOption,
+    voiceOptions,
+    isRtlVoice,
     interimText,
     voiceError,
     toggleRecording,
-    toggleLanguage,
+    setVoiceLanguage,
     stopRecording,
   } = useVoiceInput({
+    language,
     onTranscript: (spoken) => {
       if (sidebarModeRef.current === 'plan') {
         const current = planInputRef.current;
@@ -575,7 +566,7 @@ export function DashboardSidebar({
                     }
                   }}
                   rows={3}
-                  dir={voiceLang === 'ar-SA' && !planInput ? 'rtl' : 'auto'}
+                  dir={isRtlVoice && !planInput ? 'rtl' : 'auto'}
                   placeholder={t.sidebar.planPlaceholder}
                   className="w-full resize-none rounded-[calc(0.75rem-1.5px)] border-0 bg-transparent p-3 text-xs text-slate-900 placeholder-slate-400 focus:outline-none"
                 />
@@ -593,9 +584,7 @@ export function DashboardSidebar({
                     <span className="truncate">
                       {interimText
                         ? interimText
-                        : voiceLang === 'ar-SA'
-                        ? 'Listening (العربية)...'
-                        : 'Listening (EN)...'}
+                        : `Listening (${activeVoiceOption.nativeLabel})...`}
                     </span>
                   </span>
                 ) : (
@@ -605,21 +594,26 @@ export function DashboardSidebar({
             )}
 
             <div className="mt-2.5 flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={toggleLanguage}
+              <select
+                value={activeVoiceOption.bcp47}
+                onChange={e => setVoiceLanguage(e.target.value)}
                 disabled={planLoading}
-                title="Switch voice recognition language (English / Arabic)"
-                className="flex h-9 shrink-0 items-center justify-center rounded-full border border-sky-200/90 bg-sky-50/75 px-3 text-[10px] font-bold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.96] disabled:opacity-40"
+                aria-label="Voice dictation language (11 languages)"
+                title="Select 11-language voice dictation locale"
+                className="h-9 shrink-0 rounded-full border border-sky-200/90 bg-sky-50/75 px-2 text-[10px] font-bold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 focus:outline-none disabled:opacity-40"
               >
-                {voiceLang === 'ar-SA' ? 'AR' : 'EN'}
-              </button>
+                {voiceOptions.map(opt => (
+                  <option key={opt.bcp47} value={opt.bcp47}>
+                    {opt.shortLabel}
+                  </option>
+                ))}
+              </select>
 
               <button
                 type="button"
                 onClick={toggleRecording}
                 disabled={planLoading}
-                title={isRecording ? 'Stop voice input' : 'Speak plan idea (EN / AR)'}
+                title={isRecording ? 'Stop voice input' : `Speak plan idea (${activeVoiceOption.nativeLabel})`}
                 className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border shadow-2xs transition-all active:scale-[0.96] disabled:opacity-40 ${
                   isRecording
                     ? 'border-red-300 bg-red-50 text-red-600 shadow-xs'
@@ -840,16 +834,6 @@ export function DashboardSidebar({
               </div>
             )}
 
-            {!openRouterConnected && (
-              <div className="mb-2.5">
-                <OpenRouterSignInCard
-                  variant="light"
-                  compact
-                  onConnected={() => setOpenRouterConnected(isOpenRouterConnected())}
-                />
-              </div>
-            )}
-
             <LiveCreditsStatusBar
               prompt={prompt}
               buildCredits={buildCredits}
@@ -934,7 +918,7 @@ export function DashboardSidebar({
                     }
                   }}
                   rows={3}
-                  dir={voiceLang === 'ar-SA' && !prompt ? 'rtl' : 'auto'}
+                  dir={isRtlVoice && !prompt ? 'rtl' : 'auto'}
                   placeholder={
                     hasGenerated
                       ? t.sidebar.editPlaceholder
@@ -956,9 +940,7 @@ export function DashboardSidebar({
                     <span className="truncate">
                       {interimText
                         ? interimText
-                        : voiceLang === 'ar-SA'
-                        ? 'Listening (العربية)...'
-                        : 'Listening (EN)...'}
+                        : `Listening (${activeVoiceOption.nativeLabel})...`}
                     </span>
                   </span>
                 ) : (
@@ -987,21 +969,26 @@ export function DashboardSidebar({
                 className="hidden"
               />
 
-              <button
-                type="button"
-                onClick={toggleLanguage}
+              <select
+                value={activeVoiceOption.bcp47}
+                onChange={e => setVoiceLanguage(e.target.value)}
                 disabled={loading}
-                title="Switch voice recognition language (English / Arabic)"
-                className="flex h-9 shrink-0 items-center justify-center rounded-full border border-sky-200/90 bg-sky-50/75 px-3 text-[10px] font-bold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.96] disabled:opacity-40"
+                aria-label="Voice dictation language (11 languages)"
+                title="Select 11-language voice dictation locale"
+                className="h-9 shrink-0 rounded-full border border-sky-200/90 bg-sky-50/75 px-2 text-[10px] font-bold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 focus:outline-none disabled:opacity-40"
               >
-                {voiceLang === 'ar-SA' ? 'AR' : 'EN'}
-              </button>
+                {voiceOptions.map(opt => (
+                  <option key={opt.bcp47} value={opt.bcp47}>
+                    {opt.shortLabel}
+                  </option>
+                ))}
+              </select>
 
               <button
                 type="button"
                 onClick={toggleRecording}
                 disabled={loading}
-                title={isRecording ? 'Stop voice input' : 'Speak prompt (EN / AR)'}
+                title={isRecording ? 'Stop voice input' : `Speak prompt (${activeVoiceOption.nativeLabel})`}
                 className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border shadow-2xs transition-all active:scale-[0.96] disabled:opacity-40 ${
                   isRecording
                     ? 'border-red-300 bg-red-50 text-red-600 shadow-xs'

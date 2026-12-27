@@ -40,13 +40,9 @@ import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { ShareDropdown } from '@/components/ShareDropdown';
 import { getFeedbackUiLabels } from '@/components/FeedbackModal';
 import { LiveCreditsStatusBar } from '@/components/LiveCreditsStatusBar';
-
-import { OpenRouterSignInCard } from '@/components/OpenRouterSignInCard';
-import {
-  isOpenRouterConnected,
-  OPENROUTER_KEY_UPDATED_EVENT,
-} from '@/utils/openRouterOAuth';
 import { enhanceUserPrompt } from '@/utils/promptEnhancer';
+import { buildShowcaseInstantGameHtml } from '@/services/unstoppableEngine';
+import { bundleAppFiles, buildInstantShellHtml, buildFallbackBlueprint, buildStoreTemplate, buildFallbackViewsJs } from '@/services/appEngine';
 import { FEATURED_ARCADE_SAMPLES } from '@/data/arcadeSamples';
 import {
   WELCOME_BUILD_CREDITS,
@@ -202,18 +198,11 @@ export function LandingPage({
   onOpenInfoSafety,
   onLaunchDemo,
   onLaunchFullScreenPlayer,
-  selectedModel = 'openrouter/free',
+  selectedModel = 'titan-core-instant',
   onModelChange,
 }: LandingPageProps) {
   const [activeTab, setActiveTab] = useState<HomeTab>('new');
   const [prompt, setPrompt] = useState('');
-  const [openRouterConnected, setOpenRouterConnected] = useState<boolean>(() => isOpenRouterConnected());
-
-  useEffect(() => {
-    const syncAuth = () => setOpenRouterConnected(isOpenRouterConnected());
-    window.addEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncAuth);
-    return () => window.removeEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncAuth);
-  }, []);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [attachError, setAttachError] = useState('');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -221,6 +210,29 @@ export function LandingPage({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [launchingShowcaseId, setLaunchingShowcaseId] = useState<string | null>(null);
+  const [kvCommunityBuilds, setKvCommunityBuilds] = useState<PublishedProject[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const w = window as unknown as {
+          puter?: { kv?: { get?: (k: string) => Promise<string | null> } };
+        };
+        if (w.puter?.kv && typeof w.puter.kv.get === 'function') {
+          const raw = await w.puter.kv.get('endlock_discover_showcase_v1').catch(() => null);
+          if (active && typeof raw === 'string' && raw.trim()) {
+            const parsed = JSON.parse(raw) as PublishedProject[];
+            if (Array.isArray(parsed)) setKvCommunityBuilds(parsed.slice(0, 6));
+          }
+        }
+      } catch {
+        // ignore Puter KV offline state
+      }
+    })();
+    return () => { active = false; };
+  }, []);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachInputRef = useRef<HTMLInputElement>(null);
@@ -230,13 +242,16 @@ export function LandingPage({
 
   const {
     isRecording,
-    voiceLang,
+    activeVoiceOption,
+    voiceOptions,
+    isRtlVoice,
     interimText,
     voiceError,
     toggleRecording,
-    toggleLanguage,
+    setVoiceLanguage,
     stopRecording,
   } = useVoiceInput({
+    language,
     onTranscript: (spoken) => {
       setPrompt(prev => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
     },
@@ -557,26 +572,11 @@ export function LandingPage({
             <button
               type="button"
               onClick={onOpenSettings}
-              title={
-                openRouterConnected
-                  ? 'Signed in — click to manage your account'
-                  : 'Sign in with Email to unlock 50 Free Builds/Day'
-              }
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-2xs backdrop-blur-sm transition-all ${
-                openRouterConnected
-                  ? 'border-emerald-300 bg-emerald-50/90 text-emerald-700 hover:border-emerald-400 hover:bg-emerald-100/80'
-                  : 'border-indigo-200 bg-indigo-50/90 text-indigo-700 hover:border-indigo-300 hover:bg-indigo-100/80'
-              }`}
+              title={language === 'ar' ? 'الإعدادات والعقل الهجين المحلي' : 'Settings & Local Hybrid Brain'}
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1 text-[11px] font-semibold text-emerald-700 shadow-2xs backdrop-blur-sm transition-all hover:border-emerald-300 hover:bg-emerald-100/80"
             >
-              <span>
-                {openRouterConnected
-                  ? language === 'ar'
-                    ? '✅ البريد متصل (50/يوم)'
-                    : '✅ Email Connected (50/day)'
-                  : language === 'ar'
-                  ? '✉️ دخول بالبريد (50 مجاناً)'
-                  : '✉️ Email Sign-In (50 Free)'}
-              </span>
+              <Settings size={12} />
+              <span>{language === 'ar' ? 'الإعدادات' : 'Settings'}</span>
             </button>
           )}
           {onOpenGitHub && onOpenSecrets && (
@@ -691,16 +691,6 @@ export function LandingPage({
                     </div>
                   </div>
 
-                  {!openRouterConnected && (
-                    <div className="mb-3">
-                      <OpenRouterSignInCard
-                        variant="light"
-                        compact
-                        onConnected={() => setOpenRouterConnected(isOpenRouterConnected())}
-                      />
-                    </div>
-                  )}
-
                   <LiveCreditsStatusBar
                     prompt={prompt}
                     buildCredits={buildCredits}
@@ -773,12 +763,12 @@ export function LandingPage({
                       }}
                       rows={5}
                       autoFocus
-                      dir={voiceLang === 'ar-SA' && !prompt ? 'rtl' : 'auto'}
+                      dir={isRtlVoice && !prompt ? 'rtl' : 'auto'}
                       placeholder={t.sidebar.promptPlaceholderGame}
                       className="w-full resize-none rounded-xl border-0 bg-transparent px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
                     />
 
-                    {/* Input toolbar: 📎 Add File + Voice (EN/AR) */}
+                    {/* Input toolbar: 📎 Add File + 11-Language Voice */}
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0]/80 px-2 pt-2">
                       <div className="flex items-center gap-2">
                         <button
@@ -807,9 +797,7 @@ export function LandingPage({
                             </span>
                             {interimText
                               ? interimText
-                              : voiceLang === 'ar-SA'
-                              ? 'Listening (العربية)...'
-                              : 'Listening (EN)...'}
+                              : `Listening (${activeVoiceOption.nativeLabel})...`}
                           </span>
                         )}
                       </div>
@@ -831,18 +819,23 @@ export function LandingPage({
                           <span aria-hidden="true">✨</span>
                           <span>Enhance</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={toggleLanguage}
-                          title="Switch voice recognition language (English / Arabic)"
-                          className="rounded-full border border-sky-200/90 bg-sky-50/80 px-2.5 py-1.5 text-[11px] font-bold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 hover:text-sky-900 active:scale-[0.97]"
+                        <select
+                          value={activeVoiceOption.bcp47}
+                          onChange={e => setVoiceLanguage(e.target.value)}
+                          aria-label="Voice dictation language (11 languages)"
+                          title="Select voice dictation language (11 locales)"
+                          className="rounded-full border border-sky-200/90 bg-sky-50/80 px-2.5 py-1.5 text-[11px] font-bold text-sky-700 shadow-2xs transition-all hover:border-sky-300 hover:bg-sky-100 focus:outline-none"
                         >
-                          {voiceLang === 'ar-SA' ? 'AR' : 'EN'}
-                        </button>
+                          {voiceOptions.map(opt => (
+                            <option key={opt.bcp47} value={opt.bcp47}>
+                              {opt.shortLabel}
+                            </option>
+                          ))}
+                        </select>
                         <button
                           type="button"
                           onClick={toggleRecording}
-                          title={isRecording ? 'Stop voice input' : 'Speak your app or game idea (EN / AR)'}
+                          title={isRecording ? 'Stop voice input' : `Speak your app or game idea (${activeVoiceOption.nativeLabel})`}
                           className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold shadow-2xs transition-all active:scale-[0.97] ${
                             isRecording
                               ? 'border-red-300 bg-red-50 text-red-600 shadow-xs'
@@ -986,6 +979,153 @@ export function LandingPage({
                     </span>
                   </button>
                 ))}
+              </div>
+
+              {/* DiscoverAndRemixHub — Compact Play & Remix Showcase */}
+              <div className="mt-5 rounded-2xl border border-slate-200/90 bg-white/85 p-4 text-start shadow-xs backdrop-blur-sm">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                      🎮 Play &amp; Remix Showcase
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Play instant pre-seeded 3D games &amp; Saudi business apps or remix any prompt in 1 click
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('play')}
+                    className="whitespace-nowrap rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                  >
+                    Browse Full Arcade →
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {[
+                    {
+                      id: 'showcase_kafd_drift',
+                      title: 'Riyadh KAFD Night Drift',
+                      tag: '3D Racing · 120 FPS',
+                      creationType: 'game' as CreationType,
+                      prompt:
+                        'Riyadh KAFD Night Drift: Neon skyline street drifting hypercar circuit around King Abdullah Financial District towers with wet puddle SSR reflections, turbo nitro boost, and Lap Timer',
+                    },
+                    {
+                      id: 'showcase_stadium_11v11',
+                      title: '11v11 Night Stadium',
+                      tag: '3D Sports · Havok',
+                      creationType: 'game' as CreationType,
+                      prompt:
+                        '11v11 Champions Night Football Stadium match with striped turf, floodlights, smart AI strikers and goalkeepers, curled power shots, and broadcast replay camera',
+                    },
+                    {
+                      id: 'showcase_boss_arena',
+                      title: 'Dark-Fantasy Boss Arena',
+                      tag: '3D Action · Boss AI',
+                      creationType: 'game' as CreationType,
+                      prompt:
+                        'Dark-Fantasy Boss Arena: Third-person obsidian temple sword & dodge combat against a 3-phase colossal boss with combo strikes, stamina parry, and volumetric torchlight',
+                    },
+                    {
+                      id: 'showcase_saudi_coffee_vat',
+                      title: 'Saudi Specialty Coffee + 15% VAT App',
+                      tag: 'POS · 15% VAT QR',
+                      creationType: 'app' as CreationType,
+                      prompt:
+                        'Saudi Specialty Coffee Cafe POS & Ordering Web App with Arabic/English RTL, 15% ZATCA VAT QR tax invoice, live order Kanban board, and SAR inventory sync',
+                    },
+                    ...kvCommunityBuilds.map(c => ({
+                      id: c.id,
+                      title: c.title,
+                      tag: c.creationType === 'game' ? 'Community 3D' : 'Community App',
+                      creationType: c.creationType,
+                      prompt: c.desc || c.title,
+                      existingProject: c,
+                    })),
+                  ]
+                    .slice(0, 4)
+                    .map(card => {
+                      const matchedPublished =
+                        (card as { existingProject?: PublishedProject }).existingProject ||
+                        publishedProjects.find(p => p.title.toLowerCase() === card.title.toLowerCase());
+                      const isLaunching = launchingShowcaseId === card.id;
+                      return (
+                        <div
+                          key={card.id}
+                          className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50/75 p-3 transition-all hover:border-indigo-300 hover:bg-white hover:shadow-xs"
+                        >
+                          <div>
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">
+                              {card.tag}
+                            </div>
+                            <div className="mt-0.5 truncate text-xs font-extrabold text-slate-900">
+                              {card.title}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isLaunching}
+                              onClick={() => {
+                                if (matchedPublished && onLaunchFullScreenPlayer) {
+                                  onPlayPublishedProject?.(matchedPublished.id);
+                                  onLaunchFullScreenPlayer(matchedPublished);
+                                  return;
+                                }
+                                setLaunchingShowcaseId(card.id);
+                                try {
+                                  let html = '';
+                                  if (card.creationType === 'game') {
+                                    html = buildShowcaseInstantGameHtml(card.prompt, card.title);
+                                  } else {
+                                    const bp = buildFallbackBlueprint(card.prompt);
+                                    bp.title = card.title;
+                                    bp.currency = 'SAR';
+                                    html = bundleAppFiles({
+                                      'APP_BLUEPRINT.json': JSON.stringify(bp, null, 2),
+                                      'store.js': buildStoreTemplate(bp),
+                                      'views.js': buildFallbackViewsJs(bp),
+                                      'index.html': buildInstantShellHtml(bp),
+                                    });
+                                  }
+                                  onLaunchFullScreenPlayer?.({
+                                    id: card.id,
+                                    title: card.title,
+                                    creator: channelProfile.name || 'Showcase',
+                                    desc: card.prompt,
+                                    code: html,
+                                    creationType: card.creationType,
+                                    createdAt: Date.now(),
+                                    views: 1,
+                                    likes: 0,
+                                    shares: 0,
+                                    gradient: 'from-indigo-600 via-violet-600 to-cyan-500',
+                                    comments: [],
+                                  });
+                                } finally {
+                                  setLaunchingShowcaseId(null);
+                                }
+                              }}
+                              className="inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-indigo-600 disabled:opacity-50"
+                            >
+                              <Play size={11} />
+                              <span>Play Instantly</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPrompt(card.prompt);
+                                promptTextareaRef.current?.focus();
+                              }}
+                              className="inline-flex items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                            >
+                              Remix Prompt
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
               </div>
               </div>
             </div>

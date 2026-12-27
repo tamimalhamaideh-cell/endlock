@@ -1,15 +1,10 @@
 import { useState, useRef, useEffect } from 'react';
-import { Lightbulb, Loader2, Send, Sparkles, RotateCcw, X, Trash2 } from 'lucide-react';
+import { Lightbulb, Loader2, Send, Sparkles, RotateCcw, X, Trash2, Mic, MicOff } from 'lucide-react';
 import type { CreationType, PlanMessage, VirtualFiles } from '@/types';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { generatePlan } from '@/services/aiService';
 import { PlanMessageBody } from '@/components/PlanPromptActions';
-import { OpenRouterSignInCard } from '@/components/OpenRouterSignInCard';
-import {
-  isOpenRouterAuthError,
-  isOpenRouterConnected,
-  OPENROUTER_KEY_UPDATED_EVENT,
-} from '@/utils/openRouterOAuth';
+import { useVoiceInput } from '@/hooks/useVoiceInput';
 
 interface PlanDrawerProps {
   open: boolean;
@@ -37,18 +32,29 @@ export function PlanDrawer({
   const { language, dir } = useLanguage();
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
   const [lastPrompt, setLastPrompt] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  const {
+    isRecording,
+    activeVoiceOption,
+    voiceOptions,
+    isRtlVoice,
+    interimText,
+    voiceError,
+    toggleRecording,
+    setVoiceLanguage,
+    stopRecording,
+  } = useVoiceInput({
+    language,
+    onTranscript: spoken => {
+      setInput(prev => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
+    },
+  });
+
   const isAr = language === 'ar';
   const isGame = creationType === 'game';
-  const [openRouterConnected, setOpenRouterConnected] = useState<boolean>(() => isOpenRouterConnected());
-
-  useEffect(() => {
-    const syncAuth = () => setOpenRouterConnected(isOpenRouterConnected());
-    window.addEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncAuth);
-    return () => window.removeEventListener(OPENROUTER_KEY_UPDATED_EVENT, syncAuth);
-  }, []);
 
   const starters = isGame
     ? [
@@ -83,6 +89,7 @@ export function PlanDrawer({
   const handleSend = async (text?: string) => {
     const prompt = (text ?? input).trim();
     if (!prompt || loading) return;
+    if (isRecording) stopRecording();
 
     const userMsg: PlanMessage = {
       id: `${Date.now()}-u`,
@@ -93,6 +100,7 @@ export function PlanDrawer({
     const nextWithUser = [...planMessages, userMsg];
     onPlanMessagesChange(nextWithUser);
     setInput('');
+    setStreamingText('');
     setLoading(true);
     setLastPrompt(prompt);
 
@@ -103,12 +111,17 @@ export function PlanDrawer({
       const result = await generatePlan(
         prompt,
         creationType,
-        undefined,
+        {
+          onStreamChunk: partial => {
+            setStreamingText(partial);
+          },
+        },
         history,
         existingFiles,
         language
       );
 
+      setStreamingText('');
       if (result.error) {
         onPlanMessagesChange([
           ...nextWithUser,
@@ -132,6 +145,7 @@ export function PlanDrawer({
         ]);
       }
     } catch (err) {
+      setStreamingText('');
       onPlanMessagesChange([
         ...nextWithUser,
         {
@@ -200,16 +214,6 @@ export function PlanDrawer({
           </button>
         </div>
 
-        {!openRouterConnected && (
-          <div className="border-b border-slate-200 bg-white px-4 pb-3 pt-1">
-            <OpenRouterSignInCard
-              variant="light"
-              compact
-              onConnected={() => setOpenRouterConnected(isOpenRouterConnected())}
-            />
-          </div>
-        )}
-
         <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
           {planMessages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
@@ -270,22 +274,31 @@ export function PlanDrawer({
                 </div>
               ))}
               {loading && (
-                <div className="flex justify-start">
-                  <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
-                    <Loader2 size={13} className="animate-spin text-indigo-600" />
-                    <span className="text-xs text-slate-600">
-                      {isAr ? 'جاري التفكير والبحث...' : 'Thinking & searching…'}
-                    </span>
+                streamingText ? (
+                  <div className="flex justify-start">
+                    <div className="max-w-[90%] rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs leading-relaxed text-slate-700 shadow-2xs">
+                      <PlanMessageBody
+                        messageText={streamingText}
+                        onSendToBuilder={isGame ? onBuildInGameStudio : onBuildInAppStudio}
+                        onBuildInGameStudio={onBuildInGameStudio}
+                        onBuildInAppStudio={onBuildInAppStudio}
+                        builderBusy={builderBusy}
+                      />
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="flex justify-start">
+                    <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
+                      <Loader2 size={13} className="animate-spin text-indigo-600" />
+                      <span className="text-xs text-slate-600">
+                        {isAr ? 'جاري الرد السريع...' : 'Streaming response…'}
+                      </span>
+                    </div>
+                  </div>
+                )
               )}
               {hasError && !loading && (
                 <div className="flex flex-col items-start gap-2">
-                  {isOpenRouterAuthError(planMessages[planMessages.length - 1]?.text || '') && (
-                    <div className="w-full max-w-[92%]">
-                      <OpenRouterSignInCard variant="light" compact onConnected={handleRetry} />
-                    </div>
-                  )}
                   <button
                     type="button"
                     onClick={handleRetry}
@@ -301,7 +314,26 @@ export function PlanDrawer({
         </div>
 
         <div className="border-t border-slate-200 bg-white p-3">
-          <div className="flex items-center gap-2">
+          {(isRecording || voiceError) && (
+            <div className="mb-1.5 flex items-center gap-2 px-0.5 text-[11px]">
+              {isRecording ? (
+                <span className="flex items-center gap-1.5 font-medium text-red-600">
+                  <span className="relative flex h-2 w-2">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-red-600" />
+                  </span>
+                  <span className="truncate">
+                    {interimText
+                      ? interimText
+                      : `Listening (${activeVoiceOption.nativeLabel})...`}
+                  </span>
+                </span>
+              ) : (
+                <span className="font-medium text-amber-600">{voiceError}</span>
+              )}
+            </div>
+          )}
+          <div className="flex items-center gap-1.5">
             <input
               value={input}
               onChange={e => setInput(e.target.value)}
@@ -311,10 +343,39 @@ export function PlanDrawer({
                   void handleSend();
                 }
               }}
+              dir={isRtlVoice && !input ? 'rtl' : 'auto'}
               placeholder={isAr ? 'اسأل عن أي موضوع أو فكرة لعبة/تطبيق...' : 'Ask anything or brainstorm a game/app…'}
               disabled={loading}
               className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
             />
+            <select
+              value={activeVoiceOption.bcp47}
+              onChange={e => setVoiceLanguage(e.target.value)}
+              disabled={loading}
+              aria-label="Voice language (11 languages)"
+              title="Select 11-language voice locale"
+              className="flex h-9 shrink-0 items-center justify-center rounded-xl border border-sky-200 bg-sky-50 px-2 text-[10px] font-bold text-sky-700 hover:bg-sky-100 focus:outline-none disabled:opacity-40"
+            >
+              {voiceOptions.map(opt => (
+                <option key={opt.bcp47} value={opt.bcp47}>
+                  {opt.shortLabel}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={toggleRecording}
+              disabled={loading}
+              aria-label={isRecording ? 'Stop voice input' : 'Start voice input'}
+              title={isRecording ? 'Stop voice input' : `Speak (${activeVoiceOption.nativeLabel})`}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-all disabled:opacity-40 ${
+                isRecording
+                  ? 'border-red-300 bg-red-50 text-red-600'
+                  : 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100'
+              }`}
+            >
+              {isRecording ? <MicOff size={14} /> : <Mic size={14} />}
+            </button>
             <button
               type="button"
               onClick={() => void handleSend()}
