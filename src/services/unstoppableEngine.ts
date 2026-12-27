@@ -1907,19 +1907,17 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
         k.camera.beta = state.defaultBeta;
       }
 
-      var cfManaged = Boolean(window.__CF_SHOWCASE_MANAGED__);
+      var modular32Active = Boolean(window.__ENDLOCK_MODULAR_32_ACTIVE__);
 
-      // Base static ground for instant physics until forged heightmap bakes (yields to CodeForge showcase world when active)
-      if (!cfManaged) {
-        k.createGround({
-          name: 'arenaGround',
-          width: (cfg.arenaSize || 120),
-          height: (cfg.arenaSize || 120),
-          texture: cfg.texturePreset || ${JSON.stringify(gdd.config.texturePreset)},
-          repeat: Math.max(8, Math.round((cfg.arenaSize || 120) / 5)),
-          physics: true
-        });
-      }
+      // Base static ground for instant physics (hidden when Prompt World pw_ground renders on top)
+      k.createGround({
+        name: 'arenaGround',
+        width: (cfg.arenaSize || 120),
+        height: (cfg.arenaSize || 120),
+        texture: cfg.texturePreset || ${JSON.stringify(gdd.config.texturePreset)},
+        repeat: Math.max(8, Math.round((cfg.arenaSize || 120) / 5)),
+        physics: true
+      });
 
       // 1) GraphicsEngine: HDRI IBL, PCF Soft Shadows, Procedural Skybox, 3-Point Rig & DefaultRenderingPipeline
       var hasCsm = false;
@@ -1965,8 +1963,53 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
         if (typeof window.__endlockShowErrorBox === 'function') window.__endlockShowErrorBox('ColorEngine Error', colErr);
       }
 
-      // 6) MapEngine (Forge): Pre-built 3D stadium or terrain (skipped when CodeForge showcase owns the world geometry)
-      if (!cfManaged) {
+      // 3) Mount 32-file Prompt World & all 354 engines AFTER real Babylon scene exists
+      try {
+        if (typeof window.__ENDLOCK_MOUNT_PROMPT_WORLD_WHEN_READY__ === 'function') {
+          window.__ENDLOCK_MOUNT_PROMPT_WORLD_WHEN_READY__(state.scene);
+        } else {
+          if (typeof window.mountDynamicShowcaseFromContracts === 'function') {
+            window.mountDynamicShowcaseFromContracts(state.scene);
+          }
+          if (window.__ENDLOCK_ENGINE_RUNTIME__ && typeof window.__ENDLOCK_ENGINE_RUNTIME__.mountAll === 'function') {
+            window.__ENDLOCK_ENGINE_RUNTIME__.mountAll(state.scene, window.__ENDLOCK_DYNAMIC_LOBBY__ || cfg);
+          }
+        }
+        if (window.__ENDLOCK_PROMPT_WORLD_MOUNTED__ && state.scene) {
+          var agMesh = state.scene.getMeshByName ? state.scene.getMeshByName('arenaGround') : null;
+          if (agMesh) agMesh.isVisible = false;
+        }
+      } catch (pwErr) {
+        if (window.console && console.warn) console.warn('[PromptWorld Mount]', pwErr);
+      }
+
+      // Guarantee bright sky + 3-point sunlight on initial scene boot
+      try {
+        if (state.scene && state.BABYLON) {
+          if (state.BABYLON.Color4) {
+            state.scene.clearColor = new state.BABYLON.Color4(0.45, 0.72, 0.98, 1.0);
+          }
+          var bootHemi = state.scene.getLightByName && (state.scene.getLightByName('pw_hemi') || state.scene.getLightByName('aaaHemi') || state.scene.getLightByName('gameplayHemi'));
+          if (!bootHemi && state.BABYLON.HemisphericLight && state.BABYLON.Vector3) {
+            bootHemi = new state.BABYLON.HemisphericLight('pw_hemi', new state.BABYLON.Vector3(0, 1, 0), state.scene);
+          }
+          if (bootHemi) {
+            bootHemi.setEnabled(true);
+            bootHemi.intensity = Math.max(0.95, Number(bootHemi.intensity) || 0);
+          }
+          var bootSun = state.scene.getLightByName && (state.scene.getLightByName('pw_sun') || state.scene.getLightByName('aaaSun') || state.scene.getLightByName('gameplaySun'));
+          if (!bootSun && state.BABYLON.DirectionalLight && state.BABYLON.Vector3) {
+            bootSun = new state.BABYLON.DirectionalLight('pw_sun', new state.BABYLON.Vector3(-0.5, -1, 0.4), state.scene);
+          }
+          if (bootSun) {
+            bootSun.setEnabled(true);
+            bootSun.intensity = Math.max(1.9, Number(bootSun.intensity) || 0);
+          }
+        }
+      } catch (_lErr) {}
+
+      // 6) MapEngine (Forge): Fallback biome/stadium geometry only when 32-file Prompt World is absent
+      if (!modular32Active && !window.__ENDLOCK_PROMPT_WORLD_MOUNTED__) {
         try {
           var activeBiome = cfg.forgeBiome || state.forgeBiome;
           if (activeBiome === 'stadium' && k.forge && typeof k.forge.buildStadium === 'function') {
@@ -2010,9 +2053,9 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
         }
       } catch (e) {}
 
-      // Initialize bespoke AI-generated gameScene.js module when present (only if not managed by CodeForge bootstrap)
+      // Initialize bespoke gameScene.js only when modular 32-file Prompt World is not active
       try {
-        if (!cfManaged && window.GameScene && typeof window.GameScene.init === 'function' && !window.GameScene.__initialized__) {
+        if (!modular32Active && !window.__ENDLOCK_PROMPT_WORLD_MOUNTED__ && window.GameScene && typeof window.GameScene.init === 'function' && !window.GameScene.__initialized__) {
           window.GameScene.__initialized__ = true;
           window.GameScene.init({
             BABYLON: state.BABYLON,
@@ -2040,7 +2083,10 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
               }
             }
           }
-          if (!cfManaged && window.GameScene && typeof window.GameScene.update === 'function') {
+          if (window.__ENDLOCK_ENGINE_RUNTIME__ && typeof window.__ENDLOCK_ENGINE_RUNTIME__.tick === 'function') {
+            try { window.__ENDLOCK_ENGINE_RUNTIME__.tick(dt, state.scene); } catch (_rtErr) {}
+          }
+          if (!modular32Active && !window.__ENDLOCK_PROMPT_WORLD_MOUNTED__ && window.GameScene && typeof window.GameScene.update === 'function') {
             try { window.GameScene.update(dt, state); } catch (gsTickErr) {
               if (!window.__ENDLOCK_SCENE_TICK_ERR_SHOWN__) {
                 window.__ENDLOCK_SCENE_TICK_ERR_SHOWN__ = true;
@@ -2049,13 +2095,13 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
             }
           }
         }
-        // Smooth follow camera + subtle trauma shake (paused when Hub/Locker/Forge or CodeForge showcase camera is active)
+        // Smooth follow camera + subtle trauma shake (paused only when Hub/Locker/Forge modal is open)
         var modalCamActive = Boolean(
           (k.hub && k.hub.isOpen && k.hub.isOpen()) ||
           (k.locker && k.locker.isOpen && k.locker.isOpen()) ||
           (k.forge && k.forge.isOpen && k.forge.isOpen())
         );
-        var proCamActive = Boolean(cfManaged || (k.cameraEngine && k.cameraEngine.isActive && k.cameraEngine.isActive()));
+        var proCamActive = Boolean(k.cameraEngine && k.cameraEngine.isActive && k.cameraEngine.isActive());
         if (!modalCamActive && !proCamActive && state.camera && state.followTarget && state.followTarget.position && state.BABYLON) {
           var targetPos = state.followTarget.position;
           var desired = new state.BABYLON.Vector3(targetPos.x, (targetPos.y || 0) + 1.5, targetPos.z);
@@ -2400,7 +2446,7 @@ function buildFallbackAudioShadersJs(): string {
   }
 
   function decorateArena(scene) {
-    if (window.__CF_SHOWCASE_MANAGED__) return;
+    if (window.__ENDLOCK_MODULAR_32_ACTIVE__ || window.__ENDLOCK_PROMPT_WORLD_MOUNTED__) return;
     var B = window.BABYLON;
     if (!B || !scene || !window.GameEngine) return;
     var half = ((window.GameConfig && window.GameConfig.arenaSize) || 120) * 0.5;
@@ -2504,7 +2550,6 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
   }
 
   function spawnAll() {
-    if (window.__CF_SHOWCASE_MANAGED__) return Promise.resolve();
     var st = window.GameEngine && window.GameEngine.state;
     var B = st && st.BABYLON;
     var scene = st && st.scene;
@@ -2664,7 +2709,6 @@ function buildFallbackEntitiesJs(gdd: ParsedGDD): string {
   }
 
   function updatePlayer(dt) {
-    if (window.__CF_SHOWCASE_MANAGED__) return;
     if (!player || !player.root) return;
     if (window.LifecycleSyncManager && typeof window.LifecycleSyncManager.pruneDeadEntities === 'function') {
       window.LifecycleSyncManager.pruneDeadEntities(bots);
@@ -3341,7 +3385,7 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
     eliminated = 0;
     wave = 1;
     timeLeft = (window.GameConfig && window.GameConfig.matchDurationSec) || 180;
-    // Immediately dispose 100% of Showcase Lobby meshes/walls/dome (including geometry.dispose()) & trigger 1.2s fly-out into bright gameplay lighting
+    // (a) Dispose only lobby UI pedestals (hub*/sd_*), hide duplicate pw_hero_avatar, hide #screen-start, show #hud-layer
     try {
       var disposeWithGeo = function(m) {
         if (!m) return;
@@ -3364,6 +3408,8 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
           var sm = activeScene.meshes[mi];
           var nm = String((sm && sm.name) || '');
           if (/^(?:hub|sd_)/.test(nm) && !/^hubHero/.test(nm)) disposeWithGeo(sm);
+          if (nm === 'pw_hero_avatar' && sm.setEnabled) sm.setEnabled(false);
+          if (nm === 'pw_sky_dome' && sm.setEnabled) sm.setEnabled(true);
         }
       }
       if (window.InstantStudioStage && typeof window.InstantStudioStage.disposeAllLobby === 'function') {
@@ -3372,12 +3418,28 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
       if (window.InstantStudioStage && typeof window.InstantStudioStage.pauseWorldForLobby === 'function') {
         window.InstantStudioStage.pauseWorldForLobby(activeScene, false);
       }
-      if (window.InstantStudioStage && typeof window.InstantStudioStage.ensureBrightGameplayRig === 'function') {
-        var curP = window.GameEntities && typeof window.GameEntities.getPlayer === 'function' ? window.GameEntities.getPlayer() : null;
-        window.InstantStudioStage.ensureBrightGameplayRig(activeScene, (curP && curP.position) || { x: 0, y: 0, z: 0 });
-      }
-      if (activeScene && window.BABYLON && window.BABYLON.Color4) {
-        activeScene.clearColor = new window.BABYLON.Color4(0.16, 0.24, 0.38, 1.0);
+      // (b) Guarantee bright sky clearColor + HemisphericLight (>= 0.95) + DirectionalLight (>= 1.9)
+      if (activeScene && window.BABYLON) {
+        var B = window.BABYLON;
+        if (B.Color4) {
+          activeScene.clearColor = new B.Color4(0.45, 0.72, 0.98, 1.0);
+        }
+        var hemi = activeScene.getLightByName && (activeScene.getLightByName('pw_hemi') || activeScene.getLightByName('aaaHemi') || activeScene.getLightByName('gameplayHemi'));
+        if (!hemi && B.HemisphericLight && B.Vector3) {
+          hemi = new B.HemisphericLight('gameplayHemi', new B.Vector3(0, 1, 0), activeScene);
+        }
+        if (hemi) {
+          hemi.setEnabled(true);
+          hemi.intensity = Math.max(0.95, Number(hemi.intensity) || 0);
+        }
+        var sun = activeScene.getLightByName && (activeScene.getLightByName('pw_sun') || activeScene.getLightByName('aaaSun') || activeScene.getLightByName('gameplaySun'));
+        if (!sun && B.DirectionalLight && B.Vector3) {
+          sun = new B.DirectionalLight('gameplaySun', new B.Vector3(-0.5, -1, 0.4), activeScene);
+        }
+        if (sun) {
+          sun.setEnabled(true);
+          sun.intensity = Math.max(1.9, Number(sun.intensity) || 0);
+        }
       }
     } catch (e) {}
     setVisible('screen-start', false);
@@ -3385,38 +3447,35 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
     setVisible('screen-end', false);
     setVisible('hud-layer', true);
     try {
-      var engSt = window.GameEngine && window.GameEngine.state;
-      var pNow = window.GameEntities && typeof window.GameEntities.getPlayer === 'function' ? window.GameEntities.getPlayer() : null;
-      if (engSt && engSt.camera) {
-        var targetRadius = (window.GameConfig && window.GameConfig.cameraRadius) || 11.88;
-        if (window.ActionCameraDirector && typeof window.ActionCameraDirector.snapBehindPlayer === 'function') {
-          window.ActionCameraDirector.snapBehindPlayer((pNow && pNow.position) || { x: 0, y: 0, z: 0 }, engSt.camera);
-        } else if (typeof engSt.camera.radius === 'number' && typeof requestAnimationFrame === 'function') {
-          var startR = Math.max(5.2, engSt.camera.radius || 6.6);
-          var tStart = Date.now();
-          var flyDur = 1200;
-          var flyStep = function() {
-            var p = Math.min(1, (Date.now() - tStart) / flyDur);
-            var ease = 1 - Math.pow(1 - p, 3);
-            engSt.camera.radius = startR + (targetRadius - startR) * ease;
-            if (p < 1 && phase === 'playing') requestAnimationFrame(flyStep);
-          };
-          requestAnimationFrame(flyStep);
-          if (typeof engSt.defaultBeta === 'number') engSt.camera.beta = engSt.defaultBeta;
-        } else {
-          engSt.camera.radius = targetRadius;
-          if (typeof engSt.defaultBeta === 'number') engSt.camera.beta = engSt.defaultBeta;
-        }
-      }
-    } catch (e) {}
-    focusGameCanvas();
-    try {
       if (window.GameEntities && typeof window.GameEntities.resetPositions === 'function') {
         window.GameEntities.resetPositions();
       }
       var p = window.GameEntities && typeof window.GameEntities.getPlayer === 'function' ? window.GameEntities.getPlayer() : null;
-      if (p) p.loadout = selectedLoadout;
+      if (p) {
+        p.loadout = selectedLoadout;
+        if (p.root && window.GameEngine && typeof window.GameEngine.setFollowTarget === 'function') {
+          window.GameEngine.setFollowTarget(p.root);
+        }
+      }
+      var engSt = window.GameEngine && window.GameEngine.state;
+      var sc = engSt && engSt.scene;
+      var cam = engSt && engSt.camera;
+      if (sc && cam) {
+        sc.activeCamera = cam;
+        var pPos = (p && p.root && p.root.position) ? p.root.position : { x: 0, y: 0, z: 0 };
+        if (cam.target && cam.target.set) cam.target.set(pPos.x || 0, (pPos.y || 0) + 1.5, pPos.z || 0);
+        cam.lowerRadiusLimit = 4;
+        cam.upperRadiusLimit = 80;
+        cam.radius = (window.GameConfig && window.GameConfig.cameraRadius) || 13;
+        cam.beta = typeof engSt.defaultBeta === 'number' ? engSt.defaultBeta : 1.12;
+        cam.alpha = -Math.PI / 2;
+        var cv = document.getElementById('renderCanvas') || document.querySelector('canvas');
+        if (cv && typeof cam.attachControl === 'function') {
+          try { cam.attachControl(cv, true); } catch (_ac) {}
+        }
+      }
     } catch (e) {}
+    focusGameCanvas();
     try {
       if (window.GameEngine && typeof window.GameEngine.setPaused === 'function') {
         window.GameEngine.setPaused(false);
@@ -3537,20 +3596,14 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
         openHubLobby();
       });
     }
+    // Only Enter (not WASD/Arrows/Space) can start when #screen-start is closed/replay, or explicit button click
     window.addEventListener('keydown', function(ev) {
-      if (phase !== 'menu' && phase !== 'end') return;
+      if (phase !== 'end') return;
       if (isSubEngineModalOpen() || document.getElementById('endlock-squad-ui')) return;
       var tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || (ev.target && ev.target.isContentEditable)) return;
-      var isStartKey = ev.key === 'Enter' || ev.code === 'Space' || ev.key === ' ';
-      var kCode = ev.code || '';
-      var kVal = ev.key || '';
-      var isMoveKey = phase === 'menu' && (
-        /^(?:KeyW|KeyA|KeyS|KeyD|ArrowUp|ArrowDown|ArrowLeft|ArrowRight)$/.test(kCode) ||
-        /^(?:w|a|s|d|W|A|S|D|ArrowUp|ArrowDown|ArrowLeft|ArrowRight)$/.test(kVal)
-      );
-      if (isStartKey || isMoveKey) {
-        if (isStartKey && ev.preventDefault) ev.preventDefault();
+      if (ev.key === 'Enter') {
+        if (ev.preventDefault) ev.preventDefault();
         startMatch();
       }
     });
@@ -4143,7 +4196,7 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
         <button type="button" data-hub-action="squad" class="cursor-pointer rounded-xl border border-white/20 bg-slate-950/60 px-4 py-2.5 text-xs font-bold tracking-wide text-white shadow-lg backdrop-blur-md transition hover:border-white/35 hover:bg-slate-900/75">
           SQUAD ROOM CODE
         </button>
-        <button id="btn-play" data-play-btn="1" data-hub-action="play" type="button" onclick="if(window.__endlockEnterGame)window.__endlockEnterGame(event)" class="relative z-50 w-full cursor-pointer pointer-events-auto rounded-xl px-5 py-3.5 text-sm font-extrabold tracking-wide text-white shadow-xl transition hover:brightness-110 active:scale-[0.99]" style="background:${accent}">
+        <button id="btn-play" data-play-btn="1" data-hub-action="play" type="button" class="relative z-50 w-full cursor-pointer pointer-events-auto rounded-xl px-5 py-3.5 text-sm font-extrabold tracking-wide text-white shadow-xl transition hover:brightness-110 active:scale-[0.99]" style="background:${accent}">
           PLAY MATCH
         </button>
       </div>
@@ -4356,12 +4409,21 @@ export function bundleUnstoppableGame(
     try {
       if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
     } catch (e) {}
+    if (window.Gameplay && typeof window.Gameplay.start === 'function') {
+      try {
+        var cur = typeof window.Gameplay.getState === 'function' ? window.Gameplay.getState() : null;
+        if (!cur || cur.phase !== 'playing') {
+          window.Gameplay.start();
+        }
+      } catch (e) {}
+      focusCanvas();
+      return true;
+    }
     try {
       var K = window.BabylonAAAKernel;
       if (K && K.hub && typeof K.hub.dismiss === 'function') K.hub.dismiss({ silent: true });
       if (K && K.locker && typeof K.locker.close === 'function') K.locker.close();
       if (K && K.forge && typeof K.forge.close === 'function') K.forge.close();
-      if (K && K.fx && K.fx.getWeather && K.fx.getWeather() === 'confetti') K.fx.stopWeather();
     } catch (e) {}
     for (var i = 0; i < START_SELECTORS.length; i++) {
       var nodes = document.querySelectorAll ? document.querySelectorAll(START_SELECTORS[i]) : [];
@@ -4379,42 +4441,17 @@ export function bundleUnstoppableGame(
         hud.setAttribute('aria-hidden', 'false');
       } catch (e) {}
     }
-    try {
-      if (typeof window.__cfActivateMatch === 'function') window.__cfActivateMatch();
-    } catch (cfActErr) {
-      if (typeof window.__endlockShowErrorBox === 'function') window.__endlockShowErrorBox('Match Start Error', cfActErr);
-    }
     focusCanvas();
-    var alreadyPlaying = false;
-    try {
-      if (window.Gameplay && typeof window.Gameplay.getState === 'function') {
-        var st = window.Gameplay.getState();
-        alreadyPlaying = Boolean(st && st.phase === 'playing');
-      }
-    } catch (e) {}
-    if (!alreadyPlaying && !entered) {
+    if (!entered) {
       entered = true;
       try {
-        if (window.Gameplay && typeof window.Gameplay.start === 'function') {
-          window.Gameplay.start();
-        } else {
-          if (window.GameEngine && typeof window.GameEngine.setPaused === 'function') {
-            window.GameEngine.setPaused(false);
-          }
-          if (window.EventBus && typeof window.EventBus.emit === 'function') {
-            window.EventBus.emit((window.GameEvents && window.GameEvents.MATCH_START) || 'MATCH_START', {});
-          }
+        if (window.GameEngine && typeof window.GameEngine.setPaused === 'function') window.GameEngine.setPaused(false);
+        if (window.EventBus && typeof window.EventBus.emit === 'function') {
+          window.EventBus.emit((window.GameEvents && window.GameEvents.MATCH_START) || 'MATCH_START', {});
         }
       } catch (e) {}
       setTimeout(function() { entered = false; }, 120);
-    } else if (alreadyPlaying) {
-      try {
-        if (window.GameEngine && typeof window.GameEngine.setPaused === 'function') {
-          window.GameEngine.setPaused(false);
-        }
-      } catch (e) {}
     }
-    setTimeout(focusCanvas, 30);
     return true;
   }
 
@@ -4513,6 +4550,7 @@ export function bundleUnstoppableGame(
     }
     var btn = target.closest('#btn-play, [data-play-btn], #screen-start button, [data-screen="start"] button, [data-screen="hub"] button, #endlock-hub-ui button, #title-screen button, #start-screen button');
     if (!btn) return;
+    if (window.__ENDLOCK_HUB_ACTIONS_BOUND__ && btn.id === 'btn-play') return;
     if (btn.id === 'btn-play' || btn.hasAttribute('data-play-btn')) {
       enterGame(ev);
       return;
@@ -4520,21 +4558,6 @@ export function bundleUnstoppableGame(
     var label = (btn.textContent || '').trim();
     if (PLAY_LABEL_RE.test(label)) {
       enterGame(ev);
-    }
-  }, false);
-
-  window.addEventListener('keydown', function(ev) {
-    if (!ev || (ev.key !== 'Enter' && ev.code !== 'Space' && ev.key !== ' ')) return;
-    var K = window.BabylonAAAKernel;
-    if (K && ((K.locker && K.locker.isOpen && K.locker.isOpen()) || (K.forge && K.forge.isOpen && K.forge.isOpen()))) return;
-    var tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-    for (var i = 0; i < START_SELECTORS.length; i++) {
-      var el = document.querySelector ? document.querySelector(START_SELECTORS[i]) : null;
-      if (isOverlayVisible(el)) {
-        enterGame(ev);
-        return;
-      }
     }
   }, false);
 
@@ -4558,7 +4581,7 @@ export function bundleUnstoppableGame(
   const extraStoryScript = files['STORY_SCRIPT.json']
     ? `<script id="story-script-json" type="application/json">\n${files['STORY_SCRIPT.json'].replace(/<\/script/gi, '<\\/script')}\n</script>\n`
     : '';
-  const extraSceneScript = files['gameScene.js']
+  const extraSceneScript = !hasModular12 && files['gameScene.js']
     ? `<script data-unstoppable-file="gameScene.js">\n/* __ENDLOCK_UNSTOPPABLE_FILE__: gameScene.js */\n(function(){\n  function __showErr(label, err) {\n    try {\n      if (typeof window.__endlockShowErrorBox === 'function') { window.__endlockShowErrorBox(label, err); return; }\n      var msg = (err && err.message) ? String(err.message) : String(err || 'Unknown script error');\n      if (window.console && console.error) console.error('[Endlock Circuit-Breaker]', label, msg);\n      var box = document.getElementById('endlock-error-box');\n      if (!box) {\n        box = document.createElement('div');\n        box.id = 'endlock-error-box';\n        box.setAttribute('role', 'alert');\n        box.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;max-width:min(92vw,540px);background:rgba(15,23,42,0.96);border:1px solid rgba(248,113,113,0.75);border-radius:12px;padding:12px 14px;color:#fecaca;font-family:ui-sans-serif,system-ui,sans-serif;font-size:12px;display:flex;align-items:flex-start;gap:10px;box-shadow:0 16px 40px rgba(0,0,0,0.55);';\n        var t = document.createElement('div');\n        t.style.cssText = 'flex:1;min-width:0;word-break:break-word;';\n        t.setAttribute('data-endlock-err-msg', '1');\n        var b = document.createElement('button');\n        b.type = 'button';\n        b.textContent = 'Dismiss';\n        b.style.cssText = 'background:rgba(248,113,113,0.2);border:1px solid rgba(248,113,113,0.45);color:#fff;border-radius:8px;padding:4px 10px;font-size:11px;font-weight:600;cursor:pointer;';\n        b.onclick = function(){ box.style.display = 'none'; };\n        box.appendChild(t);\n        box.appendChild(b);\n        (document.body || document.documentElement).appendChild(box);\n      }\n      var target = box.querySelector('[data-endlock-err-msg]') || box;\n      target.textContent = label + ': ' + msg;\n      box.style.display = 'flex';\n    } catch (e) {}\n  }\n  window.__endlockShowErrorBox = window.__endlockShowErrorBox || __showErr;\n  try {\n${safeWorldPosPrelude}\n${stripUnsafeTransforms(files['gameScene.js']).replace(/<\/script/gi, '<\\/script')}\n  } catch(err) { __showErr('gameScene.js Error', err); }\n})();\n</script>\n`
     : '';
   const extraRulesScript = files['rules.js']

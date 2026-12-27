@@ -5960,8 +5960,11 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       hubState.stageGlowDisc = null;
       hubState.stageSkirt = null;
       hubState.holoBoard = null;
-      for (var li = 0; li < hubState.lights.length; li++) {
-        try { hubState.lights[li].setEnabled(false); } catch (e) {}
+      var promptWorldOwned = isPromptWorldOverrideActive();
+      if (!promptWorldOwned && !dOpts.silent) {
+        for (var li = 0; li < hubState.lights.length; li++) {
+          try { hubState.lights[li].setEnabled(false); } catch (e) {}
+        }
       }
       for (var bi = 0; bi < hubState.backdropMeshes.length; bi++) {
         var bm = hubState.backdropMeshes[bi];
@@ -5994,7 +5997,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         try { hubState.heroCtrl.root.dispose(false, false); } catch (e) {}
         hubState.heroCtrl = null;
       }
-      if (hubState.savedScene) {
+      if (hubState.savedScene && !promptWorldOwned && !dOpts.silent) {
         try {
           if (hubState.savedScene.clearColor) scene.clearColor = hubState.savedScene.clearColor.clone();
           if (hubState.savedScene.fogColor) scene.fogColor = hubState.savedScene.fogColor.clone();
@@ -6003,6 +6006,11 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
             ctx.camera.lowerRadiusLimit = hubState.savedScene.lowerRadius;
             ctx.camera.upperRadiusLimit = hubState.savedScene.upperRadius;
           }
+        } catch (e) {}
+      } else if (ctx.camera) {
+        try {
+          ctx.camera.lowerRadiusLimit = 4;
+          ctx.camera.upperRadiusLimit = 80;
         } catch (e) {}
       }
       Object.keys(hubState.squad).forEach(function(id) {
@@ -6019,7 +6027,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         startEl.style.pointerEvents = 'none';
         startEl.setAttribute('aria-hidden', 'true');
       }
-      if (ctx.camera) {
+      if (ctx.camera && !dOpts.silent) {
         try {
           scene.activeCamera = ctx.camera;
           if (ctx.canvas && ctx.camera.attachControl) ctx.camera.attachControl(ctx.canvas, true);
@@ -14992,21 +15000,23 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       var B = window.BABYLON;
       if (!B || !scene) return;
       try {
-        var hLight = scene.getLightByName('aaaHemi') || scene.getLightByName('gameplayHemi');
+        var hLight = scene.getLightByName('pw_hemi') || scene.getLightByName('aaaHemi') || scene.getLightByName('gameplayHemi');
         if (!hLight) hLight = new B.HemisphericLight('gameplayHemi', new B.Vector3(0, 1, 0), scene);
-        hLight.intensity = Math.max(0.85, Number(hLight.intensity) || 0.85);
-        hLight.groundColor = new B.Color3(0.24, 0.28, 0.36);
+        if (hLight.setEnabled) hLight.setEnabled(true);
+        hLight.intensity = Math.max(0.95, Number(hLight.intensity) || 0.95);
+        hLight.groundColor = new B.Color3(0.32, 0.38, 0.48);
 
-        var dLight = scene.getLightByName('aaaSun') || scene.getLightByName('gameplaySun');
+        var dLight = scene.getLightByName('pw_sun') || scene.getLightByName('aaaSun') || scene.getLightByName('gameplaySun');
         if (!dLight && B.DirectionalLight) dLight = new B.DirectionalLight('gameplaySun', new B.Vector3(-0.55, -1.0, -0.45), scene);
-        if (dLight) dLight.intensity = Math.max(1.6, Number(dLight.intensity) || 1.6);
+        if (dLight) {
+          if (dLight.setEnabled) dLight.setEnabled(true);
+          dLight.intensity = Math.max(1.9, Number(dLight.intensity) || 1.9);
+        }
 
         if (B.Color4) {
-          var tdd = (typeof window !== 'undefined' && window.TDD) ? window.TDD : {};
-          var isDay = /day|sun|football|soccer|stadium|desert/i.test(String(tdd.skyTimeOfDay || tdd.genre || ''));
-          scene.clearColor = isDay ? new B.Color4(0.529, 0.808, 0.922, 1.0) : new B.Color4(0.102, 0.141, 0.231, 1.0);
+          scene.clearColor = new B.Color4(0.45, 0.72, 0.98, 1.0);
         }
-        if (window.ActionCameraDirector && typeof window.ActionCameraDirector.snapBehindPlayer === 'function') {
+        if (!window.__ENDLOCK_MODULAR_32_ACTIVE__ && window.ActionCameraDirector && typeof window.ActionCameraDirector.snapBehindPlayer === 'function') {
           window.ActionCameraDirector.snapBehindPlayer(playerPos || { x: 0, y: 0, z: 0 }, scene.activeCamera);
         }
       } catch (e) {}
@@ -30640,13 +30650,10 @@ function injectErrorHook(
   var RE=/^\\s*(?:play(?:\\s+match|\\s+now|\\s+again)?|enter\\s*game|play\\s*[—\\-/]\\s*enter\\s*game|start(?:\\s+match|\\s+game)?|launch)\\s*$/i;
   var busy=false;
   function hide(el){if(!el||!el.style)return;try{el.classList.add('hidden');el.style.setProperty('display','none','important');el.style.visibility='hidden';el.style.pointerEvents='none';el.setAttribute('aria-hidden','true');}catch(e){}}
-  function vis(el){if(!el||!el.style)return false;if(el.getAttribute('aria-hidden')==='true'||el.style.display==='none'||el.style.visibility==='hidden'||(el.classList&&el.classList.contains('hidden')))return false;try{var cs=window.getComputedStyle&&window.getComputedStyle(el);if(cs&&(cs.display==='none'||cs.visibility==='hidden'||cs.opacity==='0'))return false;}catch(e){}return true;}
   function focusC(){try{var c=document.getElementById('renderCanvas')||document.querySelector('canvas');if(c){if(!c.hasAttribute('tabindex'))c.setAttribute('tabindex','0');c.style.pointerEvents='auto';c.style.touchAction='none';if(c.focus){try{c.focus({preventScroll:true});}catch(e){c.focus();}}var st=window.GameEngine&&window.GameEngine.state;if(st&&st.camera&&st.camera.attachControl){try{st.camera.attachControl(c,true);}catch(e){}}}if(window.focus){try{window.focus();}catch(e){}}}catch(e){}}
-  function enter(ev){try{if(ev&&ev.preventDefault)ev.preventDefault();}catch(e){}window.__ENDLOCK_PENDING_START__=true;try{var K=window.BabylonAAAKernel;if(K&&K.hub&&K.hub.dismiss)K.hub.dismiss({silent:true});if(K&&K.locker&&K.locker.close)K.locker.close();if(K&&K.forge&&K.forge.close)K.forge.close();}catch(e){}for(var i=0;i<SEL.length;i++){var ns=document.querySelectorAll(SEL[i]);for(var j=0;j<ns.length;j++)hide(ns[j]);}hide(document.getElementById('hub-emote-bar'));hide(document.getElementById('screen-pause'));hide(document.getElementById('screen-end'));var h=document.getElementById('hud-layer');if(h&&h.style){try{h.classList.remove('hidden');h.style.setProperty('display',h.getAttribute('data-display')||'flex','important');h.style.visibility='visible';h.style.pointerEvents='none';h.setAttribute('aria-hidden','false');}catch(e){}}focusC();var playing=false;try{playing=Boolean(window.Gameplay&&window.Gameplay.getState&&window.Gameplay.getState().phase==='playing');}catch(e){}if(!playing&&!busy){busy=true;try{if(window.Gameplay&&window.Gameplay.start)window.Gameplay.start();else{if(window.GameEngine&&window.GameEngine.setPaused)window.GameEngine.setPaused(false);if(window.EventBus&&window.EventBus.emit)window.EventBus.emit((window.GameEvents&&window.GameEvents.MATCH_START)||'MATCH_START',{});}}catch(e){}setTimeout(function(){busy=false;},120);}setTimeout(focusC,30);}
+  function enter(ev){try{if(ev&&ev.preventDefault)ev.preventDefault();}catch(e){}if(window.Gameplay&&typeof window.Gameplay.start==='function'){try{var cur=window.Gameplay.getState&&window.Gameplay.getState();if(!cur||cur.phase!=='playing')window.Gameplay.start();}catch(e){}focusC();return;}window.__ENDLOCK_PENDING_START__=true;try{var K=window.BabylonAAAKernel;if(K&&K.hub&&K.hub.dismiss)K.hub.dismiss({silent:true});if(K&&K.locker&&K.locker.close)K.locker.close();if(K&&K.forge&&K.forge.close)K.forge.close();}catch(e){}for(var i=0;i<SEL.length;i++){var ns=document.querySelectorAll(SEL[i]);for(var j=0;j<ns.length;j++)hide(ns[j]);}hide(document.getElementById('hub-emote-bar'));hide(document.getElementById('screen-pause'));hide(document.getElementById('screen-end'));var h=document.getElementById('hud-layer');if(h&&h.style){try{h.classList.remove('hidden');h.style.setProperty('display',h.getAttribute('data-display')||'flex','important');h.style.visibility='visible';h.style.pointerEvents='none';h.setAttribute('aria-hidden','false');}catch(e){}}focusC();if(!busy){busy=true;try{if(window.GameEngine&&window.GameEngine.setPaused)window.GameEngine.setPaused(false);if(window.EventBus&&window.EventBus.emit)window.EventBus.emit((window.GameEvents&&window.GameEvents.MATCH_START)||'MATCH_START',{});}catch(e){}setTimeout(function(){busy=false;},120);}}
   window.__endlockEnterGame=enter;
-  document.addEventListener('click',function(ev){var t=ev&&ev.target;if(!t||!t.closest)return;var b=t.closest('#btn-play,[data-play-btn],#screen-start button,[data-screen="start"] button,#title-screen button,#start-screen button');if(!b)return;if(b.id==='btn-play'||b.hasAttribute('data-play-btn')||RE.test((b.textContent||'').trim()))enter(ev);},false);
-  var MOVE_RE=/^(?:Enter|Space| |KeyW|KeyA|KeyS|KeyD|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|w|a|s|d|W|A|S|D)$/;
-  window.addEventListener('keydown',function(ev){if(!ev||(!MOVE_RE.test(ev.key||'')&&!MOVE_RE.test(ev.code||'')))return;var tg=ev.target&&ev.target.tagName?ev.target.tagName.toLowerCase():'';if(tg==='input'||tg==='textarea'||tg==='select')return;try{var K=window.BabylonAAAKernel;if(K&&((K.locker&&K.locker.isOpen&&K.locker.isOpen())||(K.forge&&K.forge.isOpen&&K.forge.isOpen())))return;}catch(e){}if(document.getElementById('endlock-squad-ui'))return;for(var i=0;i<SEL.length;i++){if(vis(document.querySelector(SEL[i]))){enter(ev);return;}}},false);
+  document.addEventListener('click',function(ev){var t=ev&&ev.target;if(!t||!t.closest)return;var b=t.closest('#btn-play,[data-play-btn],#screen-start button,[data-screen="start"] button,#title-screen button,#start-screen button');if(!b)return;if(window.__ENDLOCK_HUB_ACTIONS_BOUND__&&b.id==='btn-play')return;if(b.id==='btn-play'||b.hasAttribute('data-play-btn')||RE.test((b.textContent||'').trim()))enter(ev);},false);
   var prep=function(){var c=document.getElementById('renderCanvas')||document.querySelector('canvas');if(c){if(!c.hasAttribute('tabindex'))c.setAttribute('tabindex','0');c.style.touchAction='none';c.addEventListener('pointerdown',focusC,{passive:true});}var b=document.getElementById('btn-play');if(b&&b.style){b.style.pointerEvents='auto';b.style.cursor='pointer';}};
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',prep);else prep();
 })();

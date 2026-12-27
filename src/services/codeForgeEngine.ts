@@ -1311,9 +1311,9 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
   const mechanicsJson = JSON.stringify(bp.mechanics || []);
 
   return `
-// CodeForgeEngine · 5-Pillar AAA Showcase, Living World, Genre-Aware 3D Lobby & Multi-Touch Layer
+// CodeForgeEngine · Non-Hijacking 32-File Bridge (delegates 3D scene ownership to bootstrapPromptWorld & GameEntities)
 (function() {
-  window.__CF_SHOWCASE_MANAGED__ = true;
+  window.__CF_SHOWCASE_MANAGED__ = false;
   var __cfHalted = false;
   var __cfBuilt = false;
   var __cfScore = 0;
@@ -1611,6 +1611,11 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
 
   function __installGuaranteedWorld() {
     if (__cfBuilt || __cfHalted) return;
+    if (window.__ENDLOCK_MODULAR_32_ACTIVE__ || window.__ENDLOCK_PROMPT_WORLD_MOUNTED__) {
+      window.__CF_SHOWCASE_MANAGED__ = false;
+      __cfBuilt = true;
+      return;
+    }
     var B = window.BABYLON;
     var k = window.BabylonAAAKernel || window.__endlockKernel || null;
     var scene = (k && k.scene) || window.scene || (B && B.Engine && B.Engine.LastCreatedScene) || null;
@@ -1624,11 +1629,14 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
     var __cfHasUBO = Boolean(__cfCaps.supportsUniformBuffers);
     __cfBuilt = true;
     __ensureHudOverlays();
+    if (typeof window.bootstrapPromptWorld === 'function') {
+      try { window.bootstrapPromptWorld(scene); } catch (_pwErr) {}
+    }
 
     try {
       try {
-        if (B.Color4 && __cfSkyTheme && __cfSkyTheme.clear) {
-          scene.clearColor = new B.Color4(__cfSkyTheme.clear[0], __cfSkyTheme.clear[1], __cfSkyTheme.clear[2], 1.0);
+        if (B.Color4) {
+          scene.clearColor = new B.Color4(0.45, 0.72, 0.98, 1.0);
         }
       } catch (e) {}
       // 3-point + rim lighting (shadow map capped at 1024 PCF low-quality for locked 60-120 FPS)
@@ -2011,7 +2019,7 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
         if (__cfIsFootball) __applyFormation(__cfSelectedMode);
       }
 
-      // ── SHOWCASELOBBYDIRECTOR v2 STATE & 25m×25m ISOLATED DIORAMA ──
+      // ── DELEGATED SHOWCASE STATE (32-File Prompt World owns Lobby Stage & Diorama) ──
       var __cfStudioState = {
         finish: 'candy_pearl',
         headGear: 'none',
@@ -2029,458 +2037,12 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
           ? 'football_stadium'
           : (__cfLobbyDiorama === 'city_showroom' || __cfIsDriving ? 'city_showroom' : 'combat_arena'));
       var __cfDiorama = null;
-      try {
-        if (window.InstantStudioStage && typeof window.InstantStudioStage.buildDiorama === 'function') {
-          __cfDiorama = window.InstantStudioStage.buildDiorama(scene, __cfGenreKey, { x: 0, y: 0, z: -2 });
-          window.InstantStudioStage.pauseWorldForLobby(scene, true);
-        }
-        if (window.LobbyInspectorRig && typeof window.LobbyInspectorRig.attach === 'function') {
-          window.LobbyInspectorRig.attach(scene, scene.getEngine && scene.getEngine().getRenderingCanvas ? scene.getEngine().getRenderingCanvas() : null, { isDriving: __cfIsDriving });
-        }
-        if (window.SeamlessPortalTransition && typeof window.SeamlessPortalTransition.prepareBackground === 'function') {
-          window.SeamlessPortalTransition.prepareBackground(scene);
-        }
-        var __savedDna = window.SkinDNAStore && window.SkinDNAStore.load ? window.SkinDNAStore.load() : null;
-        var __expectedDnaKey = String(__cfGenreKey + ':' + ((window.GAME_DATA && window.GAME_DATA.title) || ''));
-        if (__savedDna && __savedDna.primary && __savedDna.dnaKey === __expectedDnaKey) {
-          __cfSelectedColor = __savedDna.primary;
-          __cfSelectedRim = __savedDna.rim || __cfSelectedRim;
-          __cfStudioState.finish = __savedDna.finish || __cfStudioState.finish;
-          __cfStudioState.headGear = __savedDna.headGear || 'none';
-          __cfStudioState.spineGear = __savedDna.spineGear || 'none';
-          __cfStudioState.decalText = __savedDna.decalText || '';
-          __cfStudioState.decalNumber = __savedDna.decalNumber || '';
-          __applyLiveSkin(__cfSelectedColor, __cfSelectedRim);
-          if (window.MaterialZoneMixer) {
-            window.MaterialZoneMixer.applyFinish(scene, lobbyShowcase, __cfStudioState.finish, __cfSelectedColor, __cfSelectedRim);
-            window.MaterialZoneMixer.applyFinish(scene, playerActor, __cfStudioState.finish, __cfSelectedColor, __cfSelectedRim);
-          }
-          if (window.ModularAvatarAssembler) {
-            window.ModularAvatarAssembler.attachGear(scene, lobbyShowcase, 'head', __cfStudioState.headGear, __cfSelectedRim);
-            window.ModularAvatarAssembler.attachGear(scene, lobbyShowcase, 'spine', __cfStudioState.spineGear, __cfSelectedRim);
-            window.ModularAvatarAssembler.attachGear(scene, playerActor, 'head', __cfStudioState.headGear, __cfSelectedRim);
-            window.ModularAvatarAssembler.attachGear(scene, playerActor, 'spine', __cfStudioState.spineGear, __cfSelectedRim);
-          }
-        }
-      } catch (e) {}
 
-      // ── RESPONSIVE, NON-OVERLAPPING GENRE-AWARE LOBBY PANEL ──
+      // ── NON-HIJACKING BRIDGE STATE ──
       var matchActive = false;
-      function __mountGenreLobbyUI() {
-        if (!document.body || document.getElementById('cf-genre-lobby')) return;
-        var panel = document.createElement('div');
-        panel.id = 'cf-genre-lobby';
-        panel.style.cssText = 'position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:88;display:flex;flex-direction:column;align-items:center;gap:8px;width:min(94vw,520px);padding:10px 12px;border-radius:16px;background:rgba(15,23,42,0.82);border:1px solid rgba(255,255,255,0.14);backdrop-filter:blur(10px);font-family:ui-sans-serif,system-ui,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,0.45);';
+      function __mountGenreLobbyUI() { /* Handled by unified #screen-start + 32-file Prompt World */ }
 
-        var topRow = document.createElement('div');
-        topRow.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;width:100%;';
-
-        // Swatch pills
-        var swatches = __cfIsDriving
-          ? ['#ef4444', '#38bdf8', '#fbbf24', '#10b981', '#a855f7']
-          : (__cfIsFootball ? ['#10b981', '#2563eb', '#f59e0b', '#e11d48', '#f8fafc'] : ['#38bdf8', '#f97316', '#a855f7', '#22c55e', '#fbbf24']);
-        var swatchWrap = document.createElement('div');
-        swatchWrap.style.cssText = 'display:flex;align-items:center;gap:6px;';
-        for (var si = 0; si < swatches.length; si++) {
-          (function(hex) {
-            var sw = document.createElement('button');
-            sw.type = 'button';
-            sw.title = hex;
-            sw.style.cssText = 'width:24px;height:24px;border-radius:999px;border:2px solid rgba(255,255,255,0.65);background:' + hex + ';cursor:pointer;padding:0;transition:transform 0.12s;';
-            sw.onclick = function() { __applyLiveSkin(hex, __cfSelectedRim); };
-            swatchWrap.appendChild(sw);
-          })(swatches[si]);
-        }
-        topRow.appendChild(swatchWrap);
-
-        // Mode / Formation / Difficulty selector pills
-        var modes = __cfIsDriving ? ['Free Roam', 'Police Escape'] : (__cfIsFootball ? ['4-3-3', '4-4-2'] : ['Normal', 'Hardcore']);
-        var modeWrap = document.createElement('div');
-        modeWrap.style.cssText = 'display:flex;gap:4px;background:rgba(2,6,23,0.65);padding:3px;border-radius:10px;';
-        var modeBtns = [];
-        for (var mi = 0; mi < modes.length; mi++) {
-          (function(mName) {
-            var mb = document.createElement('button');
-            mb.type = 'button';
-            mb.textContent = mName;
-            mb.style.cssText = 'border:none;border-radius:8px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;color:' + (mName === __cfSelectedMode ? '#0f172a' : '#cbd5e1') + ';background:' + (mName === __cfSelectedMode ? '#fbbf24' : 'transparent') + ';';
-            mb.onclick = function() {
-              __cfSelectedMode = mName;
-              for (var k2 = 0; k2 < modeBtns.length; k2++) {
-                var act = modeBtns[k2].textContent === mName;
-                modeBtns[k2].style.background = act ? '#fbbf24' : 'transparent';
-                modeBtns[k2].style.color = act ? '#0f172a' : '#cbd5e1';
-              }
-              if (__cfIsFootball) __applyFormation(mName);
-            };
-            modeBtns.push(mb);
-            modeWrap.appendChild(mb);
-          })(modes[mi]);
-        }
-        topRow.appendChild(modeWrap);
-
-        // Graphics: Auto / Mobile / Balanced / Ultra selector pill
-        var gfxWrap = document.createElement('div');
-        gfxWrap.id = 'cf-gfx-selector';
-        gfxWrap.style.cssText = 'display:flex;align-items:center;gap:3px;background:rgba(2,6,23,0.65);padding:3px;border-radius:10px;';
-        var gfxLbl = document.createElement('span');
-        gfxLbl.textContent = 'GFX';
-        gfxLbl.style.cssText = 'font-size:9px;font-weight:800;color:#94a3b8;padding:0 5px;letter-spacing:0.06em;';
-        gfxWrap.appendChild(gfxLbl);
-        var gfxTiers = ['Auto', 'Mobile', 'Balanced', 'Ultra'];
-        var gfxCur = (window.PerformanceGovernor && window.PerformanceGovernor.getMode) ? window.PerformanceGovernor.getMode() : 'auto';
-        var gfxBtns = [];
-        for (var gi = 0; gi < gfxTiers.length; gi++) {
-          (function(gName) {
-            var gKey = gName.toLowerCase();
-            var gb = document.createElement('button');
-            gb.type = 'button';
-            gb.textContent = gName;
-            var isAct = gKey === gfxCur;
-            gb.style.cssText = 'border:none;border-radius:7px;padding:4px 7px;font-size:10px;font-weight:700;cursor:pointer;color:' + (isAct ? '#0f172a' : '#cbd5e1') + ';background:' + (isAct ? '#38bdf8' : 'transparent') + ';';
-            gb.onclick = function() {
-              for (var k3 = 0; k3 < gfxBtns.length; k3++) {
-                var act3 = gfxBtns[k3].textContent.toLowerCase() === gKey;
-                gfxBtns[k3].style.background = act3 ? '#38bdf8' : 'transparent';
-                gfxBtns[k3].style.color = act3 ? '#0f172a' : '#cbd5e1';
-              }
-              if (window.PerformanceGovernor && typeof window.PerformanceGovernor.setTier === 'function') {
-                try { window.PerformanceGovernor.setTier(gKey, scene, engine); } catch (e) {}
-              }
-            };
-            gfxBtns.push(gb);
-            gfxWrap.appendChild(gb);
-          })(gfxTiers[gi]);
-        }
-        topRow.appendChild(gfxWrap);
-        panel.appendChild(topRow);
-
-        // ChromaDirector v2 row: Weather / LUT / Colorblind Filter
-        var fxRow = document.createElement('div');
-        fxRow.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px;width:100%;';
-
-        var weatherWrap = document.createElement('div');
-        weatherWrap.style.cssText = 'display:flex;gap:3px;background:rgba(2,6,23,0.65);padding:3px;border-radius:9px;';
-        var weatherOpts = [
-          { id: 'clear_night', label: 'Clear' },
-          { id: 'neon_rainstorm', label: 'Rain' },
-          { id: 'riyadh_sandstorm', label: 'Sand' }
-        ];
-        var wBtns = [];
-        for (var wi = 0; wi < weatherOpts.length; wi++) {
-          (function(wo) {
-            var wb = document.createElement('button');
-            wb.type = 'button'; wb.textContent = wo.label;
-            wb.style.cssText = 'border:none;border-radius:6px;padding:3px 7px;font-size:10px;font-weight:700;cursor:pointer;color:' + (wo.id === 'clear_night' ? '#0f172a' : '#cbd5e1') + ';background:' + (wo.id === 'clear_night' ? '#38bdf8' : 'transparent') + ';';
-            wb.onclick = function() {
-              for (var k4 = 0; k4 < wBtns.length; k4++) {
-                var act4 = wBtns[k4] === wb;
-                wBtns[k4].style.background = act4 ? '#38bdf8' : 'transparent';
-                wBtns[k4].style.color = act4 ? '#0f172a' : '#cbd5e1';
-              }
-              if (window.WeatherShaderSystem && typeof window.WeatherShaderSystem.setPreset === 'function') {
-                try { window.WeatherShaderSystem.setPreset(wo.id, scene); } catch (e) {}
-              }
-            };
-            wBtns.push(wb); weatherWrap.appendChild(wb);
-          })(weatherOpts[wi]);
-        }
-        fxRow.appendChild(weatherWrap);
-
-        var lutSel = document.createElement('select');
-        lutSel.title = 'Cinema LUT';
-        lutSel.style.cssText = 'background:rgba(2,6,23,0.78);color:#e2e8f0;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:3px 6px;font-size:10px;font-weight:700;cursor:pointer;';
-        var luts = [
-          { id: 'teal_orange', label: 'LUT: Teal & Orange' },
-          { id: 'cyberpunk_neon', label: 'LUT: Cyber Neon' },
-          { id: 'golden_desert', label: 'LUT: Desert Gold' },
-          { id: 'nordic_steel', label: 'LUT: Nordic Steel' },
-          { id: 'bleach_bypass', label: 'LUT: Action Bleach' }
-        ];
-        for (var li = 0; li < luts.length; li++) {
-          var lo2 = document.createElement('option'); lo2.value = luts[li].id; lo2.textContent = luts[li].label; lutSel.appendChild(lo2);
-        }
-        lutSel.onchange = function() {
-          if (window.ChromaDirector && typeof window.ChromaDirector.setLUT === 'function') {
-            try { window.ChromaDirector.setLUT(lutSel.value, scene, null); } catch (e) {}
-          }
-        };
-        fxRow.appendChild(lutSel);
-
-        var cbSel = document.createElement('select');
-        cbSel.title = 'Colorblind Filter';
-        cbSel.style.cssText = 'background:rgba(2,6,23,0.78);color:#e2e8f0;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:3px 6px;font-size:10px;font-weight:700;cursor:pointer;';
-        var cbs = [
-          { id: 'off', label: 'Vision: Standard' },
-          { id: 'protanopia', label: 'Protanopia' },
-          { id: 'deuteranopia', label: 'Deuteranopia' },
-          { id: 'tritanopia', label: 'Tritanopia' }
-        ];
-        for (var cbi = 0; cbi < cbs.length; cbi++) {
-          var cbo = document.createElement('option'); cbo.value = cbs[cbi].id; cbo.textContent = cbs[cbi].label; cbSel.appendChild(cbo);
-        }
-        cbSel.onchange = function() {
-          if (window.DaltonizeColorGuard && typeof window.DaltonizeColorGuard.setMode === 'function') {
-            try { window.DaltonizeColorGuard.setMode(cbSel.value, scene, scene.activeCamera); } catch (e) {}
-          }
-        };
-        fxRow.appendChild(cbSel);
-        panel.appendChild(fxRow);
-
-        var botRow = document.createElement('div');
-        botRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;';
-
-        var emoteWrap = document.createElement('div');
-        emoteWrap.style.cssText = 'display:flex;gap:5px;';
-        var emotes = [{ id: 'wave', label: 'Wave' }, { id: 'celebrate', label: 'Celebrate' }, { id: 'flex', label: 'Flex' }];
-        for (var ei = 0; ei < emotes.length; ei++) {
-          (function(ed) {
-            var eb = document.createElement('button');
-            eb.type = 'button';
-            eb.textContent = ed.label;
-            eb.style.cssText = 'background:rgba(30,41,59,0.9);border:1px solid rgba(251,191,36,0.45);color:#fde68a;border-radius:8px;padding:7px 10px;font-size:11px;font-weight:700;cursor:pointer;';
-            eb.onclick = function() {
-              __cfEmote = ed.id;
-              __cfEmoteUntil = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 2600;
-              if (__cfGlbLobbyCtrl) __playGlbEmote(__cfGlbLobbyCtrl, ed.id);
-            };
-            emoteWrap.appendChild(eb);
-          })(emotes[ei]);
-        }
-        botRow.appendChild(emoteWrap);
-
-        var studioBtn = document.createElement('button');
-        studioBtn.type = 'button';
-        studioBtn.textContent = 'Studio';
-        studioBtn.style.cssText = 'background:rgba(56,189,248,0.18);border:1px solid rgba(56,189,248,0.55);color:#bae6fd;border-radius:8px;padding:7px 10px;font-size:11px;font-weight:700;cursor:pointer;';
-        botRow.appendChild(studioBtn);
-
-        var playBtn = document.createElement('button');
-        playBtn.id = 'cf-btn-play';
-        playBtn.className = 'btn-play';
-        playBtn.type = 'button';
-        playBtn.setAttribute('data-play-btn', '1');
-        playBtn.setAttribute('data-hub-action', 'play');
-        playBtn.textContent = __cfIsFootball ? 'KICKOFF' : 'PLAY';
-        playBtn.style.cssText = 'background:linear-gradient(135deg,#fbbf24,#f59e0b);color:#0f172a;border:none;border-radius:10px;padding:9px 20px;font-size:13px;font-weight:900;letter-spacing:0.05em;cursor:pointer;box-shadow:0 6px 18px rgba(245,158,11,0.4);';
-        playBtn.onclick = function() { activateMatch(); };
-        botRow.appendChild(playBtn);
-
-        // Collapsible Ultimate Skin & Avatar Studio Drawer
-        var studioDrawer = document.createElement('div');
-        studioDrawer.id = 'cf-skin-studio';
-        studioDrawer.style.cssText = 'display:none;flex-direction:column;gap:6px;width:100%;padding-top:8px;border-top:1px solid rgba(255,255,255,0.12);';
-        studioBtn.onclick = function() {
-          studioDrawer.style.display = studioDrawer.style.display === 'none' ? 'flex' : 'none';
-        };
-
-        // Row A: Camera Zone Focus + Squad Podium
-        var camRow = document.createElement('div');
-        camRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;justify-content:center;';
-        var zones = ['Full', 'Head', 'Body', 'Rims'];
-        for (var zi = 0; zi < zones.length; zi++) {
-          (function(zName) {
-            var zb = document.createElement('button');
-            zb.type = 'button'; zb.textContent = 'Focus: ' + zName;
-            zb.style.cssText = 'background:rgba(2,6,23,0.75);color:#cbd5e1;border:1px solid rgba(255,255,255,0.14);border-radius:7px;padding:3px 7px;font-size:10px;font-weight:700;cursor:pointer;';
-            zb.onclick = function() {
-              if (window.LobbyInspectorRig) window.LobbyInspectorRig.focusZone(zName.toLowerCase(), __cfIsDriving);
-            };
-            camRow.appendChild(zb);
-          })(zones[zi]);
-        }
-        var squadBtn = document.createElement('button');
-        squadBtn.type = 'button'; squadBtn.textContent = 'Squad Podium';
-        squadBtn.style.cssText = 'background:rgba(16,185,129,0.2);color:#6ee7b7;border:1px solid rgba(16,185,129,0.45);border-radius:7px;padding:3px 7px;font-size:10px;font-weight:700;cursor:pointer;';
-        squadBtn.onclick = function() {
-          __cfStudioState.squadShown = !__cfStudioState.squadShown;
-          if (window.SquadPodiumSync) {
-            window.SquadPodiumSync.syncSlots(scene, lobbyGroup, __cfStudioState.squadShown ? [
-              { name: 'ALLY 1', color: '#38bdf8', emote: 'wave', ready: true },
-              { name: 'ALLY 2', color: '#a855f7', emote: 'celebrate', ready: true }
-            ] : []);
-          }
-          squadBtn.textContent = __cfStudioState.squadShown ? 'Hide Squad' : 'Squad Podium';
-        };
-        camRow.appendChild(squadBtn);
-        studioDrawer.appendChild(camRow);
-
-        // Row B: Describe Skin / Livery (Instant <0.5s local synthesis, 0 API keys)
-        var t2sRow = document.createElement('div');
-        t2sRow.style.cssText = 'display:flex;gap:5px;width:100%;';
-        var t2sIn = document.createElement('input');
-        t2sIn.type = 'text';
-        t2sIn.placeholder = 'Describe skin / livery (e.g. matte black gold 10 wing)';
-        t2sIn.style.cssText = 'flex:1;min-width:0;background:rgba(2,6,23,0.82);color:#f8fafc;border:1px solid rgba(255,255,255,0.18);border-radius:7px;padding:4px 8px;font-size:11px;';
-        var t2sGo = document.createElement('button');
-        t2sGo.type = 'button'; t2sGo.textContent = 'Apply';
-        t2sGo.style.cssText = 'background:#38bdf8;color:#0f172a;border:none;border-radius:7px;padding:4px 10px;font-size:10px;font-weight:800;cursor:pointer;';
-        t2sGo.onclick = function() {
-          if (!window.TextToSkinEngine) return;
-          var dna = window.TextToSkinEngine.synthesize(t2sIn.value);
-          __cfSelectedColor = dna.primary; __cfSelectedRim = dna.rim;
-          __cfStudioState.finish = dna.finish;
-          __cfStudioState.headGear = dna.headGear; __cfStudioState.spineGear = dna.spineGear;
-          __cfStudioState.decalText = dna.text; __cfStudioState.decalNumber = dna.number;
-          __applyLiveSkin(dna.primary, dna.rim);
-          if (window.MaterialZoneMixer) {
-            window.MaterialZoneMixer.applyFinish(scene, lobbyShowcase, dna.finish, dna.primary, dna.rim);
-            window.MaterialZoneMixer.applyFinish(scene, playerActor, dna.finish, dna.primary, dna.rim);
-          }
-          if (window.DecalProjectorEngine && (dna.text || dna.number)) {
-            window.DecalProjectorEngine.applyToActor(scene, lobbyShowcase, { baseHex: dna.primary, accentHex: dna.rim, text: dna.text, number: dna.number, mirror: true, logoDataUrl: __cfStudioState.logoDataUrl });
-            window.DecalProjectorEngine.applyToActor(scene, playerActor, { baseHex: dna.primary, accentHex: dna.rim, text: dna.text, number: dna.number, mirror: true, logoDataUrl: __cfStudioState.logoDataUrl });
-          }
-          if (window.ModularAvatarAssembler) {
-            window.ModularAvatarAssembler.attachGear(scene, lobbyShowcase, 'head', dna.headGear, dna.rim);
-            window.ModularAvatarAssembler.attachGear(scene, lobbyShowcase, 'spine', dna.spineGear, dna.rim);
-            window.ModularAvatarAssembler.attachGear(scene, playerActor, 'head', dna.headGear, dna.rim);
-            window.ModularAvatarAssembler.attachGear(scene, playerActor, 'spine', dna.spineGear, dna.rim);
-          }
-        };
-        t2sRow.appendChild(t2sIn); t2sRow.appendChild(t2sGo);
-        studioDrawer.appendChild(t2sRow);
-
-        // Row C: Finish + Head Gear + Spine Gear selectors
-        var pbrRow = document.createElement('div');
-        pbrRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;justify-content:center;';
-        var finSel = document.createElement('select');
-        finSel.title = 'Pro PBR Finish';
-        finSel.style.cssText = 'background:rgba(2,6,23,0.82);color:#e2e8f0;border:1px solid rgba(255,255,255,0.16);border-radius:7px;padding:3px 6px;font-size:10px;font-weight:700;';
-        var fins = [['candy_pearl','Candy Pearl'],['matte_stealth','Matte Stealth'],['forged_carbon','Forged Carbon'],['brushed_titanium','Brushed Titanium'],['holographic','Holographic'],['lava_energy','Lava / Energy']];
-        for (var fi = 0; fi < fins.length; fi++) {
-          var fo = document.createElement('option'); fo.value = fins[fi][0]; fo.textContent = fins[fi][1]; finSel.appendChild(fo);
-        }
-        finSel.onchange = function() {
-          __cfStudioState.finish = finSel.value;
-          if (window.MaterialZoneMixer) {
-            window.MaterialZoneMixer.applyFinish(scene, lobbyShowcase, finSel.value, __cfSelectedColor, __cfSelectedRim);
-            window.MaterialZoneMixer.applyFinish(scene, playerActor, finSel.value, __cfSelectedColor, __cfSelectedRim);
-          }
-          if (window.LobbyInspectorRig) window.LobbyInspectorRig.focusZone('body', __cfIsDriving);
-        };
-        pbrRow.appendChild(finSel);
-
-        var headSel = document.createElement('select');
-        headSel.title = 'Head Socket Gear';
-        headSel.style.cssText = 'background:rgba(2,6,23,0.82);color:#e2e8f0;border:1px solid rgba(255,255,255,0.16);border-radius:7px;padding:3px 6px;font-size:10px;font-weight:700;';
-        [['none','Head: None'],['halo','Head: Halo'],['crown','Head: Crown']].forEach(function(it) {
-          var o = document.createElement('option'); o.value = it[0]; o.textContent = it[1]; headSel.appendChild(o);
-        });
-        headSel.onchange = function() {
-          __cfStudioState.headGear = headSel.value;
-          if (window.ModularAvatarAssembler) {
-            window.ModularAvatarAssembler.attachGear(scene, lobbyShowcase, 'head', headSel.value, __cfSelectedRim);
-            window.ModularAvatarAssembler.attachGear(scene, playerActor, 'head', headSel.value, __cfSelectedRim);
-          }
-          if (window.LobbyInspectorRig) window.LobbyInspectorRig.focusZone('head', __cfIsDriving);
-        };
-        pbrRow.appendChild(headSel);
-
-        var spSel = document.createElement('select');
-        spSel.title = 'Spine Socket Gear';
-        spSel.style.cssText = 'background:rgba(2,6,23,0.82);color:#e2e8f0;border:1px solid rgba(255,255,255,0.16);border-radius:7px;padding:3px 6px;font-size:10px;font-weight:700;';
-        [['none','Back: None'],['wing','Back: Wing'],['cape','Back: Cape'],['jetpack','Back: Jetpack']].forEach(function(it) {
-          var o = document.createElement('option'); o.value = it[0]; o.textContent = it[1]; spSel.appendChild(o);
-        });
-        spSel.onchange = function() {
-          __cfStudioState.spineGear = spSel.value;
-          if (window.ModularAvatarAssembler) {
-            window.ModularAvatarAssembler.attachGear(scene, lobbyShowcase, 'spine', spSel.value, __cfSelectedRim);
-            window.ModularAvatarAssembler.attachGear(scene, playerActor, 'spine', spSel.value, __cfSelectedRim);
-          }
-        };
-        pbrRow.appendChild(spSel);
-        studioDrawer.appendChild(pbrRow);
-
-        // Row D: Private Local Photo / Logo / Save DNA / Record 360° / Export .GLB
-        var toolRow = document.createElement('div');
-        toolRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;justify-content:center;';
-        function mkToolBtn(txt, fn) {
-          var b = document.createElement('button'); b.type = 'button'; b.textContent = txt;
-          b.style.cssText = 'background:rgba(30,41,59,0.92);color:#e2e8f0;border:1px solid rgba(255,255,255,0.16);border-radius:7px;padding:3px 8px;font-size:10px;font-weight:700;cursor:pointer;';
-          b.onclick = fn; toolRow.appendChild(b); return b;
-        }
-        mkToolBtn('Face Photo', function() {
-          if (!window.FaceAndLogoMapper) return;
-          window.FaceAndLogoMapper.openLocalImagePicker(function(dataUrl) {
-            var tgt = lobbyShowcase.head || lobbyShowcase.torso;
-            if (tgt) window.FaceAndLogoMapper.applyFaceTexture(scene, tgt, dataUrl);
-            if (window.LobbyInspectorRig) window.LobbyInspectorRig.focusZone('head', __cfIsDriving);
-          });
-        });
-        mkToolBtn('Logo / Crest', function() {
-          if (!window.FaceAndLogoMapper || !window.DecalProjectorEngine) return;
-          window.FaceAndLogoMapper.openLocalImagePicker(function(dataUrl) {
-            __cfStudioState.logoDataUrl = dataUrl;
-            window.DecalProjectorEngine.applyToActor(scene, lobbyShowcase, { baseHex: __cfSelectedColor, accentHex: __cfSelectedRim, text: __cfStudioState.decalText, number: __cfStudioState.decalNumber, mirror: true, logoDataUrl: dataUrl });
-            window.DecalProjectorEngine.applyToActor(scene, playerActor, { baseHex: __cfSelectedColor, accentHex: __cfSelectedRim, text: __cfStudioState.decalText, number: __cfStudioState.decalNumber, mirror: true, logoDataUrl: dataUrl });
-          });
-        });
-        mkToolBtn('Save DNA', function() {
-          if (!window.SkinDNAStore) return;
-          window.SkinDNAStore.save({ dnaKey: __expectedDnaKey, primary: __cfSelectedColor, rim: __cfSelectedRim, finish: __cfStudioState.finish, headGear: __cfStudioState.headGear, spineGear: __cfStudioState.spineGear, decalText: __cfStudioState.decalText, decalNumber: __cfStudioState.decalNumber });
-        });
-        mkToolBtn('360° Video', function() {
-          if (!window.ShowcaseExporter) return;
-          var cv = engine.getRenderingCanvas ? engine.getRenderingCanvas() : null;
-          var lCam = window.LobbyInspectorRig && window.LobbyInspectorRig.getCamera ? window.LobbyInspectorRig.getCamera() : scene.activeCamera;
-          window.ShowcaseExporter.record360Showcase(cv, lCam, 3000);
-        });
-        mkToolBtn('Export .GLB', function() {
-          if (!window.ShowcaseExporter) return;
-          window.ShowcaseExporter.exportGLB(scene, lobbyShowcase.root, { primary: __cfSelectedColor, rim: __cfSelectedRim, finish: __cfStudioState.finish });
-        });
-        // Row C2: Morph / Stance Sliders & Custom Decal Text / Number
-        var morphRow = document.createElement('div');
-        morphRow.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px;width:100%;font-size:10px;color:#cbd5e1;';
-        function mkSlider(lbl, minV, maxV, initV, onVal) {
-          var wrap = document.createElement('label');
-          wrap.style.cssText = 'display:flex;align-items:center;gap:4px;font-weight:700;';
-          wrap.textContent = lbl;
-          var sl = document.createElement('input');
-          sl.type = 'range'; sl.min = String(minV); sl.max = String(maxV); sl.step = '0.02'; sl.value = String(initV);
-          sl.style.cssText = 'width:62px;accent-color:#38bdf8;';
-          sl.oninput = function() { onVal(Number(sl.value)); };
-          wrap.appendChild(sl); morphRow.appendChild(wrap);
-        }
-        mkSlider('H', 0.85, 1.2, 1.0, function(v) {
-          __cfStudioState.heightScale = v;
-          if (window.ModularAvatarAssembler) {
-            window.ModularAvatarAssembler.setMorph(lobbyShowcase, { heightScale: v, widthScale: __cfStudioState.widthScale });
-            window.ModularAvatarAssembler.setMorph(playerActor, { heightScale: v, widthScale: __cfStudioState.widthScale });
-          }
-        });
-        mkSlider('W', 0.85, 1.22, 1.0, function(v) {
-          __cfStudioState.widthScale = v;
-          if (window.ModularAvatarAssembler) {
-            window.ModularAvatarAssembler.setMorph(lobbyShowcase, { heightScale: __cfStudioState.heightScale, widthScale: v });
-            window.ModularAvatarAssembler.setMorph(playerActor, { heightScale: __cfStudioState.heightScale, widthScale: v });
-          }
-        });
-        var decTxt = document.createElement('input');
-        decTxt.type = 'text'; decTxt.placeholder = 'NAME'; decTxt.maxLength = 12; decTxt.value = __cfStudioState.decalText;
-        decTxt.style.cssText = 'width:70px;background:rgba(2,6,23,0.82);color:#f8fafc;border:1px solid rgba(255,255,255,0.16);border-radius:6px;padding:2px 5px;font-size:10px;';
-        var decNum = document.createElement('input');
-        decNum.type = 'text'; decNum.placeholder = '#'; decNum.maxLength = 3; decNum.value = __cfStudioState.decalNumber;
-        decNum.style.cssText = 'width:34px;background:rgba(2,6,23,0.82);color:#f8fafc;border:1px solid rgba(255,255,255,0.16);border-radius:6px;padding:2px 5px;font-size:10px;text-align:center;';
-        function applyDecalNow() {
-          __cfStudioState.decalText = decTxt.value; __cfStudioState.decalNumber = decNum.value;
-          if (window.DecalProjectorEngine) {
-            window.DecalProjectorEngine.applyToActor(scene, lobbyShowcase, { baseHex: __cfSelectedColor, accentHex: __cfSelectedRim, text: decTxt.value, number: decNum.value, mirror: true, logoDataUrl: __cfStudioState.logoDataUrl });
-            window.DecalProjectorEngine.applyToActor(scene, playerActor, { baseHex: __cfSelectedColor, accentHex: __cfSelectedRim, text: decTxt.value, number: decNum.value, mirror: true, logoDataUrl: __cfStudioState.logoDataUrl });
-          }
-        }
-        decTxt.onchange = applyDecalNow; decNum.onchange = applyDecalNow;
-        morphRow.appendChild(decTxt); morphRow.appendChild(decNum);
-        studioDrawer.appendChild(morphRow);
-
-        studioDrawer.appendChild(toolRow);
-
-        panel.appendChild(botRow);
-        panel.appendChild(studioDrawer);
-        document.body.appendChild(panel);
-      }
+      // Lobby controls owned by unified #screen-start + 32-file Prompt World
       __mountGenreLobbyUI();
 
       // Optimize static world geometry, bake IBL ReflectionProbe, pre-warm shaders,
@@ -3098,10 +2660,6 @@ function buildGuaranteedShowcaseBootstrapJs(bp: CodeBlueprint, arch: GameArchety
       }
       window.__cfActivateMatch = activateMatch;
 
-      document.addEventListener('click', function(ev) {
-        var el = ev.target && ev.target.closest ? ev.target.closest('#btn-play, #cf-btn-play, .btn-play, [data-play-btn], [data-action="play"]') : null;
-        if (el) activateMatch();
-      }, true);
       window.addEventListener('endlock:fsmTransition', function(ev) {
         var st = ev && ev.detail && ev.detail.to;
         if (st === 'ACTIVE_MATCH' || st === 'COUNTDOWN') activateMatch();
