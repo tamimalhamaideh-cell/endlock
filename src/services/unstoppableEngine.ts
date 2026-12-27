@@ -21,7 +21,6 @@ import { ParametricDNAAssetSynthesizer } from '@/services/connectedRulesEngines'
 import { AutonomousASTSelfHealer } from '@/services/pillarThreeFourFiveEngines';
 import { NexusHyperBrainOrchestrator } from '@/services/nexusHyperBrainOrchestrator';
 import {
-  MultiWaveParallelFileDispatcher,
   TitanBuildIntegrityAndRuntimeSentinel,
   runStep06MandatoryGatesAsync,
   type CompilerGenreScope,
@@ -4988,7 +4987,7 @@ export async function runUnstoppablePipeline(
     files['aiBots.js'] = buildFallbackAiBotsJs();
 
     setStage(1, 'done', `Matched ${effectiveVault.name} · routing to 12-file AST vault`);
-    setStage(2, 'running', 'Preparing 12-cartridge MultiWaveParallelFileDispatcher...');
+    setStage(2, 'running', 'Preparing 32-cartridge NexusHyperBrainOrchestrator...');
     setStage(3, 'pending', 'Awaiting Wave 2 PBR, Audio & HUD cartridges...');
     setStage(4, 'pending', 'Awaiting Wave 2 Biomech rigs & controls...');
     setStage(5, 'pending', 'Awaiting Wave 3 Tactical AI & netcode...');
@@ -5226,17 +5225,15 @@ export async function runUnstoppablePipeline(
     files['engine.js'] = hydrateEngineJs(customizedGdd);
     files['index.html'] = buildFallbackIndexHtml(customizedGdd);
 
-    // Dispatch full 12-cartridge 30,000+ line hydration (NEVER leave a single 5k-line stub)
+    // Dispatch full 32-cartridge OPFS hydration via NexusHyperBrainOrchestrator (16-Branch MC -> 500-Mechanic -> 32-Cartridge AST)
     const fastScope: CompilerGenreScope = /football|soccer|stadium|11v11|5v5|arena|match|pitch/.test(prompt.toLowerCase())
       ? 'arena_sports'
       : 'open_world';
     setStage(2, 'running', `Hydrating 32 modular OPFS files (${fastScope === 'open_world' ? '500,000+' : '250,000+'} lines)...`);
-    const mw12Fast = await MultiWaveParallelFileDispatcher.dispatch12FileBuild({
+    const mw12Fast = await NexusHyperBrainOrchestrator.synthesizeWorldAndFiles({
       title: finalCfg.title,
       prompt,
       scope: fastScope,
-      accentHex: finalCfg.accentColor,
-      biome: gameBlueprint.lobbyDiorama || 'neon_city',
     });
     await yieldFrameMs();
     const gateFast = await runStep06MandatoryGatesAsync(
@@ -5254,7 +5251,7 @@ export async function runUnstoppablePipeline(
     setStage(3, 'done', `PBR, Audio & HUD cartridges synced (${gateFast.hudScoreActive ? '#hud-score wired' : 'repaired'})`);
     setStage(4, 'done', 'Biomech rigs, controls & TransformFirewall verified');
     setStage(5, 'done', 'Tactical AI bots & 1000p netcode mesh ready');
-    onLog?.(`🌊 Waves 1–3 · MultiWaveParallelFileDispatcher emitted 32/32 OPFS files (${gateFast.totalLines.toLocaleString()} lines, genome ${mw12Fast.genomeBytes}B, WasmBinaryTablePacker ${(mw12Fast.binaryArenaBytes / 1024).toFixed(1)}KB).`);
+    onLog?.(`🌊 Waves 1–3 · 32CartridgeParallelASTHydrator emitted 32/32 OPFS files (${gateFast.totalLines.toLocaleString()} lines, MC branch ${mw12Fast.genome.monteCarloWinner.label}, genome ${mw12Fast.genomeBytes}B).`);
 
     await yieldFrameMs();
     // Step 06: Dynamic Structural Integrity + 3 Mandatory Gates + Time-Sliced 180-Tick Autonomous Playtest (30 ticks/rAF)
@@ -5826,16 +5823,14 @@ export async function runUnstoppablePipeline(
     2
   );
 
-  // Hydrate all 12 modular full-depth files & run Step 06 3-gate self-healing audit
+  // Hydrate all 32 modular full-depth files via NexusHyperBrainOrchestrator & run Step 06 3-gate self-healing audit
   const fullScope: CompilerGenreScope = /football|soccer|stadium|11v11|5v5|arena|match|pitch/.test(prompt.toLowerCase())
     ? 'arena_sports'
     : 'open_world';
-  const mw12Full = await MultiWaveParallelFileDispatcher.dispatch12FileBuild({
+  const mw12Full = await NexusHyperBrainOrchestrator.synthesizeWorldAndFiles({
     title: gdd.title,
     prompt,
     scope: fullScope,
-    accentHex: gdd.config.accentColor,
-    biome: gdd.genre || 'neon_city',
   });
   await yieldFrameMs();
   const gateFull = await runStep06MandatoryGatesAsync(

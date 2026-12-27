@@ -1688,10 +1688,17 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
       }
       if (B) {
         var __safeIdMat = function() {
-          return (B.Matrix && typeof B.Matrix.Identity === 'function')
+          var mat = (B.Matrix && typeof B.Matrix.Identity === 'function')
             ? B.Matrix.Identity()
             : { m: [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1], clone: function() { return this; } };
+          if (mat && typeof mat.getProjectionMatrix !== 'function') {
+            mat.getProjectionMatrix = function() { return this; };
+          }
+          return mat;
         };
+        if (B.Matrix && B.Matrix.prototype && typeof B.Matrix.prototype.getProjectionMatrix !== 'function') {
+          B.Matrix.prototype.getProjectionMatrix = function() { return this; };
+        }
         if (B.Camera && B.Camera.prototype) {
           if (typeof B.Camera.prototype.getViewMatrix !== 'function') {
             B.Camera.prototype.getViewMatrix = function() { return __safeIdMat(); };
@@ -1704,8 +1711,9 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
           if (typeof B.Scene.prototype.getViewMatrix !== 'function') {
             B.Scene.prototype.getViewMatrix = function() {
               try {
-                if (this.activeCamera && typeof this.activeCamera.getViewMatrix === 'function') {
-                  return this.activeCamera.getViewMatrix();
+                var c = this && this.activeCamera;
+                if (c && typeof c.getViewMatrix === 'function') {
+                  return c.getViewMatrix();
                 }
               } catch (e) {}
               return __safeIdMat();
@@ -1714,8 +1722,9 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
           if (typeof B.Scene.prototype.getProjectionMatrix !== 'function') {
             B.Scene.prototype.getProjectionMatrix = function() {
               try {
-                if (this.activeCamera && typeof this.activeCamera.getProjectionMatrix === 'function') {
-                  return this.activeCamera.getProjectionMatrix();
+                var c = this && this.activeCamera;
+                if (c && typeof c.getProjectionMatrix === 'function') {
+                  return c.getProjectionMatrix();
                 }
               } catch (e) {}
               return __safeIdMat();
@@ -1724,37 +1733,39 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
           if (typeof B.Scene.prototype.getTransformMatrix !== 'function') {
             B.Scene.prototype.getTransformMatrix = function() {
               try {
-                if (this.activeCamera && typeof this.activeCamera.getViewMatrix === 'function') {
-                  return this.activeCamera.getViewMatrix();
+                var c = this && this.activeCamera;
+                if (c && typeof c.getViewMatrix === 'function') {
+                  return c.getViewMatrix();
                 }
               } catch (e) {}
               return __safeIdMat();
             };
           }
         }
+        var __isMatLike = function(obj) {
+          return Boolean(obj && typeof obj === 'object' && ((B.Matrix && obj instanceof B.Matrix) || (obj.m && typeof obj.m.length === 'number' && obj.m.length >= 16)));
+        };
         var __safeProjMatValid = function(obj) {
           if (!obj || typeof obj !== 'object') return false;
+          if (__isMatLike(obj)) return true;
           if (typeof obj.getProjectionMatrix === 'function') return true;
-          if (B.Matrix && obj instanceof B.Matrix) return true;
-          if (obj.m && typeof obj.m.length === 'number' && obj.m.length >= 16) return true;
           return false;
         };
         var __resolveProjMat = function(obj, fb) {
           if (!obj || typeof obj !== 'object') return fb || __safeIdMat();
-          if (B.Matrix && obj instanceof B.Matrix) return obj;
-          if (obj.m && typeof obj.m.length === 'number' && obj.m.length >= 16) return obj;
+          if (__isMatLike(obj)) return obj;
           if (typeof obj.getProjectionMatrix === 'function') {
-            try { var pm = obj.getProjectionMatrix(); if (pm) return pm; } catch (e) {}
+            try { var pm = obj.getProjectionMatrix(); if (__isMatLike(pm)) return pm; } catch (e) {}
           }
           return fb || __safeIdMat();
         };
         var __makeSafeViewport = function(vp) {
           var ok = vp && typeof vp.x === 'number' && typeof vp.y === 'number' && typeof vp.width === 'number' && typeof vp.height === 'number';
           if (typeof B.Viewport === 'function') {
-            if (ok && vp instanceof B.Viewport) return vp;
+            if (ok && vp instanceof B.Viewport && typeof vp.toGlobal === 'function') return vp;
             return ok ? new B.Viewport(vp.x, vp.y, vp.width, vp.height) : new B.Viewport(0, 0, 1, 1);
           }
-          return ok ? vp : { x: 0, y: 0, width: 1, height: 1 };
+          return ok ? vp : { x: 0, y: 0, width: 1, height: 1, toGlobal: function() { return { x: 0, y: 0, width: 1, height: 1 }; } };
         };
         if (B.Vector3 && typeof B.Vector3.Project === 'function' && !B.Vector3.Project.__nexusProjSafe__) {
           var _origVecProj = B.Vector3.Project;
@@ -1764,7 +1775,7 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
               var fallbackTr = null;
               try { fallbackTr = (activeScene && typeof activeScene.getTransformMatrix === 'function') ? activeScene.getTransformMatrix() : null; } catch (e) {}
               var wMat = __safeProjMatValid(world) ? __resolveProjMat(world, __safeIdMat()) : __safeIdMat();
-              var tMat = __safeProjMatValid(transform) ? __resolveProjMat(transform, fallbackTr || __safeIdMat()) : (fallbackTr || __safeIdMat());
+              var tMat = __safeProjMatValid(transform) ? __resolveProjMat(transform, __isMatLike(fallbackTr) ? fallbackTr : __safeIdMat()) : (__isMatLike(fallbackTr) ? fallbackTr : __safeIdMat());
               var vpArg = viewport || (activeScene && activeScene.activeCamera && activeScene.activeCamera.viewport);
               return _origVecProj.call(this, vector, wMat, tMat, __makeSafeViewport(vpArg));
             }
@@ -1782,7 +1793,7 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
               var fallbackTr = null;
               try { fallbackTr = (activeScene && typeof activeScene.getTransformMatrix === 'function') ? activeScene.getTransformMatrix() : null; } catch (e) {}
               var wMat = __safeProjMatValid(world) ? __resolveProjMat(world, __safeIdMat()) : __safeIdMat();
-              var tMat = __safeProjMatValid(transform) ? __resolveProjMat(transform, fallbackTr || __safeIdMat()) : (fallbackTr || __safeIdMat());
+              var tMat = __safeProjMatValid(transform) ? __resolveProjMat(transform, __isMatLike(fallbackTr) ? fallbackTr : __safeIdMat()) : (__isMatLike(fallbackTr) ? fallbackTr : __safeIdMat());
               var vpArg = viewport || (activeScene && activeScene.activeCamera && activeScene.activeCamera.viewport);
               return _origVecProjRef.call(this, vector, wMat, tMat, __makeSafeViewport(vpArg), result);
             }

@@ -54,6 +54,7 @@ import {
   type NamedByokKeyMetadata,
 } from '@/utils/byokVault';
 import { HybridNeuralBrain, WebGPUNeuralBrain } from '@/services/hybridNeuralBrain';
+import { NexusHyperBrainOrchestrator } from '@/services/nexusHyperBrainOrchestrator';
 
 // ---------------------------------------------------------------------------
 // 2-Layer In-Browser Hybrid Neural Brain Client (0 API keys, $0 cost)
@@ -1608,6 +1609,38 @@ async function callServerChatProxySingle(
         callbacks?.onStreamChunk?.(routed.text);
       }
       return { text: routed.text, modelUsed: routed.modelUsed };
+    }
+
+    const lastUserMessage = [...payloadMessages].reverse().find(m => m.role === 'user');
+    const nexusPrompt =
+      typeof lastUserMessage?.content === 'string'
+        ? lastUserMessage.content
+        : Array.isArray(lastUserMessage?.content)
+          ? lastUserMessage.content
+              .map(part =>
+                part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+                  ? (part as { text: string }).text
+                  : ''
+              )
+              .join('\n')
+          : '';
+    if (nexusPrompt.trim()) {
+      const nexusRes = await NexusHyperBrainOrchestrator.generate({
+        prompt: nexusPrompt,
+        enableStudioDebate: purpose === 'plan',
+        timeoutMs: effectiveTimeoutMs,
+      });
+      if (nexusRes.content.trim()) {
+        if (purpose !== 'plan') {
+          callbacks?.onActivity?.({
+            kind: 'model',
+            text: `✨ ${nexusRes.activeEngine}`,
+          });
+          callbacks?.onStepPhase?.('write', 'Synthesized locally...');
+          callbacks?.onStreamChunk?.(nexusRes.content);
+        }
+        return { text: nexusRes.content, modelUsed: nexusRes.model };
+      }
     }
 
     throw new HybridBrainFallbackError('Engaging local CodeForgeEngine synthesis.');

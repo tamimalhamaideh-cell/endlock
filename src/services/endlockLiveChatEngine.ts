@@ -7,15 +7,16 @@
  *      selected via HardwareTierAutoGuard & cached locally in OPFS/WebGPU) — live token streaming.
  *   2. Optional BYOK OpenAI-compatible SSE stream configured in session via SovereignHybridRouter.
  *   3. Local Native Accelerator (Ollama / llama.cpp OpenAI-compatible localhost endpoint if active).
- *   4. Zero-Key Real Streaming LLM Endpoint (`https://text.pollinations.ai/openai` SSE) while WebGPU
- *      weights cache on first visit or on non-WebGPU browsers.
- *   5. Typo-Tolerant Multi-Turn Knowledge & Reasoning Engine (when external endpoints are rate-limited
- *      or offline): full conversation history resolution + fuzzy spell-correction + live Wikipedia
- *      search/suggestion + step-by-step domain reasoning. ZERO canned shallow template strings.
+ *   4. NexusHyperBrainOrchestrator (SpeculativeMultiModelWebGPUCouncil + TransformersV3OnnxSemanticRouter
+ *      + MultiRole4AgentStudioDebate + UniversalBYOKAndLocalOllamaBridge) — 100% zero-login, zero weak public APIs.
+ *   5. Typo-Tolerant Multi-Turn Knowledge & Reasoning Engine (when offline or for encyclopedic lookup):
+ *      full conversation history resolution + fuzzy spell-correction + live Wikipedia search/suggestion
+ *      + step-by-step domain reasoning. ZERO canned shallow template strings.
  */
 
 import type { ConnectedEngineMetrics } from './connectedRulesEngines';
 import { detectHybridLanguage, OPFSDiskVault, type HybridLangCode } from './hybridNeuralBrain';
+import { NexusHyperBrainOrchestrator } from './nexusHyperBrainOrchestrator';
 import { HardwareTierAutoGuard, LocalNativeAcceleratorBridge } from './titanHardwareEvolution5';
 
 export const TITAN_MIND_SYSTEM_PROMPT =
@@ -1230,39 +1231,30 @@ export const EndlockLiveChatEngine = {
       }
     }
 
-    // 4. Instant Zero-Key Real Streaming LLM Endpoint (`https://text.pollinations.ai/openai`)
-    // Runs automatically while OPFS/WebGPU weights finish caching or on non-WebGPU browsers
+    // 4. NexusHyperBrainOrchestrator (WebGPU Council + ONNX Semantic Router + 4-Agent Debate + BYOK/Ollama Bridge)
     if (!opts.signal?.aborted) {
-      for (const pollModel of ['openai', 'openai-fast'] as const) {
-        const pollinationsStream = await streamOpenAICompatibleEndpoint({
-          url: 'https://text.pollinations.ai/openai',
-          body: {
-            model: pollModel,
-            messages: history,
-            stream: true,
-            temperature: ENDLOCK_GENERATION_CONFIG.temperature,
-            top_p: ENDLOCK_GENERATION_CONFIG.top_p,
-            repetition_penalty: ENDLOCK_GENERATION_CONFIG.repetition_penalty,
-            private: true,
-          },
-          timeoutMs: 12000,
-          signal: opts.signal,
-          onToken: opts.onToken,
-        });
-        if (pollinationsStream) {
-          const cleanText = sanitizeAssistantText(pollinationsStream);
-          if (cleanText !== pollinationsStream) opts.onToken?.(cleanText, '');
-          return {
-            text: cleanText,
-            backend: 'zero-key-llm',
-            modelId: `pollinations-${pollModel}`,
-            elapsedMs: Number((nowMs() - t0).toFixed(2)),
-          };
-        }
+      const latestUserTurn = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+      const nexusRes = await NexusHyperBrainOrchestrator.generate({
+        prompt: latestUserTurn,
+        systemPrompt: TITAN_MIND_SYSTEM_PROMPT,
+        temperature: ENDLOCK_GENERATION_CONFIG.temperature,
+        enableStudioDebate: Boolean(opts.deepThink),
+        skipNetwork: false,
+      }).catch(() => null);
+
+      if (nexusRes && nexusRes.content && nexusRes.tier !== 'tier2_onnx_semantic_router') {
+        const cleanText = sanitizeAssistantText(nexusRes.content);
+        const streamed = await emitTokenStream(cleanText, opts.onToken, opts.signal);
+        return {
+          text: streamed,
+          backend: nexusRes.tier === 'tier1_local_ollama' ? 'local-native-llm' : nexusRes.tier === 'tier2_user_byok' ? 'byok-stream' : 'zero-key-llm',
+          modelId: nexusRes.model,
+          elapsedMs: Number((nowMs() - t0).toFixed(2)),
+        };
       }
     }
 
-    // 5. Offline / Rate-Limit Rescue: Multi-Turn Context + Typo-Tolerant Wikipedia/DuckDuckGo Synthesis
+    // 5. Offline / Knowledge Rescue: Multi-Turn Context + Typo-Tolerant Wikipedia/DuckDuckGo Synthesis
     const rescued = await generateOfflineKnowledgeReply(
       history,
       opts.locale,
@@ -1285,7 +1277,7 @@ export const EndlockLiveChatEngine = {
       status: 'online',
       lastActivityAt: liveLastAt,
       opsCount: liveOps,
-      detail: `Primary=@mlc-ai/web-llm (${selectWebLLMModelId()}) + Zero-Key SSE LLM + BYOK · status=${progressState.status}`,
+      detail: `Primary=@mlc-ai/web-llm (${selectWebLLMModelId()}) + NexusHyperBrainOrchestrator + BYOK · status=${progressState.status}`,
     };
   },
 };
