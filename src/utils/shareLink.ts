@@ -166,7 +166,7 @@ function makeShortShareId(appId?: string): string {
   return `${baseSlug}-${rand}`;
 }
 
-export async function publishCloudSnapshotToPuter(input: {
+export async function publishShareSnapshot(input: {
   appId?: string;
   title?: string;
   creationType: CreationType;
@@ -194,35 +194,14 @@ export async function publishCloudSnapshotToPuter(input: {
   };
 
   const payloadJson = JSON.stringify(compact);
-  let cloudSaved = false;
 
-  // Save in local browser cache for instant single-device fallback
+  // Save in local browser cache for instant single-device launch
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(`endlock_share_cache_${shortId}`, payloadJson);
     }
   } catch {
     // ignore storage quota errors
-  }
-
-  // Save in Puter.js KV & FS when Puter SDK is loaded
-  try {
-    const w = window as unknown as {
-      puter?: {
-        kv?: { set?: (k: string, v: string) => Promise<unknown> };
-        fs?: { write?: (path: string, data: string, opts?: Record<string, unknown>) => Promise<unknown> };
-      };
-    };
-    if (w.puter?.kv && typeof w.puter.kv.set === 'function') {
-      await w.puter.kv.set(`endlock_share_${shortId}`, payloadJson);
-      cloudSaved = true;
-    }
-    if (w.puter?.fs && typeof w.puter.fs.write === 'function') {
-      await w.puter.fs.write(`endlock_shares/${shortId}.json`, payloadJson, { createMissingParents: true }).catch(() => {});
-      cloudSaved = true;
-    }
-  } catch {
-    // graceful fallback below
   }
 
   // Save in OPFSDiskVault / IndexedDB viral blueprint cache for $0 edge launches
@@ -234,20 +213,18 @@ export async function publishCloudSnapshotToPuter(input: {
   const regionQuery = input.region ? `&region=${encodeURIComponent(input.region.toUpperCase().slice(0, 10))}` : '';
   let url = `${baseUrl}?${queryKey}=${encodeURIComponent(shortId)}${roomQuery}${regionQuery}`;
 
-  // Layer 2: Serverless LZ-String URL DNA (?play=lz.<dna> / ?app=lz.<dna>) when Puter cloud is inactive or compact DNA fits
-  if (!cloudSaved) {
-    const encoded = await encodeShareParam(input);
-    if (encoded.startsWith('lz.') && encoded.length <= 4500) {
-      url = `${baseUrl}?${queryKey}=${encodeURIComponent(encoded)}${roomQuery}${regionQuery}`;
-    } else if (encoded.length <= 28000) {
-      url = `${baseUrl}?${queryKey}=${encodeURIComponent(shortId)}${roomQuery}${regionQuery}#code=${encoded}`;
-    }
+  // Serverless LZ-String URL DNA (?play=lz.<dna> / ?app=lz.<dna>) — zero login, zero backend
+  const encoded = await encodeShareParam(input);
+  if (encoded.startsWith('lz.') && encoded.length <= 4500) {
+    url = `${baseUrl}?${queryKey}=${encodeURIComponent(encoded)}${roomQuery}${regionQuery}`;
+  } else if (encoded.length <= 28000) {
+    url = `${baseUrl}?${queryKey}=${encodeURIComponent(shortId)}${roomQuery}${regionQuery}#code=${encoded}`;
   }
 
   return {
     url,
     shortId,
-    cloudSaved,
+    cloudSaved: false,
     captions: buildShareSocialCaptions(compact.t || 'Endlock Live App', url, input.creationType),
   };
 }
@@ -293,7 +270,7 @@ export async function buildLiveAppShareUrl(input: {
   room?: string;
   region?: string;
 }): Promise<string> {
-  const res = await publishCloudSnapshotToPuter(input);
+  const res = await publishShareSnapshot(input);
   return res.url;
 }
 
@@ -548,30 +525,13 @@ export async function parseSharedProjectFromLocation(): Promise<SharedAppData | 
       }
     }
   } catch {
-    // fall through to puter.kv / fs
+    // fall through to local cache
   }
 
-  // Try Puter.js KV / FS cloud share first for ?play=<id> or ?app=<id>
+  // Resolve local cache share snapshot for ?play=<id> or ?app=<id>
   try {
-    const w = window as unknown as {
-      puter?: {
-        kv?: { get?: (k: string) => Promise<string | null> };
-        fs?: { read?: (path: string) => Promise<Blob | string> };
-      };
-    };
     let cloudJson: string | null = null;
-    if (w.puter?.kv && typeof w.puter.kv.get === 'function') {
-      const val = await w.puter.kv.get(`endlock_share_${token}`).catch(() => null);
-      if (typeof val === 'string' && val.trim()) cloudJson = val;
-    }
-    if (!cloudJson && w.puter?.fs && typeof w.puter.fs.read === 'function') {
-      const fileData = await w.puter.fs.read(`endlock_shares/${token}.json`).catch(() => null);
-      if (typeof fileData === 'string') cloudJson = fileData;
-      else if (fileData && typeof (fileData as Blob).text === 'function') {
-        cloudJson = await (fileData as Blob).text().catch(() => null);
-      }
-    }
-    if (!cloudJson && typeof localStorage !== 'undefined') {
+    if (typeof localStorage !== 'undefined') {
       cloudJson = localStorage.getItem(`endlock_share_cache_${token}`);
     }
     if (cloudJson) {

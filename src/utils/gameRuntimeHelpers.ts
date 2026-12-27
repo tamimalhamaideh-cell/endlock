@@ -338,7 +338,6 @@ const ZERO_TRUST_SHIELD_RUNTIME_BODY = String.raw`
     'wikidata.org',
     'api.duckduckgo.com',
     'babylonjs.com',
-    'puter.com',
     'jsdelivr.net',
     'unpkg.com',
     'cdnjs.cloudflare.com',

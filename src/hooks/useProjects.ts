@@ -91,9 +91,7 @@ function readLocalProjects(): SavedProject[] {
     const repaired = res.data.map(repairSavedProject);
     // Automatically upgrade legacy unhashed records into signed LZ-compressed ledger format
     if (res.rev === 0 && repaired.length > 0) {
-      const committed = AtomicLedgerAndChecksumGuard.write<SavedProject[]>(LOCAL_PROJECTS_KEY, repaired, {
-        mirrorToPuterKv: true,
-      });
+      const committed = AtomicLedgerAndChecksumGuard.write<SavedProject[]>(LOCAL_PROJECTS_KEY, repaired);
       localProjectsRev = committed.rev;
     }
     return repaired;
@@ -107,7 +105,6 @@ function writeLocalProjects(items: SavedProject[]) {
     const committed = AtomicLedgerAndChecksumGuard.write<SavedProject[]>(LOCAL_PROJECTS_KEY, items, {
       expectedRev: localProjectsRev,
       mergeOnConflict: mergeProjectLists,
-      mirrorToPuterKv: true,
     });
     localProjectsRev = committed.rev;
   } catch {

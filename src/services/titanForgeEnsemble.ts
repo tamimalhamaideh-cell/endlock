@@ -96,11 +96,8 @@ export interface HeadlessDryRunResult {
   nullSafetyVerified?: boolean;
 }
 
-const REASONING_PUTER_MODELS = [''] as const;
-const REASONING_LOCAL_MODEL = 'titan-core-instant';
-
-const CODING_PUTER_MODELS = [''] as const;
-const CODING_LOCAL_MODEL = 'titan-core-instant';
+const REASONING_LOCAL_MODEL = 'nexus-tier1-local';
+const CODING_LOCAL_MODEL = 'nexus-tier1-local';
 
 function stripMarkdownFences(raw: string): string {
   return String(raw || '')
@@ -187,14 +184,12 @@ function extractFirstJsonObject(raw: string): Record<string, unknown> | null {
 
 async function queryTieredModel(params: {
   prompt: string;
-  puterModels: readonly string[];
   localModel: string;
   timeoutMs: number;
   maxTokens: number;
   signal?: AbortSignal;
   skipWarmup?: boolean;
 }): Promise<{ text: string; modelUsed: string } | null> {
-  void params.puterModels;
   void params.localModel;
   void params.timeoutMs;
   void params.maxTokens;
@@ -893,7 +888,6 @@ export const CodeCompileGuard = {
     try {
       const repairedRes = await queryTieredModel({
         prompt: repairPrompt,
-        puterModels: CODING_PUTER_MODELS,
         localModel: CODING_LOCAL_MODEL,
         timeoutMs: 1500,
         maxTokens: 900,
@@ -978,7 +972,6 @@ export const TitanForgeEnsemble = {
 
     const agent1Res = await queryTieredModel({
       prompt: architectPrompt,
-      puterModels: REASONING_PUTER_MODELS,
       localModel: REASONING_LOCAL_MODEL,
       timeoutMs: 4000,
       maxTokens: 650,
@@ -1039,7 +1032,6 @@ export const TitanForgeEnsemble = {
 
     const agent2Res = await queryTieredModel({
       prompt: engineerPrompt,
-      puterModels: CODING_PUTER_MODELS,
       localModel: CODING_LOCAL_MODEL,
       timeoutMs: 6000,
       maxTokens: 750,
@@ -1176,7 +1168,6 @@ export const TitanForgeEnsemble = {
 
     const agent1Res = await queryTieredModel({
       prompt: architectPrompt,
-      puterModels: REASONING_PUTER_MODELS,
       localModel: REASONING_LOCAL_MODEL,
       timeoutMs: 4000,
       maxTokens: 550,
@@ -1239,7 +1230,6 @@ export const TitanForgeEnsemble = {
 
     const agent2Res = await queryTieredModel({
       prompt: engineerPrompt,
-      puterModels: CODING_PUTER_MODELS,
       localModel: CODING_LOCAL_MODEL,
       timeoutMs: 6000,
       maxTokens: 650,
@@ -1341,7 +1331,7 @@ export const TitanForgeEnsemble = {
 
 // ============================================================================
 // HybridFrontierSwarm — Local 2-Layer Specialist Orchestrator (0 API keys)
-// Routes stages across WebGPUNeuralBrain + TitanCore10 + optional Puter guest
+// Routes stages across NexusHyperBrainOrchestrator + WebGPUNeuralBrain + TitanCore10
 // ============================================================================
 
 export type FrontierLaneId = 'story_director' | 'shader_engineer' | 'visual_critic';

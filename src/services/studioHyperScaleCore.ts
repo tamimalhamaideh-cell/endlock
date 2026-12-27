@@ -823,14 +823,11 @@ export const ShardedHubAndVault = {
       shardItems = cached.items;
       fromCache = true;
     } else {
-      // Optional community shard pull from puter.kv when available (zero-login edge cache)
+      // Local-first community shard cache (100% zero-login, zero external SDKs)
       const remoteExtras: PublishedProject[] = [];
       try {
-        const w = typeof window !== 'undefined'
-          ? (window as unknown as { puter?: { kv?: { get?: (k: string) => Promise<string | null> } } })
-          : undefined;
-        if (w?.puter?.kv?.get && shardId !== 'all') {
-          const raw = await w.puter.kv.get(`endlock_hub_shard_${shardId}`).catch(() => null);
+        if (typeof localStorage !== 'undefined' && shardId !== 'all') {
+          const raw = localStorage.getItem(`endlock_hub_shard_${shardId}`);
           if (typeof raw === 'string' && raw.trim().startsWith('[')) {
             const parsed = JSON.parse(raw) as PublishedProject[];
             if (Array.isArray(parsed)) {

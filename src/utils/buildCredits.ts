@@ -369,9 +369,9 @@ export function calculatePromptCost(
   };
 }
 
-export const PUTER_ECONOMY_KV_KEY = 'endlock_economy_v1';
+export const LOCAL_ECONOMY_KEY = 'endlock_economy_v1';
 
-export interface PuterEconomySnapshot {
+export interface LocalEconomySnapshot {
   credits: number;
   lastResetDate: string;
   buildsCount: number;
@@ -384,35 +384,13 @@ export interface PuterEconomySnapshot {
   signature?: string;
 }
 
-interface PuterKvGlobal {
-  auth?: { isSignedIn?: () => boolean };
-  kv?: {
-    get?: (key: string) => Promise<unknown>;
-    set?: (key: string, value: string) => Promise<unknown>;
-  };
-}
-
-function getSignedInPuterKv(): NonNullable<PuterKvGlobal['kv']> | null {
-  try {
-    if (typeof window === 'undefined') return null;
-    const puter = (window as unknown as { puter?: PuterKvGlobal }).puter;
-    if (!puter?.auth?.isSignedIn || puter.auth.isSignedIn() !== true) return null;
-    if (!puter.kv || typeof puter.kv.get !== 'function' || typeof puter.kv.set !== 'function') {
-      return null;
-    }
-    return puter.kv;
-  } catch {
-    return null;
-  }
-}
-
 function clampNonNegInt(value: unknown, max = 1_000_000): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.min(max, Math.floor(n));
 }
 
-function sanitizeEconomySnapshot(raw: unknown): PuterEconomySnapshot | null {
+function sanitizeEconomySnapshot(raw: unknown): LocalEconomySnapshot | null {
   let obj: unknown = raw;
   if (typeof raw === 'string') {
     if (!raw || raw.length > 8192) return null;
@@ -458,15 +436,10 @@ function sanitizeEconomySnapshot(raw: unknown): PuterEconomySnapshot | null {
   };
 }
 
-/**
- * Reads credits & 7-tier creator progression from Puter.js KV strictly when the user is
- * already signed in. Never triggers a sign-in popup or consumes AI tokens.
- */
-export async function syncPuterEconomyRead(): Promise<PuterEconomySnapshot | null> {
-  const kv = getSignedInPuterKv();
-  if (!kv?.get) return null;
+export async function syncLocalEconomyRead(): Promise<LocalEconomySnapshot | null> {
   try {
-    const value = await kv.get(PUTER_ECONOMY_KV_KEY);
+    if (typeof localStorage === 'undefined') return null;
+    const value = localStorage.getItem(LOCAL_ECONOMY_KEY);
     if (value == null) return null;
     return sanitizeEconomySnapshot(value);
   } catch {
@@ -474,17 +447,12 @@ export async function syncPuterEconomyRead(): Promise<PuterEconomySnapshot | nul
   }
 }
 
-/**
- * Writes validated credits & 7-tier creator progression to Puter.js KV strictly when the
- * user is already signed in. Never triggers a sign-in popup or consumes AI tokens.
- */
-export async function syncPuterEconomyWrite(snapshot: PuterEconomySnapshot): Promise<boolean> {
-  const kv = getSignedInPuterKv();
-  if (!kv?.set) return false;
+export async function syncLocalEconomyWrite(snapshot: LocalEconomySnapshot): Promise<boolean> {
   const clean = sanitizeEconomySnapshot(snapshot);
   if (!clean) return false;
   try {
-    await kv.set(PUTER_ECONOMY_KV_KEY, JSON.stringify(clean));
+    if (typeof localStorage === 'undefined') return false;
+    localStorage.setItem(LOCAL_ECONOMY_KEY, JSON.stringify(clean));
     return true;
   } catch {
     return false;

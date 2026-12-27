@@ -215,22 +215,17 @@ export function LandingPage({
 
   useEffect(() => {
     let active = true;
-    (async () => {
-      try {
-        const w = window as unknown as {
-          puter?: { kv?: { get?: (k: string) => Promise<string | null> } };
-        };
-        if (w.puter?.kv && typeof w.puter.kv.get === 'function') {
-          const raw = await w.puter.kv.get('endlock_discover_showcase_v1').catch(() => null);
-          if (active && typeof raw === 'string' && raw.trim()) {
-            const parsed = JSON.parse(raw) as PublishedProject[];
-            if (Array.isArray(parsed)) setKvCommunityBuilds(parsed.slice(0, 6));
-          }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem('endlock_discover_showcase_v1');
+        if (active && typeof raw === 'string' && raw.trim()) {
+          const parsed = JSON.parse(raw) as PublishedProject[];
+          if (Array.isArray(parsed)) setKvCommunityBuilds(parsed.slice(0, 6));
         }
-      } catch {
-        // ignore Puter KV offline state
       }
-    })();
+    } catch {
+      // ignore local storage errors
+    }
     return () => { active = false; };
   }, []);
 

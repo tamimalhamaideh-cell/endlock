@@ -517,7 +517,6 @@ export const AtomicLedgerAndChecksumGuard = {
     options?: {
       expectedRev?: number;
       mergeOnConflict?: (remoteData: T, localData: T) => T;
-      mirrorToPuterKv?: boolean;
     }
   ): AtomicWriteResult<T> {
     let finalData = nextValue;
@@ -568,19 +567,6 @@ export const AtomicLedgerAndChecksumGuard = {
         }
       } else {
         ok = false;
-      }
-    }
-
-    if (options?.mirrorToPuterKv !== false && typeof window !== 'undefined') {
-      try {
-        const w = window as unknown as {
-          puter?: { kv?: { set?: (k: string, v: string) => Promise<unknown> | void } };
-        };
-        if (w.puter?.kv && typeof w.puter.kv.set === 'function') {
-          void Promise.resolve(w.puter.kv.set(storageKey, serializedEnv)).catch(() => {});
-        }
-      } catch {
-        // Ignore Puter KV availability errors
       }
     }
 

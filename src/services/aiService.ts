@@ -101,7 +101,7 @@ export const APP_KERNEL_FORCE_MULTIPLIER_PROMPT = [
   'PRE-BUNDLED ENTERPRISEAPPKERNEL FORCE MULTIPLIER (5x-10x Token Efficiency):',
   'Output ONLY a compact APP_RECIPE.json (~50 lines) + short custom rules.js (<=100 lines).',
   'DO NOT rewrite router, auth, charts, or UI shell—wire directly to EnterpriseAppKernel:',
-  '- 8 App Atoms: authVaultAtom (Puter RBAC), dataStoreAtom (puter.kv + IndexedDB), commerceAtom (Lemon Squeezy / Moyasar Checkout), analyticsAtom (KPI + jsPDF/SheetJS Excel), aiWorkflowAtom (automations), socialLiveAtom (Trystero/Gun Live Chat), bookingAtom (calendar), mediaDocAtom (Media/Kanban)',
+  '- 8 App Atoms: authVaultAtom (Local RBAC), dataStoreAtom (OPFS + IndexedDB), commerceAtom (Lemon Squeezy / Moyasar Checkout), analyticsAtom (KPI + jsPDF/SheetJS Excel), aiWorkflowAtom (automations), socialLiveAtom (Trystero/Gun Live Chat), bookingAtom (calendar), mediaDocAtom (Media/Kanban)',
   '- App Stage 3 (Reactive State, Optimistic UI & Sync): window.AppReactiveStore (entities[table][id], live search/filter/sort), window.AppOptimisticEngine (0ms mutation + 5s bilingual Undo toast + rollback), window.AppOfflineQueue (drafts + offline mutations), window.AppLiveSyncBus (BroadcastChannel + adapter pub/sub).',
   '- App Stage 4 (Checkout, Automations & Docs): window.AppLedgerMath (exact integer 15% KSA VAT), window.AppWorkflowFSM, window.AppCheckoutEngine (Mada/Apple Pay Moyasar, Lemon Squeezy/Stripe, COD, idempotency keys, webhook sim), window.AppAutomationEngine (declarative JSON triggers: onOrderPaid, onStockBelow(5), onBookingConfirmed), window.AppDocumentEngine (bilingual Tax Invoice + QR + UTF-8 BOM CSV), window.AppTenantGuard (strict tenantId isolation).',
   '- App Stage 5 (Zero-Trust Security, Integrity & Audit): window.AppXSSShield (input/URL/DOM/upload sanitizer), window.AppRBACEngine (closed-memory role matrix), window.AppIntegrityVault (SHA-256 signing + canonical price anti-tampering + role escalation block), window.AppRateGuard (sliding-window limiter), window.AppAuditLog (hash-chained audit trail + Staff PII masking).',
@@ -346,13 +346,6 @@ export function sanitizeClientErrorMessage(
     match => maskUserEmail(match) || '[email]'
   );
   cleaned = cleaned.replace(/\s+/g, ' ').trim();
-  if (
-    cleaned &&
-    (isPuterFundingOrBalanceError(cleaned) ||
-      (/puter(?:\.js|\.ai)?/i.test(cleaned) && isPuterQuotaOrRateError(cleaned)))
-  ) {
-    return 'Switching to a backup AI model. Please try again in a moment.';
-  }
   return cleaned ? cleaned.slice(0, 260) : fallback;
 }
 
@@ -396,32 +389,7 @@ export function isTransientRateLimitError(msg: string): boolean {
   );
 }
 
-export function isPuterFundingOrBalanceError(msg: string): boolean {
-  return /low[\s_-]*balance|funding|please[\s_-]*upgrade|\bupgrade\b|insufficient|out[\s_-]*of[\s_-]*(?:credit|fund|token|balance)|not[\s_-]*enough[\s_-]*(?:credit|fund|balance)|payment[\s_-]*required|\b402\b|no[\s_-]*funds|add[\s_-]*funds|top[\s_-]*up|account[\s_-]*balance|billing/i.test(
-    msg
-  );
-}
-
-export function isPuterQuotaOrRateError(msg: string): boolean {
-  return (
-    isPuterFundingOrBalanceError(msg) ||
-    isTransientRateLimitError(msg) ||
-    /daily[\s_-]*(?:free[\s_-]*)?(?:quota|limit)|quota[\s_-]*(?:exceeded|exhausted|reached)|usage[\s_-]*limit|limit[\s_-]*reached|free[\s_-]*tier[\s_-]*limit/i.test(
-      msg
-    )
-  );
-}
-
-export function isPuterAccountWideQuotaError(msg: string): boolean {
-  return /daily[\s_-]*(?:free[\s_-]*)?(?:quota|limit)|account[\s_-]*(?:balance|limit|quota)|low[\s_-]*balance|please[\s_-]*upgrade|funding[\s_-]*required|no[\s_-]*funds|add[\s_-]*funds|usage[\s_-]*limit[\s_-]*reached/i.test(
-    msg
-  );
-}
-
 export function isCreditOrQuotaError(msg: string): boolean {
-  if (/puter(?:\.js|\.ai)?/i.test(msg)) {
-    return false;
-  }
   if (/low[\s_-]*balance|please[\s_-]*upgrade|add[\s_-]*funds|funding[\s_-]*required/i.test(msg)) {
     return false;
   }
@@ -550,165 +518,6 @@ export async function writeLocalIdbValue(key: string, value: string): Promise<vo
       resolve();
     }
   });
-}
-
-// ---------------------------------------------------------------------------
-// Puter.js Overlay DOM Guard & On-Demand Hosting Publisher (0 AI Tokens)
-// ---------------------------------------------------------------------------
-
-const PUTER_USAGE_OVERLAY_RE =
-  /out of usage|usage limit|low balance|out of credits|upgrade your|upgrade plan|quota exceeded|insufficient balance|add funds/i;
-
-export function setPuterUserActionActive(active: boolean): void {
-  if (typeof window === 'undefined') return;
-  (window as unknown as { __ENDLOCK_PUTER_USER_ACTION__?: boolean }).__ENDLOCK_PUTER_USER_ACTION__ = active;
-}
-
-/**
- * Immediately removes any Puter.js 'Out of Usage' / 'Upgrade' overlay if Puter's script
- * ever injects one into the document outside #root.
- */
-export function installPuterOverlayGuard(): () => void {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return () => {};
-  }
-
-  const shouldRemoveNode = (node: Element): boolean => {
-    const root = document.getElementById('root');
-    if (root && (node === root || root.contains(node))) return false;
-    const tag = node.tagName.toLowerCase();
-    if (tag === 'html' || tag === 'head' || tag === 'body' || tag === 'script' || tag === 'style' || tag === 'link') {
-      return false;
-    }
-
-    const userActionActive = Boolean(
-      (window as unknown as { __ENDLOCK_PUTER_USER_ACTION__?: boolean }).__ENDLOCK_PUTER_USER_ACTION__
-    );
-    const idAndClass = `${node.id || ''} ${typeof node.className === 'string' ? node.className : ''}`;
-    const srcAttr = node.getAttribute('src') || '';
-    const isPuterTagged =
-      /puter/i.test(tag) ||
-      /puter/i.test(idAndClass) ||
-      /puter\.com/i.test(srcAttr) ||
-      Boolean(node.querySelector?.('iframe[src*="puter.com"], [class*="puter"], [id*="puter"]'));
-
-    if (!isPuterTagged) {
-      const style = window.getComputedStyle(node);
-      if (style.position !== 'fixed') return false;
-      const text = `${node.textContent || ''} ${node.shadowRoot?.textContent || ''}`;
-      return /puter/i.test(text) && PUTER_USAGE_OVERLAY_RE.test(text);
-    }
-
-    const text = `${node.textContent || ''} ${node.shadowRoot?.textContent || ''}`;
-    if (PUTER_USAGE_OVERLAY_RE.test(text)) return true;
-    // Remove unsolicited Puter modal/iframe overlays when user did NOT click Cloud Sync / Publish
-    if (!userActionActive && (tag === 'iframe' || /modal|dialog|overlay|popup|backdrop/i.test(idAndClass))) {
-      return true;
-    }
-    return false;
-  };
-
-  const sweep = () => {
-    try {
-      const body = document.body;
-      if (!body) return;
-      let removed = false;
-      for (const child of Array.from(body.children)) {
-        if (shouldRemoveNode(child)) {
-          child.remove();
-          removed = true;
-        }
-      }
-      for (const el of Array.from(document.querySelectorAll('iframe[src*="puter.com"], [id*="puter"], [class*="puter-dialog"], [class*="puter-modal"], [class*="puter-overlay"]'))) {
-        if (shouldRemoveNode(el)) {
-          el.remove();
-          removed = true;
-        }
-      }
-      if (removed && document.body.style.overflow === 'hidden') {
-        document.body.style.overflow = '';
-      }
-    } catch {
-      // ignore DOM sweep errors
-    }
-  };
-
-  sweep();
-  const observer = new MutationObserver(mutations => {
-    const root = document.getElementById('root');
-    const hasExternalAddition = mutations.some(m => {
-      if (m.addedNodes.length === 0) return false;
-      if (!root) return true;
-      return !(m.target === root || root.contains(m.target));
-    });
-    if (hasExternalAddition) sweep();
-  });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
-  return () => observer.disconnect();
-}
-
-/**
- * Puter.js Outer-Shell Live Hosting Publisher (0 AI Tokens):
- * Writes the built single-file app/game HTML to puter.fs and publishes a live shareable URL via puter.hosting.create.
- * Invoked ONLY when the user explicitly clicks Host Live / Publish.
- */
-export async function publishProjectToPuterHosting(
-  html: string,
-  slugHint = 'endlock-project'
-): Promise<{ ok: boolean; url?: string; error?: string; mode: 'puter-hosting' | 'unavailable' }> {
-  if (typeof window === 'undefined') {
-    return { ok: false, mode: 'unavailable', error: 'Hosting requires a browser session.' };
-  }
-  const puter = (window as unknown as {
-    puter?: {
-      auth?: { isSignedIn?: () => boolean; signIn?: () => Promise<unknown> };
-      fs?: {
-        mkdir?: (path: string, opts?: { createMissingParents?: boolean }) => Promise<unknown>;
-        write?: (path: string, data: string, opts?: { createMissingParents?: boolean }) => Promise<unknown>;
-      };
-      hosting?: {
-        create?: (subdomain: string, dirPath: string) => Promise<{ subdomain?: string; url?: string }>;
-      };
-    };
-  }).puter;
-
-  if (!puter?.fs?.write || !puter?.hosting?.create) {
-    return {
-      ok: false,
-      mode: 'unavailable',
-      error: 'Connect Puter.js Cloud Sync first to publish live shareable URLs via puter.hosting.',
-    };
-  }
-
-  setPuterUserActionActive(true);
-  try {
-    if (puter.auth?.isSignedIn && !puter.auth.isSignedIn() && puter.auth.signIn) {
-      await puter.auth.signIn();
-    }
-    const cleanSlug = slugHint
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 28) || 'endlock-app';
-    const subdomain = `${cleanSlug}-${Math.random().toString(36).slice(2, 7)}`;
-    const dirPath = `/endlock-hosted/${subdomain}`;
-    if (puter.fs.mkdir) {
-      await puter.fs.mkdir(dirPath, { createMissingParents: true }).catch(() => {});
-    }
-    await puter.fs.write(`${dirPath}/index.html`, html, { createMissingParents: true });
-    const site = await puter.hosting.create(subdomain, dirPath);
-    const liveUrl =
-      site?.url || (site?.subdomain ? `https://${site.subdomain}.puter.site` : `https://${subdomain}.puter.site`);
-    return { ok: true, mode: 'puter-hosting', url: liveUrl };
-  } catch (err) {
-    return {
-      ok: false,
-      mode: 'puter-hosting',
-      error: err instanceof Error ? err.message : 'Could not publish via Puter Hosting.',
-    };
-  } finally {
-    setPuterUserActionActive(false);
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1613,7 +1422,7 @@ async function callOpenAiByokSingle(
 }
 
 // ---------------------------------------------------------------------------
-// Real Email Validation (Shared with Mandatory Puter.js Creator Gate)
+// Real Email Validation
 // ---------------------------------------------------------------------------
 
 const BLOCKED_EMAIL_DOMAINS = new Set([
@@ -1676,38 +1485,8 @@ export function isValidRealEmail(raw: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Primary Puter.js AI Adapter (Zero-Key Browser Session)
+// Unified AI Router (NexusHyperBrainOrchestrator — 3-Tier Zero-Login Brain)
 // ---------------------------------------------------------------------------
-
-export interface PuterAiModelCosts {
-  input_tokens?: number | string | null;
-  output_tokens?: number | string | null;
-  prompt?: number | string | null;
-  completion?: number | string | null;
-  [key: string]: unknown;
-}
-
-export interface PuterAiModel {
-  id?: string;
-  name?: string;
-  model?: string;
-  provider?: string;
-  costs?: PuterAiModelCosts | null;
-  cost?: PuterAiModelCosts | null;
-  pricing?: PuterAiModelCosts | null;
-  free?: boolean;
-  is_free?: boolean;
-  [key: string]: unknown;
-}
-
-interface PuterAiWindow {
-  puter?: {
-    ai?: {
-      chat?: (input: unknown, options?: unknown) => Promise<unknown> | unknown;
-      listModels?: (provider?: string) => Promise<unknown> | unknown;
-    };
-  };
-}
 
 export interface CloudflareWaterfallRoute {
   provider: 'auto' | 'local' | 'google';
@@ -1716,214 +1495,6 @@ export interface CloudflareWaterfallRoute {
 }
 
 export const CLOUDFLARE_FREE_WATERFALL_ROUTES: readonly CloudflareWaterfallRoute[] = [];
-
-const PRIORITY_FREE_PUTER_MODELS: readonly string[] = [];
-
-const SAFE_PUTER_FREE_FALLBACK_MODELS: readonly string[] = [''];
-
-// Explicitly block paid flagship keywords unconditionally (even if catalog omits costs).
-const ALWAYS_BLOCKED_PAID_PUTER_MODEL_RE =
-  /(?:^|[\s/:._-])(opus|sonnet|pro|carbon|astra|o1|o3|gpt-5|gpt-6)(?:$|[\s/:._-])/i;
-
-const PAID_UNLESS_FREE_PUTER_MODEL_RE =
-  /claude-sonnet|claude-haiku|claude-3\.|claude-4|claude-5|\bgpt-6\b|gpt-6\.|gpt-5|gpt-4o|gpt-4\.1|\bgpt-4-|\bo1(?:[-/]|$)|\bo3(?:[-/]|$)|\bo4(?:[-/]|$)|gemini-4-pro|gemini-4-hydrogen|gemini-3-pro|gemini-2\.5-pro|grok-3|grok-4|mistral-large|sonar-pro|sonar-reasoning|command-r-plus/i;
-
-const NON_CHAT_PUTER_MODEL_RE =
-  /dall-e|imagen|sora|\bveo\b|midjourney|whisper|\btts-|embedding|moderation|realtime|audio-preview|\bflux\b|stable-diffusion|recraft|elevenlabs|musicgen|lyria|kling|runway|seedance|text-to-speech|speech-to-text|transcribe/i;
-
-const PUTER_MODELS_CACHE_TTL_MS = 15 * 60 * 1000;
-const PUTER_LIST_MODELS_TIMEOUT_MS = 5000;
-const MAX_PUTER_FREE_ATTEMPTS = 4;
-
-let cachedFreePuterModels: string[] | null = null;
-let cachedFreePuterModelsAt = 0;
-let puterModelsInFlight: Promise<string[]> | null = null;
-let puterAccountCooldownUntil = 0;
-const puterExhaustedModelUntil = new Map<string, number>();
-
-function isZeroOrUnsetTokenCost(val: unknown): boolean {
-  if (val === undefined || val === null || val === '') return true;
-  if (typeof val === 'number') return Number.isFinite(val) && val <= 0;
-  if (typeof val === 'string') {
-    const trimmed = val.trim();
-    if (!trimmed) return true;
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) && parsed <= 0;
-  }
-  return false;
-}
-
-function hasExplicitZeroTokenCosts(model: PuterAiModel): boolean {
-  const costs = model.costs ?? model.cost;
-  if (costs && typeof costs === 'object') {
-    const hasIn = costs.input_tokens !== undefined && costs.input_tokens !== null && costs.input_tokens !== '';
-    const hasOut = costs.output_tokens !== undefined && costs.output_tokens !== null && costs.output_tokens !== '';
-    if (hasIn && hasOut && isZeroOrUnsetTokenCost(costs.input_tokens) && isZeroOrUnsetTokenCost(costs.output_tokens)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function extractPuterModelId(model: PuterAiModel): string {
-  if (typeof model?.id === 'string' && model.id.trim()) return model.id.trim();
-  if (typeof model?.model === 'string' && model.model.trim()) return model.model.trim();
-  return '';
-}
-
-export function isStrictlyFreePuterModel(model: PuterAiModel): boolean {
-  const rawId = extractPuterModelId(model);
-  if (!rawId) return false;
-  const lower = rawId.toLowerCase();
-
-  if (NON_CHAT_PUTER_MODEL_RE.test(lower)) return false;
-  if (ALWAYS_BLOCKED_PAID_PUTER_MODEL_RE.test(lower)) return false;
-
-  const hasFreeSuffix = lower.endsWith(':free');
-  if (!hasFreeSuffix && PAID_UNLESS_FREE_PUTER_MODEL_RE.test(lower)) {
-    return false;
-  }
-
-  const costs = model.costs ?? model.cost ?? null;
-  if (costs && typeof costs === 'object') {
-    if (!isZeroOrUnsetTokenCost(costs.input_tokens) || !isZeroOrUnsetTokenCost(costs.output_tokens)) {
-      return false;
-    }
-  }
-
-  const pricing = model.pricing ?? null;
-  if (pricing && typeof pricing === 'object') {
-    if (!isZeroOrUnsetTokenCost(pricing.prompt) || !isZeroOrUnsetTokenCost(pricing.completion)) {
-      return false;
-    }
-  }
-
-  if (hasFreeSuffix) return true;
-  const inputCost = Number(model.costs?.input_tokens ?? model.cost?.input_tokens ?? 0);
-  const outputCost = Number(model.costs?.output_tokens ?? model.cost?.output_tokens ?? 0);
-  return Number.isFinite(inputCost) && inputCost === 0 && Number.isFinite(outputCost) && outputCost === 0;
-}
-
-function scoreFreePuterModel(model: PuterAiModel): number {
-  const rawId = extractPuterModelId(model).toLowerCase();
-  const hasFreeSuffix = rawId.endsWith(':free');
-  const normalized = rawId.replace(/:free$/, '');
-  let score = 0;
-
-  // 1) Top priority: newest 2026 fast/free flagship models
-  for (let i = 0; i < PRIORITY_FREE_PUTER_MODELS.length; i++) {
-    const target = PRIORITY_FREE_PUTER_MODELS[i];
-    if (normalized === target) {
-      score = Math.max(score, 10_000 - i * 500 + (hasFreeSuffix ? 150 : 0));
-      break;
-    }
-    if (normalized.startsWith(`${target}-`) || normalized.startsWith(`${target}@`)) {
-      score = Math.max(score, 9_700 - i * 500 + (hasFreeSuffix ? 150 : 0));
-    }
-  }
-
-  // 2) Rank strictly free live catalog entries without hard-coding stale model IDs
-  if (score === 0) {
-    if (hasFreeSuffix) score += 2_000;
-    else if (hasExplicitZeroTokenCosts(model)) score += 1_200;
-    else score += 100;
-    if (/(?:coder|flash|instruct|mini)/i.test(normalized)) score += 250;
-  }
-
-  if (hasExplicitZeroTokenCosts(model)) score += 100;
-  if (/(?:flash|coder|instruct|maverick|scout)/i.test(normalized)) score += 40;
-  if (/(?:-1b|-2b|-3b|-4b|nano|micro|guard|shield)/i.test(normalized)) score -= 400;
-  return score;
-}
-
-export function rankFreePuterModels(rawModels: unknown): string[] {
-  const items: PuterAiModel[] = Array.isArray(rawModels)
-    ? (rawModels as PuterAiModel[])
-    : rawModels && typeof rawModels === 'object'
-      ? Array.isArray((rawModels as { models?: unknown }).models)
-        ? ((rawModels as { models: PuterAiModel[] }).models)
-        : Array.isArray((rawModels as { data?: unknown }).data)
-          ? ((rawModels as { data: PuterAiModel[] }).data)
-          : []
-      : [];
-
-  const bestById = new Map<string, number>();
-  for (const item of items) {
-    if (!item || typeof item !== 'object') continue;
-    if (!isStrictlyFreePuterModel(item)) continue;
-    const id = extractPuterModelId(item);
-    const sc = scoreFreePuterModel(item);
-    const prev = bestById.get(id);
-    if (prev === undefined || sc > prev) {
-      bestById.set(id, sc);
-    }
-  }
-
-  return [...bestById.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([id]) => id);
-}
-
-export function isPuterAccountTemporarilyExhausted(): boolean {
-  return Date.now() < puterAccountCooldownUntil;
-}
-
-export function markPuterAccountTemporarilyExhausted(cooldownMs = 5 * 60 * 1000): void {
-  puterAccountCooldownUntil = Math.max(puterAccountCooldownUntil, Date.now() + cooldownMs);
-}
-
-export function isPuterModelTemporarilyExhausted(modelId: string): boolean {
-  const until = puterExhaustedModelUntil.get(modelId);
-  if (!until) return false;
-  if (Date.now() >= until) {
-    puterExhaustedModelUntil.delete(modelId);
-    return false;
-  }
-  return true;
-}
-
-export function markPuterModelTemporarilyExhausted(modelId: string, cooldownMs = 15 * 60 * 1000): void {
-  if (!modelId) return;
-  puterExhaustedModelUntil.set(modelId, Date.now() + cooldownMs);
-}
-
-export function getCachedFreePuterModels(): string[] {
-  return cachedFreePuterModels ? [...cachedFreePuterModels] : [];
-}
-
-export async function discoverFreePuterModels(options?: {
-  forceRefresh?: boolean;
-  signal?: AbortSignal;
-}): Promise<string[]> {
-  // Puter AI model discovery removed completely — Studio relies strictly on the local 2-Layer Hybrid Brain.
-  void options;
-  return [];
-}
-
-export function extractPuterErrorDetail(val: unknown): string {
-  if (!val) return '';
-  if (typeof val === 'string') return val;
-  if (val instanceof Error) return val.message || String(val);
-  if (typeof val === 'object') {
-    const rec = val as Record<string, unknown>;
-    if (typeof rec.error === 'string' && rec.error.trim()) return rec.error;
-    if (rec.error && typeof rec.error === 'object') {
-      const errObj = rec.error as Record<string, unknown>;
-      const nested = errObj.message ?? errObj.msg ?? errObj.code ?? errObj.delegate;
-      if (typeof nested === 'string' && nested.trim()) return nested;
-    }
-    if (rec.success === false) {
-      const reason = rec.message ?? rec.msg ?? rec.code;
-      if (typeof reason === 'string' && reason.trim()) return reason;
-    }
-    if (typeof rec.message === 'string' && isPuterQuotaOrRateError(rec.message)) {
-      return rec.message;
-    }
-  }
-  return '';
-}
-
-// Startup Puter.js auto-discovery removed so Puter.js never auto-initializes on page load.
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(new GenerationCancelledError());
@@ -1943,10 +1514,6 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-// ---------------------------------------------------------------------------
-// Unified AI Router (2-Layer In-Browser Hybrid Brain)
-// ---------------------------------------------------------------------------
-
 export async function callUnifiedAiPrompt(
   systemPrompt: string,
   userPrompt: string,
@@ -1955,7 +1522,6 @@ export async function callUnifiedAiPrompt(
     timeoutMs?: number;
     purpose?: ChatPurpose;
     signal?: AbortSignal;
-    skipPuter?: boolean;
     preferByokBackup?: boolean;
   }
 ): Promise<{ text: string; modelUsed?: string }> {
@@ -1971,7 +1537,6 @@ export async function callUnifiedAiPrompt(
     options?.purpose ?? 'build',
     options?.signal ? { signal: options.signal } : undefined,
     {
-      skipPuter: options?.skipPuter,
       preferByokBackup: options?.preferByokBackup,
     }
   );
@@ -1983,15 +1548,15 @@ async function callServerChatProxySingle(
   timeoutMs: number,
   purpose: ChatPurpose,
   callbacks?: AiRequestCallbacks,
-  routing?: { skipPuter?: boolean; preferByokBackup?: boolean }
+  routing?: { preferByokBackup?: boolean }
 ): Promise<{ text: string; modelUsed?: string }> {
   const parentSignal = callbacks?.signal;
   throwIfAborted(parentSignal);
 
-  // 100% Key-Free 2-Layer In-Browser Hybrid AI Router via window.ZeroKeyBrainRouter:
-  // Layer A: Embedded WebGPU Neural Brain (OPFSDiskVault-cached)
-  // Layer B: 10-Engine Titan Core (< 50ms instant execution across 11 languages)
-  void routing?.skipPuter;
+  // 100% Login-Free, Token-Free 3-Tier Router via NexusHyperBrainOrchestrator:
+  // Tier 1: Local WebGPU Frontier Engine (OPFSDiskVault-cached)
+  // Tier 2: Keyless Multi-Provider Serverless Waterfall (+ optional BYOK)
+  // Tier 3: OmniPromptDNAExtractor + 32-File AST Synthesizer
   void routing?.preferByokBackup;
   void callGeminiByokSingle;
   void callOpenAiByokSingle;
@@ -3355,7 +2920,7 @@ PLAN-FIRST CHECKLIST & CRITICAL OUTPUT FORMAT:
 
 CRITICAL LENGTH & COMPLETENESS RULES:
 - Keep total generated code under 450 lines. Be concise, modular, and NEVER write placeholder data arrays or repetitive boilerplate.
-- Rely on pre-loaded helpers (EnterpriseAppKernel — with .payment, .security, .workflow, and .docs — ExternalWidgetHelper, ServerlessCloudKernel, ZeroTrustShield, plus AppDesignHelper, SafePaymentHelper, AppSafetyHelper, AppProHelper, BusinessHelper, AIToolHelper, CommerceHelper, ProductivityHelper, CommunityHelper, UIHelper, AppHelper, DataHelper, SpriteGenHelper, CloudMultiplayerHelper, PeerHelper, FileHelper, EndlockAI) instead of writing custom CSS modals, sidebars, Bento grids, Kanban drag-drop, cart drawers, markdown parsers, or boilerplate from scratch. Use \`EnterpriseAppKernel\` for zero-key auth/KV DB/charts/tables plus its 4 enterprise engines: \`.payment\` (external Stripe/PayPal/Mada/STC Pay/Apple Pay links, wallet, escrow ledger & parent/admin approval — NEVER raw credit card/CVV inputs), \`.security\` (RBAC roles Admin/Moderator/Seller/Member, XSS sanitizer, validators, rate limiter & tamper-proof audit log), \`.workflow\` (Trigger -> Condition -> Action automations & Ask AI Co-Pilot powered by Puter AI), and \`.docs\` (branded jsPDF invoices/reports, SheetJS Excel/CSV import/export & offline sync queue). Use \`ExternalWidgetHelper\` (maps, YouTube/Vimeo/Spotify/SoundCloud, charts, CodePen/Figma embeds) and \`ServerlessCloudKernel\` (Trystero WebRTC rooms + Gun.js/SEA signed leaderboards & votes with localStorage fallback) whenever embeds or serverless multiplayer/voting are requested. Never access \`document.cookie\`, \`window.parent\`, or \`window.top\` (blocked by Zero-Trust Shield). Pair with \`AppDesignHelper\`, \`AppSafetyHelper\`, and \`AppProHelper\` on EVERY web/SaaS app, and use \`SafePaymentHelper\` / \`EnterpriseAppKernel.payment\` on any store, booking, or SaaS app. Use \`window.SpriteGenHelper.generateSprite(prompt)\` for crisp $0 custom app logos/illustrations/avatars, and \`window.CloudMultiplayerHelper.submitScore(gameId, name, score)\` / \`getLeaderboard(gameId, 10)\` / \`joinRoom(roomCode, onSync)\` whenever a global leaderboard or live shared room is requested.
+- Rely on pre-loaded helpers (EnterpriseAppKernel — with .payment, .security, .workflow, and .docs — ExternalWidgetHelper, ServerlessCloudKernel, ZeroTrustShield, plus AppDesignHelper, SafePaymentHelper, AppSafetyHelper, AppProHelper, BusinessHelper, AIToolHelper, CommerceHelper, ProductivityHelper, CommunityHelper, UIHelper, AppHelper, DataHelper, SpriteGenHelper, CloudMultiplayerHelper, PeerHelper, FileHelper, EndlockAI) instead of writing custom CSS modals, sidebars, Bento grids, Kanban drag-drop, cart drawers, markdown parsers, or boilerplate from scratch. Use \`EnterpriseAppKernel\` for zero-key auth/KV DB/charts/tables plus its 4 enterprise engines: \`.payment\` (external Stripe/PayPal/Mada/STC Pay/Apple Pay links, wallet, escrow ledger & parent/admin approval — NEVER raw credit card/CVV inputs), \`.security\` (RBAC roles Admin/Moderator/Seller/Member, XSS sanitizer, validators, rate limiter & tamper-proof audit log), \`.workflow\` (Trigger -> Condition -> Action automations & Ask AI Co-Pilot powered by NexusHyperBrainOrchestrator), and \`.docs\` (branded jsPDF invoices/reports, SheetJS Excel/CSV import/export & offline sync queue). Use \`ExternalWidgetHelper\` (maps, YouTube/Vimeo/Spotify/SoundCloud, charts, CodePen/Figma embeds) and \`ServerlessCloudKernel\` (Trystero WebRTC rooms + Gun.js/SEA signed leaderboards & votes with localStorage fallback) whenever embeds or serverless multiplayer/voting are requested. Never access \`document.cookie\`, \`window.parent\`, or \`window.top\` (blocked by Zero-Trust Shield). Pair with \`AppDesignHelper\`, \`AppSafetyHelper\`, and \`AppProHelper\` on EVERY web/SaaS app, and use \`SafePaymentHelper\` / \`EnterpriseAppKernel.payment\` on any store, booking, or SaaS app. Use \`window.SpriteGenHelper.generateSprite(prompt)\` for crisp $0 custom app logos/illustrations/avatars, and \`window.CloudMultiplayerHelper.submitScore(gameId, name, score)\` / \`getLeaderboard(gameId, 10)\` / \`joinRoom(roomCode, onSync)\` whenever a global leaderboard or live shared room is requested.
 - Always close every function, bracket, and <script> tag cleanly.
 
 HIGH-TASTE V0 / LOVABLE DESIGN SYSTEM & ANTI-SLOP STANDARD (MANDATORY):
@@ -3710,7 +3275,6 @@ const KNOWN_BROWSER_AND_RUNTIME_GLOBALS = new Set([
   'XLSX',
   'jspdf',
   'gridjs',
-  'puter',
   'supabase',
   'tailwind',
   'BabylonAAAKernel',
@@ -4200,7 +3764,7 @@ export function buildProjectSymbolGraph(files: VirtualFiles): ProjectSymbolGraph
         pushUnique(referencedGlobals, m[1], 80);
       }
 
-      // State keys (localStorage, sessionStorage, puter.kv, db.get/set, React useState)
+      // State keys (localStorage, sessionStorage, OPFS KV, db.get/set, React useState)
       for (const m of scanSrc.matchAll(
         /\b(?:localStorage|sessionStorage|kv|db)\.(?:getItem|setItem|removeItem|get|set|del)\(\s*["']([^"']{1,64})["']/g
       )) {
@@ -5293,7 +4857,7 @@ function applyReactHookAutoImports(
 }
 
 // ---------------------------------------------------------------------------
-// Step-1 Spec Planner (2-Layer Local Hybrid Brain + optional Puter guest)
+// Step-1 Spec Planner (NexusHyperBrainOrchestrator 3-Tier Zero-Login Brain)
 // ---------------------------------------------------------------------------
 
 export async function planUserRequest(
@@ -6781,7 +6345,7 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
       /\b(rbac|role|roles|admin|moderator|seller|permission|auth|login|security|audit|audit\s*log|sanitize|xss|rate[\s-]*limit|compliance|access\s*control)\b/i,
     ],
     whatItDoes:
-      'SecurityEngine wiring Admin, Moderator, Seller, and Member roles onto puter.auth.getUser() with a live role-switcher preview, DOM/route guards, XSS sanitizer, form/price/URL/email validators, PCI card-field scanner, spam-click rate limiter, and chained-hash Admin Security Audit Trail.',
+      'SecurityEngine wiring Admin, Moderator, Seller, and Member roles onto local session RBAC with a live role-switcher preview, DOM/route guards, XSS sanitizer, form/price/URL/email validators, PCI card-field scanner, spam-click rate limiter, and chained-hash Admin Security Audit Trail.',
     initSequence:
       'const S = EnterpriseAppKernel.security; S.setRouteRoles({ "/security": ["Admin", "Moderator"] }); S.renderRoleSwitcher("#roleSlot"); S.applyDomGuards(); S.renderAuditLog("#auditSlot");',
     loopSequence:
@@ -6813,7 +6377,7 @@ export const TOOL_REGISTRY: ToolRegistryItem[] = [
       /\b(invoice|receipt|pdf|jspdf|excel|xlsx|csv|spreadsheet|import|bulk\s*import|export|report|offline|sync|queue)\b/i,
     ],
     whatItDoes:
-      'DataDocEngine generating branded jsPDF invoices/receipts/reports, bulk-importing .xlsx/.csv spreadsheets via SheetJS (with XSS & formula-injection safety), exporting filtered tables to .xlsx/CSV, and queueing offline writes for auto-sync to puter.kv on reconnect.',
+      'DataDocEngine generating branded jsPDF invoices/receipts/reports, bulk-importing .xlsx/.csv spreadsheets via SheetJS (with XSS & formula-injection safety), exporting filtered tables to .xlsx/CSV, and queueing offline writes for auto-sync to local OPFS/IndexedDB on reconnect.',
     initSequence:
       'const D = EnterpriseAppKernel.docs; D.renderSyncBadge("#syncSlot"); D.renderImportButton("#importSlot", (res) => handleImportedRows(res.rows));',
     loopSequence:

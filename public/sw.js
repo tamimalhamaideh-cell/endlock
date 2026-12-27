@@ -13,7 +13,6 @@ const APP_SHELL_ASSETS = [
 
 const TRUSTED_RUNTIME_HOSTS = new Set([
   'cdn.babylonjs.com',
-  'js.puter.com',
   'cdn.jsdelivr.net',
   'unpkg.com',
   'cdnjs.cloudflare.com',

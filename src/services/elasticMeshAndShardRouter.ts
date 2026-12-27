@@ -319,17 +319,6 @@ function makeShardKvKey(gameId: string, bucket: number): string {
   return `endlock_global_bridge_v3_${cleanGame}_b${bucket}`;
 }
 
-function getPuterKv(): {
-  get?: (k: string) => Promise<unknown>;
-  set?: (k: string, v: string) => Promise<unknown>;
-} | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as {
-    puter?: { kv?: { get?: (k: string) => Promise<unknown>; set?: (k: string, v: string) => Promise<unknown> } };
-  };
-  return w.puter?.kv || null;
-}
-
 function computeShardBucket(gameId: string, region: ShardRegionCode, seed = 0): number {
   const h = hashPeerId32(`${gameId}:${region}:${seed}`);
   return h % 1000;
@@ -539,18 +528,6 @@ export const ShardRouter = {
     const now = Date.now();
 
     let rooms: ShardRoomRecord[] = readLocalShardList(kvKey);
-    const kv = getPuterKv();
-    if (kv && typeof kv.get === 'function') {
-      try {
-        const raw = await kv.get(kvKey);
-        if (typeof raw === 'string' && raw.trim()) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) rooms = parsed as ShardRoomRecord[];
-        }
-      } catch {
-        // local fallback
-      }
-    }
 
     rooms = rooms.filter((r) => r && now - (Number(r.updatedAt) || 0) < 15 * 60 * 1000);
 
@@ -562,9 +539,6 @@ export const ShardRouter = {
         existing.botBackfillCount = Math.max(0, existing.capacity - existing.players);
         existing.updatedAt = now;
         writeLocalShardList(kvKey, rooms);
-        if (kv && typeof kv.set === 'function') {
-          void kv.set(kvKey, JSON.stringify(rooms.slice(0, 50))).catch(() => {});
-        }
         return existing;
       }
       const created: ShardRoomRecord = {
@@ -584,9 +558,6 @@ export const ShardRouter = {
       };
       rooms.push(created);
       writeLocalShardList(kvKey, rooms);
-      if (kv && typeof kv.set === 'function') {
-        void kv.set(kvKey, JSON.stringify(rooms.slice(0, 50))).catch(() => {});
-      }
       return created;
     }
 
@@ -617,9 +588,6 @@ export const ShardRouter = {
     }
 
     writeLocalShardList(kvKey, rooms);
-    if (kv && typeof kv.set === 'function') {
-      void kv.set(kvKey, JSON.stringify(rooms.slice(0, 50))).catch(() => {});
-    }
     return target;
   },
 

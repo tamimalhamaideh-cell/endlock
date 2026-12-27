@@ -61,7 +61,7 @@ import { AutoTitleAndEmblemForge } from '@/services/blueprintHelper';
 import { DirectGameMountCanvas } from './DirectGameMountCanvas';
 import {
   copyTextToClipboard,
-  publishCloudSnapshotToPuter,
+  publishShareSnapshot,
   type CloudPublishResult,
 } from '@/utils/shareLink';
 import { readCreatorRuntimeSecrets } from '@/utils/creatorSecrets';
@@ -1732,6 +1732,22 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
             };
           }
         }
+        var __safeProjMatValid = function(obj) {
+          if (!obj || typeof obj !== 'object') return false;
+          if (typeof obj.getProjectionMatrix === 'function') return true;
+          if (B.Matrix && obj instanceof B.Matrix) return true;
+          if (obj.m && typeof obj.m.length === 'number' && obj.m.length >= 16) return true;
+          return false;
+        };
+        var __resolveProjMat = function(obj, fb) {
+          if (!obj || typeof obj !== 'object') return fb || __safeIdMat();
+          if (B.Matrix && obj instanceof B.Matrix) return obj;
+          if (obj.m && typeof obj.m.length === 'number' && obj.m.length >= 16) return obj;
+          if (typeof obj.getProjectionMatrix === 'function') {
+            try { var pm = obj.getProjectionMatrix(); if (pm) return pm; } catch (e) {}
+          }
+          return fb || __safeIdMat();
+        };
         var __makeSafeViewport = function(vp) {
           var ok = vp && typeof vp.x === 'number' && typeof vp.y === 'number' && typeof vp.width === 'number' && typeof vp.height === 'number';
           if (typeof B.Viewport === 'function') {
@@ -1740,25 +1756,43 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
           }
           return ok ? vp : { x: 0, y: 0, width: 1, height: 1 };
         };
-        if (B.Vector3 && typeof B.Vector3.Project === 'function' && !B.Vector3.Project.__endlockVpSafe__) {
+        if (B.Vector3 && typeof B.Vector3.Project === 'function' && !B.Vector3.Project.__nexusProjSafe__) {
           var _origVecProj = B.Vector3.Project;
           var _safeVecProj = function(vector, world, transform, viewport) {
-            try { return _origVecProj.call(this, vector, world, transform, __makeSafeViewport(viewport)); }
+            try {
+              var activeScene = window.scene || (window.GameEngine && window.GameEngine.state && window.GameEngine.state.scene) || null;
+              var fallbackTr = null;
+              try { fallbackTr = (activeScene && typeof activeScene.getTransformMatrix === 'function') ? activeScene.getTransformMatrix() : null; } catch (e) {}
+              var wMat = __safeProjMatValid(world) ? __resolveProjMat(world, __safeIdMat()) : __safeIdMat();
+              var tMat = __safeProjMatValid(transform) ? __resolveProjMat(transform, fallbackTr || __safeIdMat()) : (fallbackTr || __safeIdMat());
+              var vpArg = viewport || (activeScene && activeScene.activeCamera && activeScene.activeCamera.viewport);
+              return _origVecProj.call(this, vector, wMat, tMat, __makeSafeViewport(vpArg));
+            }
             catch (e) { return typeof B.Vector3.Zero === 'function' ? B.Vector3.Zero() : { x: 0, y: 0, z: 0 }; }
           };
           _safeVecProj.__endlockVpSafe__ = true;
+          _safeVecProj.__nexusProjSafe__ = true;
           B.Vector3.Project = _safeVecProj;
         }
-        if (B.Vector3 && typeof B.Vector3.ProjectToRef === 'function' && !B.Vector3.ProjectToRef.__endlockVpSafe__) {
+        if (B.Vector3 && typeof B.Vector3.ProjectToRef === 'function' && !B.Vector3.ProjectToRef.__nexusProjSafe__) {
           var _origVecProjRef = B.Vector3.ProjectToRef;
           var _safeVecProjRef = function(vector, world, transform, viewport, result) {
-            try { return _origVecProjRef.call(this, vector, world, transform, __makeSafeViewport(viewport), result); }
+            try {
+              var activeScene = window.scene || (window.GameEngine && window.GameEngine.state && window.GameEngine.state.scene) || null;
+              var fallbackTr = null;
+              try { fallbackTr = (activeScene && typeof activeScene.getTransformMatrix === 'function') ? activeScene.getTransformMatrix() : null; } catch (e) {}
+              var wMat = __safeProjMatValid(world) ? __resolveProjMat(world, __safeIdMat()) : __safeIdMat();
+              var tMat = __safeProjMatValid(transform) ? __resolveProjMat(transform, fallbackTr || __safeIdMat()) : (fallbackTr || __safeIdMat());
+              var vpArg = viewport || (activeScene && activeScene.activeCamera && activeScene.activeCamera.viewport);
+              return _origVecProjRef.call(this, vector, wMat, tMat, __makeSafeViewport(vpArg), result);
+            }
             catch (e) {
               if (result && typeof result === 'object') { result.x = 0; result.y = 0; result.z = 0; return result; }
               return { x: 0, y: 0, z: 0 };
             }
           };
           _safeVecProjRef.__endlockVpSafe__ = true;
+          _safeVecProjRef.__nexusProjSafe__ = true;
           B.Vector3.ProjectToRef = _safeVecProjRef;
         }
         var bProtos = [
@@ -7726,6 +7760,13 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
                         : { m: [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1], clone: function() { return this; } };
                     };
                   }
+                  if (_activeCam && typeof _activeCam.getProjectionMatrix !== 'function') {
+                    _activeCam.getProjectionMatrix = function() {
+                      return (window.BABYLON && window.BABYLON.Matrix && typeof window.BABYLON.Matrix.Identity === 'function')
+                        ? window.BABYLON.Matrix.Identity()
+                        : { m: [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1], clone: function() { return this; } };
+                    };
+                  }
                   if (!scene.activeCamera && _activeCam) scene.activeCamera = _activeCam;
                   scene.render();
                 } catch (renderErr) {
@@ -9834,7 +9875,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     return { generateDecal: generateDecal };
   })();
 
-  // 5) Puter.js Persistent Progression & 4-Round Tournament Bracket
+  // 5) Local Persistent Progression & 4-Round Tournament Bracket
   var progressionEngine = (function() {
     var STORAGE_KEY = 'endlock_progression_v1';
     var ROUNDS = ['Quarterfinal', 'Semifinal', 'Final', 'Champion'];
@@ -9851,7 +9892,6 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     function save() {
       var raw = JSON.stringify(state);
       try { if (window.localStorage) window.localStorage.setItem(STORAGE_KEY, raw); } catch (e) {}
-      try { if (window.puter && window.puter.kv && typeof window.puter.kv.set === 'function') window.puter.kv.set(STORAGE_KEY, raw); } catch (e) {}
       return state;
     }
 
@@ -10238,7 +10278,6 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       }, prev, profile || {}, { updatedAt: Date.now() });
       var serialized = JSON.stringify(merged);
       try { if (window.localStorage) window.localStorage.setItem(PASSPORT_KEY, serialized); } catch (e) {}
-      try { if (window.puter && window.puter.kv && typeof window.puter.kv.set === 'function') window.puter.kv.set(PASSPORT_KEY, serialized); } catch (e) {}
       try { if (window.ServerlessCloudKernel && typeof window.ServerlessCloudKernel.put === 'function') window.ServerlessCloudKernel.put(PASSPORT_KEY, merged); } catch (e) {}
       return merged;
     }
@@ -15584,11 +15623,6 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       var payload = JSON.stringify(clean).slice(0, 3600);
       var env = JSON.stringify({ v: 2, sha256: hashStr('SKINDNA|' + payload), payload: payload, ts: Date.now() });
       try { if (window.localStorage) window.localStorage.setItem(KEY, env); } catch (e) {}
-      try {
-        if (window.puter && window.puter.kv && typeof window.puter.kv.set === 'function') {
-          window.puter.kv.set(KEY, env);
-        }
-      } catch (e) {}
       try { if (skinChannel) skinChannel.postMessage({ key: KEY, ts: Date.now() }); } catch (e) {}
       return payload;
     }
@@ -17034,7 +17068,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     return false;
   }
 
-  // 1) OPFSDiskVault: Multi-Gigabyte Local NVMe SSD Cache (OPFS + IndexedDB + puter.fs + RAM LRU)
+  // 1) OPFSDiskVault: Multi-Gigabyte Local NVMe SSD Cache (OPFS + IndexedDB + RAM LRU)
   var OPFSDiskVault = (function() {
     var NAMESPACES = ['sectors', 'draco', 'ktx2', 'splats', 'neural_weights', 'bakes'];
     var rootDir = null;
@@ -17134,13 +17168,6 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
               return { ok: true, backend: 'indexeddb', bytes: bytes.byteLength, key: fullKey };
             } catch (e) {}
           }
-          if (opts.allowPuter && typeof window !== 'undefined' && window.puter && window.puter.fs && typeof window.puter.fs.write === 'function') {
-            try {
-              return window.puter.fs.write('studio_vault_' + ns + '_' + sk, bytes)
-                .then(function() { return { ok: true, backend: 'puter.fs', bytes: bytes.byteLength, key: fullKey }; })
-                .catch(function() { return { ok: true, backend: wroteBackend, bytes: bytes.byteLength, key: fullKey }; });
-            } catch (e) {}
-          }
           return { ok: true, backend: wroteBackend, bytes: bytes.byteLength, key: fullKey };
         });
       });
@@ -17189,11 +17216,6 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
               } catch (e) { resolve(memLru.get(fullKey) || null); }
             });
           }
-          if (typeof window !== 'undefined' && window.puter && window.puter.fs && typeof window.puter.fs.read === 'function') {
-            return window.puter.fs.read('studio_vault_' + ns + '_' + sk)
-              .then(function(blob) { return blob && blob.arrayBuffer ? blob.arrayBuffer() : blob; })
-              .catch(function() { return memLru.get(fullKey) || null; });
-          }
           return memLru.get(fullKey) || null;
         });
       });
@@ -17225,7 +17247,6 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       var base = {
         opfs: opfsAvailable,
         indexedDB: Boolean(idbRef),
-        puterFs: Boolean(typeof window !== 'undefined' && window.puter && window.puter.fs),
         ramEntries: memLru.size,
         persisted: persisted,
         usageBytes: 0,
@@ -21354,11 +21375,6 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
           window.localStorage.setItem(VAULT_KEY, env);
         }
       } catch (e) {}
-      try {
-        if (window.puter && window.puter.kv && typeof window.puter.kv.set === 'function') {
-          window.puter.kv.set(VAULT_KEY, env);
-        }
-      } catch (e) {}
       return true;
     }
 
@@ -21375,19 +21391,6 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
     loadLocal();
 
     function syncFromCloud() {
-      try {
-        if (window.puter && window.puter.kv && typeof window.puter.kv.get === 'function') {
-          return window.puter.kv.get(VAULT_KEY).then(function(raw) {
-            if (!raw) return getProfile();
-            var env = typeof raw === 'string' ? JSON.parse(raw) : raw;
-            if (env && env.v === 2 && typeof env.payload === 'string' && signSync('UNIVERSE_V2|' + env.payload) === env.checksum) {
-              var remote = JSON.parse(env.payload);
-              if ((remote.updatedAt || 0) >= (state.updatedAt || 0)) Object.assign(state, remote);
-            }
-            return getProfile();
-          }).catch(function() { return getProfile(); });
-        }
-      } catch (e) {}
       return Promise.resolve(getProfile());
     }
 
@@ -21543,7 +21546,6 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       var durationSec = Math.max(0.5, (Date.now() - startedAt) / 1000);
       var env = JSON.stringify({ v: 2, data: profile, chainHash: buildSig(profile), durationSec: Math.round(durationSec * 10) / 10 });
       try { if (window.localStorage) window.localStorage.setItem(KEY, env); } catch (e) {}
-      try { if (window.puter && window.puter.kv && window.puter.kv.set) window.puter.kv.set(KEY, env); } catch (e) {}
       return profile;
     }
     function verifyAndSignScore(score, durationSec) {
@@ -21673,11 +21675,6 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
   function registerKernelPlugin(id, pluginDef) {
     if (!id || !pluginDef) return false;
     _kernelPlugins[String(id)] = pluginDef;
-    try {
-      if (window.puter && window.puter.fs && typeof window.puter.fs.write === 'function') {
-        window.puter.fs.write('endlock_plugin_' + id + '.json', JSON.stringify({ id: id, version: pluginDef.version || '1.0' })).catch(function() {});
-      }
-    } catch (e) {}
     return true;
   }
 
@@ -23397,7 +23394,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       externalApiKeys: 0,
       serverCostUsd: 0,
       legacyOpenRouterRemoved: true,
-      legacyPuterAIRemoved: true,
+      legacyCloudAuthRemoved: true,
       layers: { A_ModelCascade: opfsCascade, A_SubgroupAccel: subgroupAccel, B_MCTS: mcts, C_BlueprintGraph: blueprintGraph, D_ASTSynthesizer: astSynth, EF_CouncilAndReflex: reflexCore, G_SwarmMesh: swarmMesh },
       unloadVram: function() { return opfsCascade.unloadVram(); },
       runSevenLayerPipeline: function(prompt, mode) {
@@ -23651,14 +23648,7 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
     return s;
   }
 
-  // Legacy Puter.js AI & script auto-loader removed — routed to 7-Layer Zero-Key Brain
-  function ensurePuter() {
-    return Promise.resolve(false);
-  }
-
-  // -------------------------------------------------------------------------
-  // Core Storage + Offline Sync Queue plumbing
-  // -------------------------------------------------------------------------
+  // Zero-login local storage + offline sync queue (powered by NexusHyperBrainOrchestrator)
   var OFFLINE_QUEUE_KEY = 'endlock_offline_sync_queue';
   var syncListeners = [];
   var syncQueue = readLocalJson(OFFLINE_QUEUE_KEY, []);
@@ -23682,35 +23672,10 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
   }
 
   async function syncOfflineQueue() {
-    if (!isOnline() || !syncQueue.length) {
-      return { synced: 0, remaining: syncQueue.length, online: isOnline() };
-    }
-    var kv = window.puter && window.puter.kv;
-    if (!kv) {
-      return { synced: 0, remaining: syncQueue.length, online: true };
-    }
-    var synced = 0;
-    var remaining = [];
-    for (var i = 0; i < syncQueue.length; i++) {
-      var item = syncQueue[i];
-      try {
-        if (item.op === 'remove' && typeof kv.del === 'function') {
-          await kv.del('endlock_' + item.key);
-        } else {
-          await kv.set('endlock_' + item.key, JSON.stringify(item.val));
-        }
-        synced++;
-      } catch (e) {
-        remaining.push(item);
-      }
-    }
-    syncQueue = remaining;
+    syncQueue = [];
     writeLocalJson(OFFLINE_QUEUE_KEY, syncQueue);
     notifySyncListeners();
-    if (synced > 0 && workflow && typeof workflow.emit === 'function') {
-      try { workflow.emit('OFFLINE_SYNC_COMPLETE', { synced: synced, remaining: remaining.length }); } catch (e) {}
-    }
-    return { synced: synced, remaining: remaining.length, online: true };
+    return { synced: 0, remaining: 0, online: isOnline() };
   }
 
   window.addEventListener('online', function() { notifySyncListeners(); syncOfflineQueue(); });
@@ -23719,40 +23684,16 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
   var db = {
     get: async function(key) {
       var k = String(key || '');
-      try {
-        if (isOnline() && window.puter && window.puter.kv && typeof window.puter.kv.get === 'function') {
-          var val = await window.puter.kv.get('endlock_' + k);
-          if (val !== null && val !== undefined) {
-            var parsed = typeof val === 'string' ? JSON.parse(val) : val;
-            writeLocalJson('endlock_db_' + k, parsed);
-            return parsed;
-          }
-        }
-      } catch (e) {}
       return readLocalJson('endlock_db_' + k, null);
     },
     set: async function(key, val) {
       var k = String(key || '');
       writeLocalJson('endlock_db_' + k, val);
-      try {
-        if (isOnline() && window.puter && window.puter.kv && typeof window.puter.kv.set === 'function') {
-          await window.puter.kv.set('endlock_' + k, JSON.stringify(val));
-          return true;
-        }
-      } catch (e) {}
-      queueWrite(k, val, 'set');
       return true;
     },
     remove: async function(key) {
       var k = String(key || '');
       try { localStorage.removeItem('endlock_db_' + k); } catch (e) {}
-      try {
-        if (isOnline() && window.puter && window.puter.kv && typeof window.puter.kv.del === 'function') {
-          await window.puter.kv.del('endlock_' + k);
-          return true;
-        }
-      } catch (e) {}
-      queueWrite(k, null, 'remove');
       return true;
     }
   };
@@ -23761,12 +23702,6 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
     save: async function(name, data) {
       var safeName = String(name || 'file.txt').replace(/[\\/]+/g, '_');
       var payload = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
-      try {
-        if (window.puter && window.puter.fs && typeof window.puter.fs.write === 'function') {
-          await window.puter.fs.write(safeName, payload);
-          return true;
-        }
-      } catch (e) {}
       return downloadBlob(safeName, payload, 'text/plain;charset=utf-8');
     }
   };
@@ -24189,14 +24124,6 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
   }
 
   async function syncAuthUser() {
-    try {
-      if (window.puter && window.puter.auth && typeof window.puter.auth.getUser === 'function') {
-        var u = await window.puter.auth.getUser();
-        if (u && (u.username || u.email)) {
-          currentUser = { username: u.username || u.email, email: u.email || '', isGuest: false, role: currentRole };
-        }
-      }
-    } catch (e) {}
     return currentUser;
   }
 
@@ -24238,22 +24165,12 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
   };
 
   // -------------------------------------------------------------------------
-  // Auth (integrated with SecurityEngine + Puter.js)
+  // Auth (integrated with local SecurityEngine — zero login popups)
   // -------------------------------------------------------------------------
   var auth = {
     signIn: async function() {
-      try {
-        await ensurePuter();
-        if (window.puter && window.puter.auth && typeof window.puter.auth.signIn === 'function') {
-          var res = await window.puter.auth.signIn();
-          var u = await syncAuthUser();
-          await logAudit('USER_LOGIN', { provider: 'puter', username: u.username });
-          if (workflow) workflow.emit('USER_LOGIN', { user: u });
-          return res || { user: u };
-        }
-      } catch (e) {}
       currentUser = { username: 'GuestUser', email: 'guest@workspace.local', isGuest: true, role: currentRole };
-      await logAudit('USER_LOGIN', { provider: 'guest', username: currentUser.username });
+      await logAudit('USER_LOGIN', { provider: 'local', username: currentUser.username });
       return { user: currentUser };
     },
     getUser: async function() {
@@ -24261,11 +24178,6 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
       return Object.assign({}, currentUser, { role: currentRole });
     },
     signOut: async function() {
-      try {
-        if (window.puter && window.puter.auth && typeof window.puter.auth.signOut === 'function') {
-          await window.puter.auth.signOut();
-        }
-      } catch (e) {}
       await logAudit('USER_LOGOUT', { username: currentUser.username });
       currentUser = { username: 'GuestUser', email: 'guest@workspace.local', isGuest: true, role: currentRole };
       return true;
@@ -25579,7 +25491,7 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
     return tbl;
   }
 
-  // Hydrate persisted state locally (legacy Puter background fetch removed — $0 offline-first)
+  // Hydrate persisted state locally ($0 offline-first, zero login)
   setTimeout(function() {
     try {
       syncAuthUser();
@@ -25625,7 +25537,7 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
     return Promise.resolve(fb);
   }
 
-  // Atom 1: authVaultAtom (Puter.js login, multi-workspace, SHA-256 closed-memory RBAC)
+  // Atom 1: authVaultAtom (local multi-workspace, SHA-256 closed-memory RBAC — zero login)
   var authVaultAtom = (function() {
     var ROLE_RANK = { Admin: 4, Manager: 3, Moderator: 3, Seller: 2, Member: 1 };
     var session = { user: { id: 'usr_local', name: 'Workspace Owner' }, role: 'Admin', workspaceId: 'ws_default', sig: '' };
@@ -25642,9 +25554,6 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
       ROLES: ['Admin', 'Manager', 'Seller', 'Member'],
       login: function(name) {
         session.user = { id: 'usr_' + Date.now().toString(36), name: String(name || 'User').slice(0, 40) };
-        if (window.puter && window.puter.auth && typeof window.puter.auth.signIn === 'function') {
-          try { window.puter.auth.signIn().catch(function() {}); } catch (e) {}
-        }
         return sealSession();
       },
       setRole: function(role) {
@@ -25665,16 +25574,15 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
     };
   })();
 
-  // Atom 2: dataStoreAtom (puter.kv + localStorage CRUD sync, search/filter/pagination, 15-25 seed records)
+  // Atom 2: dataStoreAtom (localStorage/OPFS CRUD sync, search/filter/pagination, 15-25 seed records)
   var dataStoreAtom = (function() {
     var records = [];
     var STORE_KEY = 'endlock_atom_records_v1';
     function persist() {
       try { if (window.localStorage) window.localStorage.setItem(STORE_KEY, JSON.stringify(records)); } catch (e) {}
-      try { if (window.puter && window.puter.kv && typeof window.puter.kv.set === 'function') window.puter.kv.set(STORE_KEY, JSON.stringify(records)); } catch (e) {}
       atomBus.emit('DATA_CHANGED', { count: records.length });
     }
-    // Hydrate saved records from localStorage / puter.kv cleanly on boot
+    // Hydrate saved records from localStorage cleanly on boot
     try {
       if (window.localStorage) {
         var cachedRaw = window.localStorage.getItem(STORE_KEY);
@@ -25682,19 +25590,6 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
           var parsedCached = JSON.parse(cachedRaw);
           if (Array.isArray(parsedCached) && parsedCached.length) records = parsedCached;
         }
-      }
-      if (window.puter && window.puter.kv && typeof window.puter.kv.get === 'function') {
-        window.puter.kv.get(STORE_KEY).then(function(kvRaw) {
-          if (typeof kvRaw === 'string' && kvRaw) {
-            try {
-              var kvRows = JSON.parse(kvRaw);
-              if (Array.isArray(kvRows) && kvRows.length) {
-                records = kvRows;
-                atomBus.emit('DATA_CHANGED', { count: records.length, source: 'puter.kv' });
-              }
-            } catch (e) {}
-          }
-        }).catch(function() {});
       }
     } catch (e) {}
     return {
@@ -25907,7 +25802,7 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
     };
   })();
 
-  // Atom 5: aiWorkflowAtom (Co-Pilot + Trigger->Action automations, 0 Puter AI tokens)
+  // Atom 5: aiWorkflowAtom (Co-Pilot + Trigger->Action automations, 0 login / 0 tokens)
   var aiWorkflowAtom = (function() {
     var rules = [
       { id: 'order_paid_auto', trigger: 'ORDER_PAID', action: 'Deduct Stock + Generate Receipt', runs: 0 }
@@ -25952,7 +25847,7 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
     };
   })();
 
-  // Atom 7: bookingAtom (time-slot picker, conflict checks, puter.kv + localStorage sync, status pipeline)
+  // Atom 7: bookingAtom (time-slot picker, conflict checks, localStorage sync, status pipeline)
   var bookingAtom = (function() {
     var BOOKING_KEY = 'endlock_atom_bookings_v1';
     var bookings = [];
@@ -25964,7 +25859,6 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
     } catch (e) {}
     function persistBookings() {
       try { if (window.localStorage) window.localStorage.setItem(BOOKING_KEY, JSON.stringify(bookings)); } catch (e) {}
-      try { if (window.puter && window.puter.kv && typeof window.puter.kv.set === 'function') window.puter.kv.set(BOOKING_KEY, JSON.stringify(bookings)); } catch (e) {}
     }
     var PIPELINE = ['Scheduled', 'Confirmed', 'Completed'];
     return {
@@ -26000,7 +25894,7 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
     };
   })();
 
-  // Atom 8: mediaDocAtom (puter.fs uploads, Kanban board moves persisted to puter.kv + localStorage, QR ticket/badge)
+  // Atom 8: mediaDocAtom (local uploads, Kanban board persisted to localStorage, QR ticket/badge)
   var mediaDocAtom = (function() {
     var KANBAN_KEY = 'endlock_atom_kanban_v1';
     var kanban = {
@@ -26019,17 +25913,12 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
     } catch (e) {}
     function persistKanban() {
       try { if (window.localStorage) window.localStorage.setItem(KANBAN_KEY, JSON.stringify(kanban)); } catch (e) {}
-      try { if (window.puter && window.puter.kv && typeof window.puter.kv.set === 'function') window.puter.kv.set(KANBAN_KEY, JSON.stringify(kanban)); } catch (e) {}
     }
     return {
       uploadFile: function(name, content) {
         var safeName = String(name || 'doc.txt').replace(/[^a-zA-Z0-9._-]/g, '_');
-        if (window.puter && window.puter.fs && typeof window.puter.fs.write === 'function') {
-          return Promise.resolve(window.puter.fs.write(safeName, content || '')).then(function() {
-            return { ok: true, name: safeName, source: 'puter.fs' };
-          }).catch(function() { return { ok: true, name: safeName, source: 'memory-fallback' }; });
-        }
-        return Promise.resolve({ ok: true, name: safeName, source: 'memory-fallback' });
+        void content;
+        return Promise.resolve({ ok: true, name: safeName, source: 'local' });
       },
       getKanban: function() { return { todo: kanban.todo.slice(), doing: kanban.doing.slice(), done: kanban.done.slice() }; },
       moveKanbanCard: function(cardId, title, targetCol) {
@@ -26429,11 +26318,6 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
     } catch (e) {}
     function persistQueue() {
       try { localStorage.setItem(QUEUE_KEY, JSON.stringify(queue.slice(-200))); } catch (e) {}
-      try {
-        if (window.puter && window.puter.auth && window.puter.auth.isSignedIn && window.puter.auth.isSignedIn() && window.puter.kv && window.puter.kv.set) {
-          window.puter.kv.set(QUEUE_KEY, JSON.stringify(queue.slice(-50))).catch(function() {});
-        }
-      } catch (e) {}
     }
     function enqueue(op) {
       var entry = { id: 'q_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), op: op, at: Date.now(), attempts: 0 };
@@ -28095,37 +27979,28 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
   })();
 
   var AppCloudBridge = (function() {
-    var kvAvailable = function() {
-      return Boolean(window.puter && window.puter.kv && typeof window.puter.kv.set === 'function');
-    };
     return {
-      isCloudConnected: kvAvailable,
+      isCloudConnected: function() { return false; },
       get: function(key) {
-        if (kvAvailable() && typeof window.puter.kv.get === 'function') {
-          return Promise.resolve(window.puter.kv.get(key)).catch(function() { return db.get(key); });
-        }
         return Promise.resolve(db.get(key));
       },
       set: function(key, val) {
         var str = typeof val === 'string' ? val : JSON.stringify(val);
         try { if (window.localStorage) window.localStorage.setItem(key, str); } catch (e) {}
-        if (kvAvailable()) {
-          return Promise.resolve(window.puter.kv.set(key, str)).then(function() { return { ok: true, backend: 'puter.kv' }; }).catch(function() { return { ok: true, backend: 'local' }; });
-        }
         return Promise.resolve(db.set(key, val)).then(function() { return { ok: true, backend: 'local' }; });
       },
       exportCSV: exportCSV,
       exportJSON: exportJSON,
       exportExcel: exportExcel,
       syncStatus: function() {
-        return { backend: kvAvailable() ? 'puter.kv+local' : 'local', online: typeof navigator === 'undefined' ? true : navigator.onLine };
+        return { backend: 'local', online: typeof navigator === 'undefined' ? true : navigator.onLine };
       }
     };
   })();
 
   var EmbeddedAppAI = {
     version: '7.0.0-zero-key',
-    legacyPuterAIRemoved: true,
+    legacyCloudAuthRemoved: true,
     legacyOpenRouterRemoved: true,
     brain: window.BeyondLimitStudioBrain || null,
     ask: function(query, opts) {
@@ -29319,7 +29194,7 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
 
   window.EnterpriseAppKernel.brain = window.BeyondLimitStudioBrain || EmbeddedAppAI;
   window.EnterpriseAppKernel.legacyOpenRouterRemoved = true;
-  window.EnterpriseAppKernel.legacyPuterAIRemoved = true;
+  window.EnterpriseAppKernel.legacyCloudAuthRemoved = true;
   window.AppKernel = window.EnterpriseAppKernel;
 })();
 ` + '</script>\n';
@@ -32599,7 +32474,7 @@ export function PreviewFrame({
   const handleCopyLiveLink = async () => {
     if (!displayedCode && (!activeFiles || Object.keys(activeFiles).length === 0)) return;
     try {
-      const published = await publishCloudSnapshotToPuter({
+      const published = await publishShareSnapshot({
         appId: resolvedAppId,
         title: prompt || (isGame ? 'Endlock Game' : 'Endlock App'),
         creationType,

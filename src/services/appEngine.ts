@@ -2628,7 +2628,7 @@ export async function runAppPipeline(options: AppPipelineOptions): Promise<AppPi
   const stages: AppPipelineStage[] = [
     { id: 'spec', status: 'pending', detail: 'Stage 1: APP_SPEC.json & appConfig.json (~50 lines)' },
     { id: 'shell', status: 'pending', detail: 'Stage 2: 0s Cache-API Shell + Cmd+K & AR/EN toggle' },
-    { id: 'data', status: 'pending', detail: 'Stage 3: Puter.js KV/Auth + 15–25 seed records' },
+    { id: 'data', status: 'pending', detail: 'Stage 3: Local OPFS/KV Store + 15–25 seed records' },
     { id: 'views', status: 'pending', detail: 'Stage 4: views.js + compact rules.js (<=100 lines)' },
     { id: 'security_ai', status: 'pending', detail: 'Stage 5: Checkout/Approval, RBAC & AI Co-Pilot' },
     { id: 'hardening', status: 'pending', detail: 'Stage 6: Zero-Trust Security + PWA Offline Manifest' },

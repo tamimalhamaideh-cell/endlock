@@ -3835,7 +3835,7 @@ export const CodeForgeEngine = {
 
     const integrationsJs = [
       '// @ast-node:INTEGRATIONS',
-      `// integrations.js — Business Primitives (${primitives.primitiveCount} verified pool), Mada/Apple Pay/STC/Tabby & Puter KV`,
+      `// integrations.js — Business Primitives (${primitives.primitiveCount} verified pool), Mada/Apple Pay/STC/Tabby & OPFS/Local KV`,
       '(function(){',
       `  ${primitives.businessBundleJs.split('\n').join('\n  ')}`,
       `  window.APP_INTEGRATIONS = ${JSON.stringify({
@@ -3843,7 +3843,7 @@ export const CodeForgeEngine = {
         sandboxDemo: true,
         readyForLiveKeysOnExport: true,
         paymentMode: recipeObj.paymentMode,
-        cloudKvStore: 'puter.kv',
+        cloudKvStore: 'opfs.local_kv',
         fusedIndustries: fusion.fusedIndustries,
         primitivesActive: deconstructed.requiredPrimitives,
         exports: ['csv', 'json', 'xlsx', 'pdf_80mm', 'pdf_a4'],

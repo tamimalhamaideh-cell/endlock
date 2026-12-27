@@ -420,6 +420,10 @@ import {
   ReactStateAndIframeIsolationGuard,
   ZeroLagAntiFreezeEngines,
 } from './zeroLagAntiFreezeEngines';
+import {
+  NexusHyperBrainOrchestrator,
+  OmniPromptDNAExtractor,
+} from './nexusHyperBrainOrchestrator';
 
 export interface FounderRadarEntry extends ConnectedEngineMetrics {
   layer:
@@ -775,6 +779,26 @@ function registerDefaultConnectedEngines(): void {
   for (const eng of ZeroLagAntiFreezeEngines) {
     registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'zero-lag-anti-freeze', registeredAt: now }));
   }
+  registry.set(NexusHyperBrainOrchestrator.id, () => ({
+    id: NexusHyperBrainOrchestrator.id,
+    name: NexusHyperBrainOrchestrator.name,
+    status: 'online',
+    lastActivityAt: now,
+    opsCount: 1,
+    detail: '3-Tier Zero-Login Brain: WebGPU Local + Keyless Waterfall + OmniPromptDNAExtractor (32 files / 513k+ lines)',
+    layer: 'brain-7layer',
+    registeredAt: now,
+  }));
+  registry.set(OmniPromptDNAExtractor.id, () => ({
+    id: OmniPromptDNAExtractor.id,
+    name: OmniPromptDNAExtractor.name,
+    status: 'online',
+    lastActivityAt: now,
+    opsCount: 1,
+    detail: 'Deterministic city/landmark, color, Kelvin lighting, physics & bilingual HUD DNA extractor',
+    layer: 'brain-7layer',
+    registeredAt: now,
+  }));
 }
 
 registerDefaultConnectedEngines();
@@ -1487,7 +1511,7 @@ export const FounderRadarPrivate = {
         reflexSample,
         councilPlaytest,
         legacyOpenRouterRemoved: true,
-        legacyPuterAIRemoved: true,
+        legacyCloudAuthRemoved: true,
       },
       order,
       reactions,

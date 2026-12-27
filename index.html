@@ -27,17 +27,28 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="preconnect" href="https://unpkg.com" crossorigin />
     <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin />
-    <link rel="preconnect" href="https://js.puter.com" crossorigin />
     <link rel="preconnect" href="https://cdn.babylonjs.com" crossorigin />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://esm.sh https://unpkg.com https://cdn.jsdelivr.net https://*.jsdelivr.net https://cdn.tailwindcss.com https://js.puter.com https://*.puter.com https://cdn.babylonjs.com https://*.babylonjs.com; connect-src 'self' https://*.googleapis.com https://api.github.com https://esm.sh https://unpkg.com https://cdn.jsdelivr.net https://*.supabase.co https://*.peerjs.com wss://*.peerjs.com https://js.puter.com https://api.puter.com https://*.puter.com https://*.puter.site wss://*.puter.com https://cdn.babylonjs.com https://assets.babylonjs.com https://playground.babylonjs.com https://*.babylonjs.com https://pollinations.ai https://*.pollinations.ai; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://*.googleapis.com; font-src 'self' data: https://fonts.gstatic.com https://*.gstatic.com; media-src 'self' data: blob: https:; worker-src 'self' blob:; frame-src 'self' blob: data: https://puter.com https://*.puter.com;"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://esm.sh https://unpkg.com https://cdn.jsdelivr.net https://*.jsdelivr.net https://cdn.tailwindcss.com https://cdn.babylonjs.com https://*.babylonjs.com; connect-src 'self' https://*.googleapis.com https://api.github.com https://esm.sh https://unpkg.com https://cdn.jsdelivr.net https://*.supabase.co https://*.peerjs.com wss://*.peerjs.com https://cdn.babylonjs.com https://assets.babylonjs.com https://playground.babylonjs.com https://*.babylonjs.com https://pollinations.ai https://*.pollinations.ai; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://*.googleapis.com; font-src 'self' data: https://fonts.gstatic.com https://*.gstatic.com; media-src 'self' data: blob: https:; worker-src 'self' blob:; frame-src 'self' blob: data:;"
     />
-    <script
-      src="https://js.puter.com/v2/"
-      defer
-      onerror="if(!this.dataset.fb){this.dataset.fb='1';var s=document.createElement('script');s.src='https://js.puter.com/v2/puter.js';s.defer=true;document.head.appendChild(s);}"
-    ></script>
+    <script data-babylon-matrix-guard="1">
+      (function(){
+        function idM(B){return B&&B.Matrix&&typeof B.Matrix.Identity==='function'?B.Matrix.Identity():{m:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],clone:function(){return this;}};}
+        function okM(o,B){return Boolean(o&&typeof o==='object'&&(typeof o.getProjectionMatrix==='function'||(B&&B.Matrix&&o instanceof B.Matrix)||(o.m&&o.m.length>=16)));}
+        function fixM(o,B,fb){if(!o||typeof o!=='object')return fb||idM(B);if(B&&B.Matrix&&o instanceof B.Matrix)return o;if(o.m&&o.m.length>=16)return o;if(typeof o.getProjectionMatrix==='function'){try{var pm=o.getProjectionMatrix();if(pm)return pm;}catch(_e){}}return fb||idM(B);}
+        function fixVp(vp,B){var ok=vp&&typeof vp.x==='number'&&typeof vp.y==='number'&&typeof vp.width==='number'&&typeof vp.height==='number';if(B&&typeof B.Viewport==='function'){if(ok&&vp instanceof B.Viewport)return vp;return ok?new B.Viewport(vp.x,vp.y,vp.width,vp.height):new B.Viewport(0,0,1,1);}return ok?vp:{x:0,y:0,width:1,height:1};}
+        function patch(B){
+          if(!B)return;
+          if(B.Camera&&B.Camera.prototype){if(typeof B.Camera.prototype.getViewMatrix!=='function')B.Camera.prototype.getViewMatrix=function(){return idM(B);};if(typeof B.Camera.prototype.getProjectionMatrix!=='function')B.Camera.prototype.getProjectionMatrix=function(){return idM(B);};}
+          if(B.Scene&&B.Scene.prototype){if(typeof B.Scene.prototype.getViewMatrix!=='function')B.Scene.prototype.getViewMatrix=function(){try{if(this.activeCamera&&typeof this.activeCamera.getViewMatrix==='function')return this.activeCamera.getViewMatrix();}catch(_e){}return idM(B);};if(typeof B.Scene.prototype.getProjectionMatrix!=='function')B.Scene.prototype.getProjectionMatrix=function(){try{if(this.activeCamera&&typeof this.activeCamera.getProjectionMatrix==='function')return this.activeCamera.getProjectionMatrix();}catch(_e){}return idM(B);};if(typeof B.Scene.prototype.getTransformMatrix!=='function')B.Scene.prototype.getTransformMatrix=function(){try{if(this.activeCamera&&typeof this.activeCamera.getViewMatrix==='function')return this.activeCamera.getViewMatrix();}catch(_e){}return idM(B);};}
+          if(B.Vector3&&typeof B.Vector3.Project==='function'&&!B.Vector3.Project.__nexusProjSafe__){var _p=B.Vector3.Project;var _wp=function(v,w,t,vp){try{var sc=window.scene||null;var tr=sc&&typeof sc.getTransformMatrix==='function'?sc.getTransformMatrix():null;return _p.call(this,v,okM(w,B)?fixM(w,B,idM(B)):idM(B),okM(t,B)?fixM(t,B,tr||idM(B)):(tr||idM(B)),fixVp(vp||(sc&&sc.activeCamera&&sc.activeCamera.viewport),B));}catch(_e){return B.Vector3&&B.Vector3.Zero?B.Vector3.Zero():{x:0,y:0,z:0};}};_wp.__nexusProjSafe__=true;_wp.__endlockVpSafe__=true;B.Vector3.Project=_wp;}
+          if(B.Vector3&&typeof B.Vector3.ProjectToRef==='function'&&!B.Vector3.ProjectToRef.__nexusProjSafe__){var _pr=B.Vector3.ProjectToRef;var _wpr=function(v,w,t,vp,r){try{var sc=window.scene||null;var tr=sc&&typeof sc.getTransformMatrix==='function'?sc.getTransformMatrix():null;return _pr.call(this,v,okM(w,B)?fixM(w,B,idM(B)):idM(B),okM(t,B)?fixM(t,B,tr||idM(B)):(tr||idM(B)),fixVp(vp||(sc&&sc.activeCamera&&sc.activeCamera.viewport),B),r);}catch(_e){if(r&&typeof r==='object'){r.x=0;r.y=0;r.z=0;return r;}return {x:0,y:0,z:0};}};_wpr.__nexusProjSafe__=true;_wpr.__endlockVpSafe__=true;B.Vector3.ProjectToRef=_wpr;}
+        }
+        window.__ENDLOCK_PATCH_BABYLON_MATRIX__=patch;
+        if(window.BABYLON)patch(window.BABYLON);
+      })();
+    </script>
     <link
       href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"

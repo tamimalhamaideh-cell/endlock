@@ -3,7 +3,7 @@
  * Stage 3 Replacement — 7-Layer Zero-Key "Beyond-Limit" Self-Evolving Studio Brain
  * + Symbolic Titan Core (Layers A–G)
  *
- * Replaces all legacy OpenRouter, puter.ai.chat(), and single-model AI code inside
+ * Replaces all legacy third-party cloud auth/token SDKs and single-model AI code inside
  * StudioKernel & AppKernel.
  *
  * Wired to:
@@ -672,7 +672,7 @@ export const BeyondLimitStudioBrain = {
       externalApiKeys: 0,
       serverCostUsd: 0,
       legacyOpenRouterRemoved: true,
-      legacyPuterAIRemoved: true,
+      legacyCloudAuthRemoved: true,
       layerA,
       layerB,
       layerC,
@@ -689,7 +689,7 @@ export const BeyondLimitStudioBrain = {
       status: 'online',
       lastActivityAt: blLastAt,
       opsCount: blOps,
-      detail: '7-Layer Zero-Key Brain (A–G) · 0 OpenRouter / 0 puter.ai.chat · $0 server cost',
+      detail: '7-Layer Zero-Key Brain (A–G) · 0 login popups / 0 token errors · $0 server cost',
     };
   },
 };

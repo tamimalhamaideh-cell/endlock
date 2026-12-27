@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Tablet, Smartphone, Check, Undo2, Redo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight, ArrowLeft, Flame, Square, Copy, FileCode2, SlidersHorizontal, CheckCircle2, Loader2, Clock, LogIn, LogOut, Mail, ShieldCheck, Trophy, Target, Vote, Medal, Award, Lock, Flag, Bot, Crown, Compass, Layers, Gift, Dna, Globe, RefreshCw, ListChecks, Cpu, Lightbulb, Mic, MicOff, Settings, Database, GitBranch, FolderTree } from 'lucide-react';
+import { AlertCircle, X, RotateCcw, Play, Maximize, Minimize, Code2, Monitor, Tablet, Smartphone, Check, Undo2, Redo2, Sparkles, KeyRound, Zap, Download, Rocket, History, Info, ChevronDown, HelpCircle, ArrowRight, ArrowLeft, Flame, Square, Copy, FileCode2, SlidersHorizontal, CheckCircle2, Loader2, Clock, ShieldCheck, Trophy, Target, Vote, Medal, Award, Lock, Flag, Bot, Crown, Compass, Layers, Gift, Dna, Globe, RefreshCw, ListChecks, Cpu, Lightbulb, Mic, MicOff, Settings, Database, GitBranch, FolderTree } from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
 import { InfoSafetyModal } from '@/components/InfoSafetyModal';
 import { DashboardSidebar, type SidebarMode } from '@/components/DashboardSidebar';
@@ -66,16 +66,12 @@ import {
   getByokProviderLabel,
   getSelectedModelTier,
   getStoredByokConfig,
-  installPuterOverlayGuard,
   isComplexMultiFeaturePrompt,
   isCreditOrQuotaError,
   isGameBuildPrompt,
   isTransientRateLimitError,
-  isValidRealEmail,
   mergePlanBullets,
-  publishProjectToPuterHosting,
   readLocalIdbValue,
-  setPuterUserActionActive,
   setSelectedModelTier,
   subscribeQuotaUpdates,
   writeLocalIdbValue,
@@ -127,8 +123,6 @@ import {
   getStoredBuildCredits,
   setStoredBuildCredits,
   subscribeBuildCreditUpdates,
-  syncPuterEconomyRead,
-  syncPuterEconomyWrite,
 } from '@/utils/buildCredits';
 import { PREVIEW_3D_IFRAME_SANDBOX, ZERO_TRUST_IFRAME_SANDBOX } from '@/utils/gameRuntimeHelpers';
 import { AtomicLedgerAndChecksumGuard } from '@/utils/atomicLedger';
@@ -293,7 +287,6 @@ function writeAllVersionHistories(map: Record<string, ProjectVersionSnapshot[]>)
       {
         expectedRev: versionHistoryRev,
         mergeOnConflict: mergeVersionHistoryMaps,
-        mirrorToPuterKv: true,
       }
     );
     versionHistoryRev = result.rev;
@@ -307,7 +300,7 @@ function writeAllVersionHistories(map: Record<string, ProjectVersionSnapshot[]>)
       const fallback = AtomicLedgerAndChecksumGuard.write<Record<string, ProjectVersionSnapshot[]>>(
         VERSION_HISTORY_KEY,
         trimmed,
-        { mirrorToPuterKv: false }
+        {}
       );
       versionHistoryRev = fallback.rev;
     } catch {
@@ -330,8 +323,8 @@ const STUDIO_AUTOSAVE_KEY = 'endlock_studio_autosave_v1';
 const ABUSE_REPORTS_STORAGE_KEY = 'endlock_abuse_reports';
 const DAILY_CHALLENGE_MAX_PROMPTS = 1;
 const DAILY_CHALLENGE_MAX_WORDS = 120;
-const PUTER_BUSY_RETRY_MESSAGE =
-  'Puter.js is temporarily busy. Wait a few seconds and click Retry — your Puter.js access is unlimited.';
+const NEXUS_BUSY_RETRY_MESSAGE =
+  'AI provider is temporarily busy. NexusHyperBrain automatically switches to local synthesis — click Retry anytime.';
 
 interface ActiveChallengeRule {
   dateKey: string;
@@ -658,7 +651,6 @@ export interface CreatorProgressionState {
 }
 
 const CREATOR_PROGRESSION_STORAGE_KEY = 'endlock_creator_progression_v1';
-const CREATOR_PROGRESSION_KV_KEY = 'endlock_creator_progression_v1';
 
 function defaultCreatorProgression(): CreatorProgressionState {
   return {
@@ -711,8 +703,7 @@ async function signCreatorProgression(state: Omit<CreatorProgressionState, 'sign
 }
 
 async function writeCreatorProgressionSigned(
-  next: Omit<CreatorProgressionState, 'signature'>,
-  syncToPuter = false
+  next: Omit<CreatorProgressionState, 'signature'>
 ): Promise<CreatorProgressionState> {
   const signature = await signCreatorProgression(next);
   const signed: CreatorProgressionState = { ...next, signature, updatedAt: Date.now() };
@@ -723,16 +714,6 @@ async function writeCreatorProgressionSigned(
     // ignore storage quota errors
   }
   void writeLocalIdbValue(CREATOR_PROGRESSION_STORAGE_KEY, serialized);
-  if (syncToPuter) {
-    try {
-      const kv = (window as unknown as { puter?: { kv?: { set?: (k: string, v: string) => Promise<unknown> } } }).puter?.kv;
-      if (kv && typeof kv.set === 'function') {
-        await kv.set(CREATOR_PROGRESSION_KV_KEY, serialized);
-      }
-    } catch {
-      // ignore offline Puter KV failures
-    }
-  }
   return signed;
 }
 
@@ -801,7 +782,6 @@ interface StudioParityBundle {
   storyCoWriterPrompt: string;
   storyExpandBtn: string;
   storyWriting: string;
-  changePuterEmail: string;
   watchFastAd: string;
   watchFastAdShort: string;
   dailyChallengeTitle: string;
@@ -827,7 +807,6 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     storyCoWriterPrompt: 'Want me to expand this into a full 3-Act Hollywood-style script with rival characters, plot twists, and branching dialogue?',
     storyExpandBtn: 'Expand 3-Act Script',
     storyWriting: 'Writing 3 Acts…',
-    changePuterEmail: 'Change Puter Email',
     watchFastAd: 'Watch a Fast Ad (+3.0 Credits)',
     watchFastAdShort: 'Watch Ad +3.0',
     dailyChallengeTitle: 'Daily Challenge & Vote',
@@ -853,7 +832,6 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     storyCoWriterPrompt: 'هل تريد توسيع الفكرة إلى سيناريو هوليوودي كامل من 3 فصول مع منافسين ومنعطفات وحوار متفرع؟',
     storyExpandBtn: 'توسيع سيناريو 3 فصول',
     storyWriting: 'جاري كتابة 3 فصول…',
-    changePuterEmail: 'تغيير بريد Puter',
     watchFastAd: 'شاهد إعلانًا سريعًا (+3.0 رصيد)',
     watchFastAdShort: 'إعلان +3.0',
     dailyChallengeTitle: 'التحدي اليومي والتصويت',
@@ -864,7 +842,7 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: 'منشئ التطبيقات', sectionLabel: '💻 منشئ التطبيقات', description: 'الاستوديو الأساسي للمواقع ولوحات التحكم والمتاجر وألعاب 2D بدون برمجة.', whatToDo: ['اكتب ما تريد بناءه بكلمات بسيطة.', 'اختر التصميم والميزات ثم اضغط ابدأ البناء.', 'أرسل تعديلات فورية بينما المعاينة مفتوحة.'] },
       unstoppable: { title: 'المحرك الذي لا يُقهر (ألعاب 3D)', sectionLabel: '🔥 المحرك الذي لا يُقهر', description: 'ابنِ ألعاب 3D كاملة بإضاءة واقعية وحركة سلسة وفيزياء وذكاء اصطناعي.', whatToDo: ['اختر قالبًا جاهزًا أو اكتب فكرة لعبتك.', 'اضغط تحسين ثم إطلاق البناء.', 'استخدم تعديل الفيزياء أو اختبار AI لتطوير اللعبة.'] },
       challenge: { title: 'التحدي اليومي والتصويت', sectionLabel: '🏆 التحدي والتصويت', description: 'تحدٍ إبداعي جديد يبدأ يوميًا عند منتصف الليل.', whatToDo: ['افتح تحدي اليوم واضغط ابدأ التحدي.', 'العب مشاركات المجتمع وصوّت للمفضلة.', 'تابع لوحة المتصدرين لاستلام المكافآت (+6/+4/+2/+1).'] },
-      credits: { title: 'محفظة الرصيد الموحدة', sectionLabel: '⚡ المحفظة الموحدة', description: 'رصيد واحد مشترك لمنشئ التطبيقات ومحرك الألعاب.', whatToDo: ['التعديلات الصغيرة تكلف 1–2 والمشاريع الجديدة 3–6.', 'حساب Puter.js يوفر وصول AI مستمرًا.', 'عند وصول الرصيد إلى 0 شاهد إعلانًا سريعًا للحصول على +3 رصيد.'] },
+      credits: { title: 'محفظة الرصيد الموحدة', sectionLabel: '⚡ المحفظة الموحدة', description: 'رصيد واحد مشترك لمنشئ التطبيقات ومحرك الألعاب.', whatToDo: ['التعديلات الصغيرة تكلف 1–2 والمشاريع الجديدة 3–6.', 'كل شيء يعمل محليًا وتلقائيًا بدون تسجيل دخول.', 'عند وصول الرصيد إلى 0 شاهد إعلانًا سريعًا للحصول على +3 رصيد.'] },
       'ai-test': { title: 'اختبار AI التلقائي', sectionLabel: '🤖 اختبار AI', description: 'يفحص الأزرار والشاشات وتحكم اللعبة والتصميم قبل المشاركة.', whatToDo: ['ابنِ أي تطبيق أو لعبة ثم اضغط اختبار AI.', 'شاهد فحص كل شاشة وزر وتفاعل.', 'عند وجود خطأ اضغط إصلاح تلقائي في خطوة واحدة.'] },
       export: { title: 'الحفظ والمشاركة والتصدير', sectionLabel: '🚀 التصدير والمشاركة', description: 'يتم حفظ عملك تلقائيًا بأمان. شاركه أو نزّله في أي وقت.', whatToDo: ['انسخ رابط لعب آمن أو ارفع الكود إلى GitHub.', 'نزّل نسخة ZIP للاستضافة أينما شئت.', 'اضغط نشر لعرض مشروعك في ساحة المجتمع.'] },
     },
@@ -879,7 +857,6 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     storyCoWriterPrompt: '¿Quieres expandir esto en un guion completo de 3 actos estilo Hollywood con rivales, giros y diálogos ramificados?',
     storyExpandBtn: 'Expandir Guion de 3 Actos',
     storyWriting: 'Escribiendo 3 Actos…',
-    changePuterEmail: 'Cambiar Correo de Puter',
     watchFastAd: 'Ver Anuncio Rápido (+3.0 Créditos)',
     watchFastAdShort: 'Ver Anuncio +3.0',
     dailyChallengeTitle: 'Desafío Diario y Votación',
@@ -890,7 +867,7 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: 'Constructor de Apps', sectionLabel: '💻 App Builder', description: 'Tu estudio para webs, paneles, tiendas y juegos 2D sin programar.', whatToDo: ['Describe lo que quieres crear con tus propias palabras.', 'Elige un estilo y haz clic en Empezar a Construir.', 'Envía cambios en vivo mientras la vista previa sigue abierta.'] },
       unstoppable: { title: 'Motor Imparable (Juegos 3D)', sectionLabel: '🔥 Motor Imparable', description: 'Crea juegos 3D completos con física, iluminación realista e IA.', whatToDo: ['Elige una plantilla o escribe tu idea 3D.', 'Pulsa Mejorar y luego Lanzar Build.', 'Refina con Ajustar Física, Evolucionar o Test IA.'] },
       challenge: { title: 'Desafío Diario y Votación', sectionLabel: '🏆 Desafío y Votos', description: 'Un nuevo desafío creativo comienza cada medianoche.', whatToDo: ['Abre el desafío de hoy y empieza.', 'Juega y vota por tus favoritos en la comunidad.', 'Reclama recompensas en la clasificación (+6/+4/+2/+1).'] },
-      credits: { title: 'Billetera Compartida', sectionLabel: '⚡ Billetera', description: 'Un único saldo compartido para ambos constructores.', whatToDo: ['Cambios pequeños cuestan 1–2; builds nuevos 3–6.', 'Tu cuenta Puter.js mantiene el acceso IA activo.', 'Si llegas a 0, mira un anuncio rápido para +3 créditos.'] },
+      credits: { title: 'Billetera Compartida', sectionLabel: '⚡ Billetera', description: 'Un único saldo compartido para ambos constructores.', whatToDo: ['Cambios pequeños cuestan 1–2; builds nuevos 3–6.', 'Todo funciona automáticamente sin iniciar sesión.', 'Si llegas a 0, mira un anuncio rápido para +3 créditos.'] },
       'ai-test': { title: 'Test IA Automático', sectionLabel: '🤖 Test IA', description: 'Inspecciona botones, pantallas, controles y diseño antes de compartir.', whatToDo: ['Crea una app o juego y pulsa Test IA.', 'Observa la revisión automática de cada interacción.', 'Usa Auto-Corregir si aparece algún problema.'] },
       export: { title: 'Guardar, Compartir y Exportar', sectionLabel: '🚀 Exportar', description: 'Tu trabajo se guarda automáticamente. Comparte o descarga cuando quieras.', whatToDo: ['Copia un enlace en vivo o súbelo a GitHub.', 'Descarga un ZIP para alojar donde prefieras.', 'Pulsa Publicar para aparecer en la comunidad.'] },
     },
@@ -905,7 +882,6 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     storyCoWriterPrompt: 'Voulez-vous développer ceci en scénario hollywoodien en 3 actes avec rivaux, rebondissements et dialogues ?',
     storyExpandBtn: 'Écrire le Scénario 3 Actes',
     storyWriting: 'Écriture des 3 Actes…',
-    changePuterEmail: 'Changer l’Email Puter',
     watchFastAd: 'Voir une Pub Rapide (+3.0 Crédits)',
     watchFastAdShort: 'Pub +3.0',
     dailyChallengeTitle: 'Défi Quotidien & Vote',
@@ -916,7 +892,7 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: 'Créateur d’Apps', sectionLabel: '💻 App Builder', description: 'Votre studio pour sites, tableaux de bord, boutiques et jeux 2D sans code.', whatToDo: ['Décrivez votre projet en mots simples.', 'Choisissez un style et lancez la création.', 'Modifiez en direct dans l’aperçu.'] },
       unstoppable: { title: 'Moteur Inarrêtable (Jeux 3D)', sectionLabel: '🔥 Moteur Inarrêtable', description: 'Créez des jeux 3D complets avec éclairage réaliste, physique et IA.', whatToDo: ['Choisissez un modèle ou écrivez votre idée.', 'Cliquez sur Améliorer puis Lancer.', 'Utilisez Test IA et Physique pour peaufiner.'] },
       challenge: { title: 'Défi Quotidien & Vote', sectionLabel: '🏆 Défi & Vote', description: 'Un nouveau défi créatif démarre chaque minuit.', whatToDo: ['Lancez le défi du jour.', 'Jouez et votez pour les créations de la communauté.', 'Réclamez vos récompenses au classement (+6/+4/+2/+1).'] },
-      credits: { title: 'Portefeuille Partagé', sectionLabel: '⚡ Portefeuille', description: 'Un seul solde pour App Builder et le moteur 3D.', whatToDo: ['Petits changements : 1–2 crédits ; nouveaux builds : 3–6.', 'Votre compte Puter.js assure l’accès IA.', 'À 0 crédit, regardez une pub rapide pour +3 crédits.'] },
+      credits: { title: 'Portefeuille Partagé', sectionLabel: '⚡ Portefeuille', description: 'Un seul solde pour App Builder et le moteur 3D.', whatToDo: ['Petits changements : 1–2 crédits ; nouveaux builds : 3–6.', 'Tout fonctionne automatiquement sans connexion.', 'À 0 crédit, regardez une pub rapide pour +3 crédits.'] },
       'ai-test': { title: 'Test IA Automatique', sectionLabel: '🤖 Test IA', description: 'Vérifie boutons, écrans, contrôles et mise en page avant le partage.', whatToDo: ['Créez un projet puis cliquez sur Test IA.', 'Suivez l’inspection automatique.', 'Corrigez en un clic avec Auto-Fix.'] },
       export: { title: 'Sauvegarder & Exporter', sectionLabel: '🚀 Exporter', description: 'Sauvegarde automatique continue. Partagez à tout moment.', whatToDo: ['Copiez un lien live ou poussez vers GitHub.', 'Téléchargez le ZIP.', 'Publiez dans l’arène communautaire.'] },
     },
@@ -931,7 +907,6 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     storyCoWriterPrompt: 'Vuoi espandere questa idea in una sceneggiatura in 3 atti stile Hollywood con rivali, colpi di scena e dialoghi?',
     storyExpandBtn: 'Espandi Script 3 Atti',
     storyWriting: 'Scrittura 3 Atti…',
-    changePuterEmail: 'Cambia Email Puter',
     watchFastAd: 'Guarda un Annuncio Veloce (+3.0 Crediti)',
     watchFastAdShort: 'Annuncio +3.0',
     dailyChallengeTitle: 'Sfida Giornaliera e Voto',
@@ -942,7 +917,7 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: 'Costruttore di App', sectionLabel: '💻 App Builder', description: 'Il tuo studio per siti, dashboard, negozi e giochi 2D senza codice.', whatToDo: ['Descrivi cosa vuoi creare con parole semplici.', 'Scegli lo stile e avvia la creazione.', 'Invia modifiche live con anteprima attiva.'] },
       unstoppable: { title: 'Motore Inarrestabile (3D)', sectionLabel: '🔥 Motore 3D', description: 'Crea giochi 3D completi con fisica, luci realistiche e IA.', whatToDo: ['Scegli un preset o scrivi la tua idea 3D.', 'Clicca Migliora e poi Avvia Build.', 'Affina con Fisica, Evolvi o Test IA.'] },
       challenge: { title: 'Sfida Giornaliera e Voto', sectionLabel: '🏆 Sfida e Voto', description: 'Una nuova sfida creativa inizia ogni mezzanotte.', whatToDo: ['Apri la sfida di oggi e inizia.', 'Gioca e vota i progetti della community.', 'Riscuoti i premi in classifica (+6/+4/+2/+1).'] },
-      credits: { title: 'Portafoglio Condiviso', sectionLabel: '⚡ Portafoglio', description: 'Un unico saldo per entrambi gli editor.', whatToDo: ['Modifiche rapide: 1–2; nuovi progetti: 3–6.', 'Puter.js mantiene attivo l’accesso IA.', 'A 0 crediti guarda un annuncio per +3 crediti.'] },
+      credits: { title: 'Portafoglio Condiviso', sectionLabel: '⚡ Portafoglio', description: 'Un unico saldo per entrambi gli editor.', whatToDo: ['Modifiche rapide: 1–2; nuovi progetti: 3–6.', 'Tutto funziona automaticamente senza login.', 'A 0 crediti guarda un annuncio per +3 crediti.'] },
       'ai-test': { title: 'Test IA Automatico', sectionLabel: '🤖 Test IA', description: 'Controlla pulsanti, schermate, comandi e layout.', whatToDo: ['Crea un progetto e premi Test IA.', 'Segui la verifica automatica.', 'Correggi eventuali bug con Auto-Fix.'] },
       export: { title: 'Salva, Condividi ed Esporta', sectionLabel: '🚀 Esporta', description: 'Salvataggio automatico continuo e condivisione sicura.', whatToDo: ['Copia un link live o invia a GitHub.', 'Scarica uno ZIP.', 'Pubblica nella community.'] },
     },
@@ -957,7 +932,6 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     storyCoWriterPrompt: 'Расширить идею в полноценный 3-актный голливудский сценарий с соперниками, поворотами и ветвящимися диалогами?',
     storyExpandBtn: 'Создать сценарий (3 акта)',
     storyWriting: 'Пишем 3 акта…',
-    changePuterEmail: 'Сменить Email Puter',
     watchFastAd: 'Смотреть рекламу (+3.0 кредита)',
     watchFastAdShort: 'Реклама +3.0',
     dailyChallengeTitle: 'Ежедневный челлендж и голосование',
@@ -968,7 +942,7 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: 'Конструктор приложений', sectionLabel: '💻 App Builder', description: 'Студия для сайтов, дашбордов, магазинов и 2D-игр без кода.', whatToDo: ['Опишите идею обычными словами.', 'Выберите стиль и нажмите Начать.', 'Вносите правки в реальном времени.'] },
       unstoppable: { title: 'Неудержимый движок (3D)', sectionLabel: '🔥 Движок 3D', description: 'Создавайте 3D-игры с реалистичным светом, физикой и ИИ.', whatToDo: ['Выберите пресет или опишите свою 3D-игру.', 'Нажмите Улучшить, затем Запустить.', 'Дорабатывайте через Физику и ИИ-Тест.'] },
       challenge: { title: 'Челлендж и голосование', sectionLabel: '🏆 Челлендж', description: 'Новый творческий челлендж стартует каждый день в полночь.', whatToDo: ['Откройте задание дня и начните.', 'Играйте и голосуйте за работы сообщества.', 'Забирайте награды рейтинга (+6/+4/+2/+1).'] },
-      credits: { title: 'Общий кошелек кредитов', sectionLabel: '⚡ Кошелек', description: 'Единый баланс для конструктора приложений и 3D-движка.', whatToDo: ['Мелкие правки: 1–2; новые проекты: 3–6.', 'Аккаунт Puter.js поддерживает доступ к ИИ.', 'При 0 кредитов посмотрите рекламу за +3 кредита.'] },
+      credits: { title: 'Общий кошелек кредитов', sectionLabel: '⚡ Кошелек', description: 'Единый баланс для конструктора приложений и 3D-движка.', whatToDo: ['Мелкие правки: 1–2; новые проекты: 3–6.', 'Всё работает автоматически без входа.', 'При 0 кредитов посмотрите рекламу за +3 кредита.'] },
       'ai-test': { title: 'Автоматический ИИ-Тест', sectionLabel: '🤖 ИИ-Тест', description: 'Проверяет кнопки, экраны, управление и верстку перед публикацией.', whatToDo: ['Создайте проект и нажмите ИИ-Тест.', 'Дождитесь проверки всех взаимодействий.', 'Исправьте ошибки в один клик.'] },
       export: { title: 'Сохранение и экспорт', sectionLabel: '🚀 Экспорт', description: 'Автосохранение работает постоянно. Делитесь в любой момент.', whatToDo: ['Скопируйте ссылку или отправьте в GitHub.', 'Скачайте ZIP-архив.', 'Опубликуйте проект в сообществе.'] },
     },
@@ -983,7 +957,6 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     storyCoWriterPrompt: 'Quer expandir isso para um roteiro completo em 3 atos estilo Hollywood com rivais, reviravoltas e diálogos?',
     storyExpandBtn: 'Expandir Roteiro (3 Atos)',
     storyWriting: 'Escrevendo 3 Atos…',
-    changePuterEmail: 'Alterar E-mail Puter',
     watchFastAd: 'Ver Anúncio Rápido (+3.0 Créditos)',
     watchFastAdShort: 'Anúncio +3.0',
     dailyChallengeTitle: 'Desafio Diário e Votação',
@@ -994,7 +967,7 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: 'Construtor de Apps', sectionLabel: '💻 App Builder', description: 'Seu estúdio para sites, painéis, lojas e jogos 2D sem código.', whatToDo: ['Descreva o que deseja criar.', 'Escolha o estilo e clique em Começar.', 'Envie edições com prévia ao vivo.'] },
       unstoppable: { title: 'Motor Imparável (3D)', sectionLabel: '🔥 Motor 3D', description: 'Crie jogos 3D com iluminação realista, física e IA.', whatToDo: ['Escolha um modelo ou escreva sua ideia.', 'Clique em Melhorar e depois Lançar.', 'Refine com Física e Teste IA.'] },
       challenge: { title: 'Desafio Diário e Votação', sectionLabel: '🏆 Desafio', description: 'Um novo desafio criativo começa toda meia-noite.', whatToDo: ['Inicie o desafio de hoje.', 'Jogue e vote nas criações da comunidade.', 'Resgate prêmios no ranking (+6/+4/+2/+1).'] },
-      credits: { title: 'Carteira Compartilhada', sectionLabel: '⚡ Carteira', description: 'Um saldo único para os dois construtores.', whatToDo: ['Ajustes pequenos: 1–2; novos builds: 3–6.', 'Sua conta Puter.js mantém a IA ativa.', 'Com 0 créditos, veja um anúncio para +3.'] },
+      credits: { title: 'Carteira Compartilhada', sectionLabel: '⚡ Carteira', description: 'Um saldo único para os dois construtores.', whatToDo: ['Ajustes pequenos: 1–2; novos builds: 3–6.', 'Tudo funciona automaticamente sem login.', 'Com 0 créditos, veja um anúncio para +3.'] },
       'ai-test': { title: 'Teste IA Automático', sectionLabel: '🤖 Teste IA', description: 'Inspeciona botões, telas, controles e layout.', whatToDo: ['Crie algo e clique em Teste IA.', 'Acompanhe a checagem automática.', 'Corrija erros com Auto-Fix.'] },
       export: { title: 'Salvar e Exportar', sectionLabel: '🚀 Exportar', description: 'Auto-save contínuo e compartilhamento rápido.', whatToDo: ['Copie o link ao vivo ou envie ao GitHub.', 'Baixe o ZIP.', 'Publique na arena da comunidade.'] },
     },
@@ -1009,7 +982,6 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     storyCoWriterPrompt: 'ライバル、どんでん返し、分岐セリフ付きの本格的な3幕脚本に拡張しますか？',
     storyExpandBtn: '3幕脚本を作成',
     storyWriting: '3幕を執筆中…',
-    changePuterEmail: 'Puter メールを変更',
     watchFastAd: '短い広告を見る (+3.0 クレジット)',
     watchFastAdShort: '広告 +3.0',
     dailyChallengeTitle: 'デイリーチャレンジ & 投票',
@@ -1020,7 +992,7 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: 'アプリビルダー', sectionLabel: '💻 アプリビルダー', description: 'Webサイト、ダッシュボード、ショップ、2Dゲームをノーコードで作成。', whatToDo: ['作りたいものを普段の言葉で入力。', 'スタイルを選んで作成開始。', 'ライブプレビューを見ながら修正を送信。'] },
       unstoppable: { title: 'アンストッパブルエンジン (3D)', sectionLabel: '🔥 3Dエンジン', description: 'リアルなライティング、物理演算、AIを備えた3Dゲームを作成。', whatToDo: ['プリセットを選ぶか3Dのアイデアを入力。', '強化を押してからビルド開始。', '物理調整やAIテストで仕上げ。'] },
       challenge: { title: 'デイリーチャレンジ & 投票', sectionLabel: '🏆 チャレンジ', description: '毎日0時に新しいクリエイティブチャレンジが開始されます。', whatToDo: ['今日のチャレンジを開始。', 'コミュニティ作品を遊んで投票。', 'ランキング報酬 (+6/+4/+2/+1) を獲得。'] },
-      credits: { title: '共通クレジットウォレット', sectionLabel: '⚡ ウォレット', description: 'アプリビルダーと3Dエンジンで共有される残高です。', whatToDo: ['小さな修正は1–2、新規作成は3–6消費。', 'Puter.jsアカウントでAIアクセスを維持。', '0になったら短い広告で+3獲得。'] },
+      credits: { title: '共通クレジットウォレット', sectionLabel: '⚡ ウォレット', description: 'アプリビルダーと3Dエンジンで共有される残高です。', whatToDo: ['小さな修正は1–2、新規作成は3–6消費。', 'ログイン不要で自動的に動作します。', '0になったら短い広告で+3獲得。'] },
       'ai-test': { title: '自動AIテスト', sectionLabel: '🤖 AIテスト', description: '共有前にボタン、画面、操作性、レイアウトを自動点検します。', whatToDo: ['作成後にAIテストをクリック。', '各画面と操作の検査を確認。', '不具合があればワンクリックで自動修正。'] },
       export: { title: '保存・共有・エクスポート', sectionLabel: '🚀 エクスポート', description: '作業は常に自動保存されます。いつでも共有・ダウンロード可能。', whatToDo: ['共有リンクをコピーするかGitHubへ送信。', 'ZIPをダウンロードして保管。', '公開ボタンでコミュニティに投稿。'] },
     },
@@ -1035,7 +1007,6 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     storyCoWriterPrompt: '是否将此创意扩展为包含对手角色、剧情反转和分支对话的好莱坞式三幕剧本？',
     storyExpandBtn: '扩展三幕剧本',
     storyWriting: '正在撰写三幕…',
-    changePuterEmail: '更改 Puter 邮箱',
     watchFastAd: '观看快速广告 (+3.0 积分)',
     watchFastAdShort: '看广告 +3.0',
     dailyChallengeTitle: '每日挑战与投票',
@@ -1046,7 +1017,7 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: '应用构建器', sectionLabel: '💻 应用构建器', description: '无需编码即可创建网站、仪表盘、商店和 2D 游戏。', whatToDo: ['用日常语言描述你想做的项目。', '选择风格并点击开始构建。', '实时预览同时随时发送修改。'] },
       unstoppable: { title: '势不可挡引擎 (3D)', sectionLabel: '🔥 3D 引擎', description: '打造具有逼真光影、物理与智能 AI 的完整 3D 游戏。', whatToDo: ['选择预设或输入你的 3D 创意。', '点击优化后启动构建。', '使用物理调优或 AI 测试完善游戏。'] },
       challenge: { title: '每日挑战与投票', sectionLabel: '🏆 挑战与投票', description: '每天午夜自动开启全新创意挑战。', whatToDo: ['打开今日挑战并开始构建。', '试玩社区作品并为喜欢的投票。', '在排行榜领取奖励 (+6/+4/+2/+1)。'] },
-      credits: { title: '共享积分钱包', sectionLabel: '⚡ 共享钱包', description: '应用构建器与 3D 引擎共用同一余额。', whatToDo: ['小修改消耗 1–2，新建项目消耗 3–6。', 'Puter.js 账号保持 AI 持续可用。', '积分归零时看个短广告即可 +3。'] },
+      credits: { title: '共享积分钱包', sectionLabel: '⚡ 共享钱包', description: '应用构建器与 3D 引擎共用同一余额。', whatToDo: ['小修改消耗 1–2，新建项目消耗 3–6。', '无需登录即可在后台自动运行。', '积分归零时看个短广告即可 +3。'] },
       'ai-test': { title: '自动 AI 测试', sectionLabel: '🤖 AI 测试', description: '在分享前自动检查按钮、页面、操作与布局。', whatToDo: ['构建完成后点击 AI 测试。', '查看各项交互自动检测结果。', '发现问题时一键自动修复。'] },
       export: { title: '保存、分享与导出', sectionLabel: '🚀 导出与分享', description: '作品自动安全保存，随时可分享或下载。', whatToDo: ['复制实时链接或推送至 GitHub。', '下载 ZIP 压缩包自由部署。', '点击发布展示到社区竞技场。'] },
     },
@@ -1061,7 +1032,6 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     storyCoWriterPrompt: 'Soll dies zu einem vollständigen 3-Akt-Hollywood-Skript mit Rivalen, Wendungen und verzweigten Dialogen ausgebaut werden?',
     storyExpandBtn: '3-Akt-Skript erweitern',
     storyWriting: 'Schreibe 3 Akte…',
-    changePuterEmail: 'Puter-E-Mail ändern',
     watchFastAd: 'Kurze Werbung ansehen (+3.0 Credits)',
     watchFastAdShort: 'Werbung +3.0',
     dailyChallengeTitle: 'Tägliche Challenge & Voting',
@@ -1072,7 +1042,7 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: 'App-Builder', sectionLabel: '💻 App-Builder', description: 'Dein Studio für Websites, Dashboards, Shops und 2D-Spiele ohne Code.', whatToDo: ['Beschreibe deine Idee in einfachen Worten.', 'Wähle einen Stil und starte den Build.', 'Sende Live-Änderungen bei offener Vorschau.'] },
       unstoppable: { title: 'Unstoppable Engine (3D)', sectionLabel: '🔥 3D-Engine', description: 'Erstelle komplette 3D-Spiele mit Licht, Physik und smarter KI.', whatToDo: ['Wähle ein Preset oder beschreibe dein 3D-Spiel.', 'Klicke Verbessern und starte den Build.', 'Verfeinere mit Physik-Feintuning oder KI-Test.'] },
       challenge: { title: 'Tägliche Challenge & Voting', sectionLabel: '🏆 Challenge', description: 'Jede Nacht um 0:00 Uhr startet eine neue kreative Aufgabe.', whatToDo: ['Starte die heutige Challenge.', 'Spiele und stimme für Community-Einträge.', 'Sichere dir Belohnungen (+6/+4/+2/+1).'] },
-      credits: { title: 'Gemeinsame Credit-Wallet', sectionLabel: '⚡ Wallet', description: 'Ein gemeinsames Guthaben für beide Builder.', whatToDo: ['Kleine Änderungen: 1–2; neue Builds: 3–6.', 'Puter.js hält den KI-Zugang aktiv.', 'Bei 0 Credits bringt eine kurze Werbung +3.'] },
+      credits: { title: 'Gemeinsame Credit-Wallet', sectionLabel: '⚡ Wallet', description: 'Ein gemeinsames Guthaben für beide Builder.', whatToDo: ['Kleine Änderungen: 1–2; neue Builds: 3–6.', 'Alles läuft automatisch ohne Anmeldung.', 'Bei 0 Credits bringt eine kurze Werbung +3.'] },
       'ai-test': { title: 'Automatischer KI-Test', sectionLabel: '🤖 KI-Test', description: 'Prüft Buttons, Screens, Steuerung und Layout vor dem Teilen.', whatToDo: ['Erstelle ein Projekt und starte den KI-Test.', 'Verfolge die automatische Prüfung.', 'Behebe Fehler per Auto-Fix.'] },
       export: { title: 'Speichern & Exportieren', sectionLabel: '🚀 Export', description: 'Automatisch gesichert. Jederzeit teilen oder herunterladen.', whatToDo: ['Live-Link kopieren oder nach GitHub pushen.', 'ZIP herunterladen.', 'In der Community veröffentlichen.'] },
     },
@@ -1087,7 +1057,6 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     storyCoWriterPrompt: 'Wil je dit uitbreiden tot een volledig 3-akten Hollywood-script met rivalen, twists en vertakkende dialogen?',
     storyExpandBtn: '3-Akten Script uitbreiden',
     storyWriting: '3 Akten schrijven…',
-    changePuterEmail: 'Puter-e-mail wijzigen',
     watchFastAd: 'Korte advertentie bekijken (+3.0 Credits)',
     watchFastAdShort: 'Advertentie +3.0',
     dailyChallengeTitle: 'Dagelijkse Uitdaging & Stemmen',
@@ -1098,7 +1067,7 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
       'app-builder': { title: 'App Builder', sectionLabel: '💻 App Builder', description: 'Jouw studio voor websites, dashboards, winkels en 2D-games zonder code.', whatToDo: ['Beschrijf wat je wilt bouwen in gewone taal.', 'Kies een stijl en klik op Starten.', 'Stuur live aanpassingen terwijl de preview open blijft.'] },
       unstoppable: { title: 'Unstoppable Engine (3D)', sectionLabel: '🔥 3D Engine', description: 'Bouw complete 3D-games met realistisch licht, fysica en slimme AI.', whatToDo: ['Kies een preset of schrijf je 3D-idee.', 'Klik Verbeteren en start de build.', 'Verfijn met Fysica of AI-test.'] },
       challenge: { title: 'Dagelijkse Uitdaging & Stemmen', sectionLabel: '🏆 Uitdaging', description: 'Elke nacht om 00:00 uur start een nieuwe uitdaging.', whatToDo: ['Open de uitdaging van vandaag.', 'Speel en stem op community-inzendingen.', 'Claim rangbeloningen (+6/+4/+2/+1).'] },
-      credits: { title: 'Gedeelde Credit Wallet', sectionLabel: '⚡ Wallet', description: 'Eén gedeeld saldo voor beide bouwers.', whatToDo: ['Kleine edits: 1–2; nieuwe builds: 3–6.', 'Puter.js houdt AI-toegang actief.', 'Bij 0 credits levert een korte advertentie +3 op.'] },
+      credits: { title: 'Gedeelde Credit Wallet', sectionLabel: '⚡ Wallet', description: 'Eén gedeeld saldo voor beide bouwers.', whatToDo: ['Kleine edits: 1–2; nieuwe builds: 3–6.', 'Alles werkt automatisch zonder inloggen.', 'Bij 0 credits levert een korte advertentie +3 op.'] },
       'ai-test': { title: 'Automatische AI-test', sectionLabel: '🤖 AI-test', description: 'Controleert knoppen, schermen, besturing en lay-out.', whatToDo: ['Bouw iets en klik op AI-test.', 'Bekijk de automatische inspectie.', 'Los fouten op met Auto-Fix.'] },
       export: { title: 'Opslaan & Exporteren', sectionLabel: '🚀 Export', description: 'Altijd automatisch opgeslagen. Deel wanneer je wilt.', whatToDo: ['Kopieer een live link of push naar GitHub.', 'Download een ZIP.', 'Publiceer in de community.'] },
     },
@@ -1387,7 +1356,7 @@ const STUDIO_TOUR_STEPS: StudioTourStep[] = [
       'One shared balance powers both App Builder and Unstoppable Engine. Long multi-step builds still cost just one prompt.',
     whatToDo: [
       'Small edits cost fewer credits (1–2); bigger new builds cost 3–6.',
-      'Your Puter.js account keeps AI access running with no token cap.',
+      'NexusHyperBrain runs 100% locally and login-free with no token cap.',
       'If your credits ever reach 0, watch a quick ad for +3 extra credits.',
     ],
     accent: 'text-cyan-300 border-cyan-400/35 bg-cyan-500/15',
@@ -2097,15 +2066,6 @@ export default function App() {
   const [showGitHubModal, setShowGitHubModal] = useState(false);
   const [showSecretsModal, setShowSecretsModal] = useState(false);
   const [secretsCount, setSecretsCount] = useState<number>(() => getCreatorSecretKeyNames().length);
-  const [puterUser, setPuterUser] = useState<{ uuid?: string; username: string; email?: string; is_temp?: boolean } | null>(null);
-  const [puterEmail, setPuterEmail] = useState<string>('');
-  const [puterEmailInput, setPuterEmailInput] = useState<string>('');
-  const [puterAuthBusy, setPuterAuthBusy] = useState<boolean>(false);
-  const [puterAuthError, setPuterAuthError] = useState<string>('');
-  const [puterAuthPrompted, setPuterAuthPrompted] = useState<boolean>(false);
-  const [puterHostingBusy, setPuterHostingBusy] = useState<boolean>(false);
-  const [puterHostedUrl, setPuterHostedUrl] = useState<string>('');
-  const [puterHostedError, setPuterHostedError] = useState<string>('');
   const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
@@ -2114,10 +2074,6 @@ export default function App() {
       return false;
     }
   });
-  const [changePuterEmailOpen, setChangePuterEmailOpen] = useState<boolean>(false);
-  const [changeEmailDraft, setChangeEmailDraft] = useState<string>('');
-  const [changeEmailBusy, setChangeEmailBusy] = useState<boolean>(false);
-  const [changeEmailError, setChangeEmailError] = useState<string>('');
   const [rateLimitReached, setRateLimitReached] = useState(false);
   const [isTokenErrorBanner, setIsTokenErrorBanner] = useState(false);
   const [requiredRewardCost, setRequiredRewardCost] = useState<number | null>(null);
@@ -2165,14 +2121,6 @@ export default function App() {
   const pendingLandingBuildRef = useRef<{ prompt: string; attachments?: PromptAttachment[] } | null>(null);
   const pendingUnstoppableBuildRef = useRef<boolean>(false);
   const pendingAutoStartRef = useRef<{ prompt: string; attachments?: PromptAttachment[] } | null>(null);
-  const pendingAfterAuthRef = useRef<
-    | { kind: 'landing'; prompt: string; attachments?: PromptAttachment[] }
-    | { kind: 'build'; prompt: string; attachments?: PromptAttachment[]; options?: RunGenerationOptions }
-    | { kind: 'unstoppable' }
-    | { kind: 'plan'; prompt: string }
-    | null
-  >(null);
-  const isPuterAccountVerifiedRef = useRef<boolean>(false);
   const handleBuildFromLandingRef = useRef<((landingPrompt: string, attachments?: PromptAttachment[]) => void) | null>(null);
   const runGenerationRef = useRef<((genPrompt: string, attachments?: PromptAttachment[], options?: RunGenerationOptions) => Promise<RunGenerationResult>) | null>(null);
   const handleRunUnstoppableRef = useRef<((opts?: { overridePrompt?: string; resumeFromSprint?: number; baseFiles?: Partial<Record<UnstoppableFileName, string>>; isEvolve?: boolean }) => Promise<void>) | null>(null);
@@ -2333,9 +2281,9 @@ export default function App() {
     id: creatorRankEval.tier.id,
     label: parity.ranks[creatorRankEval.tier.id] || creatorRankEval.tier.id,
     colorHex: creatorRankEval.tier.colorHex,
-    playerName: channelProfile.name || puterUser?.username || 'Creator',
+    playerName: channelProfile.name || 'Creator',
     isMasterOrHigher: creatorRankEval.tier.isFeaturedPlacement,
-  }), [creatorRankEval.tier, parity.ranks, channelProfile.name, puterUser?.username]);
+  }), [creatorRankEval.tier, parity.ranks, channelProfile.name]);
 
   const resolveEntryCreatorRank = useCallback(
     (creatorName: string): CreatorRankTier => {
@@ -2529,7 +2477,7 @@ export default function App() {
       const msg = reason instanceof Error ? reason.message : String(reason || '');
       if (
         !msg ||
-        /AbortError|ResizeObserver|NotAllowedError|puter|Failed to fetch|Load failed/i.test(msg)
+        /AbortError|ResizeObserver|NotAllowedError|Failed to fetch|Load failed/i.test(msg)
       ) {
         ev.preventDefault();
       }
@@ -2538,7 +2486,7 @@ export default function App() {
     return () => window.removeEventListener('unhandledrejection', onUnhandled);
   }, []);
 
-  // Zero-Trust SHA-256 verified studio auto-save snapshot (projects, credits checksum, Puter email, checkpoints)
+  // Zero-Trust SHA-256 verified studio auto-save snapshot (projects, credits checksum, checkpoints)
   const flushStudioAutoSave = useCallback(async () => {
     if (typeof window === 'undefined') return;
     try {
@@ -2551,7 +2499,6 @@ export default function App() {
         studioSection,
         prompt: (prompt || lastPrompt || '').slice(0, 2000),
         creditsBalance: getStoredBuildCredits(),
-        puterEmail: puterEmail || '',
         fileCount: Object.keys(virtualFiles || {}).length,
         hasCode: Boolean(gameCode || unstoppableBundledHtml),
         projectMapJson: activeMission?.projectMapJson || virtualFiles['PROJECT_MAP.json'] || '',
@@ -2583,7 +2530,6 @@ export default function App() {
     creationType,
     prompt,
     lastPrompt,
-    puterEmail,
     virtualFiles,
     gameCode,
     unstoppableBundledHtml,
@@ -2591,12 +2537,12 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (!gameCode && !unstoppableBundledHtml && !puterEmail) return;
+    if (!gameCode && !unstoppableBundledHtml) return;
     const timer = window.setTimeout(() => {
       void flushStudioAutoSave();
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [gameCode, unstoppableBundledHtml, virtualFiles, puterEmail, buildCredits, appDirectorMission, unstoppableDirectorMission, flushStudioAutoSave]);
+  }, [gameCode, unstoppableBundledHtml, virtualFiles, buildCredits, appDirectorMission, unstoppableDirectorMission, flushStudioAutoSave]);
 
   useEffect(() => {
     const onBeforeUnload = () => {
@@ -2606,7 +2552,7 @@ export default function App() {
           localStorage.setItem(
             STUDIO_AUTOSAVE_KEY,
             JSON.stringify({
-              payload: { v: 1, savedAt: Date.now(), projectId: currentProjectIdRef.current, puterEmail },
+              payload: { v: 1, savedAt: Date.now(), projectId: currentProjectIdRef.current },
               digest: 'flush',
             })
           );
@@ -2617,7 +2563,7 @@ export default function App() {
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [gameCode, unstoppableBundledHtml, puterEmail]);
+  }, [gameCode, unstoppableBundledHtml]);
 
   // Persist abuse reports posted from inside Zero-Trust standalone iframes
   useEffect(() => {
@@ -3050,8 +2996,7 @@ export default function App() {
 
   // Homepage prompt box: route to app by default, or game when requested
   const handleBuildFromLanding = (landingPrompt: string, attachments?: PromptAttachment[]) => {
-    // Guest-first frictionless Day-1 builds powered by daily-resetting Cloudflare /api/chat.
-    // Puter.js sign-in is strictly optional (top bar Cloud Sync button).
+    // 100% login-free Day-1 builds powered by NexusHyperBrainOrchestrator (WebGPU + keyless waterfall + OmniPromptDNA).
     const storedByok = getStoredByokConfig();
     const hasPersonalExternalKey = Boolean(storedByok);
     const landingCost = calculatePromptCost(landingPrompt, {
@@ -3473,7 +3418,7 @@ export default function App() {
         if (result.cancelled) {
           const capturedErrorSteps = markActiveBuildStepsInterrupted();
           const cancelledMsg =
-            'Request was interrupted or timed out waiting for Puter.js AI. Please try again.';
+            'Request was interrupted or timed out. Please try again.';
           setSidebarMode('build');
           setError(cancelledMsg);
           updateChat([
@@ -3496,11 +3441,10 @@ export default function App() {
 
         if (result.error) {
           const capturedErrorSteps = markActiveBuildStepsInterrupted();
-          const isPuterSession = !hasExternalByok;
           const isTransientOrQuota =
             isTransientRateLimitError(result.error) || isCreditOrQuotaError(result.error);
           const friendlyError =
-            isPuterSession && isTransientOrQuota ? PUTER_BUSY_RETRY_MESSAGE : result.error;
+            !hasExternalByok && isTransientOrQuota ? NEXUS_BUSY_RETRY_MESSAGE : result.error;
           setSidebarMode('build');
           setError(friendlyError);
           setIsTokenErrorBanner(Boolean(hasExternalByok && isCreditOrQuotaError(result.error)));
@@ -3555,7 +3499,7 @@ export default function App() {
           if (hasChangedCode && !hasValidOutputCode) {
             const capturedErrorSteps = markActiveBuildStepsInterrupted();
             const emptyErr =
-              'Puter.js AI returned empty code instead of a runnable build. Please try again.';
+              'AI returned empty code instead of a runnable build. Please try again.';
             setSidebarMode('build');
             setError(emptyErr);
             updateChat([
@@ -3685,7 +3629,7 @@ export default function App() {
           const msg = err instanceof Error ? err.message : 'Something went wrong. Please try again.';
           const isTransientOrQuota = isTransientRateLimitError(msg) || isCreditOrQuotaError(msg);
           const friendlyError =
-            !hasExternalByok && isTransientOrQuota ? PUTER_BUSY_RETRY_MESSAGE : msg;
+            !hasExternalByok && isTransientOrQuota ? NEXUS_BUSY_RETRY_MESSAGE : msg;
           markActiveBuildStepsInterrupted();
           setError(friendlyError);
           setIsTokenErrorBanner(Boolean(hasExternalByok && isCreditOrQuotaError(msg)));
@@ -4327,12 +4271,12 @@ export default function App() {
         );
         const replyText = result.error
           ? isPlanBusyOrQuota
-            ? PUTER_BUSY_RETRY_MESSAGE
+            ? NEXUS_BUSY_RETRY_MESSAGE
             : result.error
           : result.text || 'No response generated.';
 
         if (isPlanBusyOrQuota) {
-          setError(PUTER_BUSY_RETRY_MESSAGE);
+          setError(NEXUS_BUSY_RETRY_MESSAGE);
           setIsTokenErrorBanner(false);
         }
 
@@ -4922,49 +4866,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [fullScreenPlayerApp, handleExitFullScreenPlayer]);
 
-  const PUTER_EMAILS_STORAGE_KEY = 'endlock_puter_profile_emails';
-
-  const writeSavedPuterEmail = useCallback((userKey: string, email: string) => {
-    if (!userKey || !isValidRealEmail(email)) return;
-    try {
-      const raw = localStorage.getItem(PUTER_EMAILS_STORAGE_KEY);
-      const map: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {};
-      const next = map && typeof map === 'object' ? { ...map, [userKey]: email.trim().toLowerCase() } : { [userKey]: email.trim().toLowerCase() };
-      localStorage.setItem(PUTER_EMAILS_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage quota errors
-    }
-  }, []);
-
-  const waitForPuterAuthSdk = useCallback(async (maxWaitMs = 2600) => {
-    type PuterAuthApi = {
-      isSignedIn?: () => boolean;
-      signIn?: (opts?: unknown) => Promise<unknown>;
-      signOut?: () => Promise<unknown> | void;
-      getUser?: () => Promise<{ uuid?: string; username?: string; email?: string; is_temp?: boolean } | null>;
-    };
-    const getAuth = (): PuterAuthApi | null => {
-      if (typeof window === 'undefined') return null;
-      const w = window as unknown as { puter?: { auth?: PuterAuthApi } };
-      return w.puter?.auth && typeof w.puter.auth.signIn === 'function' ? w.puter.auth : null;
-    };
-    const existing = getAuth();
-    if (existing) return existing;
-    if (typeof document !== 'undefined' && !document.querySelector('script[src*="puter.com"]')) {
-      const s = document.createElement('script');
-      s.src = 'https://js.puter.com/v2/puter.js';
-      s.async = true;
-      document.head.appendChild(s);
-    }
-    const deadline = Date.now() + maxWaitMs;
-    while (Date.now() < deadline) {
-      await new Promise(resolve => window.setTimeout(resolve, 180));
-      const auth = getAuth();
-      if (auth) return auth;
-    }
-    return getAuth();
-  }, []);
-
   const markOnboardingComplete = useCallback(() => {
     setHasCompletedOnboarding(true);
     setLanguage(language);
@@ -4977,260 +4878,15 @@ export default function App() {
     }
   }, [language, setLanguage, setShowWelcome]);
 
-  // Puter.js is never auto-initialized or queried on page load; invoke only when the user clicks Cloud Sync / Publish.
-
-  const handlePuterSignIn = useCallback(
-    async (e?: React.FormEvent) => {
-      if (e) e.preventDefault();
-      if (puterAuthBusy) return;
-      const normalizedEmail = puterEmailInput.trim().toLowerCase();
-      if (!isValidRealEmail(normalizedEmail)) {
-        setPuterAuthError('Please enter a valid real email address (test or disposable addresses are not allowed).');
-        return;
-      }
-      setPuterAuthError('');
-      setPuterAuthBusy(true);
-      setPuterUserActionActive(true);
-      try {
-        const auth = await waitForPuterAuthSdk(3000);
-        if (!auth || typeof auth.signIn !== 'function') {
-          throw new Error('Puter.js SDK is not reachable right now. Check your connection and try again.');
-        }
-        const alreadySignedIn = typeof auth.isSignedIn === 'function' && auth.isSignedIn();
-        if (!alreadySignedIn) {
-          await auth.signIn();
-        }
-        const user = typeof auth.getUser === 'function' ? await auth.getUser() : null;
-        if (!user || !user.username) {
-          throw new Error('Could not verify your Puter.js account. Please complete sign-in and try again.');
-        }
-        if (user.is_temp === true) {
-          if (typeof auth.signOut === 'function') {
-            await Promise.resolve(auth.signOut()).catch(() => {});
-          }
-          throw new Error('Temporary guest accounts are not allowed. Please sign in with a real Puter.js account.');
-        }
-        const verifiedEmail =
-          user.email && isValidRealEmail(user.email)
-            ? user.email.trim().toLowerCase()
-            : normalizedEmail;
-        const userKey = user.uuid || user.username;
-        writeSavedPuterEmail(userKey, verifiedEmail);
-        setPuterUser({
-          uuid: user.uuid,
-          username: user.username,
-          email: verifiedEmail,
-          is_temp: false,
-        });
-        setPuterEmail(verifiedEmail);
-        setPuterEmailInput(verifiedEmail);
-        isPuterAccountVerifiedRef.current = true;
-        setPuterAuthPrompted(false);
-        void (async () => {
-          try {
-            const remote = await syncPuterEconomyRead();
-            if (remote) {
-              const validRankIds = new Set<string>(CREATOR_RANK_TIERS.map(t => t.id));
-              const filteredClaimed = remote.claimedRankRewards.filter((id): id is CreatorRankId =>
-                validRankIds.has(id)
-              );
-              const localProg = creatorProgressionRef.current;
-              const today = getLocalDateString();
-              if (
-                remote.lastResetDate === today &&
-                (remote.updatedAt > localProg.updatedAt || localProg.updatedAt === 0)
-              ) {
-                const synced = setStoredBuildCredits(remote.credits);
-                setBuildCredits(synced);
-              }
-              setCreatorProgression(prev => {
-                const merged: Omit<CreatorProgressionState, 'signature'> = {
-                  buildsCount: Math.max(prev.buildsCount, remote.buildsCount),
-                  totalPlays: Math.max(prev.totalPlays, remote.totalPlays),
-                  remixesCount: Math.max(prev.remixesCount, remote.remixesCount),
-                  isTopFeatured: prev.isTopFeatured || remote.isTopFeatured,
-                  hasPublishedOrAdvanced: prev.hasPublishedOrAdvanced || remote.hasPublishedOrAdvanced,
-                  claimedRankRewards: Array.from(
-                    new Set<CreatorRankId>(['rookie', ...prev.claimedRankRewards, ...filteredClaimed])
-                  ),
-                  updatedAt: Math.max(prev.updatedAt, remote.updatedAt),
-                };
-                void writeCreatorProgressionSigned(merged);
-                return { ...merged, signature: prev.signature };
-              });
-            }
-          } catch {
-            // Keep localStorage credits as resilient default if Puter KV is unavailable
-          } finally {
-            puterEconomyHydratedRef.current = userKey;
-          }
-        })();
-        const pending = pendingAfterAuthRef.current;
-        pendingAfterAuthRef.current = null;
-        if (pending) {
-          window.setTimeout(() => {
-            if (pending.kind === 'landing') {
-              handleBuildFromLandingRef.current?.(pending.prompt, pending.attachments);
-            } else if (pending.kind === 'build') {
-              void runGenerationRef.current?.(pending.prompt, pending.attachments, pending.options);
-            } else if (pending.kind === 'unstoppable') {
-              void handleRunUnstoppableRef.current?.();
-            } else if (pending.kind === 'plan') {
-              void handleSendPlanRef.current?.(pending.prompt);
-            }
-          }, 0);
-        }
-      } catch (err) {
-        setPuterAuthError(
-          err instanceof Error ? err.message : 'Unable to complete Puter.js sign-in. Please try again.'
-        );
-      } finally {
-        setPuterUserActionActive(false);
-        setPuterAuthBusy(false);
-      }
-    },
-    [puterAuthBusy, puterEmailInput, waitForPuterAuthSdk, writeSavedPuterEmail]
-  );
-
   const creatorProgressionRef = useRef<CreatorProgressionState>(creatorProgression);
   creatorProgressionRef.current = creatorProgression;
-  const puterEconomyHydratedRef = useRef<string | null>(null);
-
-  // Sync credits & 7-tier creator rank to Puter.js KV strictly after explicit sign-in (0 popups on load)
-  useEffect(() => {
-    const activeKey = puterUser && !puterUser.is_temp ? puterUser.uuid || puterUser.username : null;
-    if (!activeKey) {
-      puterEconomyHydratedRef.current = null;
-      return;
-    }
-    let timer: number | null = null;
-    const scheduleWrite = () => {
-      if (puterEconomyHydratedRef.current !== activeKey) return;
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        const prog = creatorProgressionRef.current;
-        void syncPuterEconomyWrite({
-          credits: getStoredBuildCredits(),
-          lastResetDate: getLocalDateString(),
-          buildsCount: prog.buildsCount,
-          totalPlays: prog.totalPlays,
-          remixesCount: prog.remixesCount,
-          isTopFeatured: prog.isTopFeatured,
-          hasPublishedOrAdvanced: prog.hasPublishedOrAdvanced,
-          claimedRankRewards: prog.claimedRankRewards,
-          updatedAt: Math.max(prog.updatedAt, Date.now()),
-          signature: prog.signature || undefined,
-        });
-      }, 800);
-    };
-    const unsubscribe = subscribeBuildCreditUpdates(scheduleWrite);
-    scheduleWrite();
-    return () => {
-      unsubscribe();
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [puterUser, creatorProgression]);
-
-  const openChangePuterEmailModal = useCallback(() => {
-    setChangeEmailDraft(puterEmail || puterEmailInput || '');
-    setChangeEmailError('');
-    setShowCreditsMenu(false);
-    setChangePuterEmailOpen(true);
-  }, [puterEmail, puterEmailInput]);
-
-  const handleSaveChangedPuterEmail = useCallback(
-    async (switchAccount: boolean) => {
-      if (changeEmailBusy) return;
-      const normalized = changeEmailDraft.trim().toLowerCase();
-      if (!isValidRealEmail(normalized)) {
-        setChangeEmailError('Please enter a valid personal or work email address.');
-        return;
-      }
-      setChangeEmailBusy(true);
-      setChangeEmailError('');
-      if (switchAccount) setPuterUserActionActive(true);
-      try {
-        if (switchAccount) {
-          const auth = await waitForPuterAuthSdk(4000);
-          if (!auth || typeof auth.signIn !== 'function') {
-            throw new Error('Puter.js is still loading. Please try again in a moment.');
-          }
-          if (typeof auth.signOut === 'function') {
-            await Promise.resolve(auth.signOut()).catch(() => {});
-          }
-          await Promise.resolve(auth.signIn());
-          const user = typeof auth.getUser === 'function' ? await auth.getUser() : null;
-          if (!user || !user.username || user.is_temp === true) {
-            throw new Error('Please sign in with a real Puter.js account (guest accounts are not allowed).');
-          }
-          const userKey = user.uuid || user.username;
-          writeSavedPuterEmail(userKey, normalized);
-          setPuterUser({
-            uuid: user.uuid,
-            username: user.username,
-            email: normalized,
-            is_temp: false,
-          });
-        } else if (puterUser?.username) {
-          const userKey = puterUser.uuid || puterUser.username;
-          writeSavedPuterEmail(userKey, normalized);
-          setPuterUser({ ...puterUser, email: normalized });
-        }
-        setPuterEmail(normalized);
-        setPuterEmailInput(normalized);
-        isPuterAccountVerifiedRef.current = Boolean(puterUser?.username || switchAccount);
-        setChangePuterEmailOpen(false);
-      } catch (err) {
-        setChangeEmailError(
-          err instanceof Error ? err.message : 'Unable to update Puter.js email right now.'
-        );
-      } finally {
-        if (switchAccount) setPuterUserActionActive(false);
-        setChangeEmailBusy(false);
-      }
-    },
-    [changeEmailBusy, changeEmailDraft, puterUser, waitForPuterAuthSdk, writeSavedPuterEmail]
-  );
-
-  const handlePuterSignOut = useCallback(async () => {
-    try {
-      const w = window as unknown as { puter?: { auth?: { signOut?: () => Promise<unknown> | void } } };
-      if (typeof w.puter?.auth?.signOut === 'function') {
-        await Promise.resolve(w.puter.auth.signOut());
-      }
-    } catch {
-      // ignore sign-out error
-    }
-    setPuterUser(null);
-    setPuterEmail('');
-    isPuterAccountVerifiedRef.current = false;
-    pendingAfterAuthRef.current = null;
-    setShowCreditsMenu(false);
-  }, []);
 
   const hasExternalByokKey = Boolean(byokConfig) || titanMode.unlimited;
-  const isPuterAccountVerified = Boolean(
-    puterUser && !puterUser.is_temp && puterUser.username && isValidRealEmail(puterEmail)
-  );
-  isPuterAccountVerifiedRef.current = isPuterAccountVerified;
-
-  const isOutsideAiStudioIframe =
-    typeof window !== 'undefined' &&
-    window.self === window.top &&
-    !window.location.hostname.includes('scf.usercontent.goog');
-  void isOutsideAiStudioIframe;
-  // Optional Cloud Sync modal: NEVER block Day-1 entry or building; open only when explicitly clicked in top bar.
-  const showMandatoryPuterGate =
-    !isPuterAccountVerified &&
-    !resolvingSharedApp &&
-    !fullScreenPlayerApp &&
-    puterAuthPrompted;
 
   const showDay1EntryGate =
     !hasCompletedOnboarding &&
     !resolvingSharedApp &&
-    !fullScreenPlayerApp &&
-    !showMandatoryPuterGate;
+    !fullScreenPlayerApp;
 
   const unstoppableCostEstimate = useMemo(
     () =>
@@ -5246,11 +4902,6 @@ export default function App() {
     const onChange = () => setIsFullscreen(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
-  }, []);
-
-  // Remove any unsolicited Puter.js 'Out of Usage' / 'Upgrade' overlay injected outside #root
-  useEffect(() => {
-    return installPuterOverlayGuard();
   }, []);
 
   // Live elapsed timer for Unstoppable Engine builds (starts ONLY when Wave 1 begins, excludes model warmup)
@@ -5630,7 +5281,7 @@ export default function App() {
             ? 'Sprint retry timed out. Click Retry on the checklist to try again.'
             : 'Build cancelled.'
           : isBusy
-            ? PUTER_BUSY_RETRY_MESSAGE
+            ? NEXUS_BUSY_RETRY_MESSAGE
             : rawMsg;
         setUnstoppableError(friendly);
         if (useDirector) {
@@ -5785,10 +5436,6 @@ export default function App() {
   useEffect(() => {
     const onGlobalEscape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (changePuterEmailOpen && !changeEmailBusy) {
-        setChangePuterEmailOpen(false);
-        return;
-      }
       if (showAdRewardModal) {
         dismissRewardModalSafe();
         return;
@@ -5797,7 +5444,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onGlobalEscape);
     return () => window.removeEventListener('keydown', onGlobalEscape);
-  }, [changePuterEmailOpen, changeEmailBusy, showAdRewardModal, dismissRewardModalSafe, showCreditsMenu]);
+  }, [showAdRewardModal, dismissRewardModalSafe, showCreditsMenu]);
 
   const handleSwitchStudioSection = useCallback((next: 'fast' | 'unstoppable' | 'chat' | 'challenge') => {
     setStudioSection(next);
@@ -6004,23 +5651,6 @@ export default function App() {
     );
   }
 
-  const handleHostLiveOnPuter = async () => {
-    if (puterHostingBusy || !gameCode.trim()) return;
-    setPuterHostedError('');
-    setPuterHostingBusy(true);
-    try {
-      const slug = (prompt || 'endlock-project').slice(0, 32);
-      const res = await publishProjectToPuterHosting(gameCode, slug);
-      if (res.ok && res.url) {
-        setPuterHostedUrl(res.url);
-      } else {
-        setPuterHostedError(res.error || 'Could not publish via Puter Hosting.');
-      }
-    } finally {
-      setPuterHostingBusy(false);
-    }
-  };
-
   const renderDay1EntryGate = () => {
     if (!showDay1EntryGate) return null;
     return (
@@ -6093,238 +5723,6 @@ export default function App() {
               No login or API key required — 1,000 free AI builds/day ready right away.
             </p>
           </div>
-        </div>
-      </div>
-    );
-  };
-
-  const renderPuterAuthGate = () => {
-    if (!showMandatoryPuterGate) return null;
-    const isEmailValid = isValidRealEmail(puterEmailInput);
-    const isFirstDayOnboarding = !hasCompletedOnboarding;
-    return (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="puter-mandatory-signin-title"
-        className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm"
-      >
-        <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl shadow-slate-900/15 sm:p-8">
-          <div className="mb-5 flex items-start justify-between gap-3">
-            <div className="flex items-start gap-3.5">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 via-violet-600 to-cyan-500 shadow-md shadow-indigo-500/20">
-                <ShieldCheck size={22} className="text-white" />
-              </div>
-              <div className="min-w-0">
-                <h2
-                  id="puter-mandatory-signin-title"
-                  className="text-lg font-extrabold tracking-tight text-slate-900"
-                >
-                  ☁️ Optional Cloud Sync (Puter.js)
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                  Everything runs automatically in the background — just type what you want to build or plan with no setup or model selection required. Connect your cloud account anytime for optional saves, file uploads, and live hosted links.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPuterAuthPrompted(false)}
-              aria-label="Close Cloud Sync dialog"
-              className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
-            >
-              <X size={16} />
-            </button>
-          </div>
-
-          <form onSubmit={e => void handlePuterSignIn(e)} className="space-y-4">
-            {isFirstDayOnboarding && (
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
-                  <Globe size={13} className="text-indigo-600" />
-                  <span>Preferred Language</span>
-                </div>
-                <div className="grid max-h-32 grid-cols-2 gap-1.5 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-2">
-                  {LANGUAGES.map(lang => {
-                    const selected = language === lang.code;
-                    return (
-                      <button
-                        key={lang.code}
-                        type="button"
-                        onClick={() => setLanguage(lang.code)}
-                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors ${
-                          selected
-                            ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
-                            : 'border-transparent bg-white text-slate-700 hover:border-slate-200 hover:text-slate-900'
-                        }`}
-                      >
-                        <span aria-hidden="true">{lang.flagEmoji}</span>
-                        <span className="truncate">{lang.nativeLabel}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-            <div className="space-y-1.5">
-              <label
-                htmlFor="puter-gate-email"
-                className="flex items-center gap-1.5 text-xs font-bold text-slate-700"
-              >
-                <Mail size={13} className="text-indigo-600" />
-                <span>Real Email Address</span>
-              </label>
-              <input
-                id="puter-gate-email"
-                type="email"
-                required
-                value={puterEmailInput}
-                onChange={e => {
-                  setPuterEmailInput(e.target.value);
-                  if (puterAuthError) setPuterAuthError('');
-                }}
-                placeholder="you@domain.com"
-                autoComplete="email"
-                spellCheck={false}
-                disabled={puterAuthBusy}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 transition-colors focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15 disabled:opacity-60"
-              />
-              <p className="text-[11px] text-slate-500">
-                Personal or work email required. Disposable and temporary addresses are blocked.
-              </p>
-            </div>
-
-            <button
-              type="submit"
-              disabled={puterAuthBusy || !puterEmailInput.trim()}
-              className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-blue-600 px-5 py-3.5 text-sm font-bold text-white shadow-md shadow-indigo-500/20 transition-all hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {puterAuthBusy ? (
-                <Loader2 size={16} className="animate-spin" />
-              ) : (
-                <LogIn size={16} />
-              )}
-              <span>
-                {puterAuthBusy
-                  ? 'Connecting to Puter.js…'
-                  : isEmailValid
-                    ? 'Sign in with Puter.js'
-                    : 'Verify Email & Sign in with Puter.js'}
-              </span>
-            </button>
-          </form>
-
-          {puterAuthError && (
-            <p
-              role="alert"
-              className="mt-3.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700"
-            >
-              {puterAuthError}
-            </p>
-          )}
-
-          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] font-medium text-emerald-800">
-            <Zap size={14} className="shrink-0 text-emerald-600" fill="currentColor" />
-            <span>
-              Optional Puter.js cloud storage &amp; textures. Guests can close this dialog and build right away.
-            </span>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  const renderChangePuterEmailModal = () => {
-    if (!changePuterEmailOpen) return null;
-    const isValid = isValidRealEmail(changeEmailDraft);
-    return (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="change-puter-email-title"
-        onClick={e => {
-          if (e.target === e.currentTarget && !changeEmailBusy) setChangePuterEmailOpen(false);
-        }}
-        className="fixed inset-0 z-[96] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm"
-      >
-        <div className="relative w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl shadow-slate-900/15">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-600">
-                <Mail size={18} />
-              </span>
-              <div>
-                <h2 id="change-puter-email-title" className="text-base font-extrabold text-slate-900">
-                  {parity.changePuterEmail}
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Update your email or switch Puter.js accounts without losing your current work.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => !changeEmailBusy && setChangePuterEmailOpen(false)}
-              aria-label={parity.changePuterEmail}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <X size={15} />
-            </button>
-          </div>
-
-          <form
-            onSubmit={e => {
-              e.preventDefault();
-              void handleSaveChangedPuterEmail(false);
-            }}
-            className="mt-4 space-y-4"
-          >
-            <div className="space-y-1.5">
-              <label htmlFor="change-puter-email-input" className="block text-xs font-bold text-slate-700">
-                New Real Email Address
-              </label>
-              <input
-                id="change-puter-email-input"
-                type="email"
-                required
-                value={changeEmailDraft}
-                onChange={e => {
-                  setChangeEmailDraft(e.target.value);
-                  if (changeEmailError) setChangeEmailError('');
-                }}
-                placeholder="you@domain.com"
-                disabled={changeEmailBusy}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15 disabled:opacity-60"
-              />
-              {puterEmail && (
-                <p className="text-[11px] text-slate-500">Current: {puterEmail}</p>
-              )}
-            </div>
-
-            {changeEmailError && (
-              <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                {changeEmailError}
-              </p>
-            )}
-
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <button
-                type="submit"
-                disabled={changeEmailBusy || !isValid}
-                className="flex-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2.5 text-xs font-bold text-white transition-all hover:brightness-110 disabled:opacity-50"
-              >
-                {changeEmailBusy ? 'Saving…' : 'Save New Email'}
-              </button>
-              <button
-                type="button"
-                disabled={changeEmailBusy || !isValid}
-                onClick={() => void handleSaveChangedPuterEmail(true)}
-                className="flex-1 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50"
-              >
-                Switch Puter.js Account
-              </button>
-            </div>
-          </form>
         </div>
       </div>
     );
@@ -6695,60 +6093,16 @@ export default function App() {
             })()}
           </div>
 
-          {isPuterAccountVerified ? (
-            <div className="hidden shrink-0 items-center gap-1 sm:flex">
-              <span
-                title={puterEmail}
-                className={`hidden max-w-[120px] truncate rounded-lg border px-2 py-1 text-[11px] font-medium xl:inline ${
-                  isDarkNav
-                    ? 'border-slate-800 bg-slate-900/90 text-slate-300'
-                    : 'border-slate-200 bg-slate-50 text-slate-600'
-                }`}
-              >
-                {puterUser?.username}
-              </span>
-              <button
-                type="button"
-                onClick={openChangePuterEmailModal}
-                title={`${parity.changePuterEmail} (${puterEmail})`}
-                aria-label={parity.changePuterEmail}
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors ${
-                  isDarkNav
-                    ? 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-amber-400/45 hover:text-white'
-                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <Mail size={12} className={isDarkNav ? 'text-amber-300' : 'text-indigo-600'} />
-                <span className="hidden 2xl:inline">{parity.changePuterEmail}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handlePuterSignOut()}
-                title={`Sign out (${puterEmail})`}
-                aria-label="Sign out of Puter.js"
-                className={`inline-flex shrink-0 items-center justify-center rounded-lg border p-1.5 transition-colors ${
-                  isDarkNav
-                    ? 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-600 hover:text-white'
-                    : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <LogOut size={13} />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setPuterAuthPrompted(true)}
-              title="Optional Puter.js cloud sync & cross-device saves"
-              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-bold transition-all hover:brightness-110 ${
-                isDarkNav
-                  ? 'bg-gradient-to-r from-rose-500 via-amber-500 to-emerald-500 text-slate-950'
-                  : 'bg-indigo-600 text-white hover:bg-indigo-700'
-              }`}
-            >
-              <span>☁️ {(RANK_ROADMAP_I18N[language] || RANK_ROADMAP_I18N.en).cloudSyncBtn}</span>
-            </button>
-          )}
+          <span
+            title="Zero-login local NexusHyperBrain AI engine active"
+            className={`hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11px] font-bold sm:inline-flex ${
+              isDarkNav
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+            }`}
+          >
+            <span>Nexus AI Ready</span>
+          </span>
 
           <button
             type="button"
@@ -6912,14 +6266,12 @@ export default function App() {
           />
         </div>
         {renderDay1EntryGate()}
-        {renderPuterAuthGate()}
-        {renderChangePuterEmailModal()}
         <WelcomeModal
-          open={showWelcome && hasCompletedOnboarding && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp}
+          open={showWelcome && hasCompletedOnboarding && !resolvingSharedApp && !fullScreenPlayerApp}
           onLaunchDemo={handleLaunchDemoShowreel}
         />
         <StudioGuidedTour
-          active={!showDay1EntryGate && !showWelcome && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
+          active={!showDay1EntryGate && !showWelcome && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
           replayNonce={tourReplayNonce}
           studioSection={studioSection}
           onSwitchSection={handleSwitchStudioSection}
@@ -8742,43 +8094,6 @@ export default function App() {
         {/* Workspace — right 65% */}
         <main ref={workspaceRef} className="flex h-full w-[65%] flex-col overflow-hidden bg-[#F8FAFC] text-slate-900">
 
-          {puterHostedUrl && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs text-emerald-900">
-              <span className="truncate font-semibold">
-                Live Puter Hosting URL:{' '}
-                <a href={puterHostedUrl} target="_blank" rel="noopener noreferrer" className="underline">
-                  {puterHostedUrl}
-                </a>
-              </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void navigator.clipboard?.writeText(puterHostedUrl)}
-                  className="rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
-                >
-                  Copy URL
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPuterHostedUrl('')}
-                  aria-label="Dismiss hosted URL"
-                  className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {puterHostedError && (
-            <div className="flex items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-3.5 py-1.5 text-xs text-red-800">
-              <span className="truncate">{puterHostedError}</span>
-              <button type="button" onClick={() => setPuterHostedError('')} className="rounded p-0.5 hover:bg-red-100">
-                <X size={12} />
-              </button>
-            </div>
-          )}
-
           {/* 100% Laptop / PC Workstation Mode gate on phones (generated apps remain 100% mobile-responsive) */}
           <div className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-slate-950 px-6 text-center text-slate-100 md:hidden">
             <div className="flex max-w-sm flex-col items-center gap-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-7 shadow-2xl shadow-black/50 backdrop-blur-xl">
@@ -8844,19 +8159,6 @@ export default function App() {
                 );
               })}
             </div>
-
-            {hasGenerated && gameCode.trim().length > 0 && (
-              <button
-                type="button"
-                disabled={puterHostingBusy}
-                onClick={() => void handleHostLiveOnPuter()}
-                title="Publish live shareable URL via Puter.js Hosting (0 AI tokens)"
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-cyan-200 bg-cyan-50 px-2.5 py-1.5 text-xs font-bold text-cyan-800 transition-colors hover:bg-cyan-100 disabled:opacity-60"
-              >
-                {puterHostingBusy ? <Loader2 size={12} className="animate-spin" /> : <Globe size={12} />}
-                <span className="hidden md:inline">{puterHostingBusy ? 'Hosting...' : 'Host Live'}</span>
-              </button>
-            )}
 
             {hasGenerated && versionHistory.length > 0 && (
               <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-1.5 py-0.5">
@@ -9016,38 +8318,17 @@ export default function App() {
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="truncate font-bold text-slate-900">
-                          {isPuterAccountVerified
-                            ? `Puter.js · ${puterUser?.username}`
-                            : 'Sign In Required'}
+                          NexusHyperBrain · Active
                         </div>
                         <div className="truncate text-[10px] text-slate-500">
-                          {isPuterAccountVerified
-                            ? hasExternalByokKey
-                              ? `${puterEmail} · ${getByokProviderLabel(byokConfig!.provider)} backup`
-                              : puterEmail
-                            : 'Connect Puter.js + real email'}
+                          {hasExternalByokKey && byokConfig
+                            ? `Local WebGPU + ${getByokProviderLabel(byokConfig.provider)} backup`
+                            : 'Zero-login · 3-Tier Local + Keyless AI'}
                         </div>
                       </div>
-                      {isPuterAccountVerified ? (
-                        <button
-                          type="button"
-                          onClick={() => void handlePuterSignOut()}
-                          className="shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          Sign Out
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowCreditsMenu(false);
-                            setPuterAuthPrompted(true);
-                          }}
-                          className="shrink-0 rounded-lg bg-indigo-600 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-indigo-700"
-                        >
-                          Sign In
-                        </button>
-                      )}
+                      <span className="shrink-0 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10.5px] font-semibold text-emerald-700">
+                        Ready
+                      </span>
                     </div>
                     {/* Creator Rank Progression Card */}
                     <div className={`rounded-lg border border-slate-200 bg-white px-2.5 py-2 ${creatorRankEval.tier.avatarFrameClass}`}>
@@ -9071,16 +8352,6 @@ export default function App() {
                           : parity.rankMax}
                       </div>
                     </div>
-                    {isPuterAccountVerified && (
-                      <button
-                        type="button"
-                        onClick={openChangePuterEmailModal}
-                        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50"
-                      >
-                        <Mail size={11} />
-                        <span>✉️ {parity.changePuterEmail}</span>
-                      </button>
-                    )}
                   </div>
                 </div>
               )}
@@ -9967,10 +9238,8 @@ export default function App() {
         fixSummary={buildHealthFixSummary}
       />
       {renderDay1EntryGate()}
-      {renderPuterAuthGate()}
-      {renderChangePuterEmailModal()}
       <WelcomeModal
-        open={showWelcome && hasCompletedOnboarding && !showMandatoryPuterGate && !resolvingSharedApp && !fullScreenPlayerApp}
+        open={showWelcome && hasCompletedOnboarding && !resolvingSharedApp && !fullScreenPlayerApp}
         onLaunchDemo={handleLaunchDemoShowreel}
       />
       <InfoSafetyModal
@@ -9995,7 +9264,7 @@ export default function App() {
         }}
       />
       <StudioGuidedTour
-        active={!showDay1EntryGate && !showMandatoryPuterGate && !showWelcome && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
+        active={!showDay1EntryGate && !showWelcome && !resolvingSharedApp && !fullScreenPlayerApp && tourOpen}
         replayNonce={tourReplayNonce}
         studioSection={studioSection}
         onSwitchSection={handleSwitchStudioSection}
