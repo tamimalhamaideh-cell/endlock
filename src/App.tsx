@@ -1838,6 +1838,7 @@ export default function App() {
   const [creationType, setCreationType] = useState<CreationType | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('build');
   const [studioSection, setStudioSection] = useState<'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio'>('studio');
+  const [studioHandoffPrompt, setStudioHandoffPrompt] = useState<string | null>(null);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('build');
 
   // Dedicated Unstoppable Engine (6-stage AAA 3D Game Studio) state
@@ -6354,9 +6355,8 @@ export default function App() {
             if (targetMode === 'game') {
               handleBuildFromPlanInGameStudio(portalPrompt);
             } else {
-              handleSwitchStudioSection('fast');
-              setPrompt(portalPrompt);
-              setActiveTab('build');
+              setStudioHandoffPrompt(portalPrompt);
+              handleSwitchStudioSection('studio');
             }
           }}
         />
@@ -6364,7 +6364,10 @@ export default function App() {
 
       <div className={studioSection === 'chat' ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
       {studioSection === 'studio' ? (
-        <EndlockStudioWorkspace />
+        <EndlockStudioWorkspace
+          initialHandoffPrompt={studioHandoffPrompt}
+          onConsumeHandoff={() => setStudioHandoffPrompt(null)}
+        />
       ) : studioSection === 'unstoppable' ? (
         <section
           aria-label="The Unstoppable Engine AAA 3D Game Studio"

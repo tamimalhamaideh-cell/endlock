@@ -137,7 +137,15 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
-export const EndlockStudioWorkspace: React.FC = () => {
+export interface EndlockStudioWorkspaceProps {
+  initialHandoffPrompt?: string | null;
+  onConsumeHandoff?: () => void;
+}
+
+export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
+  initialHandoffPrompt,
+  onConsumeHandoff,
+}) => {
   const [lang, setLang] = useState<StudioLangCode>('en');
   const [themeId, setThemeId] = useState<ExecutiveThemeId>('royal_emerald_gold');
   const [viewMode, setViewMode] = useState<StudioViewMode>('customer');
@@ -230,6 +238,15 @@ export const EndlockStudioWorkspace: React.FC = () => {
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [feed]);
+
+  // Receive 1-click "Build This in Endlock Studio" spec handoff from Endlock Chat
+  useEffect(() => {
+    if (!initialHandoffPrompt || !initialHandoffPrompt.trim()) return;
+    setPromptInput(initialHandoffPrompt.trim().slice(0, 1200));
+    setAiNoticeTone('info');
+    setAiNotice('Loaded spec from Endlock Chat — press Enter or Send to build it live!');
+    onConsumeHandoff?.();
+  }, [initialHandoffPrompt, onConsumeHandoff]);
 
   // Sync inspector mode flag into iframe whenever toggled or reloaded
   const syncInspectorToIframe = useCallback(

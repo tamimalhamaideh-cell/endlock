@@ -152,6 +152,10 @@ export function isOpenRouterConnected(): boolean {
   return Boolean(getStoredOpenRouterKey());
 }
 
+export function getOpenRouterSessionKey(): string | null {
+  return getStoredOpenRouterKey();
+}
+
 export function disconnectOpenRouter(): void {
   inMemoryUserOpenRouterKey = null;
   try {

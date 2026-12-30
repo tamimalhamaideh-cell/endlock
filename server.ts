@@ -3,6 +3,7 @@ import path from 'node:path';
 import express from 'express';
 import { config as loadEnv } from 'dotenv';
 import { handleMultiplayerRequest, handleReferenceSearchRequest } from './functions/api/chat.ts';
+import { handleNexusChatRequest } from './server/nexusChatHandler.ts';
 
 loadEnv();
 
@@ -14,13 +15,63 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
 
-  app.use(['/api/chat', '/api/completions'], (_req, res) => {
+  app.all(['/api/chat', '/api/chat/'], async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    try {
+      const proto = req.protocol === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/api/chat', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (k.toLowerCase() === 'content-length') continue;
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+      const webReq = new Request(targetUrl.toString(), {
+        method,
+        headers,
+        body: hasBody
+          ? typeof req.body === 'string'
+            ? req.body
+            : JSON.stringify(req.body ?? {})
+          : undefined,
+      });
+      const workerRes = await handleNexusChatRequest(webReq, {
+        DATABASE_URL: process.env.DATABASE_URL,
+      });
+      res.status(workerRes.status);
+      workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+      if (!workerRes.body) {
+        const text = await workerRes.text();
+        res.end(text);
+        return;
+      }
+      res.flushHeaders?.();
+      const reader = workerRes.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && !res.writableEnded) {
+          res.write(Buffer.from(value));
+        }
+      }
+      if (!res.writableEnded) res.end();
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).json({ ok: false, error: 'Endlock Nexus /api/chat unavailable.' });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  app.use(['/api/completions'], (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.status(410).json({
       ok: false,
-      code: 'IN_BROWSER_HYBRID_BRAIN',
-      error:
-        'AI runs directly in your browser via the 2-Layer Hybrid Neural Brain (WebGPU + 10-Engine Titan Core). Zero server proxy or API keys required.',
+      code: 'USE_ENDLOCK_NEXUS_CHAT',
+      error: 'Use POST /api/chat powered by the Endlock Nexus Engine.',
     });
   });
 

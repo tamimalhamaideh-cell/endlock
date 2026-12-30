@@ -5,6 +5,8 @@
 //   /api/feedback, /api/notify, /api/webhooks/payment, and static env.ASSETS
 // ---------------------------------------------------------------------------
 
+import { handleNexusChatRequest } from '../../server/nexusChatHandler.ts';
+
 export interface KVNamespaceLike {
   get: (key: string, type?: 'text') => Promise<string | null>;
   put: (key: string, value: string, options?: { expirationTtl?: number }) => Promise<void>;
@@ -31,6 +33,7 @@ export interface Env {
   PAYMENT_WEBHOOK_SECRET?: string;
   NEON_SQL_URL?: string;
   SUPABASE_SQL_URL?: string;
+  DATABASE_URL?: string;
   RESEND_API_KEY?: string;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
@@ -100,19 +103,17 @@ function withSecurityHeaders(response: Response): Response {
   });
 }
 
-async function handleApiRequest(_request: Request, url: URL): Promise<Response> {
-  if (
-    url.pathname === '/api/chat' ||
-    url.pathname.startsWith('/api/chat/') ||
-    url.pathname === '/api/completions'
-  ) {
+async function handleApiRequest(request: Request, url: URL, env?: Env): Promise<Response> {
+  if (url.pathname === '/api/chat' || url.pathname === '/api/chat/' || url.pathname.startsWith('/api/chat/')) {
+    return handleNexusChatRequest(request, { DATABASE_URL: env?.DATABASE_URL });
+  }
+  if (url.pathname === '/api/completions') {
     return jsonResponse(
       410,
       {
         ok: false,
-        code: 'LOCAL_HYBRID_BRAIN_ONLY',
-        error:
-          'Server AI proxy has been removed. All generation runs locally in your browser via the 2-Layer Hybrid Brain (0 API keys, $0 server cost).',
+        code: 'USE_ENDLOCK_NEXUS_CHAT',
+        error: 'Use POST /api/chat powered by the Endlock Nexus Engine.',
       },
       { 'Cache-Control': 'no-store' }
     );
@@ -1910,7 +1911,7 @@ export default {
       return handleFeedbackRequest(request, env, url);
     }
     if (url.pathname.startsWith('/api/')) {
-      return handleApiRequest(request, url);
+      return handleApiRequest(request, url, env);
     }
 
     const isOAuthCallbackUrl =
