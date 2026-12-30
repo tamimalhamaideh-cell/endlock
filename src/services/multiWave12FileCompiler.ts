@@ -14,6 +14,15 @@
 import type { ConnectedEngineMetrics } from './connectedRulesEngines';
 import { OPFSDiskVault } from './hybridNeuralBrain';
 import { HardwareTierAutoGuard } from './titanHardwareEvolution5';
+import { buildFrontierGraphicsRuntimeLines } from './frontierWebGPUGraphics20';
+import { buildCharacterRealismRuntimeLines } from './characterRealism45';
+import { buildFrontierWorldRuntimeLines } from './frontierWorld40';
+import { buildUniversalPhysicsGameplayRuntimeLines } from './universalPhysicsGameplay38';
+import { buildCinemaColorAudioRuntimeLines } from './cinemaColorAudio40';
+import { buildCameraMotionControlsRuntimeLines } from './cameraMotionControls30';
+import { buildMicroRealismPolishRuntimeLines } from './microRealismPolish36';
+import { buildNetcodeAndTopicRuntimeLines } from './topicZeroTypoNetcodeSecurity34';
+import { buildAssetHubHotSwapRuntimeLines } from './aiMultiModelAssetHub';
 import {
   ARENA_SPORTS_250K_QUOTA,
   BlobESModuleStreamLoader,
@@ -73,10 +82,58 @@ function countLines(src: string): number {
   return count;
 }
 
+export type PromptWorldType = 'city' | 'stadium' | 'desert' | 'cyberpunk' | 'island' | 'arena';
+
 function resolvePromptWorldHints(title: string, biome: string, scope: CompilerGenreScope, promptText = '') {
   const hay = `${title} ${biome} ${promptText}`.toLowerCase();
+  const userHay = `${title} ${promptText}`.toLowerCase();
   const isRiyadh = /riyadh|kafd|olaya|saudi|boulevard|diriyah|الرياض|هجولة/.test(hay);
-  const isDesert = isRiyadh || /desert|dune|sand|canyon|oasis|arid/.test(hay);
+  const isStadium = /football|soccer|stadium|11v11|5v5|pitch|goal|keeper|match|premier|turf/.test(hay) || (scope === 'arena_sports' && !/arena|duel|fps|shooter|mech|combat/.test(hay));
+  const isCyberpunk = !isStadium && /cyber|neon|synth|tokyo|shibuya|hacker|dystopia|rain.*city|night.*city/.test(userHay);
+  const isDesert = !isStadium && !isCyberpunk && (isRiyadh || /desert|dune|sand|canyon|oasis|arid|pyramid|cairo/.test(hay));
+  const isIsland = !isStadium && !isCyberpunk && !isDesert && /island|tropical|beach|ocean|coast|lagoon|jungle|forest|nature|survival/.test(hay);
+  const isArena = !isStadium && !isCyberpunk && !isDesert && !isIsland && /arena|duel|fps|shooter|mech|space|orbital|combat|battle/.test(hay);
+  const worldType: PromptWorldType = isStadium ? 'stadium' : isCyberpunk ? 'cyberpunk' : isDesert ? 'desert' : isIsland ? 'island' : isArena ? 'arena' : 'city';
+
+  const skyPreset =
+    worldType === 'stadium' ? 'stadium_bright_day_floodlit'
+      : worldType === 'desert' ? 'golden_sunset_desert'
+      : worldType === 'cyberpunk' ? 'twilight_neon_horizon'
+      : worldType === 'island' ? 'tropical_azure_sky'
+      : worldType === 'arena' ? 'tactical_steel_sky'
+      : 'clear_metro_sky';
+
+  const vehicleStyle =
+    worldType === 'stadium' ? 'none_striker_kit'
+      : /\b(?:police|pursuit|cop|patrol)\b/.test(hay) ? 'police_interceptor'
+      : /\b(?:rally|offroad|jeep|suv|dune|buggy)\b/.test(hay) ? 'desert_buggy'
+      : /\b(?:f1|formula|open.?wheel)\b/.test(hay) ? 'formula_racer'
+      : /\b(?:boat|jet.?ski|ship|yacht)\b/.test(hay) ? 'coastal_hydro'
+      : /\b(?:supercar|hypercar|drift|car|race|gt|coupe)\b/.test(hay) ? 'gt_supercar'
+      : worldType === 'arena' ? 'hover_mech_rig'
+      : 'gt_supercar';
+
+  const landmarkFeature =
+    isRiyadh ? 'kafd_crystalline_spire'
+      : /burj|dubai/.test(hay) ? 'burj_needle_tower'
+      : /pyramid|cairo|giza/.test(hay) ? 'golden_pyramid_monument'
+      : /tokyo|shibuya/.test(hay) ? 'holo_billboard_crossing'
+      : worldType === 'stadium' ? 'floodlit_stadium_arch'
+      : worldType === 'desert' ? 'golden_pyramid_monument'
+      : worldType === 'cyberpunk' ? 'holo_billboard_crossing'
+      : worldType === 'island' ? 'coastal_lighthouse_cliff'
+      : worldType === 'arena' ? 'hex_holo_monolith'
+      : 'metro_suspension_arch';
+
+  const activeEnginesByWorld: Record<PromptWorldType, string[]> = {
+    city: ['gis_elevation.js', 'parametric_architecture.js', 'pacejka_vehicles.js', 'road_traffic_topology.js', 'cinema_camera.js', 'spectral_lighting_gi.js', 'imax_foley_engines.js', 'weathering_sightlines.js', 'bilingual_signage.js', 'living_crime_economy.js'],
+    cyberpunk: ['gis_elevation.js', 'parametric_architecture.js', 'pacejka_vehicles.js', 'road_traffic_topology.js', 'cinema_camera.js', 'spectral_lighting_gi.js', 'imax_foley_engines.js', 'weathering_sightlines.js', 'bilingual_signage.js', 'living_crime_economy.js'],
+    desert: ['gis_elevation.js', 'parametric_architecture.js', 'pacejka_vehicles.js', 'cinema_camera.js', 'spectral_lighting_gi.js', 'imax_foley_engines.js', 'weathering_sightlines.js', 'bilingual_signage.js', 'living_crime_economy.js'],
+    island: ['gis_elevation.js', 'wfc_interiors.js', 'botanical_turf.js', 'biomech_locomotion.js', 'cinema_camera.js', 'spectral_lighting_gi.js', 'imax_foley_engines.js', 'weathering_sightlines.js', 'bilingual_signage.js', 'living_crime_economy.js'],
+    stadium: ['gis_elevation.js', 'botanical_turf.js', 'football_magnus.js', 'tactical_goap_ai.js', 'craniofacial_skin.js', 'biomech_locomotion.js', 'garment_tailor.js', 'cinema_camera.js', 'spectral_lighting_gi.js', 'imax_foley_engines.js', 'bilingual_signage.js', 'living_crime_economy.js'],
+    arena: ['gis_elevation.js', 'parametric_architecture.js', 'tactical_goap_ai.js', 'biomech_locomotion.js', 'cinema_camera.js', 'spectral_lighting_gi.js', 'imax_foley_engines.js', 'bilingual_signage.js', 'living_crime_economy.js'],
+  };
+
   const weather = /rain|storm|monsoon|wet|thunder/.test(hay)
     ? 'rain_wet_reflections'
     : /sand|haboob|dust/.test(hay)
@@ -85,9 +142,11 @@ function resolvePromptWorldHints(title: string, biome: string, scope: CompilerGe
         ? 'alpine_snow'
         : isRiyadh || isDesert
           ? 'golden_sunset_3000k'
-          : scope === 'arena_sports'
+          : worldType === 'stadium'
             ? 'stadium_floodlight_5600k'
-            : 'clear_night_neon';
+            : worldType === 'island'
+              ? 'tropical_breeze'
+              : 'clear_day_metro';
   const geoAnchor = isRiyadh
     ? { region: 'Riyadh-KAFD', lat: 24.7136, lon: 46.6753, skyKelvin: 3000 }
     : scope === 'arena_sports'
@@ -98,7 +157,17 @@ function resolvePromptWorldHints(title: string, biome: string, scope: CompilerGe
     : isRiyadh
       ? ['kafd_crystalline_towers', 'kingdom_skybridge', 'olaya_expressway', 'palm_boulevard', 'police_cruisers', 'desert_horizon']
       : ['skyline_towers', 'highway_interchange', 'neon_billboards', 'street_lamps', 'traffic_lanes', 'plaza_props'];
-  return { weather, geoAnchor, worldProps, isRiyadh };
+  return {
+    worldType,
+    skyPreset,
+    vehicleStyle,
+    landmarkFeature,
+    activeEngines: activeEnginesByWorld[worldType],
+    weather,
+    geoAnchor,
+    worldProps,
+    isRiyadh,
+  };
 }
 
 export function buildPrettyTddJson(params: {
@@ -112,11 +181,17 @@ export function buildPrettyTddJson(params: {
   const hints = resolvePromptWorldHints(params.title, params.biome, params.scope, params.prompt || '');
   const minTotalLines = isArena ? ARENA_SPORTS_QUOTA : OPEN_WORLD_QUOTA;
   const data = {
-    schemaVersion: '4.0.0',
+    schemaVersion: '4.1.0',
     title: params.title,
     promptSummary: (params.prompt || params.title).slice(0, 140),
     scope: params.scope,
     biome: params.biome,
+    worldType: hints.worldType,
+    skyPreset: hints.skyPreset,
+    primaryAccentColor: params.accentHex,
+    vehicleStyle: hints.vehicleStyle,
+    landmarkFeature: hints.landmarkFeature,
+    activeEngines: hints.activeEngines,
     weather: hints.weather,
     accentHex: params.accentHex,
     architecture: {
@@ -238,9 +313,15 @@ export function buildPrettyGameDataJson(params: {
   const hints = resolvePromptWorldHints(params.title, params.biome, params.scope, params.prompt || '');
   const minTotalLines = isArena ? ARENA_SPORTS_QUOTA : OPEN_WORLD_QUOTA;
   const data = {
-    version: '4.0.0',
+    version: '4.1.0',
     title: params.title,
     biome: params.biome,
+    worldType: hints.worldType,
+    skyPreset: hints.skyPreset,
+    primaryAccentColor: params.accentHex,
+    vehicleStyle: hints.vehicleStyle,
+    landmarkFeature: hints.landmarkFeature,
+    activeEngines: hints.activeEngines,
     weather: hints.weather,
     scope: params.scope,
     accentHex: params.accentHex,
@@ -361,11 +442,27 @@ function buildDomainHelperCode(fileName: ThirtyTwoProjectFileName, title: string
       `  const tdd = (typeof window !== 'undefined' && window.TDD) ? window.TDD : {};`,
       `  const gameData = (typeof window !== 'undefined' && window.GAME_DATA) ? window.GAME_DATA : {};`,
       `  const coords = gameData.worldCoordinates || tdd.worldCoordinates || {};`,
+      `  const title = gameData.title || tdd.title || ${JSON.stringify(title)};`,
+      `  const biome = String(gameData.biome || tdd.biome || 'neon_city').toLowerCase();`,
+      `  const hay = (title + ' ' + biome + ' ' + String(tdd.promptSummary || '')).toLowerCase();`,
+      `  const inferredWorldType = /football|soccer|stadium|pitch|11v11|5v5/.test(hay) ? 'stadium' : /cyber|neon|tokyo|shibuya/.test(hay) ? 'cyberpunk' : /desert|dune|sand|oasis|riyadh|kafd|pyramid/.test(hay) ? 'desert' : /island|beach|tropical|ocean|forest|jungle/.test(hay) ? 'island' : /arena|mech|orbital|space|fps|shooter|duel/.test(hay) ? 'arena' : 'city';`,
+      `  const worldType = String(gameData.worldType || tdd.worldType || inferredWorldType).toLowerCase();`,
+      `  const skyPreset = String(gameData.skyPreset || tdd.skyPreset || (worldType === 'desert' ? 'golden_sunset_desert' : worldType === 'cyberpunk' ? 'twilight_neon_horizon' : worldType === 'island' ? 'tropical_azure_sky' : worldType === 'arena' ? 'tactical_steel_sky' : 'stadium_bright_day_floodlit'));`,
+      `  const primaryAccentColor = gameData.primaryAccentColor || tdd.primaryAccentColor || gameData.accentHex || tdd.accentHex || ${JSON.stringify(accentHex)};`,
+      `  const vehicleStyle = String(gameData.vehicleStyle || tdd.vehicleStyle || (worldType === 'stadium' ? 'none_striker_kit' : worldType === 'desert' ? 'desert_buggy' : worldType === 'island' ? 'coastal_hydro' : worldType === 'arena' ? 'hover_mech_rig' : 'gt_supercar'));`,
+      `  const landmarkFeature = String(gameData.landmarkFeature || tdd.landmarkFeature || (worldType === 'stadium' ? 'floodlit_stadium_arch' : worldType === 'desert' ? 'golden_pyramid_monument' : worldType === 'cyberpunk' ? 'holo_billboard_crossing' : worldType === 'island' ? 'coastal_lighthouse_cliff' : worldType === 'arena' ? 'hex_holo_monolith' : 'kafd_crystalline_spire'));`,
+      `  const activeEngines = Array.isArray(tdd.activeEngines) ? tdd.activeEngines : (Array.isArray(gameData.activeEngines) ? gameData.activeEngines : ['gis_elevation.js','parametric_architecture.js','pacejka_vehicles.js','cinema_camera.js','spectral_lighting_gi.js','imax_foley_engines.js','bilingual_signage.js','living_crime_economy.js']);`,
       `  const blueprint = {`,
-      `    title: gameData.title || tdd.title || ${JSON.stringify(title)},`,
-      `    biome: gameData.biome || tdd.biome || 'neon_city',`,
-      `    weather: gameData.weather || tdd.weather || 'clear_night_neon',`,
-      `    accentHex: gameData.accentHex || tdd.accentHex || ${JSON.stringify(accentHex)},`,
+      `    title,`,
+      `    biome,`,
+      `    worldType,`,
+      `    skyPreset,`,
+      `    primaryAccentColor,`,
+      `    accentHex: primaryAccentColor,`,
+      `    vehicleStyle,`,
+      `    landmarkFeature,`,
+      `    activeEngines,`,
+      `    weather: gameData.weather || tdd.weather || 'clear_day_metro',`,
       `    geoAnchor: coords.geoAnchor || { region: 'Metro', lat: 24.7136, lon: 46.6753 },`,
       `    landmarks: Array.isArray(coords.landmarks) ? coords.landmarks : [],`,
       `    vehicles: Array.isArray(gameData.vehicles) ? gameData.vehicles : [],`,
@@ -374,10 +471,41 @@ function buildDomainHelperCode(fileName: ThirtyTwoProjectFileName, title: string
       `  if (typeof window !== 'undefined') window.__ENDLOCK_PROMPT_WORLD__ = blueprint;`,
       `  return blueprint;`,
       `}`,
+      `function resolveSkyPaletteForPreset(skyPreset, worldType) {`,
+      `  const p = String(skyPreset || '').toLowerCase();`,
+      `  if (worldType === 'desert' || /sunset|desert|gold/.test(p)) return { clear: [0.88, 0.72, 0.52, 1], dome: [0.92, 0.68, 0.42], fog: '#e0a96d', ground: '#c28b4e', hemi: 1.05, sun: 2.1 };`,
+      `  if (worldType === 'cyberpunk' || /twilight|neon|night/.test(p)) return { clear: [0.22, 0.30, 0.56, 1], dome: [0.20, 0.28, 0.58], fog: '#3b4a8c', ground: '#1a2238', hemi: 0.98, sun: 1.95 };`,
+      `  if (worldType === 'island' || /tropical|azure|ocean/.test(p)) return { clear: [0.38, 0.74, 0.96, 1], dome: [0.36, 0.76, 0.98], fog: '#7dd3fc', ground: '#16a34a', hemi: 1.08, sun: 2.15 };`,
+      `  if (worldType === 'arena' || /steel|tactical/.test(p)) return { clear: [0.34, 0.46, 0.68, 1], dome: [0.32, 0.44, 0.66], fog: '#64748b', ground: '#334155', hemi: 1.0, sun: 2.0 };`,
+      `  if (worldType === 'stadium') return { clear: [0.42, 0.70, 0.96, 1], dome: [0.38, 0.68, 0.96], fog: '#60a5fa', ground: '#15803d', hemi: 1.06, sun: 2.1 };`,
+      `  return { clear: [0.42, 0.70, 0.96, 1], dome: [0.40, 0.68, 0.95], fog: '#7cb5f0', ground: '#334155', hemi: 1.02, sun: 2.0 };`,
+      `}`,
+      `function mergeMeshesByGroup(B, scene, name, list, mat) {`,
+      `  if (!list || list.length === 0) return null;`,
+      `  if (list.length === 1) { if (mat) list[0].material = mat; list[0].isPickable = false; list[0].freezeWorldMatrix && list[0].freezeWorldMatrix(); return list[0]; }`,
+      `  if (B.Mesh && typeof B.Mesh.MergeMeshes === 'function') {`,
+      `    try {`,
+      `      const merged = B.Mesh.MergeMeshes(list, true, true, undefined, false, false);`,
+      `      if (merged) { merged.name = name; if (mat) merged.material = mat; merged.isPickable = false; merged.receiveShadows = true; merged.freezeWorldMatrix && merged.freezeWorldMatrix(); return merged; }`,
+      `    } catch (_mErr) {}`,
+      `  }`,
+      `  for (let i = 0; i < list.length; i++) { if (mat) list[i].material = mat; list[i].isPickable = false; }`,
+      `  return list[0];`,
+      `}`,
+      ...buildFrontierGraphicsRuntimeLines(),
+      `function buildStyledVehicleRig(B, scene, style, posX, posZ, bodyMat, accentMat, darkMat, glassMat, namePrefix) {`,
+      `  const hex = (typeof window !== 'undefined' && window.__ENDLOCK_PROMPT_WORLD__ && window.__ENDLOCK_PROMPT_WORLD__.primaryAccentColor) || '#ef4444';`,
+      `  const probeTex = (typeof window !== 'undefined' && window.__ENDLOCK_FRONTIER_GFX__ && window.__ENDLOCK_FRONTIER_GFX__.probe) ? window.__ENDLOCK_FRONTIER_GFX__.probe.cubeTexture : null;`,
+      `  return buildClearcoatSupercarRig(B, scene, style, posX, posZ, hex, namePrefix, probeTex);`,
+      `}`,
       `export function bootstrapPromptWorld(scene) {`,
       `  const bp = resolvePromptWorldBlueprint();`,
+      `  const sig = bp.worldType + '|' + bp.skyPreset + '|' + bp.primaryAccentColor + '|' + bp.vehicleStyle + '|' + bp.landmarkFeature + '|' + bp.title;`,
+      `  if (typeof window !== 'undefined' && window.__ENDLOCK_PROMPT_WORLD_MOUNTED__ && window.__ENDLOCK_PROMPT_WORLD_SIG__ === sig) {`,
+      `    return bp;`,
+      `  }`,
       `  if (scene && Array.isArray(scene.meshes)) {`,
-      `    const legacyNames = /^(hubStage|hubStageInner|hubStageRing|hubStageOuterRing|hubStageSkirt|hubStudioFloor|hubBd|hubTurf|hubArch|hubGoal|hubBeam|hubDune|hubSandPillar|hubSun|hubTree|hubForest|hubHPL|hubHPR)/;`,
+      `    const legacyNames = /^(hubStage|hubStageInner|hubStageRing|hubStageOuterRing|hubStageSkirt|hubStudioFloor|hubBd|hubTurf|hubArch|hubGoal|hubBeam|hubDune|hubSandPillar|hubSun|hubTree|hubForest|hubHPL|hubHPR|hubHero)/;`,
       `    for (let i = scene.meshes.length - 1; i >= 0; i--) {`,
       `      const m = scene.meshes[i];`,
       `      if (!m) continue;`,
@@ -390,13 +518,10 @@ function buildDomainHelperCode(fileName: ThirtyTwoProjectFileName, title: string
       `  const B = typeof window !== 'undefined' ? window.BABYLON : null;`,
       `  if (scene && B && B.MeshBuilder) {`,
       `    try {`,
-      `      const accent = bp.accentHex || '#00e5ff';`,
-      `      const biomeStr = String(bp.biome || 'neon_city').toLowerCase();`,
-      `      const titleStr = String(bp.title || 'World').toLowerCase();`,
-      `      const isStadium = /stadium|football|soccer|pitch|arena|match/.test(biomeStr + ' ' + titleStr);`,
-      `      const isDesert = /desert|riyadh|kafd|dune|sand|oasis|saudi/.test(biomeStr + ' ' + titleStr);`,
-      `      const isForest = /forest|jungle|alpine|island|nature/.test(biomeStr + ' ' + titleStr);`,
-      `      let seed = 0; for (let s = 0; s < titleStr.length; s++) seed = ((seed << 5) - seed + titleStr.charCodeAt(s)) | 0;`,
+      `      const accent = bp.primaryAccentColor || '#00e5ff';`,
+      `      const wt = bp.worldType;`,
+      `      const skyPal = resolveSkyPaletteForPreset(bp.skyPreset, wt);`,
+      `      let seed = 0; for (let s = 0; s < sig.length; s++) seed = ((seed << 5) - seed + sig.charCodeAt(s)) | 0;`,
       `      const rng = () => { seed = (seed * 1664525 + 1013904223) | 0; return ((seed >>> 0) % 1000) / 1000; };`,
       `      const makeMat = (name, hex, opts) => {`,
       `        const o = opts || {};`,
@@ -407,104 +532,162 @@ function buildDomainHelperCode(fileName: ThirtyTwoProjectFileName, title: string
       `        if ('metallic' in mat) mat.metallic = o.metallic != null ? o.metallic : 0.35;`,
       `        return mat;`,
       `      };`,
-      `      if (B.Color4) {`,
-      `        scene.clearColor = isDesert ? new B.Color4(0.84, 0.72, 0.56, 1) : isStadium ? new B.Color4(0.45, 0.72, 0.98, 1) : isForest ? new B.Color4(0.48, 0.76, 0.88, 1) : new B.Color4(0.45, 0.72, 0.98, 1);`,
-      `      }`,
-      `      if (B.Color3 && B.Color3.FromHexString) {`,
-      `        scene.fogColor = B.Color3.FromHexString(isDesert ? '#d4a373' : isStadium ? '#60a5fa' : isForest ? '#7dd3fc' : '#38bdf8');`,
-      `      }`,
-      `      if (B.Scene && B.Scene.FOGMODE_EXP2 != null) { scene.fogMode = B.Scene.FOGMODE_EXP2; scene.fogDensity = isDesert ? 0.004 : 0.0035; }`,
-      `      if (B.MeshBuilder && B.MeshBuilder.CreateSphere) {`,
-      `        const skyDome = B.MeshBuilder.CreateSphere('pw_sky_dome', { diameter: 340, segments: 16 }, scene);`,
+      `      if (B.Color4) scene.clearColor = new B.Color4(skyPal.clear[0], skyPal.clear[1], skyPal.clear[2], skyPal.clear[3]);`,
+      `      if (B.Color3 && B.Color3.FromHexString) scene.fogColor = B.Color3.FromHexString(skyPal.fog);`,
+      `      if (B.Scene && B.Scene.FOGMODE_EXP2 != null) { scene.fogMode = B.Scene.FOGMODE_EXP2; scene.fogDensity = wt === 'cyberpunk' ? 0.0045 : 0.0028; }`,
+      `      if (B.MeshBuilder.CreateSphere) {`,
+      `        const skyDome = B.MeshBuilder.CreateSphere('pw_sky_dome', { diameter: 360, segments: 14 }, scene);`,
       `        skyDome.isPickable = false;`,
       `        const skyMat = new B.StandardMaterial('pw_sky_mat', scene);`,
-      `        skyMat.backFaceCulling = false;`,
-      `        skyMat.disableLighting = true;`,
-      `        if (B.Color3) { skyMat.emissiveColor = isDesert ? new B.Color3(0.82, 0.66, 0.45) : new B.Color3(0.32, 0.58, 0.92); }`,
+      `        skyMat.backFaceCulling = false; skyMat.disableLighting = true;`,
+      `        if (B.Color3) skyMat.emissiveColor = new B.Color3(skyPal.dome[0], skyPal.dome[1], skyPal.dome[2]);`,
       `        skyDome.material = skyMat;`,
       `      }`,
       `      if (B.HemisphericLight && B.Vector3) {`,
       `        let hemi = (scene.lights || []).find((l) => l && l.name === 'pw_hemi');`,
-      `        if (!hemi) { hemi = new B.HemisphericLight('pw_hemi', new B.Vector3(0, 1, 0), scene); }`,
-      `        hemi.intensity = Math.max(0.95, Number(hemi.intensity) || 0);`,
-      `        if (B.Color3) { hemi.diffuse = new B.Color3(0.98, 0.99, 1); hemi.groundColor = new B.Color3(0.35, 0.42, 0.52); }`,
+      `        if (!hemi) hemi = new B.HemisphericLight('pw_hemi', new B.Vector3(0, 1, 0), scene);`,
+      `        hemi.setEnabled && hemi.setEnabled(true);`,
+      `        hemi.intensity = Math.max(0.95, skyPal.hemi);`,
+      `        if (B.Color3) { hemi.diffuse = new B.Color3(0.98, 0.99, 1); hemi.groundColor = new B.Color3(0.36, 0.42, 0.50); }`,
       `      }`,
       `      if (B.DirectionalLight && B.Vector3) {`,
       `        let sun = (scene.lights || []).find((l) => l && l.name === 'pw_sun');`,
-      `        if (!sun) { sun = new B.DirectionalLight('pw_sun', new B.Vector3(-0.5, -1, 0.4), scene); sun.position = new B.Vector3(30, 55, -25); }`,
-      `        sun.intensity = Math.max(2.0, Number(sun.intensity) || 0);`,
-      `        if (B.Color3) { sun.diffuse = new B.Color3(1, 0.97, 0.9); }`,
+      `        if (!sun) { sun = new B.DirectionalLight('pw_sun', new B.Vector3(-0.5, -1, 0.4), scene); sun.position = new B.Vector3(30, 58, -28); }`,
+      `        sun.setEnabled && sun.setEnabled(true);`,
+      `        sun.intensity = Math.max(1.85, skyPal.sun);`,
+      `        if (B.Color3) sun.diffuse = new B.Color3(1, 0.97, 0.92);`,
       `      }`,
-      `      const ground = B.MeshBuilder.CreateGround('pw_ground', { width: 160, height: 160 }, scene);`,
-      `      ground.position.y = 0.01; ground.isPickable = false;`,
-      `      ground.material = makeMat('pw_ground_mat', isStadium ? '#14532d' : isDesert ? '#c28b4e' : isForest ? '#166534' : '#1e293b', { roughness: isStadium ? 0.85 : 0.55, metallic: isStadium ? 0.05 : 0.25 });`,
-      `      const accMat = makeMat('pw_acc_mat', accent, { roughness: 0.15, metallic: 0.6, emissive: 1.5 });`,
-      `      const darkMat = makeMat('pw_dark_mat', isDesert ? '#785a3d' : '#1e293b', { roughness: 0.38, metallic: 0.65 });`,
-      `      const glassMat = makeMat('pw_glass_mat', '#38bdf8', { roughness: 0.12, metallic: 0.85, emissive: 0.35 });`,
+      `      const ground = B.MeshBuilder.CreateGround('pw_ground', { width: 180, height: 180 }, scene);`,
+      `      ground.position.y = 0.01; ground.isPickable = false; ground.receiveShadows = true;`,
+      `      ground.material = makeMat('pw_ground_mat', skyPal.ground, { roughness: wt === 'stadium' ? 0.85 : 0.62, metallic: wt === 'cyberpunk' ? 0.35 : 0.08 });`,
+      `      const accMat = makeMat('pw_acc_mat', accent, { roughness: 0.16, metallic: 0.65, emissive: 0.95 });`,
+      `      const darkMat = makeMat('pw_dark_mat', wt === 'desert' ? '#926842' : '#1e293b', { roughness: 0.42, metallic: 0.55 });`,
+      `      const glassMat = makeMat('pw_glass_mat', wt === 'cyberpunk' ? accent : '#60a5fa', { roughness: 0.14, metallic: 0.85, emissive: 0.25 });`,
+      `      const lightMat = makeMat('pw_light_mat', '#fef3c7', { roughness: 0.2, emissive: 1.4 });`,
+      `      const whiteMat = makeMat('pw_white_mat', '#f8fafc', { roughness: 0.32, emissive: 0.15 });`,
+      `      const darkBatch = []; const accBatch = []; const glassBatch = []; const glowBatch = [];`,
       `      const spawned = [];`,
-      `      if (isStadium) {`,
+      `      if (wt === 'stadium') {`,
       `        for (let ln = -4; ln <= 4; ln++) {`,
-      `          const stripe = B.MeshBuilder.CreateBox('pw_pitch_stripe_' + ln, { width: 6, height: 0.04, depth: 56 }, scene);`,
-      `          stripe.position.set(ln * 12, 0.02, 0); stripe.isPickable = false;`,
-      `          stripe.material = makeMat('pw_stripe_' + ln, ln % 2 === 0 ? '#15803d' : '#166534', { roughness: 0.9, metallic: 0.02 });`,
+      `          const stripe = B.MeshBuilder.CreateBox('pw_st_s_' + ln, { width: 6, height: 0.04, depth: 62 }, scene);`,
+      `          stripe.position.set(ln * 12, 0.02, 0); stripe.material = makeMat('pw_stripe_' + ln, ln % 2 === 0 ? '#15803d' : '#16a34a', { roughness: 0.9, metallic: 0.02 });`,
       `        }`,
-      `        const goalL = B.MeshBuilder.CreateBox('pw_goal_frame_a', { width: 10, height: 3.4, depth: 0.4 }, scene);`,
-      `        goalL.position.set(0, 1.7, 26); goalL.material = makeMat('pw_white', '#f8fafc', { roughness: 0.3, emissive: 0.3 });`,
-      `        const goalR = B.MeshBuilder.CreateBox('pw_goal_frame_b', { width: 10, height: 3.4, depth: 0.4 }, scene);`,
-      `        goalR.position.set(0, 1.7, -26); goalR.material = goalL.material;`,
+      `        const goalA = B.MeshBuilder.CreateBox('pw_goal_a', { width: 10.5, height: 3.4, depth: 0.4 }, scene); goalA.position.set(0, 1.7, 29); goalA.material = whiteMat;`,
+      `        const goalB = B.MeshBuilder.CreateBox('pw_goal_b', { width: 10.5, height: 3.4, depth: 0.4 }, scene); goalB.position.set(0, 1.7, -29); goalB.material = whiteMat;`,
       `        for (let st = 0; st < 8; st++) {`,
       `          const ang = (st / 8) * Math.PI * 2;`,
-      `          const stand = B.MeshBuilder.CreateBox('pw_stand_' + st, { width: 22, height: 10 + (st % 2) * 3, depth: 7 }, scene);`,
-      `          stand.position.set(Math.cos(ang) * 38, 5, Math.sin(ang) * 34);`,
-      `          stand.rotation.y = -ang + Math.PI / 2; stand.isPickable = false; stand.material = darkMat;`,
+      `          const stand = B.MeshBuilder.CreateBox('pw_stand_' + st, { width: 24, height: 11 + (st % 2) * 3, depth: 8 }, scene);`,
+      `          stand.position.set(Math.cos(ang) * 42, 5.5, Math.sin(ang) * 36); stand.rotation.y = -ang + Math.PI / 2; darkBatch.push(stand);`,
+      `          const rib = B.MeshBuilder.CreateBox('pw_rib_' + st, { width: 24.4, height: 0.55, depth: 8.2 }, scene);`,
+      `          rib.position.set(stand.position.x, 11.4 + (st % 2) * 3, stand.position.z); rib.rotation.y = stand.rotation.y; accBatch.push(rib);`,
       `          if (st % 2 === 0) {`,
-      `            const mast = B.MeshBuilder.CreateCylinder('pw_flood_' + st, { diameter: 0.7, height: 22, tessellation: 8 }, scene);`,
-      `            mast.position.set(Math.cos(ang) * 36, 11, Math.sin(ang) * 32); mast.material = darkMat;`,
-      `            const lamp = B.MeshBuilder.CreateBox('pw_lamp_' + st, { width: 4.4, height: 1.5, depth: 1.1 }, scene);`,
-      `            lamp.position.set(mast.position.x, 22, mast.position.z); lamp.material = makeMat('pw_flood_glow_' + st, '#fef3c7', { emissive: 2.2 });`,
+      `            const mast = B.MeshBuilder.CreateCylinder('pw_flood_' + st, { diameter: 0.8, height: 24, tessellation: 8 }, scene);`,
+      `            mast.position.set(Math.cos(ang) * 39, 12, Math.sin(ang) * 34); darkBatch.push(mast);`,
+      `            const lamp = B.MeshBuilder.CreateBox('pw_lamp_' + st, { width: 4.8, height: 1.6, depth: 1.2 }, scene);`,
+      `            lamp.position.set(mast.position.x, 24, mast.position.z); glowBatch.push(lamp);`,
       `          }`,
       `        }`,
-      `        const ball = B.MeshBuilder.CreateSphere('pw_magnus_ball', { diameter: 1.1 }, scene);`,
-      `        ball.position.set(0, 0.7, 0); ball.material = makeMat('pw_ball_mat', '#ffffff', { roughness: 0.25, metallic: 0.1 });`,
-      `        spawned.push({ kind: 'ball', mesh: ball });`,
+      `        const ball = B.MeshBuilder.CreateSphere('pw_magnus_ball', { diameter: 1.15 }, scene);`,
+      `        ball.position.set(0, 0.72, 1.5); ball.material = whiteMat; spawned.push({ kind: 'ball', mesh: ball });`,
+      `      } else if (wt === 'desert') {`,
+      `        const road = B.MeshBuilder.CreateBox('pw_desert_track', { width: 13, height: 0.06, depth: 150 }, scene); road.position.set(0, 0.03, 0); road.material = darkMat;`,
+      `        for (let di = 0; di < 12; di++) {`,
+      `          const side = di % 2 === 0 ? -1 : 1;`,
+      `          const dx = side * (16 + rng() * 34); const dz = -58 + Math.floor(di / 2) * 20;`,
+      `          const dune = B.MeshBuilder.CreateSphere('pw_dune_' + di, { diameterX: 24 + rng() * 14, diameterY: 7 + rng() * 6, diameterZ: 20 + rng() * 10, segments: 8 }, scene);`,
+      `          dune.position.set(dx, 1.2, dz); darkBatch.push(dune);`,
+      `        }`,
+      `        if (bp.landmarkFeature === 'kafd_crystalline_spire') {`,
+      `          const spire = B.MeshBuilder.CreateCylinder('pw_landmark', { diameterTop: 2, diameterBottom: 14, height: 48, tessellation: 6 }, scene); spire.position.set(0, 24, -44); glassBatch.push(spire);`,
+      `        } else {`,
+      `          const pyr = B.MeshBuilder.CreateCylinder('pw_landmark', { diameterTop: 0.6, diameterBottom: 34, height: 28, tessellation: 4 }, scene); pyr.position.set(0, 14, -46); accBatch.push(pyr);`,
+      `        }`,
+      `        const car = buildStyledVehicleRig(B, scene, bp.vehicleStyle, 0, -2.5, accMat, whiteMat, darkMat, glassMat, 'pw_showcar');`,
+      `        if (car) spawned.push({ kind: 'car', mesh: car, dir: 1, speed: 0, showcase: true });`,
+      `      } else if (wt === 'island') {`,
+      `        const beach = B.MeshBuilder.CreateCylinder('pw_island_base', { diameter: 68, height: 1.4, tessellation: 20 }, scene); beach.position.set(0, 0.35, 0); beach.material = makeMat('pw_sand', '#fde68a', { roughness: 0.9 });`,
+      `        for (let pi = 0; pi < 14; pi++) {`,
+      `          const ang = (pi / 14) * Math.PI * 2; const r = 18 + rng() * 12;`,
+      `          const trunk = B.MeshBuilder.CreateCylinder('pw_palm_t_' + pi, { diameterTop: 0.45, diameterBottom: 0.85, height: 7 + rng() * 4, tessellation: 6 }, scene);`,
+      `          trunk.position.set(Math.cos(ang) * r, 3.8, Math.sin(ang) * r); darkBatch.push(trunk);`,
+      `          const crown = B.MeshBuilder.CreateSphere('pw_palm_c_' + pi, { diameter: 4.5, segments: 6 }, scene);`,
+      `          crown.position.set(trunk.position.x, trunk.position.y * 2 + 0.8, trunk.position.z); accBatch.push(crown);`,
+      `        }`,
+      `        const lh = B.MeshBuilder.CreateCylinder('pw_lighthouse', { diameterTop: 2.2, diameterBottom: 4.2, height: 22, tessellation: 10 }, scene); lh.position.set(0, 11, -30); whiteMat && (lh.material = whiteMat);`,
+      `        const beacon = B.MeshBuilder.CreateSphere('pw_beacon', { diameter: 3.2, segments: 8 }, scene); beacon.position.set(0, 22.8, -30); glowBatch.push(beacon);`,
+      `      } else if (wt === 'arena') {`,
+      `        for (let ai = 0; ai < 6; ai++) {`,
+      `          const ang = (ai / 6) * Math.PI * 2;`,
+      `          const wall = B.MeshBuilder.CreateBox('pw_ar_w_' + ai, { width: 28, height: 8, depth: 2.5 }, scene);`,
+      `          wall.position.set(Math.cos(ang) * 32, 4, Math.sin(ang) * 32); wall.rotation.y = -ang + Math.PI / 2; darkBatch.push(wall);`,
+      `          const bar = B.MeshBuilder.CreateBox('pw_ar_b_' + ai, { width: 28, height: 0.5, depth: 2.8 }, scene);`,
+      `          bar.position.set(wall.position.x, 8.2, wall.position.z); bar.rotation.y = wall.rotation.y; accBatch.push(bar);`,
+      `        }`,
+      `        const mono = B.MeshBuilder.CreateCylinder('pw_hex_mono', { diameter: 7, height: 18, tessellation: 6 }, scene); mono.position.set(0, 9, -18); glassBatch.push(mono);`,
+      `        const rig = buildStyledVehicleRig(B, scene, bp.vehicleStyle, 0, -2, accMat, whiteMat, darkMat, glassMat, 'pw_showrig');`,
+      `        if (rig) spawned.push({ kind: 'car', mesh: rig, dir: 1, speed: 0, showcase: true });`,
       `      } else {`,
-      `        const road = B.MeshBuilder.CreateBox('pw_boulevard', { width: 14, height: 0.06, depth: 140 }, scene);`,
-      `        road.position.set(0, 0.03, 0); road.isPickable = false;`,
-      `        road.material = makeMat('pw_road_mat', isDesert ? '#2b241f' : '#0b1220', { roughness: 0.24, metallic: 0.45 });`,
-      `        for (let dl = -5; dl <= 5; dl++) {`,
-      `          const dash = B.MeshBuilder.CreateBox('pw_lane_' + dl, { width: 0.35, height: 0.08, depth: 5.5 }, scene);`,
-      `          dash.position.set(0, 0.05, dl * 12); dash.isPickable = false; dash.material = accMat;`,
+      `        const isCyber = wt === 'cyberpunk';`,
+      `        const road = B.MeshBuilder.CreateBox('pw_boulevard', { width: 15, height: 0.06, depth: 160 }, scene); road.position.set(0, 0.03, 0); road.material = makeMat('pw_road_mat', isCyber ? '#0f172a' : '#1e293b', { roughness: isCyber ? 0.2 : 0.48, metallic: isCyber ? 0.55 : 0.2 });`,
+      `        for (let dl = -6; dl <= 6; dl++) {`,
+      `          const dash = B.MeshBuilder.CreateBox('pw_lane_' + dl, { width: 0.35, height: 0.08, depth: 5.5 }, scene); dash.position.set(0, 0.05, dl * 12); accBatch.push(dash);`,
       `        }`,
-      `        for (let ti = 0; ti < 18; ti++) {`,
+      `        for (let ti = 0; ti < 16; ti++) {`,
       `          const side = ti % 2 === 0 ? -1 : 1;`,
-      `          const tx = side * (14 + rng() * 24);`,
-      `          const tz = -52 + (Math.floor(ti / 2) * 13) + (rng() - 0.5) * 4;`,
-      `          const th = isForest ? 5 + rng() * 8 : 10 + rng() * 34;`,
-      `          const tw = isForest ? 2.2 : 5 + rng() * 6;`,
-      `          const mesh = isForest`,
-      `            ? B.MeshBuilder.CreateCylinder('pw_tree_' + ti, { diameterTop: 0.4, diameterBottom: 4.5, height: th, tessellation: 7 }, scene)`,
-      `            : B.MeshBuilder.CreateBox('pw_tower_' + ti, { width: tw, height: th, depth: tw }, scene);`,
-      `          mesh.position.set(tx, th * 0.5, tz); mesh.isPickable = false;`,
-      `          mesh.material = isForest ? makeMat('pw_leaf_' + ti, '#15803d', { roughness: 0.8 }) : (ti % 3 === 0 ? glassMat : darkMat);`,
-      `          if (!isForest) {`,
-      `            const crown = B.MeshBuilder.CreateBox('pw_crown_' + ti, { width: tw + 0.4, height: 0.5, depth: tw + 0.4 }, scene);`,
-      `            crown.position.set(tx, th + 0.25, tz); crown.isPickable = false; crown.material = accMat;`,
-      `          }`,
+      `          const tx = side * (15 + rng() * 20);`,
+      `          const tz = -56 + Math.floor(ti / 2) * 15;`,
+      `          const th = 14 + rng() * (isCyber ? 34 : 24);`,
+      `          const tw = 6 + rng() * 5;`,
+      `          const twr = B.MeshBuilder.CreateBox('pw_tower_' + ti, { width: tw, height: th, depth: tw }, scene);`,
+      `          twr.position.set(tx, th * 0.5, tz);`,
+      `          (ti % 3 === 0 ? glassBatch : darkBatch).push(twr);`,
+      `          const crown = B.MeshBuilder.CreateBox('pw_crown_' + ti, { width: tw + 0.5, height: 0.55, depth: tw + 0.5 }, scene);`,
+      `          crown.position.set(tx, th + 0.28, tz); accBatch.push(crown);`,
       `        }`,
-      `        for (let vi = 0; vi < 4; vi++) {`,
-      `          const car = B.MeshBuilder.CreateBox('pw_vehicle_' + vi, { width: 2.2, height: 1.05, depth: 4.6 }, scene);`,
-      `          const laneX = vi % 2 === 0 ? -3.4 : 3.4;`,
-      `          car.position.set(laneX, 0.65, -24 + vi * 16);`,
-      `          car.material = vi === 0 ? accMat : makeMat('pw_car_' + vi, vi % 2 === 0 ? '#f43f5e' : '#f8fafc', { roughness: 0.18, metallic: 0.8 });`,
-      `          spawned.push({ kind: 'car', mesh: car, dir: vi % 2 === 0 ? 1 : -1, speed: 12 + vi * 2.5 });`,
+      `        if (bp.landmarkFeature === 'kafd_crystalline_spire') {`,
+      `          const spire = B.MeshBuilder.CreateCylinder('pw_spire', { diameterTop: 2.5, diameterBottom: 10, height: 52, tessellation: 6 }, scene); spire.position.set(0, 26, -54); glassBatch.push(spire);`,
+      `        } else {`,
+      `          const arch = B.MeshBuilder.CreateTorus('pw_arch', { diameter: 24, thickness: 1.4, tessellation: 20 }, scene); arch.position.set(0, 8, -32); accBatch.push(arch);`,
+      `        }`,
+      `        for (let vi = 0; vi < 3; vi++) {`,
+      `          const laneX = vi === 0 ? 0 : (vi === 1 ? -4.2 : 4.2);`,
+      `          const laneZ = vi === 0 ? -2.5 : (-18 + vi * 16);`,
+      `          const vMat = vi === 0 ? accMat : (vi === 1 ? whiteMat : makeMat('pw_v_' + vi, '#ef4444', { roughness: 0.2, metallic: 0.78 }));`,
+      `          const rig = buildStyledVehicleRig(B, scene, bp.vehicleStyle, laneX, laneZ, vMat, accMat, darkMat, glassMat, 'pw_veh_' + vi);`,
+      `          if (rig) spawned.push({ kind: 'car', mesh: rig, dir: vi === 1 ? 1 : -1, speed: vi === 0 ? 0 : (10 + vi * 3), showcase: vi === 0 });`,
       `        }`,
       `      }`,
-      `      const hero = B.MeshBuilder.CreateCapsule ? B.MeshBuilder.CreateCapsule('pw_hero_avatar', { height: 2.2, radius: 0.45 }, scene) : B.MeshBuilder.CreateCylinder('pw_hero_avatar', { height: 2.2, diameter: 0.9 }, scene);`,
-      `      hero.position.set(isStadium ? 0 : 0, 1.1, isStadium ? 0 : -4); hero.material = accMat;`,
-      `      spawned.push({ kind: 'hero', mesh: hero });`,
+      `      const isWetWorld = wt === 'cyberpunk' || /rain|wet|storm/.test(String(bp.weather || ''));`,
+      `      const pbrGroundMaps = createVoronoiGaborPBRMaps(B, scene, isWetWorld ? 'wet_asphalt' : (wt === 'stadium' ? 'jersey' : 'asphalt'), skyPal.ground, 512);`,
+      `      const gMat = ground.material;`,
+      `      if (pbrGroundMaps && gMat) {`,
+      `        if ('albedoTexture' in gMat) gMat.albedoTexture = pbrGroundMaps.albedo;`,
+      `        if ('bumpTexture' in gMat) { gMat.bumpTexture = pbrGroundMaps.normal; if (gMat.bumpTexture) gMat.bumpTexture.level = 0.35; }`,
+      `        if ('metallicTexture' in gMat) gMat.metallicTexture = pbrGroundMaps.roughness;`,
+      `        if ('roughness' in gMat) gMat.roughness = isWetWorld ? 0.12 : 0.58;`,
+      `      }`,
+      `      const interiorShaderMat = createInteriorParallaxSkyscraperMat(B, scene, accent, 'pw_interior_parallax');`,
+      `      if (wt === 'stadium' || wt === 'island') { spawnTessellated3DGrass(B, scene, wt === 'stadium' ? 60 : 50, wt === 'stadium' ? 54 : 50, 1400); }`,
+      `      if (interiorShaderMat && (wt === 'city' || wt === 'cyberpunk')) {`,
+      `        mergeMeshesByGroup(B, scene, 'pw_merged_dark', darkBatch, interiorShaderMat);`,
+      `        mergeMeshesByGroup(B, scene, 'pw_merged_glass', glassBatch, interiorShaderMat);`,
+      `        window.__ENDLOCK_INTERIOR_MAT__ = interiorShaderMat;`,
+      `      } else {`,
+      `        mergeMeshesByGroup(B, scene, 'pw_merged_dark', darkBatch, darkMat);`,
+      `        mergeMeshesByGroup(B, scene, 'pw_merged_glass', glassBatch, glassMat);`,
+      `      }`,
+      `      mergeMeshesByGroup(B, scene, 'pw_merged_acc', accBatch, accMat);`,
+      `      mergeMeshesByGroup(B, scene, 'pw_merged_glow', glowBatch, lightMat);`,
+      `      const heroRoot = new B.TransformNode('pw_hero_avatar', scene);`,
+      `      heroRoot.position.set(wt === 'stadium' || wt === 'island' ? 0 : 2.6, 0.02, -2.5);`,
+      `      const anatRig = loadVerifiedRiggedHero(B, scene, heroRoot, wt, accent);`,
+      `      window.__ENDLOCK_ANAT_RIG__ = anatRig;`,
+      `      spawned.push({ kind: 'hero', mesh: heroRoot });`,
+      `      applyFrontierPostPipeline(B, scene, wt, isWetWorld);`,
+      `      registerWorldMorphAPI(B, scene);`,
       `      if (B.DynamicTexture && B.MeshBuilder.CreatePlane) {`,
-      `        const signBoard = B.MeshBuilder.CreatePlane('pw_bilingual_sign', { width: 9.5, height: 2.6 }, scene);`,
-      `        signBoard.position.set(0, 6.8, isStadium ? -28 : -16); signBoard.isPickable = false;`,
+      `        const signBoard = B.MeshBuilder.CreatePlane('pw_bilingual_sign', { width: 10.5, height: 2.8 }, scene);`,
+      `        signBoard.position.set(0, 7.2, wt === 'stadium' ? -27 : -19); signBoard.isPickable = false;`,
       `        const sMat = new B.StandardMaterial('pw_sign_mat', scene);`,
       `        const dt = new B.DynamicTexture('pw_sign_tex', { width: 512, height: 160 }, scene);`,
       `        const g = dt.getContext && dt.getContext();`,
@@ -512,9 +695,9 @@ function buildDomainHelperCode(fileName: ThirtyTwoProjectFileName, title: string
       `          g.fillStyle = '#090d1a'; g.fillRect(0, 0, 512, 160);`,
       `          g.strokeStyle = accent; g.lineWidth = 6; g.strokeRect(4, 4, 504, 152);`,
       `          g.fillStyle = '#ffffff'; g.font = 'bold 34px Inter, sans-serif'; g.textAlign = 'center';`,
-      `          g.fillText(String(bp.title || '3D WORLD').slice(0, 22).toUpperCase(), 256, 70);`,
-      `          g.fillStyle = accent; g.font = 'bold 26px Inter, sans-serif';`,
-      `          g.fillText(String(bp.biome || 'LIVE 3D').replace(/_/g, ' ').toUpperCase() + ' · 354 ENGINES', 256, 122);`,
+      `          g.fillText(String(bp.title || '3D WORLD').slice(0, 22).toUpperCase(), 256, 68);`,
+      `          g.fillStyle = accent; g.font = 'bold 24px Inter, sans-serif';`,
+      `          g.fillText(wt.toUpperCase() + ' · ' + String(bp.landmarkFeature || '').replace(/_/g, ' ').toUpperCase(), 256, 120);`,
       `          dt.update && dt.update();`,
       `        }`,
       `        sMat.diffuseTexture = dt; sMat.emissiveTexture = dt; sMat.disableLighting = true; sMat.backFaceCulling = false;`,
@@ -523,7 +706,7 @@ function buildDomainHelperCode(fileName: ThirtyTwoProjectFileName, title: string
       `      if (typeof window !== 'undefined') {`,
       `        window.__ENDLOCK_PROMPT_WORLD_ENTITIES__ = spawned;`,
       `        window.__ENDLOCK_PROMPT_WORLD_MOUNTED__ = true;`,
-      `        window.__ENDLOCK_PROMPT_WORLD_SIG__ = titleStr + '|' + biomeStr + '|' + accent;`,
+      `        window.__ENDLOCK_PROMPT_WORLD_SIG__ = sig;`,
       `      }`,
       `    } catch (_worldErr) { if (typeof console !== 'undefined' && console.warn) console.warn('[PromptWorld]', _worldErr); }`,
       `  }`,
@@ -532,41 +715,27 @@ function buildDomainHelperCode(fileName: ThirtyTwoProjectFileName, title: string
       `if (typeof window !== 'undefined') { window.bootstrapPromptWorld = bootstrapPromptWorld; resolvePromptWorldBlueprint(); }`
     );
   } else if (fileName === 'pacejka_vehicles.js') {
-    base.push(
-      `export function pacejkaLateralForce(slipAngleRad, normalLoadN, B = 10.5, C = 1.9, D = 1.08, E = 0.97) {`,
-      `  const phi = (1 - E) * slipAngleRad + (E / B) * Math.atan(B * slipAngleRad);`,
-      `  return normalLoadN * D * Math.sin(C * Math.atan(B * phi));`,
-      `}`
-    );
+    base.push(...buildUniversalPhysicsGameplayRuntimeLines('pacejka_vehicles.js'));
   } else if (fileName === 'football_magnus.js') {
-    base.push(
-      `export function computeMagnusForce(spinVec, velVec, airDensity = 1.225, radius = 0.11) {`,
-      `  const area = Math.PI * radius * radius;`,
-      `  return { fx: (spinVec.y * velVec.z - spinVec.z * velVec.y) * area * airDensity * 0.22, fy: (spinVec.z * velVec.x - spinVec.x * velVec.z) * area * airDensity * 0.22, fz: (spinVec.x * velVec.y - spinVec.y * velVec.x) * area * airDensity * 0.22 };`,
-      `}`
-    );
+    base.push(...buildUniversalPhysicsGameplayRuntimeLines('football_magnus.js'));
   } else if (fileName === 'tactical_goap_ai.js') {
-    base.push(
-      `export function voronoiPitchControl(px, pz, players) {`,
-      `  let homeScore = 0; let awayScore = 0;`,
-      `  for (let i = 0; i < players.length; i++) {`,
-      `    const pl = players[i]; const d2 = (px - pl.x) * (px - pl.x) + (pz - pl.z) * (pz - pl.z) + 1;`,
-      `    if (pl.team === 0) homeScore += 1 / d2; else awayScore += 1 / d2;`,
-      `  }`,
-      `  return homeScore / Math.max(1e-5, homeScore + awayScore);`,
-      `}`
-    );
-  } else if (fileName === 'craniofacial_skin.js' || fileName === 'biomech_locomotion.js') {
-    base.push(
-      `export function syncCharacterSkinAndSweat(entity, pt = { x: 0, y: 0, z: 0 }) {`,
-      `  if (typeof window !== 'undefined' && window.__GAME_READY__ !== true) return { x: 0, y: 0, z: 0 };`,
-      `  return resolveModuleWorldPos(entity, pt);`,
-      `}`,
-      `export function evaluateSkinShaderRoughness(sweatIntensity, baseRoughness = 0.54) {`,
-      `  const s = Math.max(0, Math.min(1, Number(sweatIntensity) || 0));`,
-      `  return Number(Math.max(0.18, baseRoughness - s * 0.24).toFixed(3));`,
-      `}`
-    );
+    base.push(...buildUniversalPhysicsGameplayRuntimeLines('tactical_goap_ai.js'));
+  } else if (fileName === 'cinema_camera.js') {
+    base.push(...buildCameraMotionControlsRuntimeLines());
+  } else if (fileName === 'craniofacial_skin.js') {
+    base.push(...buildCharacterRealismRuntimeLines('craniofacial_skin.js'));
+  } else if (fileName === 'garment_tailor.js') {
+    base.push(...buildCharacterRealismRuntimeLines('garment_tailor.js'));
+  } else if (fileName === 'biomech_locomotion.js') {
+    base.push(...buildCharacterRealismRuntimeLines('biomech_locomotion.js'));
+  } else if (fileName === 'parametric_architecture.js') {
+    base.push(...buildFrontierWorldRuntimeLines('parametric_architecture.js'));
+  } else if (fileName === 'wfc_interiors.js') {
+    base.push(...buildFrontierWorldRuntimeLines('wfc_interiors.js'));
+  } else if (fileName === 'botanical_turf.js') {
+    base.push(...buildFrontierWorldRuntimeLines('botanical_turf.js'));
+  } else if (fileName === 'road_traffic_topology.js') {
+    base.push(...buildFrontierWorldRuntimeLines('road_traffic_topology.js'));
   } else if (fileName === 'living_crime_economy.js') {
     base.push(
       `export function safeProjectHudMarker(node, pt) {`,
@@ -577,9 +746,43 @@ function buildDomainHelperCode(fileName: ThirtyTwoProjectFileName, title: string
       `export function computePropertyYield(baseValue, demandIndex) { return Math.round(baseValue * (0.04 + demandIndex * 0.08)); }`
     );
   } else if (fileName === 'imax_foley_engines.js') {
+    base.push(...buildCinemaColorAudioRuntimeLines());
+  } else if (fileName === 'spectral_lighting_gi.js') {
     base.push(
-      `export function computeEngineFiringHz(cylinders, rpm) { return Number(((rpm / 60) * (cylinders / 2)).toFixed(2)); }`
+      `export function stepFrontierLightingAndPost(dt, scene) {`,
+      `  const im = typeof window !== 'undefined' ? window.__ENDLOCK_INTERIOR_MAT__ : null;`,
+      `  if (im && typeof im.setFloat === 'function') {`,
+      `    im.__t = (im.__t || 0) + (Number(dt) || 0.016);`,
+      `    im.setFloat('uTime', im.__t);`,
+      `    const cam = scene && scene.activeCamera;`,
+      `    if (cam && cam.globalPosition && typeof im.setVector3 === 'function') im.setVector3('uCamPos', cam.globalPosition);`,
+      `  }`,
+      `  const anat = typeof window !== 'undefined' ? window.__ENDLOCK_ANAT_RIG__ : null;`,
+      `  if (anat && Array.isArray(anat.lids)) {`,
+      `    anat.blinkTimer = (anat.blinkTimer || 0) + (Number(dt) || 0.016);`,
+      `    const closed = (anat.blinkTimer % 3.6) > 3.44;`,
+      `    for (let i = 0; i < anat.lids.length; i++) anat.lids[i].scaling.y = closed ? 1.0 : 0.08;`,
+      `  }`,
+      `}`,
+      `export function morphWorldPreset(preset) {`,
+      `  return (typeof window !== 'undefined' && typeof window.__ENDLOCK_MORPH_WORLD__ === 'function') ? window.__ENDLOCK_MORPH_WORLD__(preset) : { morphed: false };`,
+      `}`
     );
+  } else if (fileName === 'facade_curtain_walls.js') {
+    base.push(
+      `export function bindInteriorParallaxUniforms(scene) {`,
+      `  const im = typeof window !== 'undefined' ? window.__ENDLOCK_INTERIOR_MAT__ : null;`,
+      `  if (im && scene && scene.activeCamera && scene.activeCamera.globalPosition && typeof im.setVector3 === 'function') {`,
+      `    im.setVector3('uCamPos', scene.activeCamera.globalPosition);`,
+      `    return true;`,
+      `  }`,
+      `  return false;`,
+      `}`
+    );
+  } else if (fileName === 'weathering_sightlines.js') {
+    base.push(...buildMicroRealismPolishRuntimeLines());
+  } else if (fileName === 'netcode_1000p_mesh.js') {
+    base.push(...buildNetcodeAndTopicRuntimeLines());
   } else if (fileName === 'bilingual_signage.js') {
     base.push(
       `export function projectSignageAnchor(node, offset = { x: 0, y: 0, z: 0 }) {`,
@@ -650,20 +853,57 @@ function buildDomainHelperCode(fileName: ThirtyTwoProjectFileName, title: string
     `  },`,
     `  update(dt, scene) {`,
     `    this.ops += 1;`,
-    `    if (typeof window !== 'undefined' && ${JSON.stringify(fileName)} === 'pacejka_vehicles.js') {`,
+    `    if (typeof window !== 'undefined') {`,
     `      const ents = window.__ENDLOCK_PROMPT_WORLD_ENTITIES__ || [];`,
     `      const step = Math.min(0.05, Number(dt) || 0.016);`,
-    `      for (let i = 0; i < ents.length; i++) {`,
-    `        const e = ents[i];`,
-    `        if (e && e.kind === 'car' && e.mesh && e.mesh.position) {`,
-    `          e.mesh.position.z += e.dir * e.speed * step;`,
-    `          if (e.mesh.position.z > 55) e.mesh.position.z = -55;`,
-    `          if (e.mesh.position.z < -55) e.mesh.position.z = 55;`,
-    `        } else if (e && e.kind === 'ball' && e.mesh && e.mesh.position) {`,
-    `          const t = (this.ops * 0.025);`,
-    `          e.mesh.position.x = Math.sin(t) * 10; e.mesh.position.z = Math.cos(t * 0.7) * 14; e.mesh.position.y = 0.65 + Math.abs(Math.sin(t * 2.1)) * 1.4;`,
-    `        } else if (e && e.kind === 'hero' && e.mesh && e.mesh.rotation) {`,
-    `          e.mesh.rotation.y += step * 0.9;`,
+    `      const driven = window.__ENDLOCK_DRIVING_VEHICLE__ || null;`,
+    `      if (${JSON.stringify(fileName)} === 'pacejka_vehicles.js') {`,
+    `        for (let i = 0; i < ents.length; i++) {`,
+    `          const e = ents[i];`,
+    `          if (e && e.kind === 'car' && e.mesh && e.mesh !== driven && !e.showcase && e.mesh.position) {`,
+    `            const pState = e._phys || (e._phys = { x: e.mesh.position.x, z: e.mesh.position.z, vx: 0, vz: (e.dir || 1) * (e.speed || 9), heading: e.dir < 0 ? Math.PI : 0, yawRate: 0, mass: 1420 });`,
+    `            pState.x = e.mesh.position.x; pState.z = e.mesh.position.z;`,
+    `            if (typeof stepPacejkaVehicle4Wheel === 'function') stepPacejkaVehicle4Wheel(pState, { throttle: 0.34, steer: 0, handbrake: false, nitro: false }, step);`,
+    `            e.mesh.position.x = pState.x; e.mesh.position.z = pState.z > 55 ? -55 : pState.z < -55 ? 55 : pState.z;`,
+    `            if (e.mesh.rotation) e.mesh.rotation.z = pState.suspensionRoll || 0;`,
+    `          }`,
+    `        }`,
+    `      } else if (${JSON.stringify(fileName)} === 'football_magnus.js') {`,
+    `        for (let i = 0; i < ents.length; i++) {`,
+    `          const e = ents[i];`,
+    `          if (e && e.kind === 'ball' && e.mesh && e.mesh.position) {`,
+    `            const bState = e._ballPhys || (e._ballPhys = { x: e.mesh.position.x, y: Math.max(0.25, e.mesh.position.y), z: e.mesh.position.z, vx: 5.8, vy: 4.2, vz: 6.4, spin: { x: 0, y: 7.5, z: 0 }, t: 0 });`,
+    `            if (typeof stepMagnusSportsBall === 'function') stepMagnusSportsBall(bState, step, 'football', 27, 28);`,
+    `            if (Math.hypot(bState.vx, bState.vz) < 1.2 && bState.y < 0.25) { bState.vx = Math.sin(this.ops * 0.13) * 8.4; bState.vy = 5.4; bState.vz = Math.cos(this.ops * 0.11) * 9.2; bState.spin = { x: 1.2, y: 8.5, z: -0.8 }; }`,
+    `            e.mesh.position.set(bState.x, bState.y, bState.z);`,
+    `            if (e.mesh.rotation) { e.mesh.rotation.x += (bState.vz || 0) * step * 0.7; e.mesh.rotation.y += ((bState.spin && bState.spin.y) || 0) * step * 0.4; }`,
+    `          }`,
+    `        }`,
+    `      } else if (${JSON.stringify(fileName)} === 'craniofacial_skin.js') {`,
+    `        if (typeof stepMetaHuman52FACS === 'function' && window.__ENDLOCK_FACS_STATE__) {`,
+    `          stepMetaHuman52FACS(window.__ENDLOCK_FACS_STATE__, step, window.__ENDLOCK_DRIVING_VEHICLE__ ? 0.35 : 0.22, window.__ENDLOCK_DRIVING_VEHICLE__ ? 8 : 2);`,
+    `        }`,
+    `      } else if (${JSON.stringify(fileName)} === 'garment_tailor.js') {`,
+    `        if (typeof stepVerletClothWithSDF === 'function' && window.__ENDLOCK_SHEMAGH_CLOTH__) {`,
+    `          stepVerletClothWithSDF(window.__ENDLOCK_SHEMAGH_CLOTH__, step, Math.sin(this.ops * 0.04) * 0.6, 0.25, 0.24);`,
+    `        }`,
+    `      } else if (${JSON.stringify(fileName)} === 'spectral_lighting_gi.js') {`,
+    `        if (typeof stepFrontierLightingAndPost === 'function') stepFrontierLightingAndPost(step, scene);`,
+    `      } else if (${JSON.stringify(fileName)} === 'biomech_locomotion.js') {`,
+    `        for (let i = 0; i < ents.length; i++) {`,
+    `          const e = ents[i];`,
+    `          if (e && e.kind === 'hero' && e.mesh && e.mesh.rotation) {`,
+    `            e.mesh.rotation.y += step * 0.9;`,
+    `          } else if (e && e.kind === 'car' && e.mesh && Array.isArray(e.mesh._rimMeshes) && (e.mesh === driven || !e.showcase)) {`,
+    `            for (let ri = 0; ri < e.mesh._rimMeshes.length; ri++) e.mesh._rimMeshes[ri].rotation.x += step * 9.0;`,
+    `          }`,
+    `        }`,
+    `      } else if (${JSON.stringify(fileName)} === 'road_traffic_topology.js') {`,
+    `        if (typeof stepTrafficSignalGraph === 'function') window.__ENDLOCK_TRAFFIC_SIGNAL__ = stepTrafficSignalGraph(this.ops * 0.016);`,
+    `      } else if (${JSON.stringify(fileName)} === 'wfc_interiors.js') {`,
+    `        if (typeof detectActiveAcousticZone === 'function' && window.__ENDLOCK_CITY_PORTALS__) {`,
+    `          const _ap = scene && scene.activeCamera && scene.activeCamera.position;`,
+    `          window.__ENDLOCK_ACOUSTIC_ZONE__ = detectActiveAcousticZone(_ap, window.__ENDLOCK_CITY_PORTALS__);`,
     `        }`,
     `      }`,
     `    }`,
@@ -717,8 +957,14 @@ export const RuntimeGuardAndZeroGCEnforcer = {
       `  const lobbyCfg = {`,
       `    title: gd.title || tdd.title || ${JSON.stringify(title)},`,
       `    biome: gd.biome || tdd.biome || 'neon_city',`,
-      `    weather: gd.weather || tdd.weather || 'clear_night_neon',`,
-      `    accentHex: gd.accentHex || tdd.accentHex || '#00e5ff',`,
+      `    worldType: gd.worldType || tdd.worldType || 'city',`,
+      `    skyPreset: gd.skyPreset || tdd.skyPreset || 'clear_metro_sky',`,
+      `    primaryAccentColor: gd.primaryAccentColor || tdd.primaryAccentColor || gd.accentHex || tdd.accentHex || '#00e5ff',`,
+      `    vehicleStyle: gd.vehicleStyle || tdd.vehicleStyle || 'gt_supercar',`,
+      `    landmarkFeature: gd.landmarkFeature || tdd.landmarkFeature || 'kafd_crystalline_spire',`,
+      `    activeEngines: Array.isArray(tdd.activeEngines) ? tdd.activeEngines : (Array.isArray(gd.activeEngines) ? gd.activeEngines : []),`,
+      `    weather: gd.weather || tdd.weather || 'clear_day_metro',`,
+      `    accentHex: gd.primaryAccentColor || tdd.primaryAccentColor || gd.accentHex || tdd.accentHex || '#00e5ff',`,
       `    vehicles: Array.isArray(gd.vehicles) ? gd.vehicles : (Array.isArray(tdd.vehicles) ? tdd.vehicles : []),`,
       `    outfits: Array.isArray(gd.outfits) ? gd.outfits : (Array.isArray(tdd.outfits) ? tdd.outfits : []),`,
       `    worldCoordinates: gd.worldCoordinates || tdd.worldCoordinates || {},`,
@@ -914,46 +1160,95 @@ export const RuntimeGuardAndZeroGCEnforcer = {
       `    cartridgesMounted: 0,`,
       `    ticks: 0,`,
       `    engineStates,`,
+      `    ensureActiveRenderLoop(scene) {`,
+      `      if (typeof window === 'undefined' || !scene || scene.isDisposed) return false;`,
+      `      const eng = (typeof scene.getEngine === 'function' ? scene.getEngine() : null) || (window.GameEngine && window.GameEngine.state && window.GameEngine.state.engine) || null;`,
+      `      const canvas = document.getElementById('renderCanvas') || (eng && eng.getRenderingCanvas ? eng.getRenderingCanvas() : null);`,
+      `      if (canvas && canvas.style) {`,
+      `        canvas.style.position = 'fixed'; canvas.style.inset = '0';`,
+      `        canvas.style.width = '100vw'; canvas.style.height = '100vh';`,
+      `        canvas.style.opacity = '1'; canvas.style.visibility = 'visible'; canvas.style.zIndex = '5';`,
+      `      }`,
+      `      if (eng && typeof eng.resize === 'function' && (!canvas || (canvas.width > 0 && canvas.height > 0))) {`,
+      `        try { eng.resize(); } catch (_e) {}`,
+      `      }`,
+      `      if (eng && typeof eng.runRenderLoop === 'function' && !window.__ENDLOCK_RENDER_LOOP_STARTED__) {`,
+      `        window.__ENDLOCK_RENDER_LOOP_STARTED__ = true;`,
+      `        window.__ENDLOCK_RENDER_FRAMES__ = 0;`,
+      `        eng.runRenderLoop(() => {`,
+      `          if (scene.isDisposed) return;`,
+      `          window.__ENDLOCK_RENDER_FRAMES__ = (window.__ENDLOCK_RENDER_FRAMES__ || 0) + 1;`,
+      `          const cam = scene.activeCamera;`,
+      `          if (cam && !window.__GAME_PLAYING_LOCK__ && typeof cam.alpha === 'number') cam.alpha += 0.0022;`,
+      `          scene.render();`,
+      `          if (window.__ENDLOCK_RENDER_FRAMES__ === 3 && !window.__ENDLOCK_DEFERRED_PP_DONE__) {`,
+      `            window.__ENDLOCK_DEFERRED_PP_DONE__ = true;`,
+      `            if (typeof window.__ENDLOCK_ENABLE_POST_FX__ === 'function') runModuleSafe('postfx:deferred', () => window.__ENDLOCK_ENABLE_POST_FX__(scene));`,
+      `          }`,
+      `        });`,
+      `      }`,
+      `      return true;`,
+      `    },`,
       `    mountAll(scene, ctx) {`,
       `      if (!scene) return { cartridgesMounted: 0, enginesMounted: 0, deferred: true };`,
+      `      this.ensureActiveRenderLoop(scene);`,
       `      const hooks = (typeof window !== 'undefined' && window.__ENDLOCK_CARTRIDGE_HOOKS__) ? window.__ENDLOCK_CARTRIDGE_HOOKS__ : {};`,
-      `      const names = Object.keys(hooks);`,
+      `      const allNames = Object.keys(hooks);`,
+      `      const worldActive = (typeof window !== 'undefined' && window.TDD && Array.isArray(window.TDD.activeEngines) && window.TDD.activeEngines.length > 0)`,
+      `        ? window.TDD.activeEngines.filter((nm) => Boolean(hooks[nm])).slice(0, 12)`,
+      `        : allNames.slice(0, 10);`,
+      `      this.activeWorldEngines = worldActive;`,
+      `      let idx = 0;`,
       `      let cm = 0;`,
-      `      for (let i = 0; i < names.length; i++) {`,
-      `        const hk = hooks[names[i]];`,
-      `        if (hk && typeof hk.mount === 'function') {`,
-      `          runModuleSafe(names[i] + ':mount', () => hk.mount(scene, ctx));`,
-      `          cm += 1;`,
+      `      if (typeof window !== 'undefined') { window.__ENDLOCK_BOOT_INITIALIZING__ = true; window.__ENDLOCK_CANVAS_STATUS__ = 'Active'; }`,
+      `      const self = this;`,
+      `      const pumpChunk = () => {`,
+      `        const tStart = (typeof performance !== 'undefined' ? performance.now() : Date.now());`,
+      `        while (idx < worldActive.length) {`,
+      `          const nm = worldActive[idx++];`,
+      `          const hk = hooks[nm];`,
+      `          if (hk && typeof hk.mount === 'function') {`,
+      `            runModuleSafe(nm + ':mount', () => hk.mount(scene, ctx));`,
+      `            cm += 1;`,
+      `          }`,
+      `          const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart;`,
+      `          if (elapsed >= 7.5 && idx < worldActive.length) {`,
+      `            if (typeof requestAnimationFrame === 'function') { requestAnimationFrame(pumpChunk); return; }`,
+      `          }`,
       `        }`,
-      `      }`,
-      `      this.cartridgesMounted = cm;`,
-      `      for (let i = 0; i < engineStates.length; i++) { engineStates[i].mounted = true; engineStates[i].ops += 1; }`,
-      `      this.mountedCount = engineStates.length;`,
-      `      if (typeof window !== 'undefined') {`,
-      `        window.__ENDLOCK_ACTIVE_ENGINES_COUNT__ = this.mountedCount;`,
-      `        window.__ENDLOCK_MOUNTED_CARTRIDGES_COUNT__ = this.cartridgesMounted;`,
-      `      }`,
-      `      return { cartridgesMounted: this.cartridgesMounted, enginesMounted: this.mountedCount };`,
+      `        self.cartridgesMounted = cm;`,
+      `        for (let i = 0; i < engineStates.length; i++) { engineStates[i].mounted = true; engineStates[i].ops += 1; }`,
+      `        self.mountedCount = engineStates.length;`,
+      `        if (typeof window !== 'undefined') {`,
+      `          window.__ENDLOCK_ACTIVE_ENGINES_COUNT__ = self.mountedCount;`,
+      `          window.__ENDLOCK_ACTIVE_WORLD_ENGINES__ = worldActive;`,
+      `          window.__ENDLOCK_MOUNTED_CARTRIDGES_COUNT__ = self.cartridgesMounted;`,
+      `          window.__ENDLOCK_BOOT_CHUNKED__ = true;`,
+      `          window.__ENDLOCK_BOOT_INITIALIZING__ = false;`,
+      `          window.__ENDLOCK_CANVAS_STATUS__ = 'Active';`,
+      `        }`,
+      `      };`,
+      `      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(pumpChunk);`,
+      `      else pumpChunk();`,
+      `      return { cartridgesMounted: cm, enginesMounted: engineStates.length, activeWorldEngines: worldActive.length, asyncChunked: true };`,
       `    },`,
       `    tick(dt, scene) {`,
       `      this.ticks += 1;`,
       `      const hooks = (typeof window !== 'undefined' && window.__ENDLOCK_CARTRIDGE_HOOKS__) ? window.__ENDLOCK_CARTRIDGE_HOOKS__ : {};`,
-      `      const names = Object.keys(hooks);`,
-      `      for (let i = 0; i < names.length; i++) {`,
-      `        const hk = hooks[names[i]];`,
+      `      const activeList = (typeof window !== 'undefined' && window.TDD && Array.isArray(window.TDD.activeEngines) && window.TDD.activeEngines.length > 0)`,
+      `        ? window.TDD.activeEngines.slice(0, 12)`,
+      `        : Object.keys(hooks).slice(0, 10);`,
+      `      for (let i = 0; i < activeList.length; i++) {`,
+      `        const hk = hooks[activeList[i]];`,
       `        if (hk && typeof hk.update === 'function') {`,
       `          try { hk.update(dt, scene); } catch (_e) {}`,
       `        }`,
       `      }`,
-      `      // Time-slice 32 registered engines per frame so all 354 stay active with zero main-thread stalls`,
-      `      const len = engineStates.length;`,
-      `      if (len > 0) {`,
-      `        const batch = Math.min(32, len);`,
-      `        for (let b = 0; b < batch; b++) {`,
-      `          const idx = (cursor + b) % len;`,
-      `          engineStates[idx].ops += 1;`,
-      `        }`,
-      `        cursor = (cursor + batch) % len;`,
+      `      this.mountedCount = Math.max(this.mountedCount, activeList.length);`,
+      `      if (engineStates.length > 0) {`,
+      `        const idx = cursor % engineStates.length;`,
+      `        engineStates[idx].ops += 1;`,
+      `        cursor = (idx + 1) % engineStates.length;`,
       `      }`,
       `    }`,
       `  };`,
@@ -980,6 +1275,7 @@ export const RuntimeGuardAndZeroGCEnforcer = {
       `    window.__ENDLOCK_DYNAMIC_LOBBY__ = runModuleSafe('main.js:contracts', () => mountDynamicShowcaseFromContracts(null)) || {};`,
       `  }`,
       `}`,
+      ...buildAssetHubHotSwapRuntimeLines(),
       `export { _scratchPos, _scratchPt, DPR_CAP };`,
     ].join('\n');
   },

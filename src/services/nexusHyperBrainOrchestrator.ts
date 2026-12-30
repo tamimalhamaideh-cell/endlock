@@ -30,6 +30,18 @@ import {
   type GeneratedProjectFile,
 } from './multiWave12FileCompiler';
 import { OPFSVirtualFileSystem } from './scale500kVirtualizationAndFirewall';
+import { classifyUniversalTopic11Lang } from './topicZeroTypoNetcodeSecurity34';
+import {
+  directGameWith12Layers,
+  NeuralSymbolicGameDirector12Engines,
+  type GameDirector12Plan,
+} from './neuralSymbolicGameDirector12';
+export { directGameWith12Layers, NeuralSymbolicGameDirector12Engines, type GameDirector12Plan };
+import {
+  AIMultiModelAssetHub40Engines,
+  FREE_PUBLIC_CC0_ENDPOINTS,
+} from './aiMultiModelAssetHub';
+export { AIMultiModelAssetHub40Engines, FREE_PUBLIC_CC0_ENDPOINTS };
 import {
   HardwareTierAutoGuard,
   LocalNativeAcceleratorBridge,
@@ -46,11 +58,18 @@ export const NEXUS_TIER1_DRAFT_MODEL = 'Qwen2.5-0.5B-Instruct-q4f16_1-MLC' as co
 
 export const NEXUS_ONNX_ROUTER_MODELS = ['bge-m3-onnx-q8', 'SmolLM2-360M-ONNX'] as const;
 
+export type NexusWorldType = 'city' | 'stadium' | 'desert' | 'cyberpunk' | 'island' | 'arena';
+
 export interface PromptDNA {
   prompt: string;
   title: string;
   cityOrLandmark: string;
   biome: 'neon_city' | 'stadium_tunnel' | 'desert_oasis' | 'dropship_hangar' | 'forest_sanctum';
+  worldType: NexusWorldType;
+  skyPreset: string;
+  primaryAccentColor: string;
+  vehicleStyle: string;
+  landmarkFeature: string;
   scope: 'open_world' | 'arena_sports';
   primaryHex: string;
   secondaryHex: string;
@@ -163,10 +182,13 @@ export const OmniPromptDNAExtractor = {
     const prompt = String(rawPrompt || '').trim() || 'Open-World Neon City Drift';
     const lower = prompt.toLowerCase();
 
-    const isStadium = /football|soccer|stadium|11v11|5v5|fifa|pitch|goal|keeper|match|championship|premier|turf|floodlit/.test(lower);
-    const isDesert = !isStadium && /desert|dune|sand|oasis|canyon|safari|pyramid|arid|diriyah|alula/.test(lower);
-    const isSpace = !isStadium && !isDesert && /space|starfighter|sci[- ]?fi|orbital|galaxy|mars|moon|dropship|hangar|mech/.test(lower);
-    const isForest = !isStadium && !isDesert && !isSpace && /forest|jungle|island|nature|wild|zombie|survival|craft|woodland/.test(lower);
+    const topicClass = classifyUniversalTopic11Lang(prompt);
+    const worldType: NexusWorldType = topicClass.worldType;
+    const isStadium = worldType === 'stadium';
+    const isCyberpunk = worldType === 'cyberpunk';
+    const isDesert = worldType === 'desert';
+    const isIsland = worldType === 'island';
+    const isSpace = worldType === 'arena';
 
     const biome: PromptDNA['biome'] = isStadium
       ? 'stadium_tunnel'
@@ -174,11 +196,11 @@ export const OmniPromptDNAExtractor = {
         ? 'desert_oasis'
         : isSpace
           ? 'dropship_hangar'
-          : isForest
+          : isIsland
             ? 'forest_sanctum'
             : 'neon_city';
 
-    const scope: PromptDNA['scope'] = isStadium ? 'arena_sports' : 'open_world';
+    const scope: PromptDNA['scope'] = isStadium || worldType === 'arena' ? 'arena_sports' : 'open_world';
 
     const cityOrLandmark = pickFromPrompt<string>(
       lower,
@@ -332,11 +354,75 @@ export const OmniPromptDNAExtractor = {
             'Unlock the flagship landmark finale showdown',
           ];
 
+    const skyPreset =
+      worldType === 'stadium'
+        ? 'stadium_bright_day_floodlit'
+        : worldType === 'desert'
+          ? 'golden_sunset_desert'
+          : worldType === 'cyberpunk'
+            ? 'twilight_neon_horizon'
+            : worldType === 'island'
+              ? 'tropical_azure_sky'
+              : worldType === 'arena'
+                ? 'tactical_steel_sky'
+                : 'clear_metro_sky';
+
+    const vehicleStyle =
+      worldType === 'stadium'
+        ? 'none_striker_kit'
+        : /\b(?:police|pursuit|cop|patrol)\b/.test(lower)
+          ? 'police_interceptor'
+          : /\b(?:rally|offroad|jeep|suv|dune|desert|buggy)\b/.test(lower)
+            ? 'desert_buggy'
+            : /\b(?:f1|formula|open.?wheel)\b/.test(lower)
+              ? 'formula_racer'
+              : /\b(?:bike|moto|cycle)\b/.test(lower)
+                ? 'hyper_bike'
+                : /\b(?:boat|jet.?ski|ship|yacht)\b/.test(lower)
+                  ? 'coastal_hydro'
+                  : /\b(?:supercar|hypercar|drift|car|race|gt|coupe|city|cyber)\b/.test(lower)
+                    ? 'gt_supercar'
+                    : worldType === 'arena'
+                      ? 'hover_mech_rig'
+                      : 'gt_supercar';
+
+    const landmarkFeature = pickFromPrompt<string>(
+      lower,
+      [
+        [/kafd|riyadh|kingdom|saudi/, 'kafd_crystalline_spire'],
+        [/burj|dubai/, 'burj_needle_tower'],
+        [/eiffel|paris/, 'lattice_arch_tower'],
+        [/pyramid|cairo|giza/, 'golden_pyramid_monument'],
+        [/tokyo|shibuya/, 'holo_billboard_crossing'],
+        [/stadium|football|soccer|pitch/, 'floodlit_stadium_arch'],
+        [/volcano|island|beach|coast/, 'coastal_lighthouse_cliff'],
+        [/arena|mech|orbital|space/, 'hex_holo_monolith'],
+      ],
+      worldType === 'stadium'
+        ? 'floodlit_stadium_arch'
+        : worldType === 'desert'
+          ? 'golden_pyramid_monument'
+          : worldType === 'cyberpunk'
+            ? 'holo_billboard_crossing'
+            : worldType === 'island'
+              ? 'coastal_lighthouse_cliff'
+              : worldType === 'arena'
+                ? 'hex_holo_monolith'
+                : 'kafd_crystalline_spire'
+    );
+
+    const primaryAccentColor = primaryHex || accentHex;
+
     return {
       prompt,
       title,
       cityOrLandmark,
       biome,
+      worldType,
+      skyPreset,
+      primaryAccentColor,
+      vehicleStyle,
+      landmarkFeature,
       scope,
       primaryHex,
       secondaryHex,
@@ -357,7 +443,7 @@ export const OmniPromptDNAExtractor = {
       vehicleOrTeamPalette: [primaryHex, secondaryHex, accentHex, '#0f172a', '#e2e8f0'],
       landmarkLabelEn: cityOrLandmark.toUpperCase(),
       landmarkLabelAr,
-      dnaHash: stableHash(`${prompt}|${biome}|${cityOrLandmark}|${primaryHex}|${secondaryHex}|${lightingKelvin}|${title}`),
+      dnaHash: stableHash(`${prompt}|${worldType}|${biome}|${cityOrLandmark}|${primaryHex}|${secondaryHex}|${landmarkFeature}|${title}`),
     };
   },
 };
@@ -799,6 +885,11 @@ export interface SynthesizedTDDGenome {
   title: string;
   cityOrLandmark: string;
   biome: PromptDNA['biome'];
+  worldType: NexusWorldType;
+  skyPreset: string;
+  primaryAccentColor: string;
+  vehicleStyle: string;
+  landmarkFeature: string;
   scope: CompilerGenreScope;
   accentHex: string;
   primaryHex: string;
@@ -844,6 +935,11 @@ export const NeuroSymbolic500MechanicSynthesizer = {
       title: dna.title,
       cityOrLandmark: dna.cityOrLandmark,
       biome: dna.biome,
+      worldType: dna.worldType,
+      skyPreset: dna.skyPreset,
+      primaryAccentColor: dna.primaryAccentColor,
+      vehicleStyle: dna.vehicleStyle,
+      landmarkFeature: dna.landmarkFeature,
       scope: dna.scope,
       accentHex: dna.accentHex,
       primaryHex: dna.primaryHex,
@@ -1428,6 +1524,8 @@ export const NexusHyperBrainOrchestrator = {
 if (typeof globalThis !== 'undefined') {
   const g = globalThis as unknown as Record<string, unknown>;
   g.NexusHyperBrainOrchestrator = NexusHyperBrainOrchestrator;
+  g.directGameWith12Layers = directGameWith12Layers;
+  g.NeuralSymbolicGameDirector12Engines = NeuralSymbolicGameDirector12Engines;
   g.OmniPromptDNAExtractor = OmniPromptDNAExtractor;
   g.SpeculativeMultiModelWebGPUCouncil = SpeculativeMultiModelWebGPUCouncil;
   g.TransformersV3OnnxSemanticRouter = TransformersV3OnnxSemanticRouter;

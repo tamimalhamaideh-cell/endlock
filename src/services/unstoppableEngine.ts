@@ -27,6 +27,9 @@ import {
   type SentinelIntegrityReport,
 } from '@/services/multiWave12FileCompiler';
 import { TitanOmniPlaytestAndSelfHealDirector } from '@/services/omniPlaytestAndFps9Suite';
+import { buildPart10ViralCoOpScript } from '@/services/viralCoOpUX8';
+import { buildNativeBridgeRuntimeScript } from '@/services/nativeEngineBridge';
+import { buildLivingSandboxModAndF3Script } from '@/services/livingSandboxAndModStudio';
 import {
   CORE_BOOT_MODULE_SET,
   TransformFirewallAndShield,
@@ -42,6 +45,12 @@ import {
   ensureLocalBabylonLoaded,
   getCachedLocalBabylonBlobUrl,
 } from '@/utils/localBabylonRuntime';
+import {
+  LOBBY_DICTIONARY_11,
+  LOBBY_LANG_CODES,
+  buildLobbyI18nInlineScript,
+  resolveTopicPalette,
+} from '@/services/lobbyTheme11Lang';
 
 const yieldFrameMs = () => MainThread4msTimeSlicer.yieldNow();
 
@@ -1983,11 +1992,29 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
         if (window.console && console.warn) console.warn('[PromptWorld Mount]', pwErr);
       }
 
-      // Guarantee bright sky + 3-point sunlight on initial scene boot
+      // Guarantee bright sky + 3-point sunlight on initial scene boot (matching TDD worldType/skyPreset)
       try {
         if (state.scene && state.BABYLON) {
+          var _tddBoot = (window.TDD && typeof window.TDD === 'object') ? window.TDD : ((window.__ENDLOCK_DYNAMIC_LOBBY__ && typeof window.__ENDLOCK_DYNAMIC_LOBBY__ === 'object') ? window.__ENDLOCK_DYNAMIC_LOBBY__ : {});
+          var _wtBoot = String(_tddBoot.worldType || _tddBoot.skyPreset || '').toLowerCase();
+          var _skyRgb = [0.42, 0.70, 0.96];
+          if (/cyberpunk|neon|night/.test(_wtBoot)) _skyRgb = [0.09, 0.14, 0.28];
+          else if (/desert|sunset|dusk|dune/.test(_wtBoot)) _skyRgb = [0.90, 0.56, 0.34];
+          else if (/island|coastal|tropical|ocean/.test(_wtBoot)) _skyRgb = [0.28, 0.68, 0.94];
+          else if (/arena|stadium|floodlight/.test(_wtBoot)) _skyRgb = [0.20, 0.34, 0.58];
           if (state.BABYLON.Color4) {
-            state.scene.clearColor = new state.BABYLON.Color4(0.45, 0.72, 0.98, 1.0);
+            state.scene.clearColor = new state.BABYLON.Color4(_skyRgb[0], _skyRgb[1], _skyRgb[2], 1.0);
+          }
+          var bootCv = document.getElementById('renderCanvas') || document.querySelector('canvas');
+          if (bootCv && bootCv.style) {
+            bootCv.style.position = 'fixed';
+            bootCv.style.inset = '0';
+            bootCv.style.width = '100vw';
+            bootCv.style.height = '100vh';
+            bootCv.style.display = 'block';
+            bootCv.style.opacity = '1';
+            bootCv.style.visibility = 'visible';
+            bootCv.style.zIndex = '5';
           }
           var bootHemi = state.scene.getLightByName && (state.scene.getLightByName('pw_hemi') || state.scene.getLightByName('aaaHemi') || state.scene.getLightByName('gameplayHemi'));
           if (!bootHemi && state.BABYLON.HemisphericLight && state.BABYLON.Vector3) {
@@ -2003,7 +2030,7 @@ export function hydrateEngineJs(gdd: ParsedGDD): string {
           }
           if (bootSun) {
             bootSun.setEnabled(true);
-            bootSun.intensity = Math.max(1.9, Number(bootSun.intensity) || 0);
+            bootSun.intensity = Math.max(1.85, Number(bootSun.intensity) || 0);
           }
         }
       } catch (_lErr) {}
@@ -2300,18 +2327,27 @@ function buildFallbackAudioShadersJs(): string {
   }
 
   function playTone(freq, dur, type, vol, slideTo) {
+    if (window.__ENDLOCK_AUDIO_DSP__ && typeof window.__ENDLOCK_AUDIO_DSP__.synthesizeIMAXPhysicalFoley === 'function') {
+      window.__ENDLOCK_AUDIO_DSP__.synthesizeIMAXPhysicalFoley(freq > 500 ? 'net_swish' : 'kick', Math.min(1.2, (vol || 0.14) * 4));
+      return;
+    }
     var ctx = ensureAudio();
     if (!ctx) return;
     try {
       var now = ctx.currentTime;
       var osc = ctx.createOscillator();
+      var flt = ctx.createBiquadFilter();
       var gain = ctx.createGain();
-      osc.type = type || 'triangle';
+      osc.type = type === 'square' ? 'triangle' : (type || 'triangle');
       osc.frequency.setValueAtTime(freq, now);
-      if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), now + dur);
-      gain.gain.setValueAtTime(vol || 0.14, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-      osc.connect(gain);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(36, slideTo), now + dur);
+      flt.type = 'lowpass';
+      flt.frequency.setValueAtTime(Math.min(2600, Math.max(420, freq * 2.4)), now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol || 0.12, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(flt);
+      flt.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now);
       osc.stop(now + dur + 0.02);
@@ -2380,14 +2416,24 @@ function buildFallbackAudioShadersJs(): string {
 
   function playSfx(kind) {
     if (muted) return;
+    if (window.__ENDLOCK_AUDIO_DSP__ && typeof window.__ENDLOCK_AUDIO_DSP__.synthesizeIMAXPhysicalFoley === 'function') {
+      var dspMap = { kick: 'kick', laser: 'gunshot', crowd: 'crowd_roar', boom: 'explosion', hit: 'kick', score: 'crowd_roar', win: 'crowd_roar', engine: 'v12_rev', post: 'goalpost', net: 'net_swish' };
+      if (dspMap[kind]) {
+        window.__ENDLOCK_AUDIO_DSP__.synthesizeIMAXPhysicalFoley(dspMap[kind], kind === 'score' || kind === 'win' ? 1.0 : 0.8);
+        if ((kind === 'score' || kind === 'win') && typeof window.__ENDLOCK_AUDIO_DSP__.speakCommentatorOrPolice11Lang === 'function') {
+          window.__ENDLOCK_AUDIO_DSP__.speakCommentatorOrPolice11Lang('goal');
+        }
+        return;
+      }
+    }
     if (kind === 'kick') {
       playTone(150, 0.16, 'sine', 0.22, 42);
       playNoiseBurst(0.11, 420, 0.09, 0.9);
       return;
     }
     if (kind === 'laser') {
-      playTone(1120, 0.14, 'sawtooth', 0.1, 180);
-      playTone(680, 0.09, 'square', 0.06, 120);
+      playNoiseBurst(0.09, 1950, 0.14, 1.1);
+      playTone(185, 0.11, 'triangle', 0.12, 48);
       return;
     }
     if (kind === 'crowd') {
@@ -3372,6 +3418,8 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
   function startMatch() {
     phase = 'playing';
     pendingStart = true;
+    var startToken = (Number(window.__ENDLOCK_START_TOKEN__) || 0) + 1;
+    window.__ENDLOCK_START_TOKEN__ = startToken;
     try {
       if (window.GameFSM && typeof window.GameFSM.transition === 'function') {
         window.GameFSM.transition('ACTIVE_MATCH', { reason: 'startMatch' });
@@ -3385,7 +3433,78 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
     eliminated = 0;
     wave = 1;
     timeLeft = (window.GameConfig && window.GameConfig.matchDurationSec) || 180;
-    // (a) Dispose only lobby UI pedestals (hub*/sd_*), hide duplicate pw_hero_avatar, hide #screen-start, show #hud-layer
+
+    // Show crisp 0.75s GPU-accelerated Cinematic Entry Loader in 0ms
+    var loaderEl = null;
+    try {
+      var i18nApi = window.__ENDLOCK_LOBBY_I18N__;
+      var activeLang = window.__ENDLOCK_ACTIVE_LANG__ || 'en';
+      var lp = (i18nApi && i18nApi.DICT && i18nApi.DICT[activeLang]) || null;
+      var tId = i18nApi && i18nApi.detectTopicId ? i18nApi.detectTopicId() : 'city';
+      var pal = i18nApi && i18nApi.applyTopicPalette ? i18nApi.applyTopicPalette(tId) : { primary: '#10B981', secondary: '#F59E0B', glow: 'rgba(16,185,129,0.36)' };
+      var gTitle = String((window.TDD && window.TDD.title) || (window.GameConfig && window.GameConfig.title) || '3D World');
+      loaderEl = document.getElementById('game-entry-loader');
+      if (!loaderEl) {
+        loaderEl = document.createElement('div');
+        loaderEl.id = 'game-entry-loader';
+        loaderEl.setAttribute('role', 'status');
+        loaderEl.setAttribute('aria-live', 'polite');
+        document.body.appendChild(loaderEl);
+      }
+      loaderEl.style.cssText = 'position:fixed;inset:0;z-index:999;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 38%, color-mix(in srgb,' + pal.primary + ' 24%, rgba(15,23,42,0.95)), rgba(2,6,23,0.98));color:#f8fafc;transition:opacity 0.22s ease;opacity:1;pointer-events:auto;';
+      if (!document.getElementById('gel-bar')) {
+        loaderEl.innerHTML =
+          '<div style="width:min(440px,88vw);text-align:center;padding:28px 24px;border-radius:16px;border:1px solid color-mix(in srgb,' + pal.primary + ' 45%, rgba(255,255,255,0.14));background:rgba(15,23,42,0.78);box-shadow:0 24px 60px rgba(0,0,0,0.5);">' +
+            '<div id="gel-title" style="font-size:24px;font-weight:800;letter-spacing:-0.02em;margin-bottom:6px;"></div>' +
+            '<div id="gel-status" style="font-size:13px;font-weight:600;color:' + pal.secondary + ';margin-bottom:18px;"></div>' +
+            '<div style="width:100%;height:7px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden;">' +
+              '<div id="gel-bar" style="height:100%;width:100%;transform:scaleX(0.06);transform-origin:left center;border-radius:999px;background:linear-gradient(90deg,' + pal.primary + ',' + pal.secondary + ');will-change:transform;"></div>' +
+            '</div>' +
+            '<div id="gel-controls" style="margin-top:16px;display:flex;justify-content:center;flex-wrap:wrap;gap:12px;font-size:12px;color:#cbd5e1;">' +
+              '<span id="gel-c1"></span><span aria-hidden="true">·</span><span id="gel-c2"></span><span aria-hidden="true">·</span><span id="gel-c3"></span><span aria-hidden="true">·</span><span id="gel-c4"></span>' +
+            '</div>' +
+          '</div>';
+      }
+      var gelTitle = document.getElementById('gel-title'); if (gelTitle) gelTitle.textContent = gTitle;
+      var gelStatus = document.getElementById('gel-status'); if (gelStatus) gelStatus.textContent = lp ? lp.loadingStatus : 'Loading World & Shaders...';
+      var c1 = document.getElementById('gel-c1'); if (c1) c1.textContent = lp ? lp.ctrlMove : 'WASD Move';
+      var c2 = document.getElementById('gel-c2'); if (c2) c2.textContent = lp ? lp.ctrlVehicle : 'F Vehicle';
+      var c3 = document.getElementById('gel-c3'); if (c3) c3.textContent = lp ? lp.ctrlCamera : 'C Camera';
+      var c4 = document.getElementById('gel-c4'); if (c4) c4.textContent = lp ? lp.ctrlAction : 'SPACE Action';
+      var gelBar = document.getElementById('gel-bar');
+      loaderEl.classList.remove('hidden');
+      loaderEl.setAttribute('aria-hidden', 'false');
+      if (gelBar) {
+        gelBar.style.transformOrigin = document.documentElement.dir === 'rtl' ? 'right center' : 'left center';
+        gelBar.style.transition = 'none';
+        gelBar.style.transform = 'scaleX(0.06)';
+        void gelBar.offsetWidth;
+        gelBar.style.transition = 'transform 0.65s cubic-bezier(0.16, 1, 0.3, 1)';
+        gelBar.style.transform = 'scaleX(1)';
+      }
+    } catch (_gelErr) {}
+
+    // Hide all lobby/overlay divs and guarantee #renderCanvas is fully visible on top of background
+    setVisible('screen-start', false);
+    setVisible('screen-pause', false);
+    setVisible('screen-end', false);
+    setVisible('cf-genre-lobby', false);
+    setVisible('endlock-hub-ui', false);
+    try {
+      var canvasEl = document.getElementById('renderCanvas') || document.querySelector('canvas');
+      if (canvasEl && canvasEl.style) {
+        canvasEl.style.position = 'fixed';
+        canvasEl.style.inset = '0';
+        canvasEl.style.width = '100vw';
+        canvasEl.style.height = '100vh';
+        canvasEl.style.display = 'block';
+        canvasEl.style.opacity = '1';
+        canvasEl.style.visibility = 'visible';
+        canvasEl.style.zIndex = '5';
+      }
+    } catch (_cvErr) {}
+
+    // (a) Dispose only lobby UI pedestals (hub*/sd_*), ensure prompt world is mounted, hide duplicate pw_hero_avatar
     try {
       var disposeWithGeo = function(m) {
         if (!m) return;
@@ -3403,6 +3522,9 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
       if (K && K.fx && K.fx.getWeather && K.fx.getWeather() === 'confetti') K.fx.stopWeather();
       var engState = window.GameEngine && window.GameEngine.state;
       var activeScene = (engState && engState.scene) || (K && K.scene) || null;
+      if (activeScene && typeof window.bootstrapPromptWorld === 'function' && !window.__ENDLOCK_PROMPT_WORLD_MOUNTED__) {
+        try { window.bootstrapPromptWorld(activeScene); } catch (_bwErr) {}
+      }
       if (activeScene && Array.isArray(activeScene.meshes)) {
         for (var mi = activeScene.meshes.length - 1; mi >= 0; mi--) {
           var sm = activeScene.meshes[mi];
@@ -3418,11 +3540,18 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
       if (window.InstantStudioStage && typeof window.InstantStudioStage.pauseWorldForLobby === 'function') {
         window.InstantStudioStage.pauseWorldForLobby(activeScene, false);
       }
-      // (b) Guarantee bright sky clearColor + HemisphericLight (>= 0.95) + DirectionalLight (>= 1.9)
+      // (b) Guarantee bright prompt sky clearColor + HemisphericLight (>= 0.95) + DirectionalLight (>= 1.85)
       if (activeScene && window.BABYLON) {
         var B = window.BABYLON;
+        var _tddPlay = (window.TDD && typeof window.TDD === 'object') ? window.TDD : ((window.__ENDLOCK_DYNAMIC_LOBBY__ && typeof window.__ENDLOCK_DYNAMIC_LOBBY__ === 'object') ? window.__ENDLOCK_DYNAMIC_LOBBY__ : {});
+        var _wtPlay = String(_tddPlay.worldType || _tddPlay.skyPreset || '').toLowerCase();
+        var _playSky = [0.42, 0.70, 0.96];
+        if (/cyberpunk|neon|night/.test(_wtPlay)) _playSky = [0.09, 0.14, 0.28];
+        else if (/desert|sunset|dusk|dune/.test(_wtPlay)) _playSky = [0.90, 0.56, 0.34];
+        else if (/island|coastal|tropical|ocean/.test(_wtPlay)) _playSky = [0.28, 0.68, 0.94];
+        else if (/arena|stadium|floodlight/.test(_wtPlay)) _playSky = [0.20, 0.34, 0.58];
         if (B.Color4) {
-          activeScene.clearColor = new B.Color4(0.45, 0.72, 0.98, 1.0);
+          activeScene.clearColor = new B.Color4(_playSky[0], _playSky[1], _playSky[2], 1.0);
         }
         var hemi = activeScene.getLightByName && (activeScene.getLightByName('pw_hemi') || activeScene.getLightByName('aaaHemi') || activeScene.getLightByName('gameplayHemi'));
         if (!hemi && B.HemisphericLight && B.Vector3) {
@@ -3438,55 +3567,107 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
         }
         if (sun) {
           sun.setEnabled(true);
-          sun.intensity = Math.max(1.9, Number(sun.intensity) || 0);
+          sun.intensity = Math.max(1.85, Number(sun.intensity) || 0);
         }
       }
     } catch (e) {}
-    setVisible('screen-start', false);
-    setVisible('screen-pause', false);
-    setVisible('screen-end', false);
-    setVisible('hud-layer', true);
-    try {
-      if (window.GameEntities && typeof window.GameEntities.resetPositions === 'function') {
-        window.GameEntities.resetPositions();
-      }
-      var p = window.GameEntities && typeof window.GameEntities.getPlayer === 'function' ? window.GameEntities.getPlayer() : null;
-      if (p) {
-        p.loadout = selectedLoadout;
-        if (p.root && window.GameEngine && typeof window.GameEngine.setFollowTarget === 'function') {
-          window.GameEngine.setFollowTarget(p.root);
+
+    // (c) Ensure player/vehicle exists and attach scene.activeCamera directly behind it
+    var bindGameplayCamera = function() {
+      try {
+        if (window.GameEntities && typeof window.GameEntities.getPlayer === 'function') {
+          var existingP = window.GameEntities.getPlayer();
+          if (!existingP && typeof window.GameEntities.spawnAll === 'function') {
+            window.GameEntities.spawnAll();
+          }
         }
-      }
-      var engSt = window.GameEngine && window.GameEngine.state;
-      var sc = engSt && engSt.scene;
-      var cam = engSt && engSt.camera;
-      if (sc && cam) {
-        sc.activeCamera = cam;
-        var pPos = (p && p.root && p.root.position) ? p.root.position : { x: 0, y: 0, z: 0 };
-        if (cam.target && cam.target.set) cam.target.set(pPos.x || 0, (pPos.y || 0) + 1.5, pPos.z || 0);
-        cam.lowerRadiusLimit = 4;
-        cam.upperRadiusLimit = 80;
-        cam.radius = (window.GameConfig && window.GameConfig.cameraRadius) || 13;
-        cam.beta = typeof engSt.defaultBeta === 'number' ? engSt.defaultBeta : 1.12;
-        cam.alpha = -Math.PI / 2;
-        var cv = document.getElementById('renderCanvas') || document.querySelector('canvas');
-        if (cv && typeof cam.attachControl === 'function') {
-          try { cam.attachControl(cv, true); } catch (_ac) {}
+        if (window.GameEntities && typeof window.GameEntities.resetPositions === 'function') {
+          window.GameEntities.resetPositions();
         }
-      }
-    } catch (e) {}
-    focusGameCanvas();
+        var p = window.GameEntities && typeof window.GameEntities.getPlayer === 'function' ? window.GameEntities.getPlayer() : null;
+        var engSt = window.GameEngine && window.GameEngine.state;
+        var sc = (engSt && engSt.scene) || (window.BabylonAAAKernel && window.BabylonAAAKernel.scene) || null;
+        var findShowVeh = function(sceneRef) {
+          if (!sceneRef) return null;
+          var vNames = ['pw_veh_0_root', 'pw_showcar_root', 'pw_showrig_root', 'pw_vehicle_root', 'playerRoot', 'player'];
+          for (var vi = 0; vi < vNames.length; vi++) {
+            var hit = (sceneRef.getTransformNodeByName && sceneRef.getTransformNodeByName(vNames[vi])) || (sceneRef.getMeshByName && sceneRef.getMeshByName(vNames[vi]));
+            if (hit) return hit;
+          }
+          return null;
+        };
+        var targetNode = (p && p.root) || findShowVeh(sc) || null;
+        if (p) {
+          p.loadout = selectedLoadout;
+        }
+        try {
+          var _tddSnd = (window.TDD && window.TDD.worldType) || '';
+          if (window.GameAudioShaders && typeof window.GameAudioShaders.playSfx === 'function') {
+            if (_tddSnd === 'stadium') window.GameAudioShaders.playSfx('crowd');
+            else if (window.GameAudioShaders.updateEngineHum) window.GameAudioShaders.updateEngineHum(0.25);
+          }
+        } catch (_ae) {}
+        if (targetNode && window.GameEngine && typeof window.GameEngine.setFollowTarget === 'function') {
+          window.GameEngine.setFollowTarget(targetNode);
+        }
+        var cam = (engSt && engSt.camera) || (sc && sc.activeCamera) || null;
+        if (sc && cam) {
+          sc.activeCamera = cam;
+          var pPos = (targetNode && targetNode.position) ? targetNode.position : { x: 0, y: 0, z: 0 };
+          if (cam.target && cam.target.set) cam.target.set(pPos.x || 0, (pPos.y || 0) + 1.6, pPos.z || 0);
+          else if (typeof cam.setTarget === 'function' && window.BABYLON && window.BABYLON.Vector3) {
+            cam.setTarget(new window.BABYLON.Vector3(pPos.x || 0, (pPos.y || 0) + 1.6, pPos.z || 0));
+          }
+          if (typeof cam.lowerRadiusLimit === 'number' || 'lowerRadiusLimit' in cam) cam.lowerRadiusLimit = 4;
+          if (typeof cam.upperRadiusLimit === 'number' || 'upperRadiusLimit' in cam) cam.upperRadiusLimit = 80;
+          if (typeof cam.radius === 'number' || 'radius' in cam) cam.radius = (window.GameConfig && window.GameConfig.cameraRadius) || 13;
+          if (typeof cam.beta === 'number' || 'beta' in cam) cam.beta = (engSt && typeof engSt.defaultBeta === 'number') ? engSt.defaultBeta : 1.12;
+          if (typeof cam.alpha === 'number' || 'alpha' in cam) cam.alpha = -Math.PI / 2;
+          var cv = document.getElementById('renderCanvas') || document.querySelector('canvas');
+          if (cv && typeof cam.attachControl === 'function') {
+            try { cam.attachControl(cv, true); } catch (_ac) {}
+          }
+        }
+      } catch (e) {}
+    };
+
+    bindGameplayCamera();
     try {
       if (window.GameEngine && typeof window.GameEngine.setPaused === 'function') {
         window.GameEngine.setPaused(false);
       }
     } catch (e) {}
-    try { updateHud(); } catch (e) {}
-    try {
-      if (window.EventBus && window.GameEvents) {
-        window.EventBus.emit(window.GameEvents.MATCH_START, { loadout: selectedLoadout });
-      }
-    } catch (e) {}
+
+    // Smoothly fade out #game-entry-loader at 0.75s revealing bright live 3D game + HUD
+    setTimeout(function() {
+      if (window.__ENDLOCK_START_TOKEN__ !== startToken) return;
+      bindGameplayCamera();
+      setVisible('hud-layer', true);
+      try {
+        var el = document.getElementById('game-entry-loader');
+        if (el) {
+          el.style.opacity = '0';
+          el.style.pointerEvents = 'none';
+          el.setAttribute('aria-hidden', 'true');
+          setTimeout(function() {
+            if (window.__ENDLOCK_START_TOKEN__ !== startToken) return;
+            var el2 = document.getElementById('game-entry-loader');
+            if (el2) {
+              el2.style.display = 'none';
+              el2.style.pointerEvents = 'none';
+              el2.classList.add('hidden');
+            }
+          }, 240);
+        }
+      } catch (_fadeErr) {}
+      focusGameCanvas();
+      try { updateHud(); } catch (e) {}
+      try {
+        if (window.EventBus && window.GameEvents) {
+          window.EventBus.emit(window.GameEvents.MATCH_START, { loadout: selectedLoadout, mode: window.__ENDLOCK_SELECTED_MODE__ || 'solo' });
+        }
+      } catch (e) {}
+    }, 750);
   }
 
   function endMatch(reason) {
@@ -3618,7 +3799,93 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
       muteBtn.addEventListener('click', function() {
         var next = !(window.GameAudioShaders && window.GameAudioShaders.isMuted());
         if (window.GameAudioShaders) window.GameAudioShaders.setMuted(next);
-        muteBtn.textContent = next ? 'Audio Off' : 'Audio On';
+        var isAr = document.documentElement.dir === 'rtl';
+        muteBtn.textContent = next ? (isAr ? 'الصوت مغلق' : 'Audio Off') : (isAr ? 'الصوت مفعل' : 'Audio On');
+      });
+    }
+    var langBtn = document.getElementById('btn-lang');
+    if (!langBtn) {
+      var topBar = document.querySelector('#hud-layer .pointer-events-auto');
+      if (topBar) {
+        langBtn = document.createElement('button');
+        langBtn.id = 'btn-lang';
+        langBtn.type = 'button';
+        langBtn.className = 'rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2 text-xs font-semibold text-white backdrop-blur-md hover:bg-slate-900';
+        langBtn.textContent = 'AR / EN';
+        topBar.insertBefore(langBtn, topBar.firstChild);
+      }
+    }
+    if (langBtn && !langBtn.__endlockBound) {
+      langBtn.__endlockBound = true;
+      langBtn.addEventListener('click', function() {
+        var codes = ['ar','en','es','fr','de','pt','tr','ja','ko','zh','hi'];
+        var cur = window.__ENDLOCK_ACTIVE_LANG__ || 'en';
+        var next = codes[(codes.indexOf(cur) + 1) % codes.length];
+        if (window.__ENDLOCK_LOBBY_I18N__ && window.__ENDLOCK_LOBBY_I18N__.applyLobbyLang) {
+          window.__ENDLOCK_LOBBY_I18N__.applyLobbyLang(next);
+          langBtn.textContent = next.toUpperCase();
+        } else {
+          var toRtl = next === 'ar';
+          document.documentElement.dir = toRtl ? 'rtl' : 'ltr';
+          document.documentElement.lang = next;
+          langBtn.textContent = next.toUpperCase();
+        }
+        try { if (window.EventBus) window.EventBus.emit('LANG_TOGGLED', { dir: document.documentElement.dir, lang: next }); } catch (_le) {}
+      });
+    }
+    if (!window.__endlockVehicleCamKeysBound) {
+      window.__endlockVehicleCamKeysBound = true;
+      var camModes = [
+        { name: 'Chase', radius: 13, beta: 1.12, alphaOffset: 0 },
+        { name: 'Overhead', radius: 28, beta: 0.62, alphaOffset: 0 },
+        { name: '360° Orbit', radius: 17, beta: 1.04, alphaOffset: 0.9 },
+        { name: 'Low Hero', radius: 7.5, beta: 1.38, alphaOffset: 0.25 }
+      ];
+      window.__ENDLOCK_CAM_MODE_IDX__ = 0;
+      window.addEventListener('keydown', function(ev) {
+        if (phase !== 'playing') return;
+        var tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        var engSt = window.GameEngine && window.GameEngine.state;
+        var sc = engSt && engSt.scene;
+        var cam = (engSt && engSt.camera) || (sc && sc.activeCamera);
+        if (ev.code === 'KeyC' && cam) {
+          var idx = (Number(window.__ENDLOCK_CAM_MODE_IDX__) + 1) % camModes.length;
+          window.__ENDLOCK_CAM_MODE_IDX__ = idx;
+          var m = camModes[idx];
+          if ('radius' in cam) cam.radius = m.radius;
+          if ('beta' in cam) cam.beta = m.beta;
+          if ('alpha' in cam && m.alphaOffset) cam.alpha += m.alphaOffset;
+          var rMode = document.getElementById('hud-renderer-mode');
+          if (rMode) rMode.textContent = 'Camera · ' + m.name;
+          if (window.GameAudioShaders && window.GameAudioShaders.playSfx) window.GameAudioShaders.playSfx('pickup');
+        } else if (ev.code === 'KeyF' && sc) {
+          var p = window.GameEntities && window.GameEntities.getPlayer ? window.GameEntities.getPlayer() : null;
+          if (window.__ENDLOCK_DRIVING_VEHICLE__) {
+            window.__ENDLOCK_DRIVING_VEHICLE__ = null;
+            if (p && p.root && p.root.setEnabled) p.root.setEnabled(true);
+            if (p && p.root && window.GameEngine && window.GameEngine.setFollowTarget) window.GameEngine.setFollowTarget(p.root);
+            var rExit = document.getElementById('hud-renderer-mode');
+            if (rExit) rExit.textContent = 'On Foot';
+            if (window.GameAudioShaders && window.GameAudioShaders.updateEngineHum) window.GameAudioShaders.updateEngineHum(0);
+          } else {
+            var vNames = ['pw_veh_0_root', 'pw_showcar_root', 'pw_showrig_root', 'pw_vehicle_root'];
+            var veh = null;
+            for (var vi = 0; vi < vNames.length; vi++) {
+              veh = (sc.getTransformNodeByName && sc.getTransformNodeByName(vNames[vi])) || (sc.getMeshByName && sc.getMeshByName(vNames[vi]));
+              if (veh) break;
+            }
+            if (veh) {
+              window.__ENDLOCK_DRIVING_VEHICLE__ = veh;
+              if (p && p.root && p.root.setEnabled) p.root.setEnabled(false);
+              if (window.GameEngine && window.GameEngine.setFollowTarget) window.GameEngine.setFollowTarget(veh);
+              if (cam && cam.target && cam.target.set && veh.position) cam.target.set(veh.position.x, veh.position.y + 1.4, veh.position.z);
+              var rDrive = document.getElementById('hud-renderer-mode');
+              if (rDrive) rDrive.textContent = 'Driving Vehicle';
+              if (window.GameAudioShaders && window.GameAudioShaders.updateEngineHum) window.GameAudioShaders.updateEngineHum(0.65);
+            }
+          }
+        }
       });
     }
     var loadoutBtns = document.querySelectorAll('[data-loadout]');
@@ -3707,7 +3974,7 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
             window.__ENDLOCK_MOBILE_DPR_CAP__ = Math.min(1.0, dprCap);
             var drsScale = isMob ? 0.85 : _autoDrsScale;
             if (engSt.engine && typeof engSt.engine.setHardwareScalingLevel === 'function') {
-              engSt.engine.setHardwareScalingLevel(Math.max(dprCap, 1 / Math.max(0.75, drsScale)));
+              engSt.engine.setHardwareScalingLevel(Math.min(1.25, Math.max(1.0, 1 / Math.max(0.8, drsScale))));
             }
             if (engSt.engine && typeof engSt.engine.resize === 'function') {
               engSt.engine.resize();
@@ -3927,7 +4194,33 @@ function buildFallbackGameplayJs(gdd: ParsedGDD): string {
         timeLeft -= dt;
         if (timeLeft <= 0) { endMatch('time'); return; }
         runSafeStep('movement', function() {
-          if (window.GameEntities && window.GameEntities.updatePlayer) window.GameEntities.updatePlayer(dt);
+          var drivenVeh = window.__ENDLOCK_DRIVING_VEHICLE__ || null;
+          if (drivenVeh && drivenVeh.position && window.GameInput) {
+            var mv = window.GameInput.getMoveVector();
+            var spd = window.GameInput.isSprinting() ? 32 : 20;
+            if (Math.abs(mv.x) > 0.05) {
+              drivenVeh.rotation.y = (drivenVeh.rotation.y || 0) + mv.x * dt * 2.1;
+            }
+            if (Math.abs(mv.z) > 0.05) {
+              var heading = drivenVeh.rotation.y || 0;
+              drivenVeh.position.x += Math.sin(heading) * mv.z * spd * dt;
+              drivenVeh.position.z += Math.cos(heading) * mv.z * spd * dt;
+              addMatchScore(Math.max(0, Math.round(Math.abs(mv.z) * dt * 10)));
+            }
+            if (activePlayer && activePlayer.root && activePlayer.root.position) {
+              activePlayer.root.position.set(drivenVeh.position.x, drivenVeh.position.y, drivenVeh.position.z);
+            }
+            var spdEl = document.getElementById('hud-speed');
+            if (spdEl) spdEl.textContent = Math.round(Math.abs(mv.z) * spd * 6.5) + ' km/h';
+            if (window.GameAudioShaders && window.GameAudioShaders.updateEngineHum) {
+              window.GameAudioShaders.updateEngineHum(Math.abs(mv.z) * (window.GameInput.isSprinting() ? 1.6 : 0.9));
+            }
+          } else if (window.GameEntities && window.GameEntities.updatePlayer) {
+            window.GameEntities.updatePlayer(dt);
+          }
+          if (window.__ENDLOCK_CAM_MODE_IDX__ === 2 && activeScene && activeScene.activeCamera && 'alpha' in activeScene.activeCamera) {
+            activeScene.activeCamera.alpha += dt * 0.45;
+          }
         });
         runSafeStep('collisions', function() {
           if (window.GameAIBots && window.GameAIBots.update) window.GameAIBots.update(dt);
@@ -3997,15 +4290,23 @@ function buildFallbackAiBotsJs(): string {
     var dz = tz - bot.root.position.z;
     var dist = Math.hypot(dx, dz);
     if (dist < 0.6) {
+      bot._vx = (bot._vx || 0) * 0.72;
+      bot._vz = (bot._vz || 0) * 0.72;
       if (bot.anim !== 'Idle') { bot.anim = 'Idle'; bot.ctrl.play('Idle', true); }
       return true;
     }
-    var nx = dx / dist;
-    var nz = dz / dist;
-    bot.root.position.x += nx * speed * dt;
-    bot.root.position.z += nz * speed * dt;
+    var desired = (window.__ENDLOCK_GAMEPLAY_AI__ && window.__ENDLOCK_GAMEPLAY_AI__.computeNavMeshSteerVector)
+      ? window.__ENDLOCK_GAMEPLAY_AI__.computeNavMeshSteerVector(bot.root.position, { x: tx, z: tz }, window.__ENDLOCK_NAV_OBSTACLES__ || [], speed)
+      : { vx: (dx / dist) * speed, vz: (dz / dist) * speed };
+    var blend = 1 - Math.exp(-8.5 * Math.min(0.05, dt || 0.016));
+    bot._vx = (bot._vx || 0) + (desired.vx - (bot._vx || 0)) * blend;
+    bot._vz = (bot._vz || 0) + (desired.vz - (bot._vz || 0)) * blend;
+    var hStep = Math.min(0.05, dt || 0.016);
+    bot.root.position.x += bot._vx * hStep;
+    bot.root.position.z += bot._vz * hStep;
+    if (window.GamePhysics && window.GamePhysics.clampToArena) window.GamePhysics.clampToArena(bot.root.position, 1.5);
     bot.root.rotationQuaternion = null;
-    bot.root.rotation.y = Math.atan2(nx, nz);
+    bot.root.rotation.y = Math.atan2(bot._vx, bot._vz);
     if (bot.anim !== 'Walk') { bot.anim = 'Walk'; bot.ctrl.play('Walk', true); }
     return false;
   }
@@ -4093,53 +4394,69 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
   ${LOCAL_GAME_HUD_UTILITY_CSS}
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0f172a; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; user-select: none; }
-    #renderCanvas { width: 100vw; height: 100vh; display: block; outline: none; touch-action: none; }
+    #renderCanvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; opacity: 1; z-index: 5; outline: none; touch-action: none; }
+    #game-entry-loader { position: fixed; inset: 0; z-index: 999; display: none; flex-direction: column; align-items: center; justify-content: center; background: radial-gradient(circle at 50% 35%, rgba(15,23,42,0.92), rgba(2,6,23,0.98)); color: #f8fafc; transition: opacity 0.35s ease; pointer-events: none; }
     [data-loadout][data-active="1"] { border-color: ${accent}; background: rgba(255,255,255,0.16); color: #ffffff; }
   </style>
 </head>
 <body>
   <canvas id="renderCanvas" tabindex="0"></canvas>
 
-  <!-- Live HUD -->
+  <!-- Zero-Lag 0.75s Cinematic Game Entry Loader -->
+  <div id="game-entry-loader" class="hidden" aria-hidden="true" role="status" aria-live="polite" style="display:none;pointer-events:none;position:fixed;inset:0;z-index:999;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 38%, rgba(15,23,42,0.94), rgba(2,6,23,0.98));color:#f8fafc;transition:opacity 0.22s ease;">
+    <div style="width:min(440px,88vw);text-align:center;padding:28px 24px;border-radius:16px;border:1px solid color-mix(in srgb,var(--endlock-primary,${accent}) 45%,rgba(255,255,255,0.14));background:rgba(15,23,42,0.78);box-shadow:0 24px 60px rgba(0,0,0,0.5);">
+      <div id="gel-title" style="font-size:24px;font-weight:800;letter-spacing:-0.02em;margin-bottom:6px;text-wrap:balance;">${title}</div>
+      <div id="gel-status" style="font-size:13px;font-weight:600;color:var(--endlock-secondary,#f59e0b);margin-bottom:18px;">Loading World &amp; Shaders...</div>
+      <div style="width:100%;height:7px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden;">
+        <div id="gel-bar" style="height:100%;width:100%;transform:scaleX(0.06);transform-origin:left center;border-radius:999px;background:linear-gradient(90deg,var(--endlock-primary,${accent}),var(--endlock-secondary,#f59e0b));will-change:transform;"></div>
+      </div>
+      <div id="gel-controls" style="margin-top:16px;display:flex;justify-content:center;flex-wrap:wrap;gap:12px;font-size:12px;color:#cbd5e1;">
+        <span id="gel-c1">WASD Move</span><span aria-hidden="true">·</span><span id="gel-c2">F Vehicle</span><span aria-hidden="true">·</span><span id="gel-c3">C Camera</span><span aria-hidden="true">·</span><span id="gel-c4">SPACE Action</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Gameplay HUD -->
   <div id="hud-layer" data-display="flex" class="hidden pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4">
     <div class="flex items-start justify-between gap-3">
-      <div class="rounded-2xl border border-white/15 bg-slate-950/70 px-4 py-2.5 text-white backdrop-blur-md">
+      <div class="rounded-xl border border-white/15 bg-slate-950/65 px-4 py-2.5 text-white backdrop-blur-md">
         <div class="flex items-center gap-3 text-xs text-slate-300">
           <span id="hud-wave">Wave 1</span>
           <span aria-hidden="true">·</span>
           <span id="hud-best" class="tabular-nums">Best 0</span>
         </div>
-        <div class="mt-0.5 flex items-baseline gap-2">
+        <div class="mt-0.5 flex items-baseline gap-2.5">
           <div class="text-2xl font-extrabold tabular-nums tracking-tight" id="hud-score" data-hud="score">0</div>
-          <span id="hud-speed" data-hud="speed" class="rounded-md bg-sky-400/20 px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-sky-300">0 km/h</span>
-          <span id="hud-combo" class="hidden rounded-md bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-300">x2 COMBO</span>
+          <span id="hud-speed" data-hud="speed" class="text-xs font-semibold tabular-nums text-sky-300">0 km/h</span>
+          <span id="hud-combo" class="hidden text-xs font-bold text-amber-300">x2</span>
         </div>
       </div>
 
-      <div class="rounded-2xl border border-white/15 bg-slate-950/70 px-4 py-2 text-center text-white backdrop-blur-md">
+      <div class="rounded-xl border border-white/15 bg-slate-950/65 px-4 py-2 text-center text-white backdrop-blur-md">
         <div class="text-lg font-bold tabular-nums" id="hud-timer">3:00</div>
         <div class="text-[11px] text-slate-300" id="hud-renderer-mode">WebGPU · Havok</div>
       </div>
 
       <div class="pointer-events-auto flex items-center gap-2">
-        <button id="btn-mute" type="button" class="rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2 text-xs font-semibold text-white backdrop-blur-md hover:bg-slate-900">Audio On</button>
-        <button id="btn-pause" type="button" class="rounded-xl border border-white/15 bg-slate-950/70 px-3 py-2 text-xs font-semibold text-white backdrop-blur-md hover:bg-slate-900">Pause</button>
+        <button id="btn-lang" type="button" class="whitespace-nowrap shrink-0 rounded-lg border border-white/15 bg-slate-950/70 px-3 py-2 text-xs font-semibold text-white backdrop-blur-md hover:bg-slate-900">EN</button>
+        <button id="btn-mute" type="button" class="whitespace-nowrap shrink-0 rounded-lg border border-white/15 bg-slate-950/70 px-3 py-2 text-xs font-semibold text-white backdrop-blur-md hover:bg-slate-900">Audio On</button>
+        <button id="btn-pause" type="button" class="whitespace-nowrap shrink-0 rounded-lg border border-white/15 bg-slate-950/70 px-3 py-2 text-xs font-semibold text-white backdrop-blur-md hover:bg-slate-900">Pause</button>
       </div>
     </div>
 
     <div class="flex items-end justify-between gap-4">
-      <div class="w-56 space-y-2 rounded-2xl border border-white/15 bg-slate-950/70 p-3 text-white backdrop-blur-md">
+      <div class="w-56 space-y-2 rounded-xl border border-white/15 bg-slate-950/65 p-3 text-white backdrop-blur-md">
         <div>
-          <div class="mb-1 flex justify-between text-[11px] text-slate-300"><span>Health</span></div>
+          <div class="mb-1 flex justify-between text-[11px] text-slate-300"><span id="lbl-hp">Health</span></div>
           <div class="h-2 overflow-hidden rounded-full bg-white/10"><div id="hud-hp-bar" class="h-full rounded-full bg-emerald-400 transition-all" style="width:100%"></div></div>
         </div>
         <div>
-          <div class="mb-1 flex justify-between text-[11px] text-slate-300"><span>Stamina</span></div>
+          <div class="mb-1 flex justify-between text-[11px] text-slate-300"><span id="lbl-stamina">Stamina</span></div>
           <div class="h-1.5 overflow-hidden rounded-full bg-white/10"><div id="hud-stamina-bar" class="h-full rounded-full bg-sky-400 transition-all" style="width:100%"></div></div>
         </div>
       </div>
 
-      <canvas id="hud-minimap" width="124" height="124" class="hidden rounded-2xl border border-white/20 bg-slate-950/75 shadow-lg sm:block"></canvas>
+      <canvas id="hud-minimap" width="124" height="124" class="hidden rounded-xl border border-white/20 bg-slate-950/75 shadow-lg sm:block"></canvas>
     </div>
 
     <!-- Mobile Touch Controls -->
@@ -4149,67 +4466,80 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
       </div>
       <div class="pointer-events-auto flex flex-col gap-2">
         <button id="touch-sprint" type="button" class="h-12 w-12 rounded-full border border-white/25 bg-slate-900/75 text-[11px] font-bold text-white">Boost</button>
-        <button id="touch-action" type="button" class="h-16 w-16 rounded-full border border-white/30 text-xs font-extrabold text-white shadow-lg" style="background:${accent}">Action</button>
+        <button id="touch-action" type="button" class="h-16 w-16 rounded-full border border-white/30 text-xs font-extrabold text-white shadow-lg" style="background:var(--endlock-primary,${accent})">Action</button>
       </div>
     </div>
   </div>
 
-  <!-- Live 3D Interactive Party Hub Overlay (transparent center showcases live 3D hero & forged world) -->
-  <div id="screen-start" data-screen="hub" data-display="flex" class="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-5 sm:p-7">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="pointer-events-auto max-w-md rounded-2xl border border-white/15 bg-slate-950/45 px-5 py-4 text-white shadow-xl backdrop-blur-md" style="border-color:color-mix(in srgb, ${accent} 45%, rgba(255,255,255,0.18));box-shadow:0 14px 36px rgba(2,6,23,0.48),0 0 24px color-mix(in srgb, ${accent} 22%, transparent)">
-        <div class="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-300">
-          <span id="hub-squad-status">Squad 1/5 · Ready</span>
-          <span aria-hidden="true">·</span>
-          <span>WebGPU · Havok · HDRI</span>
-        </div>
-        <h1 class="mt-1.5 text-2xl font-extrabold tracking-tight text-white sm:text-3xl" style="text-wrap:balance">${title}</h1>
-        <p class="mt-1 text-xs leading-relaxed text-slate-200/90 sm:text-sm">${tagline}</p>
+  <!-- AAA Topic-Adaptive Lobby (100% Open Center Showcase, Exact Pro Placement, Auto RTL/LTR) -->
+  <div id="screen-start" data-screen="hub" data-display="flex" class="pointer-events-none fixed inset-0 z-30" style="font-family:'Plus Jakarta Sans',system-ui,sans-serif;">
+    <!-- Top Bar (64px Glassmorphism) -->
+    <header class="pointer-events-auto fixed inset-x-0 top-0 flex h-16 items-center justify-between gap-4 border-b border-white/10 bg-slate-950/55 px-5 backdrop-blur-md">
+      <div class="flex min-w-0 items-center gap-3">
+        <h1 class="truncate whitespace-nowrap text-lg font-extrabold tracking-tight text-white sm:text-xl" style="font-family:'Barlow Condensed','Plus Jakarta Sans',sans-serif;">${title}</h1>
+        <span aria-hidden="true" class="hidden text-slate-500 sm:inline">·</span>
+        <span id="lbl-topic-badge" class="hidden whitespace-nowrap text-xs font-semibold sm:inline" style="color:var(--endlock-secondary,#f59e0b)">Championship Stadium</span>
+        <span aria-hidden="true" class="hidden text-slate-500 md:inline">·</span>
+        <span id="hub-cash-xp" class="hidden whitespace-nowrap text-xs font-semibold tabular-nums text-slate-200 md:inline">$25,000 · 1,240 XP</span>
       </div>
-    </div>
+      <div class="flex shrink-0 items-center gap-2">
+        <select id="lang-select" aria-label="Language" class="cursor-pointer rounded-lg border border-white/15 bg-slate-900/85 px-2.5 py-1.5 text-xs font-semibold text-white outline-none hover:border-white/30">
+          ${LOBBY_LANG_CODES.map((c) => `<option value="${c}">${LOBBY_DICTIONARY_11[c].nativeName}</option>`).join('')}
+        </select>
+        <button id="btn-hub-mute" type="button" class="whitespace-nowrap shrink-0 cursor-pointer rounded-lg border border-white/15 bg-slate-900/80 px-3 py-1.5 text-xs font-semibold text-white hover:border-white/30">Audio On</button>
+        <button id="btn-squad" type="button" data-hub-action="squad" class="whitespace-nowrap shrink-0 cursor-pointer rounded-lg border border-white/15 bg-slate-900/80 px-3 py-1.5 text-xs font-semibold text-white hover:border-white/30"><span id="lbl-squad">Squad Code</span></button>
+        <button id="btn-launch-native" type="button" class="hidden whitespace-nowrap shrink-0 cursor-pointer rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 sm:inline-flex">PC Native</button>
+      </div>
+    </header>
 
-    <div class="flex flex-col-reverse items-stretch justify-between gap-4 sm:flex-row sm:items-end">
-      <div class="pointer-events-auto w-full max-w-sm rounded-2xl border border-white/15 bg-slate-950/50 p-3.5 text-white shadow-xl backdrop-blur-md">
-        <div class="mb-2 text-[11px] font-semibold tracking-wide text-slate-300">Loadout</div>
-        <div class="grid grid-cols-3 gap-2">
-          <button type="button" data-loadout="balanced" data-active="1" class="cursor-pointer rounded-xl border border-white/15 bg-white/5 px-2.5 py-2 text-xs font-semibold text-slate-100 transition hover:bg-white/10">Balanced</button>
-          <button type="button" data-loadout="scout" data-active="0" class="cursor-pointer rounded-xl border border-white/15 bg-white/5 px-2.5 py-2 text-xs font-semibold text-slate-100 transition hover:bg-white/10">Scout</button>
-          <button type="button" data-loadout="heavy" data-active="0" class="cursor-pointer rounded-xl border border-white/15 bg-white/5 px-2.5 py-2 text-xs font-semibold text-slate-100 transition hover:bg-white/10">Heavy</button>
-        </div>
-        <div class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
-          <span>WASD Move</span>
-          <span>Space Jump / Action</span>
-          <span>Shift Sprint</span>
-          <span>Drag to Orbit</span>
+    <!-- Start-Side Floating Navigation Rail (width: 210px, top: 88px; auto-flips in RTL) -->
+    <nav aria-label="Lobby Actions" class="pointer-events-auto fixed flex flex-col gap-2" style="width:210px;top:88px;inset-inline-start:20px;">
+      <button id="btn-locker" type="button" data-hub-action="locker" class="flex cursor-pointer items-center justify-between whitespace-nowrap rounded-xl border border-white/12 bg-slate-950/60 px-4 py-3 text-xs font-semibold text-white backdrop-blur-md transition hover:border-white/30 hover:bg-slate-900/75">
+        <span id="lbl-locker">Locker / Skin</span>
+        <span class="text-[11px] tabular-nums text-slate-400">01</span>
+      </button>
+      <button id="btn-forge" type="button" data-hub-action="forge" class="flex cursor-pointer items-center justify-between whitespace-nowrap rounded-xl border border-white/12 bg-slate-950/60 px-4 py-3 text-xs font-semibold text-white backdrop-blur-md transition hover:border-white/30 hover:bg-slate-900/75">
+        <span id="lbl-forge">Map / Weather</span>
+        <span class="text-[11px] tabular-nums text-slate-400">02</span>
+      </button>
+      <button id="btn-loadout" type="button" class="flex cursor-pointer items-center justify-between whitespace-nowrap rounded-xl border border-white/12 bg-slate-950/60 px-4 py-3 text-xs font-semibold text-white backdrop-blur-md transition hover:border-white/30 hover:bg-slate-900/75">
+        <span id="lbl-loadout">Garage / Loadout</span>
+        <span class="text-[11px] tabular-nums text-slate-400">03</span>
+      </button>
+      <div id="garage-loadout-tray" class="hidden rounded-xl border border-white/12 bg-slate-950/75 p-2.5 backdrop-blur-md" style="display:none;">
+        <div id="lbl-loadout-head" class="mb-2 text-[11px] font-semibold text-slate-300">Loadout</div>
+        <div class="grid grid-cols-3 gap-1.5">
+          <button type="button" data-loadout="balanced" data-active="1" class="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-1.5 py-1.5 text-[11px] font-semibold text-white hover:bg-white/10"><span id="lbl-loadout-balanced">Balanced</span></button>
+          <button type="button" data-loadout="scout" data-active="0" class="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-1.5 py-1.5 text-[11px] font-semibold text-white hover:bg-white/10"><span id="lbl-loadout-scout">Scout</span></button>
+          <button type="button" data-loadout="heavy" data-active="0" class="cursor-pointer rounded-lg border border-white/15 bg-white/5 px-1.5 py-1.5 text-[11px] font-semibold text-white hover:bg-white/10"><span id="lbl-loadout-heavy">Heavy</span></button>
         </div>
       </div>
+      <button id="btn-photo-mode" type="button" class="flex cursor-pointer items-center justify-between whitespace-nowrap rounded-xl border border-white/12 bg-slate-950/60 px-4 py-3 text-xs font-semibold text-white backdrop-blur-md transition hover:border-white/30 hover:bg-slate-900/75">
+        <span id="lbl-photo">Photo Mode</span>
+        <span class="text-[11px] tabular-nums text-slate-400">04</span>
+      </button>
+    </nav>
 
-      <div class="pointer-events-auto flex flex-col gap-2 sm:w-64">
-        <div class="grid grid-cols-2 gap-2">
-          <button type="button" data-hub-action="locker" class="cursor-pointer rounded-xl border border-white/20 bg-slate-950/60 px-3 py-2.5 text-xs font-bold tracking-wide text-white shadow-lg backdrop-blur-md transition hover:border-white/35 hover:bg-slate-900/75">
-            LOCKER / SKIN
-          </button>
-          <button type="button" data-hub-action="forge" class="cursor-pointer rounded-xl border border-white/20 bg-slate-950/60 px-3 py-2.5 text-xs font-bold tracking-wide text-white shadow-lg backdrop-blur-md transition hover:border-white/35 hover:bg-slate-900/75">
-            MAP / FORGE
-          </button>
-        </div>
-        <button type="button" data-hub-action="squad" class="cursor-pointer rounded-xl border border-white/20 bg-slate-950/60 px-4 py-2.5 text-xs font-bold tracking-wide text-white shadow-lg backdrop-blur-md transition hover:border-white/35 hover:bg-slate-900/75">
-          SQUAD ROOM CODE
-        </button>
-        <button id="btn-play" data-play-btn="1" data-hub-action="play" type="button" class="relative z-50 w-full cursor-pointer pointer-events-auto rounded-xl px-5 py-3.5 text-sm font-extrabold tracking-wide text-white shadow-xl transition hover:brightness-110 active:scale-[0.99]" style="background:${accent}">
-          PLAY MATCH
-        </button>
+    <!-- Bottom-End Primary Launch Zone (bottom: 28px; auto-flips to bottom-left in RTL) -->
+    <div class="pointer-events-auto fixed flex flex-col gap-2.5" style="width:276px;bottom:28px;inset-inline-end:20px;">
+      <div class="grid grid-cols-3 gap-1 rounded-xl border border-white/12 bg-slate-950/65 p-1 backdrop-blur-md">
+        <button type="button" data-game-mode="solo" data-active="1" class="cursor-pointer whitespace-nowrap rounded-lg px-2 py-1.5 text-[11px] font-semibold text-white transition" style="background:rgba(255,255,255,0.14)"><span id="lbl-mode-solo">Solo</span></button>
+        <button type="button" data-game-mode="coop" data-active="0" class="cursor-pointer whitespace-nowrap rounded-lg px-2 py-1.5 text-[11px] font-semibold text-slate-300 transition hover:text-white"><span id="lbl-mode-coop">Co-Op Room</span></button>
+        <button type="button" data-game-mode="freeroam" data-active="0" class="cursor-pointer whitespace-nowrap rounded-lg px-2 py-1.5 text-[11px] font-semibold text-slate-300 transition hover:text-white"><span id="lbl-mode-free">Free Roam</span></button>
       </div>
+      <button id="btn-play" data-play-btn="1" data-hub-action="play" type="button" class="relative z-50 w-full cursor-pointer whitespace-nowrap rounded-xl px-6 py-4 text-sm font-extrabold tracking-wide text-white transition hover:brightness-110 active:scale-[0.99]" style="background:linear-gradient(135deg,var(--endlock-primary,${accent}),var(--endlock-secondary,#f59e0b));box-shadow:0 12px 32px var(--endlock-glow,rgba(16,185,129,0.38));">
+        PLAY MATCH
+      </button>
     </div>
   </div>
 
   <!-- Pause Overlay -->
   <div id="screen-pause" class="hidden fixed inset-0 z-40 flex items-center justify-center bg-slate-950/65 p-6 backdrop-blur-sm">
-    <div class="w-full max-w-sm rounded-3xl border border-white/15 bg-slate-900/90 p-6 text-center text-white shadow-2xl">
-      <h2 class="text-xl font-bold">Paused</h2>
-      <p class="mt-1 text-xs text-slate-400">Open Tweak Physics above to tune speed, gravity, and camera live.</p>
+    <div class="w-full max-w-sm rounded-2xl border border-white/15 bg-slate-900/90 p-6 text-center text-white shadow-2xl">
+      <h2 id="lbl-paused-title" class="text-xl font-bold">Paused</h2>
+      <p id="lbl-paused-hint" class="mt-1 text-xs text-slate-400">Tune speed, gravity, and camera live anytime.</p>
       <div class="mt-5 flex flex-col gap-2">
-        <button id="btn-resume" type="button" class="w-full cursor-pointer rounded-xl px-4 py-2.5 text-sm font-bold text-white" style="background:${accent}">Resume</button>
+        <button id="btn-resume" type="button" class="w-full cursor-pointer rounded-xl px-4 py-2.5 text-sm font-bold text-white" style="background:var(--endlock-primary,${accent})">Resume</button>
         <button id="btn-restart" type="button" class="w-full cursor-pointer rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/10">Restart Match</button>
         <button id="btn-hub-return" data-hub-action="hub" type="button" class="w-full cursor-pointer rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/10">Return to Hub</button>
       </div>
@@ -4218,15 +4548,15 @@ function buildFallbackIndexHtml(gdd: ParsedGDD): string {
 
   <!-- End-Match Stats -->
   <div id="screen-end" class="hidden fixed inset-0 z-40 flex items-center justify-center bg-slate-950/70 p-6 backdrop-blur-sm">
-    <div class="w-full max-w-sm rounded-3xl border border-white/15 bg-slate-900/90 p-6 text-center text-white shadow-2xl">
+    <div class="w-full max-w-sm rounded-2xl border border-white/15 bg-slate-900/90 p-6 text-center text-white shadow-2xl">
       <h2 id="end-title" class="text-2xl font-extrabold">Match Complete</h2>
       <div class="mt-4 grid grid-cols-3 gap-2 border-y border-white/10 py-3 text-center">
-        <div><div class="text-[11px] text-slate-400">Score</div><div id="end-score" class="text-lg font-bold tabular-nums">0</div></div>
-        <div><div class="text-[11px] text-slate-400">KO / Plays</div><div id="end-elim" class="text-lg font-bold tabular-nums">0</div></div>
-        <div><div class="text-[11px] text-slate-400">Best</div><div id="end-best" class="text-lg font-bold tabular-nums">0</div></div>
+        <div><div id="lbl-end-score" class="text-[11px] text-slate-400">Score</div><div id="end-score" class="text-lg font-bold tabular-nums">0</div></div>
+        <div><div id="lbl-end-elim" class="text-[11px] text-slate-400">Highlights</div><div id="end-elim" class="text-lg font-bold tabular-nums">0</div></div>
+        <div><div id="lbl-end-best" class="text-[11px] text-slate-400">Best</div><div id="end-best" class="text-lg font-bold tabular-nums">0</div></div>
       </div>
       <div class="mt-5 flex flex-col gap-2">
-        <button type="button" data-play-btn="1" onclick="if(window.__endlockEnterGame){window.__endlockEnterGame(event);}else if(window.Gameplay&&window.Gameplay.start){window.Gameplay.start();}" class="w-full cursor-pointer rounded-xl px-4 py-2.5 text-sm font-bold text-white" style="background:${accent}">Play Again</button>
+        <button type="button" data-play-btn="1" onclick="if(window.__endlockEnterGame){window.__endlockEnterGame(event);}else if(window.Gameplay&&window.Gameplay.start){window.Gameplay.start();}" class="w-full cursor-pointer rounded-xl px-4 py-2.5 text-sm font-bold text-white" style="background:var(--endlock-primary,${accent})">Play Again</button>
         <button type="button" data-hub-action="hub" class="w-full cursor-pointer rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/10">Return to Hub</button>
       </div>
     </div>
@@ -4657,8 +4987,41 @@ export function bundleUnstoppableGame(
   const localBabylonTags = buildLocalBabylonHeadTags(getCachedLocalBabylonBlobUrl());
   const verifyBabylonBeforeMain = `<script data-verify-babylon="1">if (typeof window.BABYLON === 'undefined' && typeof window.__ENDLOCK_INSTALL_BABYLON_SHIM__ === 'function') { window.__ENDLOCK_INSTALL_BABYLON_SHIM__(); }\n${NexusHyperBrainOrchestrator.buildBabylonMatrixGuardScript()}\n</script>`;
 
+  let bundleGameTitle = '3D World';
+  try {
+    const parsedBundleGdd = JSON.parse(files['GDD.json'] || '{}') as { title?: unknown };
+    if (typeof parsedBundleGdd?.title === 'string' && parsedBundleGdd.title.trim()) {
+      bundleGameTitle = parsedBundleGdd.title.trim();
+    }
+  } catch { /* ignore */ }
+  const initialPal = resolveTopicPalette(bundleGameTitle);
+  const renderCanvasLayerCss = `<style data-render-canvas-guard="1">:root{--endlock-primary:${initialPal.primary};--endlock-secondary:${initialPal.secondary};--endlock-glow:${initialPal.glow};--endlock-tint:${initialPal.bgTint};}#renderCanvas{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;display:block!important;opacity:1!important;visibility:visible!important;z-index:5!important;}#game-entry-loader{position:fixed;inset:0;z-index:999;display:none;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 38%,rgba(15,23,42,0.94),rgba(2,6,23,0.98));color:#f8fafc;transition:opacity 0.22s ease;pointer-events:none;}</style>`;
+  const gameEntryLoaderMarkup = /id=["']game-entry-loader["']/i.test(html)
+    ? ''
+    : `<div id="game-entry-loader" class="hidden" aria-hidden="true" role="status" aria-live="polite" style="display:none;pointer-events:none;">` +
+      `<div style="width:min(440px,88vw);text-align:center;padding:28px 24px;border-radius:16px;border:1px solid color-mix(in srgb,var(--endlock-primary,${initialPal.primary}) 45%,rgba(255,255,255,0.14));background:rgba(15,23,42,0.78);box-shadow:0 24px 60px rgba(0,0,0,0.5);">` +
+      `<div id="gel-title" style="font-size:24px;font-weight:800;letter-spacing:-0.02em;margin-bottom:6px;">${escapeHtmlText(bundleGameTitle)}</div>` +
+      `<div id="gel-status" style="font-size:13px;font-weight:600;color:var(--endlock-secondary,${initialPal.secondary});margin-bottom:18px;">Loading World &amp; Shaders...</div>` +
+      `<div style="width:100%;height:7px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden;">` +
+      `<div id="gel-bar" style="height:100%;width:100%;transform:scaleX(0.06);transform-origin:left center;border-radius:999px;background:linear-gradient(90deg,var(--endlock-primary,${initialPal.primary}),var(--endlock-secondary,${initialPal.secondary}));will-change:transform;"></div>` +
+      `</div>` +
+      `<div id="gel-controls" style="margin-top:16px;display:flex;justify-content:center;flex-wrap:wrap;gap:12px;font-size:12px;color:#cbd5e1;"><span id="gel-c1">WASD Move</span><span aria-hidden="true">·</span><span id="gel-c2">F Vehicle</span><span aria-hidden="true">·</span><span id="gel-c3">C Camera</span><span aria-hidden="true">·</span><span id="gel-c4">SPACE Action</span></div>` +
+      `</div></div>\n`;
+  const lobbyI18nScript = buildLobbyI18nInlineScript();
+  const part10ViralScript = buildPart10ViralCoOpScript();
+  const nativeBridgeScript = buildNativeBridgeRuntimeScript();
+  const part12SandboxScript = buildLivingSandboxModAndF3Script();
+  const activeCanvasLoopGuard = `<script data-active-render-loop-guard="1">(function(){if(window.__ENDLOCK_ACTIVE_LOOP_GUARD__)return;window.__ENDLOCK_ACTIVE_LOOP_GUARD__=true;var frames=0,tries=0;function kick(){var c=document.getElementById('renderCanvas')||document.querySelector('canvas');if(c&&c.style){c.style.position='fixed';c.style.inset='0';c.style.width='100vw';c.style.height='100vh';c.style.opacity='1';c.style.visibility='visible';c.style.zIndex='5';}var eng=(window.GameEngine&&window.GameEngine.state&&window.GameEngine.state.engine)||null;var sc=(window.GameEngine&&window.GameEngine.state&&window.GameEngine.state.scene)||window.__ENDLOCK_SCENE__||window.scene||null;if(eng&&typeof eng.resize==='function'&&c&&c.clientWidth>0&&c.clientHeight>0){try{eng.resize();}catch(_e){}}if(eng&&sc&&!sc.isDisposed&&typeof eng.runRenderLoop==='function'&&!window.__ENDLOCK_RENDER_LOOP_STARTED__){window.__ENDLOCK_RENDER_LOOP_STARTED__=true;eng.runRenderLoop(function(){if(sc.isDisposed)return;frames++;window.__ENDLOCK_RENDER_FRAMES__=frames;if(sc.activeCamera&&!window.__GAME_PLAYING_LOCK__&&typeof sc.activeCamera.alpha==='number'){sc.activeCamera.alpha+=0.002;}sc.render();if(frames===3&&!window.__ENDLOCK_DEFERRED_PP_DONE__){window.__ENDLOCK_DEFERRED_PP_DONE__=true;if(typeof window.__ENDLOCK_ENABLE_POST_FX__==='function'){try{window.__ENDLOCK_ENABLE_POST_FX__(sc);}catch(_e){}}}});}else if(!window.__ENDLOCK_RENDER_LOOP_STARTED__&&tries++<120){requestAnimationFrame(kick);}window.__ENDLOCK_CANVAS_STATUS__='Active';}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){requestAnimationFrame(kick);});else requestAnimationFrame(kick);document.addEventListener('click',function(ev){var t=ev&&ev.target;if(t&&t.closest&&t.closest('#btn-play,[data-play-btn]')){window.__GAME_PLAYING_LOCK__=true;requestAnimationFrame(kick);}});window.__ENDLOCK_WAKE_CANVAS__=kick;})();</script>`;
+
   const bundleBlock =
     `<!-- ${UNSTOPPABLE_BUNDLE_MARKER} -->\n` +
+    renderCanvasLayerCss + '\n' +
+    gameEntryLoaderMarkup +
+    lobbyI18nScript + '\n' +
+    part10ViralScript + '\n' +
+    nativeBridgeScript + '\n' +
+    part12SandboxScript + '\n' +
+    activeCanvasLoopGuard + '\n' +
     standaloneSafeWorldPosPrelude + '\n' +
     localBabylonTags +
     verifyBabylonBeforeMain + '\n' +

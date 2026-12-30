@@ -3312,13 +3312,14 @@ export function buildPreviewRuntimeHelpersScript(
         origRAF(watchdogTick);
         return;
       }
-      // Boot grace period (3.0s min, or while staggered 8-engine boot runs up to 8.0s) so shader compilation & engine warmup never trip the watchdog
+      // Boot grace period (3.0s min, or while async micro-chunk boot / first 3 shader frames run up to 12.0s) so shader compilation never falsely pauses the canvas
       var bootElapsedMs = now - watchdogBootAt;
-      var staggeredBootActive = Boolean(window.__ENDLOCK_BOOT_INITIALIZING__) && bootElapsedMs < 8000;
-      if (bootElapsedMs < 3000 || staggeredBootActive) {
+      var staggeredBootActive = (Boolean(window.__ENDLOCK_BOOT_INITIALIZING__) || (window.__ENDLOCK_RENDER_LOOP_STARTED__ && !window.__ENDLOCK_DEFERRED_PP_DONE__)) && bootElapsedMs < 12000;
+      if (bootElapsedMs < 3500 || staggeredBootActive) {
         frameCounter = 0;
         fpsSampleStart = now;
         lowFpsStartAt = 0;
+        window.__ENDLOCK_CANVAS_STATUS__ = 'Active';
         origRAF(watchdogTick);
         return;
       }
@@ -3338,7 +3339,7 @@ export function buildPreviewRuntimeHelpersScript(
           lowFpsStartAt = 0;
         } else if (bodyCount > 500) {
           triggerWatchdogPause('Active physics bodies exceeded 500 (' + bodyCount + ').', currentFps, bodyCount);
-        } else if (isLoopActive && currentFps < 15) {
+        } else if (isLoopActive && currentFps < 15 && !isSoftwareWebGL()) {
           if (!lowFpsStartAt) {
             lowFpsStartAt = now;
           } else if (now - lowFpsStartAt > 2500) {

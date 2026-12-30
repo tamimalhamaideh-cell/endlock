@@ -1,5 +1,6 @@
 import { useRef, useEffect, useCallback, useState, useMemo } from 'react';
 import { TransformFirewallAndShield } from '@/services/scale500kVirtualizationAndFirewall';
+import { UE5CloudPixelStreamClient, type UE5PixelStreamStatus } from '@/services/frontierWebGPUGraphics20';
 import {
   Gamepad2,
   Smartphone,
@@ -1598,7 +1599,7 @@ const RUNTIME_HARDENING_SCRIPT = `<script>/* __ENDLOCK_RUNTIME_HARDENING__ */
             if (prop === 'db') return { get: async function(){ return []; }, set: async function(){ return true; }, remove: async function(){ return true; } };
             if (prop === 'files') return { save: async function(){ return true; } };
             if (prop === 'payment') return { getSettings: function(){ return { links: {}, approvalEnabled: false, spendingLimit: 100, escrowEnabled: true }; }, configure: function(){ return {}; }, getWallet: function(){ return { balance: 0, currency: 'USD' }; }, getLedger: function(){ return []; }, getPendingApprovals: function(){ return []; }, verifyLedger: function(){ return { valid: true, count: 0, brokenIndex: -1 }; }, calculateTotals: function(){ return { subtotal: 0, discount: 0, tax: 0, total: 0 }; }, checkout: async function(){ return { ok: false, error: 'PaymentEngine unavailable' }; }, approveOrder: async function(){ return { ok: false }; }, rejectOrder: async function(){ return { ok: false }; }, releaseEscrow: async function(){ return { ok: false }; }, refundEscrow: async function(){ return { ok: false }; }, renderCheckout: function(){}, renderAdminPanel: function(){} };
-            if (prop === 'security') return { ROLES: ['Admin','Moderator','Seller','Member'], getRole: function(){ return 'Admin'; }, setRole: function(){ return 'Admin'; }, getUser: function(){ return { username: 'Guest', role: 'Admin' }; }, onRoleChange: function(){ return function(){}; }, hasRole: function(){ return true; }, can: function(){ return true; }, canAccessRoute: function(){ return true; }, setRouteRoles: function(){}, guardAction: function(_p, fn){ return fn || function(){}; }, applyDomGuards: function(){}, renderRoleSwitcher: function(){}, sanitize: function(v){ return typeof v === 'string' ? v.replace(/[<>]/g, '') : v; }, escapeHtml: function(v){ return String(v == null ? '' : v); }, validateEmail: function(){ return true; }, validateUrl: function(){ return false; }, validatePrice: function(v){ return { valid: Number(v) >= 0, value: Number(v) || 0 }; }, validateForm: function(){ return { valid: true, errors: {} }; }, scanForCardFields: function(){ return { safe: true, flaggedCount: 0, fields: [] }; }, rateLimit: function(){ return true; }, logAudit: async function(){ return null; }, getAuditLog: function(){ return []; }, verifyAuditLog: function(){ return { valid: true, count: 0, brokenIndex: -1 }; }, renderAuditLog: function(){} };
+            if (prop === 'security') return { ROLES: ['Admin','Moderator','Seller','Member'], getRole: function(){ return 'Admin'; }, setRole: function(){ return 'Admin'; }, getUser: function(){ return { username: 'Guest', role: 'Admin' }; }, onRoleChange: function(){ return function(){}; }, hasRole: function(){ return true; }, can: function(){ return true; }, canAccessRoute: function(){ return true; }, setRouteRoles: function(){}, guardAction: function(_p, fn){ return fn || function(){}; }, applyDomGuards: function(){}, renderRoleSwitcher: function(){}, sanitize: function(v){ return typeof v === 'string' ? v.replace(/[\u0000-\u001F\u007F]/g, '').replace(/(?:javascript|vbscript|data):/gi, '').replace(/[&<>"']/g, function(ch){ return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]; }) : v; }, escapeHtml: function(v){ return String(v == null ? '' : v).replace(/[&<>"']/g, function(ch){ return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]; }); }, validateEmail: function(){ return true; }, validateUrl: function(u){ try { var p = new URL(String(u || '')); return p.protocol === 'https:' || p.protocol === 'http:'; } catch(_e) { return false; } }, validatePrice: function(v){ return { valid: Number(v) >= 0, value: Number(v) || 0 }; }, validateForm: function(){ return { valid: true, errors: {} }; }, scanForCardFields: function(){ return { safe: true, flaggedCount: 0, fields: [] }; }, rateLimit: function(){ return true; }, logAudit: async function(){ return null; }, getAuditLog: function(){ return []; }, verifyAuditLog: function(){ return { valid: true, count: 0, brokenIndex: -1 }; }, renderAuditLog: function(){} };
             if (prop === 'workflow') return { onEvent: function(){ return function(){}; }, addRule: function(){ return ''; }, removeRule: function(){}, toggleRule: function(){}, getRules: function(){ return []; }, getRunHistory: function(){ return []; }, emit: async function(){ return []; }, registerDefaultOrderAutomations: function(){}, askCopilot: async function(){ return { answer: 'Copilot offline.', source: 'offline', stats: {} }; }, renderCopilot: function(){}, mountCopilotButton: function(){} };
             if (prop === 'docs') return { generateInvoice: async function(){ return false; }, exportPDF: async function(){ return false; }, exportExcel: async function(){ return false; }, importSpreadsheet: async function(){ return { ok: false, rows: [], columns: [], count: 0 }; }, parseCsv: function(){ return []; }, queueWrite: function(){}, getPendingSyncCount: function(){ return 0; }, getOfflineQueue: function(){ return []; }, syncOfflineQueue: async function(){ return { synced: 0, remaining: 0, online: true }; }, onSyncChange: function(){ return function(){}; }, renderSyncBadge: function(){}, renderImportButton: function(){} };
             if (prop === 'chart' || prop === 'table' || prop === 'exportExcel' || prop === 'exportPDF') {
@@ -5811,41 +5812,49 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       wirePeerHelper();
       wireHubEmoteEvents();
       bindHubCameraDrag();
-      ensureHubStage(pal);
-      if (hubState.stageMesh) hubState.stageMesh.setEnabled(true);
-      if (hubState.stageInnerRing) hubState.stageInnerRing.setEnabled(true);
-      if (hubState.stageRing) hubState.stageRing.setEnabled(true);
-      if (hubState.stageGlowDisc) hubState.stageGlowDisc.setEnabled(true);
-      if (hubState.stageSkirt) hubState.stageSkirt.setEnabled(true);
-      for (var li = 0; li < hubState.lights.length; li++) {
-        try { hubState.lights[li].setEnabled(true); } catch (e) {}
-      }
-      for (var bi = 0; bi < hubState.backdropMeshes.length; bi++) {
-        try { hubState.backdropMeshes[bi].setEnabled(true); } catch (e) {}
-      }
-      if (hubState.particles) {
-        try { hubState.particles.start(); } catch (e) {}
+      var _pwOwnsLobby = isPromptWorldOverrideActive();
+      if (_pwOwnsLobby) {
+        disposeLegacyHubPedestalMeshes();
+        mountModularPromptWorldOnce(pal);
+      } else {
+        ensureHubStage(pal);
+        if (hubState.stageMesh) hubState.stageMesh.setEnabled(true);
+        if (hubState.stageInnerRing) hubState.stageInnerRing.setEnabled(true);
+        if (hubState.stageRing) hubState.stageRing.setEnabled(true);
+        if (hubState.stageGlowDisc) hubState.stageGlowDisc.setEnabled(true);
+        if (hubState.stageSkirt) hubState.stageSkirt.setEnabled(true);
+        for (var li = 0; li < hubState.lights.length; li++) {
+          try { hubState.lights[li].setEnabled(true); } catch (e) {}
+        }
+        for (var bi = 0; bi < hubState.backdropMeshes.length; bi++) {
+          try { hubState.backdropMeshes[bi].setEnabled(true); } catch (e) {}
+        }
+        if (hubState.particles) {
+          try { hubState.particles.start(); } catch (e) {}
+        }
       }
       // Enable squad avatars + ready checkmarks
       Object.keys(hubState.squad).forEach(function(id) {
         var r = hubState.squad[id].ctrl && hubState.squad[id].ctrl.root;
-        if (r && r.setEnabled) r.setEnabled(true);
+        if (r && r.setEnabled) r.setEnabled(!_pwOwnsLobby);
         var rm = hubState.squad[id].readyMark;
-        if (rm && rm.setEnabled) rm.setEnabled(Boolean(hubState.squad[id].ready));
+        if (rm && rm.setEnabled) rm.setEnabled(!_pwOwnsLobby && Boolean(hubState.squad[id].ready));
       });
       // Mount 3D Holographic Gun.js Leaderboard billboard
-      try {
-        var best = Number(opts.bestScore) || Number(window.getScore && window.getScore()) || 0;
-        var topScores = Array.isArray(opts.topScores) && opts.topScores.length
-          ? opts.topScores
-          : [{ name: (window.__ENDLOCK_CREATOR_RANK__ && window.__ENDLOCK_CREATOR_RANK__.playerName) || 'You', score: best, rankId: (window.__ENDLOCK_CREATOR_RANK__ && window.__ENDLOCK_CREATOR_RANK__.id) || 'rookie' }];
-        var holo = socialHubEngine.mountHologramBillboard(scene, topScores, [], pal.primary);
-        if (holo && holo.mesh) {
-          hubState.holoBoard = holo.mesh;
-          holo.mesh.setEnabled(true);
-        }
-      } catch (e) {}
-      // Reuse existing player hero if present so no duplicate hero sits at origin
+      if (!_pwOwnsLobby) {
+        try {
+          var best = Number(opts.bestScore) || Number(window.getScore && window.getScore()) || 0;
+          var topScores = Array.isArray(opts.topScores) && opts.topScores.length
+            ? opts.topScores
+            : [{ name: (window.__ENDLOCK_CREATOR_RANK__ && window.__ENDLOCK_CREATOR_RANK__.playerName) || 'You', score: best, rankId: (window.__ENDLOCK_CREATOR_RANK__ && window.__ENDLOCK_CREATOR_RANK__.id) || 'rookie' }];
+          var holo = socialHubEngine.mountHologramBillboard(scene, topScores, [], pal.primary);
+          if (holo && holo.mesh) {
+            hubState.holoBoard = holo.mesh;
+            holo.mesh.setEnabled(true);
+          }
+        } catch (e) {}
+      }
+      // Reuse existing player hero if present so no duplicate hero sits at origin; skip legacy dummy avatar when prompt world owns the lobby
       var existingPlayer = null;
       try {
         existingPlayer = window.GameEntities && window.GameEntities.getPlayer ? window.GameEntities.getPlayer() : null;
@@ -5853,7 +5862,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       if (existingPlayer && existingPlayer.ctrl) {
         applySkinToCtrl(existingPlayer.ctrl, loadSavedSkin());
         if (existingPlayer.ctrl.play) existingPlayer.ctrl.play('Idle', true);
-      } else if (!hubState.heroCtrl) {
+      } else if (!_pwOwnsLobby && !hubState.heroCtrl) {
         var sk = loadSavedSkin();
         // Immediately spawn Stage 2 articulated multi-part 3D character center-stage (zero CDN wait!)
         try {
@@ -15000,6 +15009,14 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       var B = window.BABYLON;
       if (!B || !scene) return;
       try {
+        var cv = document.getElementById('renderCanvas') || document.querySelector('canvas');
+        if (cv && cv.style) {
+          cv.style.position = 'fixed';
+          cv.style.inset = '0';
+          cv.style.opacity = '1';
+          cv.style.visibility = 'visible';
+          cv.style.zIndex = '5';
+        }
         var hLight = scene.getLightByName('pw_hemi') || scene.getLightByName('aaaHemi') || scene.getLightByName('gameplayHemi');
         if (!hLight) hLight = new B.HemisphericLight('gameplayHemi', new B.Vector3(0, 1, 0), scene);
         if (hLight.setEnabled) hLight.setEnabled(true);
@@ -15010,11 +15027,18 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
         if (!dLight && B.DirectionalLight) dLight = new B.DirectionalLight('gameplaySun', new B.Vector3(-0.55, -1.0, -0.45), scene);
         if (dLight) {
           if (dLight.setEnabled) dLight.setEnabled(true);
-          dLight.intensity = Math.max(1.9, Number(dLight.intensity) || 1.9);
+          dLight.intensity = Math.max(1.85, Number(dLight.intensity) || 1.85);
         }
 
         if (B.Color4) {
-          scene.clearColor = new B.Color4(0.45, 0.72, 0.98, 1.0);
+          var _tddRig = (window.TDD && typeof window.TDD === 'object') ? window.TDD : ((window.__ENDLOCK_DYNAMIC_LOBBY__ && typeof window.__ENDLOCK_DYNAMIC_LOBBY__ === 'object') ? window.__ENDLOCK_DYNAMIC_LOBBY__ : {});
+          var _wtRig = String(_tddRig.worldType || _tddRig.skyPreset || '').toLowerCase();
+          var _rigSky = [0.42, 0.70, 0.96];
+          if (/cyberpunk|neon|night/.test(_wtRig)) _rigSky = [0.09, 0.14, 0.28];
+          else if (/desert|sunset|dusk|dune/.test(_wtRig)) _rigSky = [0.90, 0.56, 0.34];
+          else if (/island|coastal|tropical|ocean/.test(_wtRig)) _rigSky = [0.28, 0.68, 0.94];
+          else if (/arena|stadium|floodlight/.test(_wtRig)) _rigSky = [0.20, 0.34, 0.58];
+          scene.clearColor = new B.Color4(_rigSky[0], _rigSky[1], _rigSky[2], 1.0);
         }
         if (!window.__ENDLOCK_MODULAR_32_ACTIVE__ && window.ActionCameraDirector && typeof window.ActionCameraDirector.snapBehindPlayer === 'function') {
           window.ActionCameraDirector.snapBehindPlayer(playerPos || { x: 0, y: 0, z: 0 }, scene.activeCamera);
@@ -31406,6 +31430,35 @@ export function PreviewFrame({
   const [playtestAction, setPlaytestAction] = useState('Starting inspection…');
   const [playtestReport, setPlaytestReport] = useState<AiPlaytestReport | null>(null);
   const [showAbuseModal, setShowAbuseModal] = useState(false);
+  const [ue5ConsoleMode, setUe5ConsoleMode] = useState(false);
+  const [ue5ShowPanel, setUe5ShowPanel] = useState(false);
+  const [ue5SignalUrl, setUe5SignalUrl] = useState<string>(() => {
+    try { return window.localStorage.getItem('endlock_ue5_signal_url_v1') || ''; } catch { return ''; }
+  });
+  const [ue5Status, setUe5Status] = useState<UE5PixelStreamStatus>({ state: 'idle', message: 'Local WebGPU renderer active' });
+  const ue5VideoRef = useRef<HTMLVideoElement | null>(null);
+  const ue5ClientRef = useRef<UE5CloudPixelStreamClient | null>(null);
+  useEffect(() => {
+    if (!ue5ConsoleMode) {
+      ue5ClientRef.current?.disconnect();
+      setUe5Status({ state: 'idle', message: 'Local WebGPU renderer active' });
+      return;
+    }
+    if (!ue5ClientRef.current) {
+      ue5ClientRef.current = new UE5CloudPixelStreamClient((st) => setUe5Status(st));
+    }
+    const videoEl = ue5VideoRef.current;
+    if (!videoEl) return;
+    let recipe: Record<string, unknown> = { prompt: '', title: '3D World' };
+    try {
+      const tddRaw = files?.['TDD.json'];
+      if (tddRaw) recipe = JSON.parse(tddRaw) as Record<string, unknown>;
+    } catch { /* ignore */ }
+    ue5ClientRef.current.connect(ue5SignalUrl, videoEl, recipe);
+    return () => {
+      ue5ClientRef.current?.disconnect();
+    };
+  }, [ue5ConsoleMode, ue5SignalUrl, files]);
   const [abuseReason, setAbuseReason] = useState('Phishing / Scam');
   const audioMixerRef = useRef<HTMLDivElement>(null);
   const [showAudioMixer, setShowAudioMixer] = useState(false);
@@ -32597,6 +32650,58 @@ export function PreviewFrame({
             <Crosshair size={12} className={inspect3D ? 'text-cyan-600' : 'text-slate-500'} />
             <span>🎯 Inspect / Edit</span>
           </button>
+          {isGame && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setUe5ShowPanel(prev => !prev)}
+                title="Ultra Console Mode (UE5 Cloud GPU WebRTC Pixel Streaming) with automatic local WebGPU fallback"
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                  ue5ConsoleMode && ue5Status.state === 'streaming'
+                    ? 'border-emerald-400 bg-emerald-50 text-emerald-800 shadow-2xs'
+                    : ue5ConsoleMode
+                      ? 'border-indigo-400 bg-indigo-50 text-indigo-800 shadow-2xs'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-800'
+                }`}
+              >
+                <Zap size={12} className={ue5ConsoleMode ? 'text-indigo-600' : 'text-slate-500'} />
+                <span>{ue5ConsoleMode && ue5Status.state === 'streaming' ? 'UE5 Live 60 FPS' : 'Ultra Console (UE5)'}</span>
+              </button>
+              {ue5ShowPanel && (
+                <div className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-slate-200 bg-white p-3 text-slate-800 shadow-xl">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-900">UE5 Cloud Pixel Stream</span>
+                    <button type="button" onClick={() => setUe5ShowPanel(false)} className="text-slate-400 hover:text-slate-600"><X size={12} /></button>
+                  </div>
+                  <p className="mb-2 text-[10px] leading-snug text-slate-500">
+                    Connect a WebRTC UE5 signalling server (<code className="text-[10px]">wss://...</code>). Leaves local 19-engine WebGPU active if blank or unreachable.
+                  </p>
+                  <input
+                    type="url"
+                    value={ue5SignalUrl}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setUe5SignalUrl(v);
+                      try { window.localStorage.setItem('endlock_ue5_signal_url_v1', v); } catch { /* ignore */ }
+                    }}
+                    placeholder="wss://your-ue5-signalling-host"
+                    className="mb-2 w-full rounded-lg border border-slate-300 px-2 py-1 text-[11px] outline-none focus:border-indigo-400"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setUe5ConsoleMode(prev => !prev)}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white ${ue5ConsoleMode ? 'bg-rose-600 hover:bg-rose-700' : 'bg-indigo-600 hover:bg-indigo-700'}`}
+                    >
+                      {ue5ConsoleMode ? 'Switch to Local WebGPU' : 'Connect UE5 Cloud GPU'}
+                    </button>
+                    <span className="truncate text-[10px] text-slate-500">{ue5Status.state}</span>
+                  </div>
+                  <p className="mt-1.5 text-[10px] text-slate-600">{ue5Status.message}</p>
+                </div>
+              )}
+            </div>
+          )}
           {isGame && hasGenerated && (
             editingGameTitle ? (
               <form
@@ -34233,6 +34338,17 @@ export function PreviewFrame({
                     srcDoc={activeSrcDoc}
                     onLoad={handleIframeLoad}
                   />
+                  {isGame && ue5ConsoleMode && (
+                    <video
+                      ref={ue5VideoRef}
+                      autoPlay
+                      playsInline
+                      muted={false}
+                      className={`absolute inset-0 z-15 h-full w-full bg-slate-950 object-cover transition-opacity duration-300 ${
+                        ue5Status.state === 'streaming' ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
+                      }`}
+                    />
+                  )}
                   {isGame && isNestedPreviewHost && !directCanvasFallback && (
                     <button
                       type="button"

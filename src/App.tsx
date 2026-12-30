@@ -35,6 +35,7 @@ import { BuildHealthModal } from '@/components/BuildHealthModal';
 import { FounderRadarModal } from '@/components/FounderRadarModal';
 import { TitanOSUnifiedShell } from '@/components/TitanOSUnifiedShell';
 import { EndlockChatWorkspace } from '@/components/EndlockChatWorkspace';
+import { EndlockStudioWorkspace } from '@/components/EndlockStudioWorkspace';
 import { FounderRadarPrivate } from '@/services/FounderRadarPrivate';
 import { OPFSDiskVault } from '@/services/hybridNeuralBrain';
 import { PrecompiledASTCache } from '@/services/appBuildSpeedSuite';
@@ -1407,8 +1408,8 @@ function StudioGuidedTour({
   active: boolean;
   language: LanguageCode;
   replayNonce: number;
-  studioSection: 'fast' | 'unstoppable' | 'chat' | 'challenge';
-  onSwitchSection: (next: 'fast' | 'unstoppable' | 'chat' | 'challenge') => void;
+  studioSection: 'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio';
+  onSwitchSection: (next: 'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio') => void;
   onComplete: () => void;
 }) {
   const [stepIndex, setStepIndex] = useState(0);
@@ -1836,7 +1837,7 @@ export default function App() {
 
   const [creationType, setCreationType] = useState<CreationType | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('build');
-  const [studioSection, setStudioSection] = useState<'fast' | 'unstoppable' | 'chat' | 'challenge'>('fast');
+  const [studioSection, setStudioSection] = useState<'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio'>('studio');
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('build');
 
   // Dedicated Unstoppable Engine (6-stage AAA 3D Game Studio) state
@@ -5446,7 +5447,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onGlobalEscape);
   }, [showAdRewardModal, dismissRewardModalSafe, showCreditsMenu]);
 
-  const handleSwitchStudioSection = useCallback((next: 'fast' | 'unstoppable' | 'chat' | 'challenge') => {
+  const handleSwitchStudioSection = useCallback((next: 'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio') => {
     setStudioSection(next);
     setShowCreditsMenu(false);
     if (next === 'unstoppable') {
@@ -5454,7 +5455,7 @@ export default function App() {
         setCreationType('game');
         localStorage.setItem(CREATION_KEY, 'game');
       }
-    } else if (next === 'chat') {
+    } else if (next === 'chat' || next === 'studio') {
       if (!creationType) {
         setCreationType('app');
         localStorage.setItem(CREATION_KEY, 'app');
@@ -5740,20 +5741,20 @@ export default function App() {
       >
         <button
           type="button"
-          onClick={() => handleSwitchStudioSection('fast')}
+          onClick={() => handleSwitchStudioSection('studio')}
           className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm font-extrabold tracking-tight"
         >
           <span
             className={`flex h-7 w-7 items-center justify-center rounded-lg shadow-2xs ${
               isDarkNav
-                ? 'bg-gradient-to-br from-rose-500 via-amber-500 to-emerald-500 text-slate-950'
+                ? 'bg-gradient-to-br from-emerald-500 via-cyan-500 to-amber-400 text-slate-950'
                 : 'bg-gradient-to-br from-indigo-600 via-violet-600 to-cyan-500 text-white'
             }`}
           >
             <Sparkles size={14} />
           </span>
           <span className={isDarkNav ? 'text-white' : 'text-slate-900'}>
-            Endlock AI
+            Endlock Studio
           </span>
         </button>
 
@@ -5767,6 +5768,7 @@ export default function App() {
         >
           {(
             [
+              { id: 'studio', label: '✨ Endlock Studio', subtitle: '(11-Lang IDE)', tour: 'nav-endlock-studio' },
               { id: 'unstoppable', label: '🔥 Unstoppable Engine', subtitle: '(Game Builder)', tour: 'nav-unstoppable' },
               { id: 'fast', label: '💻 App Builder', subtitle: '', tour: 'nav-app-builder' },
               { id: 'challenge', label: `🏆 ${parity.dailyChallengeTitle}`, subtitle: '', tour: 'nav-challenge' },
@@ -5775,11 +5777,13 @@ export default function App() {
           ).map(tab => {
             const isActive = studioSection === tab.id;
             const activeCls =
-              tab.id === 'unstoppable'
+              tab.id === 'studio'
+                ? 'bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white shadow-[0_4px_14px_rgba(37,99,235,0.28)]'
+                : tab.id === 'unstoppable'
                 ? 'bg-gradient-to-r from-rose-600/25 via-amber-500/20 to-emerald-500/20 text-amber-200 ring-1 ring-amber-400/40'
                 : isDarkNav
                   ? 'bg-slate-800 text-white'
-                  : 'bg-white text-indigo-700 shadow-2xs ring-1 ring-slate-200/80';
+                  : 'bg-white text-[#2563EB] shadow-2xs ring-1 ring-[#E2E8F0]';
             const idleCls = isDarkNav
               ? 'text-slate-400 hover:bg-slate-800/70 hover:text-white'
               : 'text-slate-600 hover:bg-white/70 hover:text-slate-900';
@@ -5798,10 +5802,12 @@ export default function App() {
                   <span
                     className={`text-[10px] font-medium leading-tight ${
                       isActive
-                        ? 'text-amber-200/90'
+                        ? tab.id === 'studio'
+                          ? 'text-blue-100'
+                          : 'text-amber-200/90'
                         : isDarkNav
                           ? 'text-slate-500'
-                          : 'text-slate-400'
+                          : 'text-slate-500'
                     }`}
                   >
                     {tab.subtitle}
@@ -6332,7 +6338,11 @@ export default function App() {
   return (
     <div
       className={`flex h-screen w-screen flex-col overflow-hidden transition-opacity duration-300 ${
-        studioSection === 'unstoppable' ? 'bg-slate-950 text-slate-100' : 'bg-[var(--studio-bg)] text-[var(--studio-text)]'
+        studioSection === 'unstoppable'
+          ? 'bg-slate-950 text-slate-100'
+          : studioSection === 'studio'
+            ? 'bg-[#F8FAFC] text-[#0F172A]'
+            : 'bg-[var(--studio-bg)] text-[var(--studio-text)]'
       } ${transitioning ? 'opacity-0' : 'opacity-100'}`}
     >
       {renderMainNavHeader()}
@@ -6353,7 +6363,9 @@ export default function App() {
       </div>
 
       <div className={studioSection === 'chat' ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-      {studioSection === 'unstoppable' ? (
+      {studioSection === 'studio' ? (
+        <EndlockStudioWorkspace />
+      ) : studioSection === 'unstoppable' ? (
         <section
           aria-label="The Unstoppable Engine AAA 3D Game Studio"
           className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-950 text-slate-100 lg:flex-row"

@@ -8,6 +8,11 @@
  */
 
 import {
+  FrontierWebGPUGraphics20Engines,
+  UnrealCloudPixelStreamReceiver,
+} from './frontierWebGPUGraphics20';
+import { CharacterRealism45Engines } from './characterRealism45';
+import {
   CascadingConsequenceAndMemoryGraph,
   ConnectedRulesEngines,
   MATERIAL_TAGS,
@@ -352,6 +357,17 @@ import {
   MultiCrewHeistAndDynamicEventDirector,
   TactileCombatCoverAndVehicleInteriorInteraction,
 } from './livingCityHeist6Suite';
+import { FrontierWorld40Engines } from './frontierWorld40';
+import { UniversalPhysicsGameplay38Engines } from './universalPhysicsGameplay38';
+import { CinemaColorAudio40Engines } from './cinemaColorAudio40';
+import { CameraMotionControls30Engines } from './cameraMotionControls30';
+import { MicroRealismPolish36Engines } from './microRealismPolish36';
+import { TopicZeroTypoNetcodeSecurity34Engines } from './topicZeroTypoNetcodeSecurity34';
+import { ViralCoOpUX8Engines } from './viralCoOpUX8';
+import { NeuralSymbolicGameDirector12Engines } from './neuralSymbolicGameDirector12';
+import { AIMultiModelAssetHub40Engines } from './aiMultiModelAssetHub';
+import { EndlockNativeEngineBridge } from './nativeEngineBridge';
+import { LivingSandboxAndModStudio40Engines } from './livingSandboxAndModStudio';
 import {
   AnatomyTailoringHair15Engines,
   BrandSafeLookalikeGuardAndLocalOptionFileSlot,
@@ -493,7 +509,20 @@ export interface FounderRadarEntry extends ConnectedEngineMetrics {
     | 'omni-playtest-fps-9'
     | 'multi-wave-12file-compiler'
     | 'scale-500k-virtualization-firewall'
-    | 'zero-lag-anti-freeze';
+    | 'zero-lag-anti-freeze'
+    | 'frontier-webgpu-graphics-20'
+    | 'character-realism-45'
+    | 'frontier-world-40'
+    | 'universal-physics-gameplay-38'
+    | 'cinema-color-audio-40'
+    | 'camera-motion-controls-30'
+    | 'micro-realism-polish-36'
+    | 'topic-zerotypo-netcode-security-34'
+    | 'viral-coop-ux-8'
+    | 'neural-symbolic-director-12'
+    | 'ai-multimodel-asset-hub-40'
+    | 'native-engine-bridge'
+    | 'living-sandbox-mod-studio-40';
   registeredAt: number;
 }
 
@@ -511,18 +540,11 @@ function registerDefaultConnectedEngines(): void {
     { id: 'universal_motion_retargeter', layer: 'motion-goap', get: () => UniversalMotionAndBehaviorRetargeter.getMetrics() },
     { id: 'cascading_consequence_graph', layer: 'memory-graph', get: () => CascadingConsequenceAndMemoryGraph.getMetrics() },
     { id: 'unified_component_weaver', layer: 'shared-core', get: () => UnifiedComponentAndLogicWeaver.getMetrics() },
-    { id: 'volumetric_atmosphere_sky', layer: 'graphics', get: () => VolumetricAtmosphereAndSkyEngine.getMetrics() },
-    { id: 'ssr_raymarched_reflections', layer: 'graphics', get: () => ScreenSpaceAndRaymarchedReflections.getMetrics() },
-    { id: 'sdf_gi_bounce_lighting', layer: 'graphics', get: () => GlobalIlluminationAndBounceLightEngine.getMetrics() },
-    { id: 'micro_surface_material_forge', layer: 'graphics', get: () => SubsurfaceAndMicroSurfaceMaterialForge.getMetrics() },
-    { id: 'foliage_cloth_wind_shader', layer: 'graphics', get: () => InteractiveFoliageAndClothWindShader.getMetrics() },
-    { id: 'cinematic_postfx_optics', layer: 'graphics', get: () => CinematicPostFXAndLensOpticsEngine.getMetrics() },
-    { id: 'gpu_volumetric_particles', layer: 'graphics', get: () => GPUFireSmokeAndVolumetricParticles.getMetrics() },
-    { id: 'adaptive_frame_pacing_upscaler', layer: 'graphics', get: () => AdaptiveFramePacingAndDLSSStyleUpscaler.getMetrics() },
-    { id: 'spectral_color_filmic_tone', layer: 'color', get: () => SpectralColorAndFilmicToneEngine.getMetrics() },
-    { id: 'dynamic_mood_lut_blender', layer: 'color', get: () => DynamicMoodAndBiomeLUTBlender.getMetrics() },
-    { id: 'atmospheric_rim_perspective', layer: 'color', get: () => AtmosphericColorPerspectiveAndRimEngine.getMetrics() },
-    { id: 'emissive_neon_harmonizer', layer: 'color', get: () => EmissiveNeonAndBounceColorHarmonizer.getMetrics() },
+    ...FrontierWebGPUGraphics20Engines.map((eng) => ({
+      id: eng.id,
+      layer: 'graphics' as FounderRadarEntry['layer'],
+      get: () => eng.getMetrics(),
+    })),
     { id: 'zero_stutter_shader_cache', layer: 'anti-stutter', get: () => ZeroStutterAsyncPipelineAndShaderCache.getMetrics() },
     { id: 'gpu_culling_draw_merger', layer: 'anti-stutter', get: () => GPUDrivenCullingAndDrawCallMerger.getMetrics() },
     { id: 'zero_gc_typed_arena', layer: 'anti-stutter', get: () => ZeroGCObjectAndTypedArrayArena.getMetrics() },
@@ -555,17 +577,11 @@ function registerDefaultConnectedEngines(): void {
     { id: 'genre_deconstructor_search', layer: 'genre-parity', get: () => GenreDeconstructorAndSearchEngine.getMetrics() },
     { id: 'interactive_genre_coach', layer: 'genre-parity', get: () => InteractiveGenreCoachAndAutoBalancer.getMetrics() },
     { id: 'tactical_ai_living_society', layer: 'ai-camera-net', get: () => TacticalAIAndLivingSocietyCore.getMetrics() },
-    { id: 'cinema_camera_photo_studio', layer: 'ai-camera-net', get: () => CinemaCameraAndPhotoStudioDirector.getMetrics() },
-    { id: 'elastic_mesh_shard_director', layer: 'ai-camera-net', get: () => ElasticMeshNetcodeAndShardDirector.getMetrics() },
-    { id: 'cinema_foley_lipsync_voice', layer: 'audio-voice', get: () => CinemaFoleyAndLipSyncVoiceEngine.getMetrics() },
-    { id: 'raytraced_acoustics_score', layer: 'audio-voice', get: () => RaytracedAcousticsAndHollywoodScoreEngine.getMetrics() },
-    { id: 'motion_matching_core', layer: 'realism', get: () => MotionMatchingCore.getMetrics() },
     { id: 'photoreal_material_light_calibrator', layer: 'realism', get: () => PhotorealMaterialAndLightCalibrator.getMetrics() },
     { id: 'pro_football_chase_physics', layer: 'realism', get: () => ProFootballAndChasePhysics.getMetrics() },
     { id: 'aaa_benchmark_judge', layer: 'realism', get: () => AAABenchmarkJudge.getMetrics() },
     { id: 'virtual_nanite_meshlet', layer: 'capstone', get: () => VirtualNaniteMeshletEngine.getMetrics() },
     { id: 'neural_video_mocap_trainer', layer: 'capstone', get: () => NeuralVideoToMotionTrainer.getMetrics() },
-    { id: 'quantum_zero_lag_predictor', layer: 'capstone', get: () => QuantumZeroLagPredictor.getMetrics() },
     { id: 'titan_native_wasm_core', layer: 'capstone', get: () => TitanNativeWasmCore.getMetrics() },
     { id: 'selfplay_arena_trainer', layer: 'capstone', get: () => SelfPlayArenaTrainer.getMetrics() },
     { id: 'webgpu_pathtraced_gi', layer: 'capstone', get: () => WebGPUPathTracedGI.getMetrics() },
@@ -583,7 +599,6 @@ function registerDefaultConnectedEngines(): void {
     { id: 'micro_destruction_clash_solver', layer: 'pillar-3-4-5', get: () => MicroDestructionAndSurfaceWearEngine.getMetrics() },
     { id: 'spatial_influence_nemesis', layer: 'pillar-3-4-5', get: () => SpatialInfluenceAndNemesisEngine.getMetrics() },
     { id: 'studio_lighting_contact_lock', layer: 'pillar-3-4-5', get: () => StudioLightingAndContactShadowLock.getMetrics() },
-    { id: 'cinematic_camera_broadcast_hud', layer: 'pillar-3-4-5', get: () => CinematicCameraAndBroadcastHUDDirector.getMetrics() },
     { id: 'pretuned_genre_kernel_registry', layer: 'pillar-3-4-5', get: () => PreTunedGenreKernelRegistry.getMetrics() },
     { id: 'headless_bot_stress_sim', layer: 'pillar-3-4-5', get: () => HeadlessBotStressSimulator.getMetrics() },
     { id: 'vision_telemetry_critique_judge', layer: 'stage3-layer-f', get: () => VisionAndTelemetryCritiqueJudge.getMetrics() },
@@ -605,37 +620,7 @@ function registerDefaultConnectedEngines(): void {
     { id: 'predictive_reflex_core', layer: 'brain-7layer', get: () => PredictiveReflexCore.getMetrics() },
     { id: 'swarm_genetic_mesh', layer: 'brain-7layer', get: () => SwarmGeneticKnowledgeMesh.getMetrics() },
     { id: 'beyond_limit_studio_brain', layer: 'brain-7layer', get: () => BeyondLimitStudioBrain.getMetrics() },
-    { id: 'action_camera_director_ultra', layer: 'ai-camera-net', get: () => ActionCameraDirectorUltra.getMetrics() },
-    { id: 'creator_photo_studio', layer: 'ai-camera-net', get: () => CreatorPhotoStudioEngine.getMetrics() },
-    {
-      id: 'cinema_foley_procedural_sfx',
-      layer: 'audio-voice',
-      get: () => ({
-        id: 'cinema_foley_procedural_sfx',
-        name: 'CinemaFoleyAndProceduralSFXSynthesizer',
-        status: 'online',
-        lastActivityAt: Date.now(),
-        opsCount: 1,
-        detail: 'Road rumble, crossbar rattle & sonic shockwave synthesizer wired to ActionCameraDirectorUltra',
-      }),
-    },
     { id: 'titan_browser_runtime_governor', layer: 'anti-stutter', get: () => TitanBrowserRuntimeGovernor.getMetrics() },
-    { id: 'elastic_mesh_infinite', layer: 'ai-camera-net', get: () => ElasticMeshInfinite.getMetrics() },
-    { id: 'quantum_zero_lag_predictor_v2', layer: 'ai-camera-net', get: () => QuantumZeroLagPredictorV2.getMetrics() },
-    { id: 'global_cross_region_bridge', layer: 'ai-camera-net', get: () => GlobalCrossRegionBridge.getMetrics() },
-    {
-      id: 'shard_router_global',
-      layer: 'ai-camera-net',
-      get: () => ({
-        id: 'shard_router_global',
-        name: 'ShardRouter',
-        status: 'online',
-        lastActivityAt: Date.now(),
-        opsCount: 1,
-        detail: `Zero region lock (${ShardRouter.REGIONS.map((r) => r.code).join('/')}) · Global room allocator (1-1,000+)`,
-      }),
-    },
-    { id: 'ghost_sync_engine', layer: 'ai-camera-net', get: () => GhostSyncEngineService.getMetrics() },
     { id: 'app_bus', layer: 'app-bus', get: () => AppBus.getMetrics() },
     { id: 'feature_decomposer', layer: 'app-bus', get: () => FeatureDecomposer.getMetrics() },
     ...AnyBridge.getAllMetrics().map((m) => ({
@@ -708,7 +693,6 @@ function registerDefaultConnectedEngines(): void {
 
   registry.set('track_a_guarantees', () => ({ ...TrackAGuarantees.getMetrics(), layer: 'titan-os-shell', registeredAt: now }));
   registry.set('titan_os_unified_shell', () => ({ ...TitanOSUnifiedShell.getMetrics(), layer: 'titan-os-shell', registeredAt: now }));
-  registry.set('webrtc_shard_mesh', () => ({ ...WebRTCShardMesh.getMetrics(), layer: 'titan-os-shell', registeredAt: now }));
   registry.set('polyglot_linguistic_vault', () => ({ ...PolyglotLinguisticVault.getMetrics(), layer: 'titan-os-shell', registeredAt: now }));
   registry.set('swarm_cdn', () => ({ ...SwarmCDN.getMetrics(), layer: 'titan-os-shell', registeredAt: now }));
   registry.set('co_brain_chat_mesh', () => ({ ...CoBrainChatMesh.getMetrics(), layer: 'cobrain-mesh', registeredAt: now }));
@@ -719,8 +703,6 @@ function registerDefaultConnectedEngines(): void {
   registry.set('parallax_interior_shader', () => ({ ...ParallaxInteriorShader.getMetrics(), layer: 'sector-streaming', registeredAt: now }));
   registry.set('neural_pbr_shader_forge', () => ({ ...NeuralPBRShaderForge.getMetrics(), layer: 'sector-streaming', registeredAt: now }));
   registry.set('physics_driven_motion_matching', () => ({ ...PhysicsDrivenMotionMatching.getMetrics(), layer: 'sector-streaming', registeredAt: now }));
-  registry.set('dynamic_zone_mesh', () => ({ ...DynamicZoneMesh.getMetrics(), layer: 'sector-streaming', registeredAt: now }));
-  registry.set('tree_mesh_relay', () => ({ ...TreeMeshRelay.getMetrics(), layer: 'sector-streaming', registeredAt: now }));
   registry.set('cc0_photogrammetry_vault', () => ({ ...CC0PhotogrammetryVault.getMetrics(), layer: 'aaa-content-export', registeredAt: now }));
   registry.set('open_mocap_bank', () => ({ ...OpenMoCapBank.getMetrics(), layer: 'aaa-content-export', registeredAt: now }));
   registry.set('neural_retargeter', () => ({ ...NeuralRetargeter.getMetrics(), layer: 'aaa-content-export', registeredAt: now }));
@@ -751,26 +733,46 @@ function registerDefaultConnectedEngines(): void {
   for (const eng of BinaryAstCompilerAndGuards) {
     registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'binary-ast-compiler', registeredAt: now }));
   }
-  for (const eng of GlobalDigitalTwin18Engines) {
-    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'global-digital-twin-18', registeredAt: now }));
+  for (const eng of FrontierWorld40Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'frontier-world-40', registeredAt: now }));
   }
-  for (const eng of MicroDetail11Engines) {
-    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'micro-detail-11', registeredAt: now }));
-  }
-  for (const eng of LivingCityHeist6Engines) {
-    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'living-city-heist-6', registeredAt: now }));
-  }
-  for (const eng of AnatomyTailoringHair15Engines) {
-    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'anatomy-tailoring-hair-15', registeredAt: now }));
+  for (const eng of CharacterRealism45Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'character-realism-45', registeredAt: now }));
   }
   for (const eng of OpticalMicroReality13Engines) {
     registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'optical-micro-reality-13', registeredAt: now }));
   }
-  for (const eng of CinemaPhysicsControls16Engines) {
-    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'cinema-physics-controls-16', registeredAt: now }));
+  for (const eng of UniversalPhysicsGameplay38Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'universal-physics-gameplay-38', registeredAt: now }));
   }
-  for (const eng of CinemaAudioDsp12Engines) {
-    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'cinema-audio-dsp-12', registeredAt: now }));
+  for (const eng of CinemaColorAudio40Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'cinema-color-audio-40', registeredAt: now }));
+  }
+  for (const eng of CameraMotionControls30Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'camera-motion-controls-30', registeredAt: now }));
+  }
+  for (const eng of MicroRealismPolish36Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'micro-realism-polish-36', registeredAt: now }));
+  }
+  for (const eng of TopicZeroTypoNetcodeSecurity34Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'topic-zerotypo-netcode-security-34', registeredAt: now }));
+  }
+  for (const eng of ViralCoOpUX8Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'viral-coop-ux-8', registeredAt: now }));
+  }
+  for (const eng of NeuralSymbolicGameDirector12Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'neural-symbolic-director-12', registeredAt: now }));
+  }
+  for (const eng of AIMultiModelAssetHub40Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'ai-multimodel-asset-hub-40', registeredAt: now }));
+  }
+  registry.set(EndlockNativeEngineBridge.id, () => ({
+    ...EndlockNativeEngineBridge.getMetrics(),
+    layer: 'native-engine-bridge',
+    registeredAt: now,
+  }));
+  for (const eng of LivingSandboxAndModStudio40Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'living-sandbox-mod-studio-40', registeredAt: now }));
   }
   for (const eng of ViralPlatformHud3Engines) {
     registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'viral-platform-hud-3', registeredAt: now }));
@@ -786,6 +788,9 @@ function registerDefaultConnectedEngines(): void {
   }
   for (const eng of ZeroLagAntiFreezeEngines) {
     registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'zero-lag-anti-freeze', registeredAt: now }));
+  }
+  for (const eng of FrontierWebGPUGraphics20Engines) {
+    registry.set(eng.id, () => ({ ...eng.getMetrics(), layer: 'frontier-webgpu-graphics-20', registeredAt: now }));
   }
   registry.set(NexusHyperBrainOrchestrator.id, () => ({
     ...NexusHyperBrainOrchestrator.getMetrics(),
@@ -1907,6 +1912,22 @@ export const FounderRadarPrivate = {
     thirtyTwoCartridgeParallelASTHydrator: ThirtyTwoCartridgeParallelASTHydrator,
     universalBYOKAndLocalOllamaBridge: UniversalBYOKAndLocalOllamaBridge,
   },
+  frontierWebGPUGraphics20: {
+    engines: FrontierWebGPUGraphics20Engines,
+    unrealCloudPixelStreamReceiver: UnrealCloudPixelStreamReceiver,
+  },
+  characterRealism45: CharacterRealism45Engines,
+  frontierWorld40: FrontierWorld40Engines,
+  universalPhysicsGameplay38: UniversalPhysicsGameplay38Engines,
+  cinemaColorAudio40: CinemaColorAudio40Engines,
+  cameraMotionControls30: CameraMotionControls30Engines,
+  microRealismPolish36: MicroRealismPolish36Engines,
+  topicZeroTypoNetcodeSecurity34: TopicZeroTypoNetcodeSecurity34Engines,
+  viralCoOpUX8: ViralCoOpUX8Engines,
+  neuralSymbolicGameDirector12: NeuralSymbolicGameDirector12Engines,
+  aiMultiModelAssetHub40: AIMultiModelAssetHub40Engines,
+  nativeEngineBridge: EndlockNativeEngineBridge,
+  livingSandboxAndModStudio40: LivingSandboxAndModStudio40Engines,
 };
 
 export interface RegisteredEngineManifestItem {
