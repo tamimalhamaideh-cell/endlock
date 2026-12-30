@@ -925,12 +925,18 @@ function compileSingleModule(filePath: StudioVfsPath, source: string): string {
 
   const out = Babel.transform(source, {
     filename: filePath,
-    presets: ['react', 'typescript'],
+    presets: [['react', { runtime: 'classic' }], 'typescript'],
     plugins: ['transform-modules-commonjs'],
   });
   const code = String(out.code || '');
   const rewritten = code.replace(/require\((['"])([^'"]+)\1\)/g, (_m, q, spec) => {
-    if (spec === 'react') return `require('react')`;
+    if (
+      spec === 'react' ||
+      spec === 'react/jsx-runtime' ||
+      spec === 'react/jsx-dev-runtime'
+    ) {
+      return `require('${spec}')`;
+    }
     const norm = normalizeModulePath(spec, filePath);
     return `require(${q}${norm}${q})`;
   });
@@ -1093,7 +1099,31 @@ export function compileVfsToSrcDoc(
   <script>
     (function(){
       var __MODULES__ = ${serializedModules};
-      var __CACHE__ = { react: window.React };
+      var __R__ = window.React;
+      function __jsxShim__(type, props, key) {
+        var nextProps = props ? Object.assign({}, props) : {};
+        if (key !== undefined) nextProps.key = key;
+        var children = nextProps.children;
+        delete nextProps.children;
+        if (Array.isArray(children)) {
+          return __R__.createElement.apply(__R__, [type, nextProps].concat(children));
+        }
+        if (children !== undefined) {
+          return __R__.createElement(type, nextProps, children);
+        }
+        return __R__.createElement(type, nextProps);
+      }
+      var __JSX_RUNTIME__ = {
+        jsx: __jsxShim__,
+        jsxs: __jsxShim__,
+        jsxDEV: __jsxShim__,
+        Fragment: __R__.Fragment,
+      };
+      var __CACHE__ = {
+        react: __R__,
+        'react/jsx-runtime': __JSX_RUNTIME__,
+        'react/jsx-dev-runtime': __JSX_RUNTIME__,
+      };
       function req(id) {
         if (__CACHE__[id]) return __CACHE__[id];
         var src = __MODULES__[id] || __MODULES__['src/' + id];

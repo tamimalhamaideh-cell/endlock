@@ -9,32 +9,56 @@ import type { AppBlueprintGraph, PartialBrainDelta } from './appArchitectBrain';
 
 export const OPENROUTER_FREE_MODELS = [
   {
-    id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
-    label: 'Nemotron 3 Ultra 550B (:free)',
+    id: 'openrouter/free',
+    label: 'OpenRouter Auto Free',
   },
   {
-    id: 'z-ai/glm-5.3:free',
-    label: 'GLM 5.3 (:free)',
+    id: 'meta-llama/llama-3.3-70b-instruct:free',
+    label: 'Llama 3.3 70B (:free)',
   },
   {
-    id: 'qwen/qwen-2.5-coder-32b-instruct:free',
-    label: 'Qwen 2.5 Coder 32B (:free)',
+    id: 'google/gemini-2.0-flash-exp:free',
+    label: 'Gemini 2.0 Flash (:free)',
   },
 ] as const;
 
 export type OpenRouterFreeModelId = (typeof OPENROUTER_FREE_MODELS)[number]['id'];
 
-const PKCE_VERIFIER_STORAGE_KEY = 'endlock_openrouter_pkce_verifier';
+const PKCE_VERIFIER_KEY = 'openrouter_code_verifier';
+const LEGACY_PKCE_VERIFIER_KEY = 'endlock_openrouter_pkce_verifier';
+const OPENROUTER_API_KEY_STORAGE = 'endlock_openrouter_key';
 const MODEL_PREF_KEY = 'endlock_openrouter_free_model';
 const OPENROUTER_ORIGIN = 'https://openrouter.ai';
 
-// Hold user-issued PKCE OAuth session token strictly in memory (never rendered or persisted)
 let inMemoryUserOpenRouterKey: string | null = null;
 
 export interface OpenRouterLoginLaunchResult {
   redirected: boolean;
   blocked: boolean;
   authUrl: string;
+}
+
+function getStoredOpenRouterKey(): string | null {
+  if (inMemoryUserOpenRouterKey) return inMemoryUserOpenRouterKey;
+  try {
+    const saved = localStorage.getItem(OPENROUTER_API_KEY_STORAGE);
+    if (saved && saved.trim().length > 8) {
+      inMemoryUserOpenRouterKey = saved.trim();
+      return inMemoryUserOpenRouterKey;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function saveOpenRouterKey(key: string): void {
+  inMemoryUserOpenRouterKey = key;
+  try {
+    localStorage.setItem(OPENROUTER_API_KEY_STORAGE, key);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -56,7 +80,12 @@ async function generatePkcePair(): Promise<{ verifier: string; challenge: string
 
 function savePkceVerifier(verifier: string): void {
   try {
-    localStorage.setItem(PKCE_VERIFIER_STORAGE_KEY, verifier);
+    localStorage.setItem(PKCE_VERIFIER_KEY, verifier);
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+  try {
+    sessionStorage.setItem(PKCE_VERIFIER_KEY, verifier);
   } catch {
     // ignore storage quota / privacy mode errors
   }
@@ -64,22 +93,29 @@ function savePkceVerifier(verifier: string): void {
 
 function consumePkceVerifier(): string {
   let verifier = '';
-  try {
-    verifier = localStorage.getItem(PKCE_VERIFIER_STORAGE_KEY) || '';
-    localStorage.removeItem(PKCE_VERIFIER_STORAGE_KEY);
-  } catch {
-    verifier = '';
-  }
-  if (!verifier) {
-    try {
-      verifier = sessionStorage.getItem(PKCE_VERIFIER_STORAGE_KEY) || '';
-      sessionStorage.removeItem(PKCE_VERIFIER_STORAGE_KEY);
-    } catch {
-      verifier = '';
+  const keys = [PKCE_VERIFIER_KEY, LEGACY_PKCE_VERIFIER_KEY];
+  for (const k of keys) {
+    if (!verifier) {
+      try {
+        verifier = localStorage.getItem(k) || '';
+      } catch {
+        // ignore
+      }
     }
-  } else {
+    if (!verifier) {
+      try {
+        verifier = sessionStorage.getItem(k) || '';
+      } catch {
+        // ignore
+      }
+    }
     try {
-      sessionStorage.removeItem(PKCE_VERIFIER_STORAGE_KEY);
+      localStorage.removeItem(k);
+    } catch {
+      // ignore
+    }
+    try {
+      sessionStorage.removeItem(k);
     } catch {
       // ignore
     }
@@ -113,18 +149,21 @@ export function setSelectedFreeModel(modelId: OpenRouterFreeModelId): void {
 }
 
 export function isOpenRouterConnected(): boolean {
-  return Boolean(inMemoryUserOpenRouterKey);
+  return Boolean(getStoredOpenRouterKey());
 }
 
 export function disconnectOpenRouter(): void {
   inMemoryUserOpenRouterKey = null;
   try {
-    localStorage.removeItem(PKCE_VERIFIER_STORAGE_KEY);
+    localStorage.removeItem(OPENROUTER_API_KEY_STORAGE);
+    localStorage.removeItem(PKCE_VERIFIER_KEY);
+    localStorage.removeItem(LEGACY_PKCE_VERIFIER_KEY);
   } catch {
     // ignore
   }
   try {
-    sessionStorage.removeItem(PKCE_VERIFIER_STORAGE_KEY);
+    sessionStorage.removeItem(PKCE_VERIFIER_KEY);
+    sessionStorage.removeItem(LEGACY_PKCE_VERIFIER_KEY);
   } catch {
     // ignore
   }
@@ -184,7 +223,7 @@ export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: bool
   }
 
   if (!verifier) {
-    return { connected: false, error: 'Missing PKCE code_verifier for OpenRouter sign-in.' };
+    return { connected: false, error: 'Missing openrouter_code_verifier for sign-in.' };
   }
 
   try {
@@ -200,12 +239,12 @@ export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: bool
     if (!res.ok) {
       return { connected: false, error: `OpenRouter sign-in failed (${res.status}).` };
     }
-    const payload = (await res.json()) as { key?: string };
-    if (payload && typeof payload.key === 'string' && payload.key.length > 8) {
-      inMemoryUserOpenRouterKey = payload.key;
+    const data = (await res.json()) as { key?: string };
+    if (data && typeof data.key === 'string' && data.key.length > 8) {
+      saveOpenRouterKey(data.key);
       return { connected: true, error: null };
     }
-    return { connected: false, error: 'OpenRouter did not return a session token.' };
+    return { connected: false, error: 'OpenRouter did not return a session key.' };
   } catch (err) {
     return {
       connected: false,
@@ -224,7 +263,8 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
   usedRemoteAi: boolean;
   fallbackReason: string | null;
 }> {
-  if (!inMemoryUserOpenRouterKey) {
+  const apiKey = getStoredOpenRouterKey();
+  if (!apiKey) {
     return {
       delta: null,
       usedModel: 'local-12-layer-brain',
@@ -258,14 +298,13 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
   for (const modelId of orderedModels) {
     try {
       const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 9000);
-      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      const timer = globalThis.setTimeout(() => controller.abort(), 9000);
+      const response = await fetch(`${OPENROUTER_ORIGIN}/api/v1/chat/completions`, {
         method: 'POST',
         signal: controller.signal,
         headers: {
+          Authorization: 'Bearer ' + apiKey,
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${inMemoryUserOpenRouterKey}`,
-          'X-Title': 'Endlock Studio',
         },
         body: JSON.stringify({
           model: modelId,
@@ -280,7 +319,7 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
           ],
         }),
       });
-      window.clearTimeout(timer);
+      globalThis.clearTimeout(timer);
 
       if (!response.ok) continue;
       const data = (await response.json()) as {
@@ -298,7 +337,7 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
         fallbackReason: null,
       };
     } catch {
-      // Try next :free model in waterfall before falling back to local 12-layer engine
+      // Try next free model in waterfall before falling back to local 12-layer engine
     }
   }
 
