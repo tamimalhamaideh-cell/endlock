@@ -1,12 +1,14 @@
 /**
  * appArchitectBrain.ts — Endlock Studio
- * 12-Layer Universal 4-Primitive App Brain (< 5ms execution)
- * Synthesizes any Arabic or English prompt into typed Entities, Views, Workflows (15% VAT / 2.5% Zakat / Stock),
- * Dual Roles (Customer View + Owner/Admin Dashboard), Neon/Supabase schema.sql, and Iterative Follow-Up Edits.
+ * Globally Neutral 12-Layer Universal 4-Primitive App Brain (< 5ms execution)
+ * Synthesizes any prompt in 11 languages into typed Entities, Views, Workflows,
+ * Dual Roles (Customer View + Owner Admin Dashboard), Neon/Supabase schema.sql,
+ * Deterministic 6-char Seed-to-App, Locked Section Remix, and Surprise Me ideas.
  */
 
 import { type StudioLangCode } from './i18nEngine';
 import {
+  GOLDEN_BUILDS_CATALOG,
   getGoldenBlueprintById,
   matchTopGoldenBuilds,
   type GoldenBookingSlot,
@@ -14,9 +16,13 @@ import {
   type GoldenEntityItem,
   type GoldenKanbanCard,
   type GoldenOrderRecord,
+  type StudioCurrencyCode,
   type UniversalViewId,
 } from './goldenBuildsCatalog';
-import { type ExecutiveThemeId } from './themeEngine';
+import { EXECUTIVE_THEME_LIST, type ExecutiveThemeId } from './themeEngine';
+
+export const STUDIO_SECTION_IDS = ['navbar', 'hero', 'catalog', 'checkout', 'ownerDashboard'] as const;
+export type StudioSectionId = (typeof STUDIO_SECTION_IDS)[number];
 
 export interface VisualElementOverride {
   text?: string;
@@ -27,13 +33,14 @@ export interface VisualElementOverride {
 
 export interface AppBlueprintGraph {
   id: string;
+  seed: string;
   blueprintId: string;
   prompt: string;
   brandEn: string;
   brandAr: string;
   subtitleEn: string;
   subtitleAr: string;
-  currency: 'SAR' | 'USD';
+  currency: StudioCurrencyCode;
   lang: StudioLangCode;
   themeId: ExecutiveThemeId;
   buttonAccentOverride?: '#D97706' | '#047857' | '#0891B2' | null;
@@ -61,6 +68,7 @@ export interface AppBlueprintGraph {
     bookings: GoldenBookingSlot[];
   };
   visualOverrides?: Record<string, VisualElementOverride>;
+  lockedSections?: StudioSectionId[];
   appliedEdits: string[];
   goldenMatches: string[];
   brainMs: number;
@@ -73,13 +81,180 @@ export interface PartialBrainDelta {
   brandAr?: string;
   subtitleEn?: string;
   subtitleAr?: string;
-  currency?: 'SAR' | 'USD';
+  currency?: StudioCurrencyCode;
   primaryView?: UniversalViewId;
   addViews?: UniversalViewId[];
   workflows?: Partial<AppBlueprintGraph['workflows']>;
   themeId?: ExecutiveThemeId;
   buttonAccentOverride?: '#D97706' | '#047857' | '#0891B2' | null;
   extraItem?: Partial<GoldenEntityItem>;
+}
+
+const SEED_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function hashString32(input: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+export function normalizeSeedCode(raw: string): string {
+  const clean = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!clean) return 'END7X9';
+  const stripped = clean.startsWith('END') && clean.length >= 6 ? clean.slice(3, 6) : clean.slice(0, 6);
+  if (stripped.length === 3) return `END-${stripped}`;
+  return `END-${stripped.slice(0, 3)}`;
+}
+
+export function computeAppSeed(params: {
+  blueprintId: string;
+  themeId: ExecutiveThemeId;
+  primaryView: UniversalViewId;
+  currency: StudioCurrencyCode;
+  prompt?: string;
+}): string {
+  const bpIdx = Math.max(0, GOLDEN_BUILDS_CATALOG.findIndex((b) => b.id === params.blueprintId)) % SEED_ALPHABET.length;
+  const thIdx = Math.max(0, EXECUTIVE_THEME_LIST.findIndex((t) => t.id === params.themeId)) % SEED_ALPHABET.length;
+  const h = hashString32(`${params.blueprintId}|${params.themeId}|${params.primaryView}|${params.currency}|${(params.prompt || '').trim().toLowerCase()}`);
+  const c0 = SEED_ALPHABET[bpIdx];
+  const c1 = SEED_ALPHABET[thIdx];
+  const c2 = SEED_ALPHABET[h % SEED_ALPHABET.length];
+  return `END-${c0}${c1}${c2}`;
+}
+
+export function generateRandomSeed(): string {
+  const a = SEED_ALPHABET[Math.floor(Math.random() * SEED_ALPHABET.length)];
+  const b = SEED_ALPHABET[Math.floor(Math.random() * SEED_ALPHABET.length)];
+  const c = SEED_ALPHABET[Math.floor(Math.random() * SEED_ALPHABET.length)];
+  return `END-${a}${b}${c}`;
+}
+
+/** Deterministic Seed-to-App: any 6-char seed (e.g. END-7X9) reproduces the exact same global app */
+export function synthesizeFromSeed(rawSeed: string, lang: StudioLangCode): AppBlueprintGraph {
+  const seed = normalizeSeedCode(rawSeed);
+  const chars = seed.replace('END-', '');
+  const i0 = Math.max(0, SEED_ALPHABET.indexOf(chars[0] || 'A'));
+  const i1 = Math.max(0, SEED_ALPHABET.indexOf(chars[1] || '2'));
+  const i2 = Math.max(0, SEED_ALPHABET.indexOf(chars[2] || '9'));
+
+  const bp = GOLDEN_BUILDS_CATALOG[i0 % GOLDEN_BUILDS_CATALOG.length];
+  const theme = EXECUTIVE_THEME_LIST[i1 % EXECUTIVE_THEME_LIST.length];
+  const primaryView = bp.views[i2 % bp.views.length] || bp.primaryView;
+  const accentChoices: Array<'#D97706' | '#047857' | '#0891B2' | null> = [null, '#0891B2', '#047857', '#D97706'];
+  const accentOverride = accentChoices[hashString32(seed) % accentChoices.length];
+
+  const graph = synthesizeAppGraph({
+    prompt: `${bp.brandEn} (${seed})`,
+    lang,
+    themeId: theme.id,
+    viewMode: 'customer',
+    goldenBlueprintId: bp.id,
+  });
+
+  return {
+    ...graph,
+    seed,
+    views: { ...graph.views, primary: primaryView },
+    buttonAccentOverride: accentOverride,
+    appliedEdits: [`Loaded Seed ${seed}`],
+  };
+}
+
+/** Autonomous "Surprise Me" global commercial app generator */
+export function generateSurprisePrompt(lang: StudioLangCode): { prompt: string; blueprintId: string; seed: string } {
+  const ideas: Array<{ blueprintId: string; prompts: Partial<Record<StudioLangCode, string>> & { en: string; ar: string } }> = [
+    {
+      blueprintId: 'specialty_cafe_qr',
+      prompts: {
+        en: 'Independent Specialty Matcha & Espresso Bar with QR table ordering, loyalty stamps, and live kitchen Kanban',
+        ar: 'مقهى ماتشا وإسبريسو مختص مع منيو QR للطاولات ونظام نقاط ولاء ولوحة تحضير كانبان',
+        fr: 'Bar à Matcha & Espresso avec menu QR à table, carte de fidélité et suivi cuisine Kanban',
+        es: 'Barra de Matcha y Espresso con menú QR en mesa, sello de lealtad y tablero Kanban',
+        de: 'Matcha- & Espresso-Bar mit QR-Tischmenü, Treuepunkten und Live-Küchen-Kanban',
+        tr: 'QR masa menülü, sadakat puanlı ve mutfak Kanban panolu Matcha & Espresso bar',
+        ur: 'QR ٹیبل مینو، لائلٹی پوائنٹس اور کچن کانبان کے ساتھ میچا اور ایسپریسو بار',
+        ru: 'Матча и эспрессо-бар с QR-меню на столиках, бонусной картой и канбаном кухни',
+        zh: '含桌边 QR 点单、集点会员与厨房看板的精品抹茶咖啡馆',
+        ja: 'QRテーブル注文・スタンプカード・キッチンカンバン付き抹茶＆エスプレッソバー',
+        hi: 'QR टेबल मेनू, लॉयल्टी स्टैम्प्स और किचन कानबान वाला माचा और एस्प्रेसो बार',
+      },
+    },
+    {
+      blueprintId: 'wellness_clinic_booking',
+      prompts: {
+        en: 'Boutique Recovery & Sleep Wellness Studio with instant appointment booking, guest passes, and owner analytics',
+        ar: 'استوديو استشفاء وعافية حديث مع حجز مواعيد فوري وباقات ضيوف ولوحة تحليلات للمالك',
+        fr: 'Studio de récupération et bien-être avec réservation instantanée et analytics propriétaire',
+        es: 'Estudio boutique de bienestar con reservas instantáneas y panel de ingresos',
+        de: 'Boutique-Wellness-Studio mit Sofortbuchung, Gästepässen und Owner-Analytics',
+        tr: 'Anlık randevu ve sahip analiz paneline sahip butik sağlık ve dinlenme stüdyosu',
+        ur: 'فوری اپائنٹمنٹ بکنگ اور اونر اینالیٹکس کے ساتھ ویلنیس اور ریکوری اسٹوڈیو',
+        ru: 'Бутик-студия восстановления и сна с мгновенной записью и аналитикой владельца',
+        zh: '配备即时预约、体验卡和店主数据分析的精品康养工作室',
+        ja: '即時予約・ゲストパス・オーナー分析付きブティックウェルネススタジオ',
+        hi: 'तुरंत अपॉइंटमेंट बुकिंग और ओनर एनालिटिक्स वाला वेलनेस स्टूडियो',
+      },
+    },
+    {
+      blueprintId: 'kanban_saas_crm',
+      prompts: {
+        en: 'Indie Creator Sponsorship CRM with Kanban deal pipeline, invoice tracker, and instant revenue charts',
+        ar: 'نظام CRM لصناع المحتوى مع لوحة كانبان للصفقات وتتبع الفواتير ورسوم الإيرادات',
+        fr: 'CRM pour créateurs avec pipeline Kanban, suivi des factures et graphiques de revenus',
+        es: 'CRM para creadores con pipeline Kanban, control de facturas y métricas de ingresos',
+        de: 'Creator-Sponsoring-CRM mit Kanban-Pipeline, Rechnungs-Tracker und Umsatz-Charts',
+        tr: 'Kanban anlaşma hattı, fatura takibi ve gelir grafikli içerik üretici CRM',
+        ur: 'کانبان ڈیل پائپ لائن اور انوائس ٹریکر کے ساتھ کریئیٹر CRM',
+        ru: 'CRM для авторов с канбан-воронкой сделок, учётом счетов и графиками выручки',
+        zh: '面向创作者的赞助 CRM：看板商机、发票追踪与营收图表',
+        ja: 'クリエイター向けスポンサーCRM（カンバン案件管理・請求管理・売上グラフ）',
+        hi: 'कानबान डील पाइपलाइन और इनवॉइस ट्रैकर वाला क्रिएटर स्पॉन्सरशिप CRM',
+      },
+    },
+    {
+      blueprintId: 'global_commerce_store',
+      prompts: {
+        en: 'Direct-to-Consumer Ceramic & Desk Goods Shop with guest checkout, multi-currency pricing, and low-stock alerts',
+        ar: 'متجر أدوات مكتب وسيراميك مباشر للعملاء مع شراء سريع كضيف وأسعار بعملات متعددة وتنبيهات المخزون',
+        fr: 'Boutique céramique et accessoires bureau avec paiement invité, multi-devises et alertes stock',
+        es: 'Tienda de cerámica y escritorio con pago como invitado, multidivisa y alertas de stock',
+        de: 'Keramik- & Schreibtisch-Shop mit Gast-Checkout, Multi-Währung und Bestandsalarmen',
+        tr: 'Misafir ödemeli, çoklu para birimli ve stok uyarılı seramik ve masa aksesuar mağazası',
+        ur: 'گیسٹ چیک آؤٹ، ملٹی کرنسی اور اسٹاک الرٹس کے ساتھ سیرامک اور ڈیسک اسٹور',
+        ru: 'Магазин керамики и аксессуаров с гостевым оформлением, мультивалютностью и контролем остатков',
+        zh: '支持游客结账、多币种定价和低库存提醒的原创器物桌面商城',
+        ja: 'ゲスト購入・多通貨・在庫アラート対応のクラフト雑貨＆デスクストア',
+        hi: 'गेस्ट चेकआउट, मल्टी-करेंसी और स्टॉक अलर्ट वाला सिरेमिक व डेस्क स्टोर',
+      },
+    },
+    {
+      blueprintId: 'academy_lms_flashcards',
+      prompts: {
+        en: 'Micro-Cohort Design School with interactive flashcards wizard, live schedule, and student mastery metrics',
+        ar: 'مدرسة تصميم مصغرة مع معالج بطاقات مراجعة تفاعلي وجدول مباشر وقياس إتقان الطلاب',
+        fr: 'École de design en micro-cohortes avec fiches interactives et suivi de progression',
+        es: 'Escuela de diseño con tarjetas interactivas, horario en vivo y progreso por alumno',
+        de: 'Design-Schule in Kleingruppen mit interaktiven Lernkarten und Fortschritts-Charts',
+        tr: 'Etkileşimli bilgi kartları ve öğrenci gelişim takibi olan tasarım akademisi',
+        ur: 'انٹرایکٹو فلیش کارڈز اور ماسٹری ٹریکنگ کے ساتھ ڈیزائن اکیڈمی',
+        ru: 'Дизайн-школа с интерактивными карточками, расписанием и аналитикой прогресса',
+        zh: '带互动闪卡向导、直播课表与学习掌握度分析的设计小班学院',
+        ja: 'インタラクティブ単語帳と習熟度分析を備えたデザイン学習アカデミー',
+        hi: 'इंटरएक्टिव फ्लैशकार्ड विज़ार्ड और प्रोग्रेस ट्रैकर वाला डिज़ाइन स्कूल',
+      },
+    },
+  ];
+
+  const pick = ideas[Math.floor(Math.random() * ideas.length)];
+  const prompt = pick.prompts[lang] || pick.prompts.en;
+  return {
+    prompt,
+    blueprintId: pick.blueprintId,
+    seed: generateRandomSeed(),
+  };
 }
 
 /** Layer 8: Deterministic Neon / Supabase PostgreSQL schema generator */
@@ -90,7 +265,7 @@ export function generateNeonSupabaseSql(graph: Pick<AppBlueprintGraph, 'id' | 'b
     .slice(0, 32);
 
   return `-- Neon / Supabase PostgreSQL Schema for ${graph.brandEn}
--- Generated by Endlock Studio 12-Layer Architect Brain (${graph.currency})
+-- Generated by Endlock Studio 12-Layer Global Architect Brain (${graph.currency})
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
 CREATE TABLE IF NOT EXISTS ${safeSlug}_items (
@@ -110,7 +285,7 @@ CREATE TABLE IF NOT EXISTS ${safeSlug}_orders (
   customer_name TEXT NOT NULL,
   item_title TEXT NOT NULL,
   subtotal NUMERIC(12, 2) NOT NULL,
-  vat_15 NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  tax_amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
   total NUMERIC(12, 2) NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('Paid', 'Preparing', 'Delivered')),
   order_date DATE NOT NULL DEFAULT CURRENT_DATE,
@@ -149,6 +324,19 @@ CREATE INDEX IF NOT EXISTS idx_${safeSlug}_kanban_col ON ${safeSlug}_kanban_card
 `;
 }
 
+function detectRequestedCurrency(lower: string, fallback: StudioCurrencyCode): StudioCurrencyCode {
+  if (/\beur\b|€|euro|يورو/.test(lower)) return 'EUR';
+  if (/\bgbp\b|£|pound|جنيه/.test(lower)) return 'GBP';
+  if (/\baed\b|dirham|درهم/.test(lower)) return 'AED';
+  if (/\btry\b|₺|lira|ليرة/.test(lower)) return 'TRY';
+  if (/\bjpy\b|¥|yen|円/.test(lower)) return 'JPY';
+  if (/\bcny\b|\brmb\b|yuan|元|人民币/.test(lower)) return 'CNY';
+  if (/\binr\b|₹|rupee|रुप/.test(lower)) return 'INR';
+  if (/\bsar\b|ريال|ر\.س|riyadh|jeddah|diriyah|kafd|zatca|zakat|mada|tabby|الرياض|جدة|السعودية|مدى|زكاة/.test(lower)) return 'SAR';
+  if (/\busd\b|\$|dollar|دولار/.test(lower)) return 'USD';
+  return fallback;
+}
+
 function detectRequestedViews(lower: string, base: GoldenBuildBlueprint): { enabled: UniversalViewId[]; primary: UniversalViewId } {
   const ordered: UniversalViewId[] = [...base.views];
   let primary: UniversalViewId = base.primaryView;
@@ -159,7 +347,7 @@ function detectRequestedViews(lower: string, base: GoldenBuildBlueprint): { enab
   };
 
   if (/kanban|كانبان|لوحة مهام|board/.test(lower)) ensureView('kanban', true);
-  if (/chart|analytics|dashboard|رسوم|تقارير|إحصاء|zakat|زكاة|vat/.test(lower)) ensureView('charts', /chart|analytics|zakat|زكاة/.test(lower));
+  if (/chart|analytics|dashboard|رسوم|تقارير|إحصاء|zakat|زكاة|vat|tax|ضريب/.test(lower)) ensureView('charts', /chart|analytics|zakat|زكاة/.test(lower));
   if (/calendar|booking|slot|appointment|جدول|مواعيد|عيادة|شاليه/.test(lower)) ensureView('calendar', /calendar|booking|slot|مواعيد/.test(lower));
   if (/table|ledger|spreadsheet|docket|جدول بيانات|قضايا/.test(lower)) ensureView('table', /table|ledger|docket|قضايا/.test(lower));
   if (/wizard|flashcard|step|onboarding|معالج|بطاقات/.test(lower)) ensureView('wizard', /wizard|flashcard|بطاقات/.test(lower));
@@ -174,8 +362,7 @@ function extractCustomBrandFromPrompt(prompt: string, bp: GoldenBuildBlueprint):
     return { brandEn: bp.brandEn, brandAr: bp.brandAr };
   }
   const hasArabic = /[\u0600-\u06FF]/.test(trimmed);
-  // If the prompt looks like an imperative command ("make buttons gold", "add a kanban board"), keep domain brand
-  if (/^(make|add|change|translate|switch|turn|set|اجعل|أضف|ترجم|حول|غير)\b/i.test(trimmed)) {
+  if (/^(make|add|change|translate|switch|turn|set|build|create|design|اجعل|أضف|ترجم|حول|غير|ابني|اصنع|صمم)\b/i.test(trimmed)) {
     return { brandEn: bp.brandEn, brandAr: bp.brandAr };
   }
   if (trimmed.length <= 44) {
@@ -186,13 +373,14 @@ function extractCustomBrandFromPrompt(prompt: string, bp: GoldenBuildBlueprint):
   return { brandEn: bp.brandEn, brandAr: bp.brandAr };
 }
 
-/** Layers 1–12: Synthesize a full 4-Primitive AppBlueprintGraph from scratch */
+/** Layers 1–12: Synthesize a full globally neutral 4-Primitive AppBlueprintGraph from scratch */
 export function synthesizeAppGraph(params: {
   prompt: string;
   lang?: StudioLangCode;
   themeId?: ExecutiveThemeId;
   viewMode?: 'customer' | 'owner';
   goldenBlueprintId?: string;
+  seed?: string;
 }): AppBlueprintGraph {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const rawPrompt = String(params.prompt || '').trim();
@@ -206,22 +394,18 @@ export function synthesizeAppGraph(params: {
   const topMatches = matchTopGoldenBuilds(rawPrompt, 2);
   const bp = params.goldenBlueprintId ? getGoldenBlueprintById(params.goldenBlueprintId) : topMatches[0];
 
-  // Layer 3 & 4: Typed Entity Extraction & Currency/Status Inference
-  const currency: 'SAR' | 'USD' = /\busd\b|\$|دولار/.test(lower)
-    ? 'USD'
-    : /\bsar\b|ريال|ر\.س|riyadh|jeddah|diriyah|kafd|zatca|zakat|mada|tabby|الرياض|جدة|مدى|زكاة/.test(lower)
-      ? 'SAR'
-      : bp.currency;
+  // Layer 3 & 4: Typed Entity Extraction & Global Multi-Currency Inference (USD default)
+  const currency = detectRequestedCurrency(lower, bp.currency);
 
-  // Layer 5: Multi-View Selection (Storefront / Table / Kanban / Charts / Calendar / Wizard)
+  // Layer 5: Multi-View Selection
   const views = detectRequestedViews(lower, bp);
 
-  // Layer 6: Deterministic Workflows (15% VAT / 2.5% Zakat / Stock / ZATCA QR)
+  // Layer 6: Optional Tax / Regional Workflows (neutral OFF by default unless user requests them)
   const workflows = {
     stockDeduction: bp.workflows.stockDeduction,
     vat15: /\bvat\b|15%|ضريبة|فوترة|zatca/.test(lower) ? true : bp.workflows.vat15,
     zakat25: /zakat|2\.5%|زكاة/.test(lower) ? true : bp.workflows.zakat25,
-    zatcaQr: /zatca|qr|باركود|هيئة الزكاة/.test(lower) ? true : bp.workflows.zatcaQr,
+    zatcaQr: /zatca|هيئة الزكاة/.test(lower) ? true : bp.workflows.zatcaQr,
   };
 
   // Layer 7: Dual Roles + Brand Synthesis
@@ -235,8 +419,19 @@ export function synthesizeAppGraph(params: {
   const buttonAccentOverride: AppBlueprintGraph['buttonAccentOverride'] =
     /button.*gold|buttons gold|gold button|أزرار ذهبي|زر ذهبي/.test(lower) ? '#D97706' : null;
 
+  const seed = params.seed
+    ? normalizeSeedCode(params.seed)
+    : computeAppSeed({
+        blueprintId: bp.id,
+        themeId,
+        primaryView: views.primary,
+        currency,
+        prompt: rawPrompt,
+      });
+
   const baseGraph: Omit<AppBlueprintGraph, 'schemaSql' | 'brainMs'> = {
     id: `app_${bp.id}`,
+    seed,
     blueprintId: bp.id,
     prompt: rawPrompt || bp.brandEn,
     brandEn: brand.brandEn,
@@ -263,6 +458,7 @@ export function synthesizeAppGraph(params: {
       bookings: bp.bookings.map((b) => ({ ...b })),
     },
     visualOverrides: {},
+    lockedSections: [],
     appliedEdits: [],
     goldenMatches: topMatches.map((m) => m.id),
     layersExecuted: 12,
@@ -278,6 +474,75 @@ export function synthesizeAppGraph(params: {
   };
 }
 
+/**
+ * Locked Section Remix: Regenerates unlocked sections with a fresh theme/view/seed
+ * while preserving every section marked in lockedSections completely untouched.
+ */
+export function remixGraphWithLocks(
+  current: AppBlueprintGraph,
+  lockedSections: StudioSectionId[]
+): AppBlueprintGraph {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const locks = new Set<StudioSectionId>(lockedSections);
+
+  const nextThemeCandidates = EXECUTIVE_THEME_LIST.filter((t) => t.id !== current.themeId);
+  const nextTheme = nextThemeCandidates[Math.floor(Math.random() * nextThemeCandidates.length)] || EXECUTIVE_THEME_LIST[0];
+
+  const accentOptions: Array<'#D97706' | '#047857' | '#0891B2' | null> = ['#0891B2', '#047857', '#D97706', null];
+  const nextAccent = accentOptions.filter((a) => a !== current.buttonAccentOverride)[
+    Math.floor(Math.random() * 3)
+  ] ?? null;
+
+  const altBlueprints = GOLDEN_BUILDS_CATALOG.filter((b) => b.id !== current.blueprintId);
+  const altBp = altBlueprints[Math.floor(Math.random() * altBlueprints.length)] || GOLDEN_BUILDS_CATALOG[0];
+
+  const nextViews = locks.has('catalog')
+    ? { ...current.views, enabled: [...current.views.enabled] }
+    : {
+        enabled: [...current.views.enabled],
+        primary:
+          current.views.enabled.find((v) => v !== current.views.primary) || current.views.primary,
+      };
+
+  const nextBrandEn = locks.has('navbar') ? current.brandEn : altBp.brandEn;
+  const nextBrandAr = locks.has('navbar') ? current.brandAr : altBp.brandAr;
+  const nextSubtitleEn = locks.has('hero') ? current.subtitleEn : altBp.subtitleEn;
+  const nextSubtitleAr = locks.has('hero') ? current.subtitleAr : altBp.subtitleAr;
+  const nextItems = locks.has('catalog') ? current.entities.items.map((i) => ({ ...i })) : altBp.items.map((i) => ({ ...i }));
+  const nextOrders = locks.has('ownerDashboard')
+    ? current.entities.orders.map((o) => ({ ...o }))
+    : altBp.orders.map((o) => ({ ...o }));
+  const nextWorkflows = locks.has('checkout') ? { ...current.workflows } : { ...current.workflows, stockDeduction: true };
+
+  const newSeed = generateRandomSeed();
+  const next: AppBlueprintGraph = {
+    ...current,
+    seed: newSeed,
+    brandEn: nextBrandEn,
+    brandAr: nextBrandAr,
+    subtitleEn: nextSubtitleEn,
+    subtitleAr: nextSubtitleAr,
+    themeId: locks.has('hero') && locks.has('navbar') ? current.themeId : nextTheme.id,
+    buttonAccentOverride: locks.has('checkout') ? current.buttonAccentOverride : nextAccent,
+    views: nextViews,
+    workflows: nextWorkflows,
+    entities: {
+      items: nextItems,
+      orders: nextOrders,
+      kanban: locks.has('catalog') ? current.entities.kanban : altBp.kanban.map((k) => ({ ...k })),
+      bookings: locks.has('catalog') ? current.entities.bookings : altBp.bookings.map((b) => ({ ...b })),
+    },
+    lockedSections: [...lockedSections],
+    appliedEdits: [
+      ...current.appliedEdits,
+      `Remix ${newSeed} (${lockedSections.length} locked)`,
+    ].slice(-12),
+    brainMs: Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(2)),
+  };
+  next.schemaSql = generateNeonSupabaseSql(next);
+  return next;
+}
+
 /** Layer 7B: Iterative Follow-Up Edit Memory without rebuilding unrelated domain records */
 export function applyFollowUpDelta(
   current: AppBlueprintGraph,
@@ -288,7 +553,7 @@ export function applyFollowUpDelta(
   const clean = String(followUpPrompt || '').trim();
   const lower = clean.toLowerCase();
 
-  let next: AppBlueprintGraph = {
+  const next: AppBlueprintGraph = {
     ...current,
     prompt: clean || current.prompt,
     views: { ...current.views, enabled: [...current.views.enabled] },
@@ -301,6 +566,7 @@ export function applyFollowUpDelta(
       bookings: current.entities.bookings.map((b) => ({ ...b })),
     },
     visualOverrides: { ...(current.visualOverrides || {}) },
+    lockedSections: [...(current.lockedSections || [])],
     appliedEdits: [...current.appliedEdits],
   };
 
@@ -340,7 +606,7 @@ export function applyFollowUpDelta(
         titleAr: externalDelta.extraItem.titleAr || externalDelta.extraItem.titleEn,
         categoryEn: externalDelta.extraItem.categoryEn || 'AI Added',
         categoryAr: externalDelta.extraItem.categoryAr || 'إضافة ذكية',
-        price: Number(externalDelta.extraItem.price) || 120,
+        price: Number(externalDelta.extraItem.price) || 49,
         stock: Number(externalDelta.extraItem.stock) || 25,
         status: 'Featured',
         date: '2026-12-29',
@@ -364,7 +630,15 @@ export function applyFollowUpDelta(
     tags.push('Cyan Accent Buttons');
   }
 
-  // Follow-up command 2: Add / switch view (Kanban, Charts, Table, Calendar, Wizard, Storefront)
+  // Follow-up command 2: Currency switch
+  const detectedCur = detectRequestedCurrency(lower, next.currency);
+  if (detectedCur !== next.currency) {
+    hit = true;
+    next.currency = detectedCur;
+    tags.push(`Currency -> ${detectedCur}`);
+  }
+
+  // Follow-up command 3: Add / switch view
   if (/kanban|كانبان|لوحة مهام/.test(lower)) {
     hit = true;
     if (!next.views.enabled.includes('kanban')) next.views.enabled.push('kanban');
@@ -396,8 +670,8 @@ export function applyFollowUpDelta(
     tags.push('Step Wizard Active');
   }
 
-  // Follow-up command 3: Translate to Arabic / English
-  if (/translate.*arabic|to arabic|arabic|عربي|للعربية/.test(lower) && !/english|إنجليزي/.test(lower)) {
+  // Follow-up command 4: Translate across common languages
+  if (/translate.*arabic|to arabic|عربي|للعربية/.test(lower) && !/english|إنجليزي/.test(lower)) {
     hit = true;
     next.lang = 'ar';
     tags.push('Translated -> AR (RTL)');
@@ -407,12 +681,12 @@ export function applyFollowUpDelta(
     tags.push('Translated -> EN (LTR)');
   }
 
-  // Follow-up command 4: Enable 15% VAT / 2.5% Zakat / Switch Role
-  if (/vat|15%|ضريبة|zatca/.test(lower)) {
+  // Follow-up command 5: Optional regional tax / Zakat / Role switch
+  if (/vat|15%|ضريبة|zatca|tax/.test(lower)) {
     hit = true;
     next.workflows.vat15 = true;
-    next.workflows.zatcaQr = true;
-    tags.push('15% VAT + ZATCA QR');
+    if (/zatca|هيئة الزكاة/.test(lower)) next.workflows.zatcaQr = true;
+    tags.push('Tax Calculation Active');
   }
   if (/zakat|2\.5%|زكاة/.test(lower)) {
     hit = true;
@@ -430,7 +704,6 @@ export function applyFollowUpDelta(
   }
 
   if (!hit) {
-    // Full domain re-synthesis if prompt describes a new domain
     const fresh = synthesizeAppGraph({
       prompt: clean,
       lang: current.lang,
@@ -446,6 +719,13 @@ export function applyFollowUpDelta(
 
   const summaryTag = tags.join(' · ') || 'Follow-Up Applied';
   next.appliedEdits = [...next.appliedEdits, summaryTag].slice(-12);
+  next.seed = computeAppSeed({
+    blueprintId: next.blueprintId,
+    themeId: next.themeId,
+    primaryView: next.views.primary,
+    currency: next.currency,
+    prompt: next.prompt,
+  });
   next.schemaSql = generateNeonSupabaseSql(next);
   next.brainMs = Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(2));
 

@@ -54,6 +54,7 @@ import {
   type StudioLangCode,
 } from '@/services/i18nEngine';
 import {
+  OPENROUTER_AUTH_CHANGE_EVENT,
   disconnectOpenRouter,
   exchangeOpenRouterCodeFromUrl,
   getOpenRouterSessionKey,
@@ -123,28 +124,28 @@ const PROMPT_TEMPLATES: Array<{
   promptAr: string;
 }> = [
   {
-    mode: 'saudi_zatca',
-    folder: 'Saudi / ZATCA',
-    titleEn: '15% VAT & 2.5% Zakat Calculator',
-    titleAr: 'حاسبة ضريبة 15% والزكاة 2.5%',
-    promptEn: 'Calculate 15% VAT and 2.5% Zakat on 48,500 SAR and explain the 5 ZATCA QR fields.',
-    promptAr: 'احسب ضريبة القيمة المضافة 15% والزكاة 2.5% على مبلغ 48,500 ريال واشرح حقول رمز QR لزاتكا.',
+    mode: 'general',
+    folder: 'Work',
+    titleEn: 'Global Tax & Margin Calculator',
+    titleAr: 'حاسبة الضريبة والهامش التجاري',
+    promptEn: 'Calculate a 15% tax breakdown and net margin on $48,500 USD revenue with clean invoice line items.',
+    promptAr: 'احسب تفصيل ضريبة 15% وصافي الهامش على إيرادات بقيمة 48,500 دولار مع بنود فاتورة واضحة.',
   },
   {
     mode: 'coder',
     folder: 'Code',
-    titleEn: 'Build a Riyadh Specialty Café App',
-    titleAr: 'تطبيق مقهى مختص في الرياض',
-    promptEn: 'Design a React + Tailwind QR menu app for a Riyadh specialty café with 15% VAT and live cart.',
-    promptAr: 'صمم لي تطبيق منيو QR لمقهى مختص في الرياض مع سلة تسوق وضريبة 15%.',
+    titleEn: 'Build a Specialty Coffee QR App',
+    titleAr: 'تطبيق منيو QR لمقهى مختص',
+    promptEn: 'Design a React + Tailwind QR menu app for a global specialty coffee bar with guest checkout and live cart.',
+    promptAr: 'صمم لي تطبيق منيو QR لمقهى مختص عالمي مع شراء سريع كضيف وسلة تسوق مباشرة.',
   },
   {
     mode: 'general',
     folder: 'Work',
-    titleEn: 'Live Research Briefing',
+    titleEn: 'Live Startup Research Briefing',
     titleAr: 'بحث مباشر وموثّق',
-    promptEn: 'Give me the latest news and key facts on Saudi Vision 2030 digital startups with sources.',
-    promptAr: 'أعطني أحدث الأخبار والمعلومات الموثقة عن الشركات الناشئة الرقمية في رؤية السعودية 2030.',
+    promptEn: 'Give me the latest trends and key facts on global AI software startups with verified sources.',
+    promptAr: 'أعطني أحدث الاتجاهات والمعلومات الموثقة عن الشركات الناشئة العالمية في برمجيات الذكاء الاصطناعي.',
   },
   {
     mode: 'tutor',
@@ -260,16 +261,28 @@ export function EndlockChatWorkspace({
     saveNexusThreads(threads);
   }, [threads]);
 
-  // Complete OpenRouter PKCE callback on mount
+  // Complete OpenRouter PKCE callback & stay synced across tabs/workspaces
   useEffect(() => {
     let mounted = true;
+    const syncLinked = () => {
+      if (!mounted) return;
+      const linked = isOpenRouterConnected();
+      setOpenRouterLinked(linked);
+      if (linked) {
+        setOpenRouterConnecting(false);
+        setOpenRouterFallbackUrl(null);
+      }
+    };
+    window.addEventListener(OPENROUTER_AUTH_CHANGE_EVENT, syncLinked);
+    window.addEventListener('storage', syncLinked);
+
     void exchangeOpenRouterCodeFromUrl().then((res) => {
       if (!mounted) return;
       if (res.connected) {
         setOpenRouterLinked(true);
         setOpenRouterConnecting(false);
         setOpenRouterFallbackUrl(null);
-        setOpenRouterNotice('Connected to OpenRouter (Free AI)');
+        setOpenRouterNotice('Connected (Free AI)');
       } else if (res.error) {
         setOpenRouterConnecting(false);
         setOpenRouterNotice(`${res.error} — guest mode active`);
@@ -277,6 +290,8 @@ export function EndlockChatWorkspace({
     });
     return () => {
       mounted = false;
+      window.removeEventListener(OPENROUTER_AUTH_CHANGE_EVENT, syncLinked);
+      window.removeEventListener('storage', syncLinked);
       if (fallbackTimerRef.current !== null) {
         window.clearTimeout(fallbackTimerRef.current);
       }
@@ -847,7 +862,7 @@ export function EndlockChatWorkspace({
               <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs">
                 <span className="h-2 w-2 rounded-full bg-emerald-500" />
                 <span className={`font-semibold ${isDark ? 'text-emerald-200' : 'text-emerald-900'}`}>
-                  Connected to OpenRouter (Free AI)
+                  Connected (Free AI)
                 </span>
                 <button
                   type="button"

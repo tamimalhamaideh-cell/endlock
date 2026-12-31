@@ -36,6 +36,7 @@ import { FounderRadarModal } from '@/components/FounderRadarModal';
 import { TitanOSUnifiedShell } from '@/components/TitanOSUnifiedShell';
 import { EndlockChatWorkspace } from '@/components/EndlockChatWorkspace';
 import { EndlockStudioWorkspace } from '@/components/EndlockStudioWorkspace';
+import { exchangeOpenRouterCodeFromUrl } from '@/services/openRouterAuth';
 import { FounderRadarPrivate } from '@/services/FounderRadarPrivate';
 import { OPFSDiskVault } from '@/services/hybridNeuralBrain';
 import { PrecompiledASTCache } from '@/services/appBuildSpeedSuite';
@@ -1840,6 +1841,11 @@ export default function App() {
   const [studioSection, setStudioSection] = useState<'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio'>('studio');
   const [studioHandoffPrompt, setStudioHandoffPrompt] = useState<string | null>(null);
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('build');
+
+  // Exchange single-use OpenRouter PKCE ?code= once at root (StrictMode-safe via module guard)
+  useEffect(() => {
+    void exchangeOpenRouterCodeFromUrl();
+  }, []);
 
   // Dedicated Unstoppable Engine (6-stage AAA 3D Game Studio) state
   const [unstoppablePrompt, setUnstoppablePrompt] = useState<string>(UNSTOPPABLE_GENRE_PRESETS[0].prompt);

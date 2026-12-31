@@ -161,14 +161,14 @@ export function buildSummaryForGraph(
     ? [
         { id: 'gold', label: 'اجعل الأزرار ذهبية', prompt: 'make buttons gold' },
         { id: 'kanban', label: 'أضف لوحة كانبان', prompt: 'add a Kanban board' },
-        { id: 'zakat', label: 'فعّل الزكاة 2.5%', prompt: 'enable 2.5% zakat and 15% vat' },
+        { id: 'eur', label: 'التحويل إلى EUR', prompt: 'switch currency to EUR' },
         { id: 'en', label: 'ترجم للإنجليزية', prompt: 'translate to English' },
       ]
     : [
         { id: 'gold', label: 'Make buttons gold', prompt: 'make buttons gold' },
         { id: 'kanban', label: 'Add Kanban board', prompt: 'add a Kanban board' },
+        { id: 'eur', label: 'Switch to EUR', prompt: 'switch currency to EUR' },
         { id: 'ar', label: 'Translate to Arabic', prompt: 'translate to Arabic' },
-        { id: 'zakat', label: 'Enable 2.5% Zakat', prompt: 'enable 2.5% zakat and 15% vat' },
       ];
 
   return {

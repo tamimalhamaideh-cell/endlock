@@ -63,8 +63,9 @@ async function inflateBytes(input: Uint8Array): Promise<Uint8Array> {
 // Compact payload strips redundant schemaSql so share URLs stay fast and compact
 function toCompactPayload(graph: AppBlueprintGraph) {
   return {
-    v: 1,
+    v: 2,
     id: graph.id,
+    seed: graph.seed,
     blueprintId: graph.blueprintId,
     prompt: graph.prompt,
     brandEn: graph.brandEn,
@@ -80,6 +81,7 @@ function toCompactPayload(graph: AppBlueprintGraph) {
     workflows: graph.workflows,
     entities: graph.entities,
     visualOverrides: graph.visualOverrides || {},
+    lockedSections: graph.lockedSections || [],
     appliedEdits: graph.appliedEdits.slice(-8),
     goldenMatches: graph.goldenMatches,
   };
@@ -105,8 +107,8 @@ export async function encodeAppGraphToShareUrl(
   const isAr = graph.lang === 'ar' || graph.lang === 'ur';
   const appTitle = isAr ? graph.brandAr : graph.brandEn;
   const message = isAr
-    ? `جرّب تطبيقي "${appTitle}" المصمم عبر Endlock Studio:\n${shareUrl}`
-    : `Try my live app "${appTitle}" built with Endlock Studio:\n${shareUrl}`;
+    ? `جرّب تطبيقي "${appTitle}" (${graph.seed || 'END-000'}) المصمم عبر Endlock Studio:\n${shareUrl}`
+    : `Try my live app "${appTitle}" (${graph.seed || 'END-000'}) built with Endlock Studio:\n${shareUrl}`;
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(message)}`;
 
   return {
@@ -137,16 +139,21 @@ export async function decodeAppGraphFromHash(hashString: string): Promise<AppBlu
     const parsed = JSON.parse(rawJson) as Partial<AppBlueprintGraph>;
     if (!parsed || typeof parsed.blueprintId !== 'string' || !parsed.entities) return null;
 
+    const validCurrencies = new Set(['USD', 'EUR', 'GBP', 'SAR', 'AED', 'TRY', 'JPY', 'CNY', 'INR']);
     const fallback = getGoldenBlueprintById(parsed.blueprintId);
     const reconstructed: Omit<AppBlueprintGraph, 'schemaSql'> = {
       id: typeof parsed.id === 'string' ? parsed.id : `app_${fallback.id}`,
+      seed: typeof parsed.seed === 'string' && parsed.seed.trim() ? parsed.seed.trim().slice(0, 10) : 'END-1A2',
       blueprintId: fallback.id,
       prompt: typeof parsed.prompt === 'string' ? parsed.prompt.slice(0, 300) : fallback.brandEn,
       brandEn: typeof parsed.brandEn === 'string' ? parsed.brandEn.slice(0, 80) : fallback.brandEn,
       brandAr: typeof parsed.brandAr === 'string' ? parsed.brandAr.slice(0, 80) : fallback.brandAr,
       subtitleEn: typeof parsed.subtitleEn === 'string' ? parsed.subtitleEn.slice(0, 140) : fallback.subtitleEn,
       subtitleAr: typeof parsed.subtitleAr === 'string' ? parsed.subtitleAr.slice(0, 140) : fallback.subtitleAr,
-      currency: parsed.currency === 'USD' ? 'USD' : 'SAR',
+      currency:
+        typeof parsed.currency === 'string' && validCurrencies.has(parsed.currency)
+          ? (parsed.currency as AppBlueprintGraph['currency'])
+          : 'USD',
       lang: parsed.lang || 'en',
       themeId: parsed.themeId || fallback.defaultThemeId,
       buttonAccentOverride: parsed.buttonAccentOverride || null,
@@ -162,6 +169,7 @@ export async function decodeAppGraphFromHash(hashString: string): Promise<AppBlu
       entities: parsed.entities,
       visualOverrides:
         parsed.visualOverrides && typeof parsed.visualOverrides === 'object' ? parsed.visualOverrides : {},
+      lockedSections: Array.isArray(parsed.lockedSections) ? parsed.lockedSections : [],
       appliedEdits: Array.isArray(parsed.appliedEdits) ? parsed.appliedEdits.slice(-12) : [],
       goldenMatches: Array.isArray(parsed.goldenMatches) ? parsed.goldenMatches.slice(0, 2) : [fallback.id],
       brainMs: 0.4,

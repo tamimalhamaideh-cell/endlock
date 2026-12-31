@@ -4,7 +4,7 @@
  * Zero hardcoded secrets: client-side PKCE code_verifier -> SHA-256 code_challenge -> /api/v1/auth/keys
  */
 
-import { matchTopGoldenBuilds } from './goldenBuildsCatalog';
+import { buildCompactGoldenPromptContext } from './goldenBuildsCatalog';
 import type { AppBlueprintGraph, PartialBrainDelta } from './appArchitectBrain';
 
 export const OPENROUTER_FREE_MODELS = [
@@ -30,12 +30,26 @@ const OPENROUTER_API_KEY_STORAGE = 'endlock_openrouter_key';
 const MODEL_PREF_KEY = 'endlock_openrouter_free_model';
 const OPENROUTER_ORIGIN = 'https://openrouter.ai';
 
+export const OPENROUTER_AUTH_CHANGE_EVENT = 'endlock:openrouter-changed';
+
 let inMemoryUserOpenRouterKey: string | null = null;
+// Module-level StrictMode & multi-mount guard: prevents exchanging a single-use ?code= twice
+const exchangedCodes = new Set<string>();
+const inflightExchanges = new Map<string, Promise<{ connected: boolean; error: string | null }>>();
 
 export interface OpenRouterLoginLaunchResult {
   redirected: boolean;
   blocked: boolean;
   authUrl: string;
+}
+
+function notifyOpenRouterAuthChanged(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new Event(OPENROUTER_AUTH_CHANGE_EVENT));
+  } catch {
+    // ignore
+  }
 }
 
 function getStoredOpenRouterKey(): string | null {
@@ -53,12 +67,15 @@ function getStoredOpenRouterKey(): string | null {
 }
 
 function saveOpenRouterKey(key: string): void {
-  inMemoryUserOpenRouterKey = key;
+  const clean = key.trim();
+  if (clean.length <= 8) return;
+  inMemoryUserOpenRouterKey = clean;
   try {
-    localStorage.setItem(OPENROUTER_API_KEY_STORAGE, key);
+    localStorage.setItem(OPENROUTER_API_KEY_STORAGE, clean);
   } catch {
     // ignore storage errors
   }
+  notifyOpenRouterAuthChanged();
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -171,6 +188,7 @@ export function disconnectOpenRouter(): void {
   } catch {
     // ignore
   }
+  notifyOpenRouterAuthChanged();
 }
 
 export async function buildOpenRouterPkceUrl(callbackUrl: string): Promise<string> {
@@ -198,11 +216,10 @@ export async function startOpenRouterPkceLogin(): Promise<OpenRouterLoginLaunchR
   const authUrl = await buildOpenRouterPkceUrl(callbackUrl);
 
   try {
-    const targetWindow = window.top || window;
-    targetWindow.location.href = authUrl;
+    window.location.href = authUrl;
     return { redirected: true, blocked: false, authUrl };
   } catch {
-    // Sandboxed preview iframe blocked top-level navigation — UI offers window.open fallback
+    // Sandboxed preview iframe blocked navigation — UI offers window.open fallback
     return { redirected: false, blocked: true, authUrl };
   }
 }
@@ -215,46 +232,78 @@ export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: bool
     return { connected: isOpenRouterConnected(), error: null };
   }
 
-  const verifier = consumePkceVerifier();
-
-  // Strip ?code= from the address bar immediately so refresh doesn't replay a spent code
-  try {
-    const cleaned = new URL(window.location.href);
-    cleaned.searchParams.delete('code');
-    window.history.replaceState({}, document.title, cleaned.toString());
-  } catch {
-    // ignore URL cleanup error
+  // StrictMode & multi-mount guard: share in-flight exchange and never replay a single-use ?code=
+  const existingPromise = inflightExchanges.get(code);
+  if (existingPromise) {
+    return existingPromise;
+  }
+  if (exchangedCodes.has(code)) {
+    return { connected: isOpenRouterConnected(), error: null };
   }
 
-  if (!verifier) {
-    return { connected: false, error: 'Missing openrouter_code_verifier for sign-in.' };
-  }
+  exchangedCodes.add(code);
 
-  try {
-    const res = await fetch(`${OPENROUTER_ORIGIN}/api/v1/auth/keys`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        code,
-        code_verifier: verifier,
-        code_challenge_method: 'S256',
-      }),
-    });
-    if (!res.ok) {
-      return { connected: false, error: `OpenRouter sign-in failed (${res.status}).` };
+  const exchangePromise = (async (): Promise<{ connected: boolean; error: string | null }> => {
+    const verifier = consumePkceVerifier();
+
+    // Strip ?code= from the address bar immediately so refresh doesn't replay a spent code
+    try {
+      const cleaned = new URL(window.location.href);
+      cleaned.searchParams.delete('code');
+      window.history.replaceState({}, document.title, cleaned.toString());
+    } catch {
+      // ignore URL cleanup error
     }
-    const data = (await res.json()) as { key?: string };
-    if (data && typeof data.key === 'string' && data.key.length > 8) {
-      saveOpenRouterKey(data.key);
-      return { connected: true, error: null };
+
+    if (!verifier) {
+      // Never wipe an existing valid key if verifier was missing/already consumed
+      return {
+        connected: isOpenRouterConnected(),
+        error: isOpenRouterConnected() ? null : 'Missing openrouter_code_verifier for sign-in.',
+      };
     }
-    return { connected: false, error: 'OpenRouter did not return a session key.' };
-  } catch (err) {
-    return {
-      connected: false,
-      error: err instanceof Error ? err.message : 'Network failure during OpenRouter sign-in.',
-    };
-  }
+
+    try {
+      const res = await fetch(`${OPENROUTER_ORIGIN}/api/v1/auth/keys`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code,
+          code_verifier: verifier,
+          code_challenge_method: 'S256',
+        }),
+      });
+      if (!res.ok) {
+        return {
+          connected: isOpenRouterConnected(),
+          error: isOpenRouterConnected() ? null : `OpenRouter sign-in failed (${res.status}).`,
+        };
+      }
+      const data = (await res.json()) as { key?: string };
+      if (data && typeof data.key === 'string' && data.key.trim().length > 8) {
+        saveOpenRouterKey(data.key);
+        return { connected: true, error: null };
+      }
+      return {
+        connected: isOpenRouterConnected(),
+        error: isOpenRouterConnected() ? null : 'OpenRouter did not return a session key.',
+      };
+    } catch (err) {
+      return {
+        connected: isOpenRouterConnected(),
+        error: isOpenRouterConnected()
+          ? null
+          : err instanceof Error
+          ? err.message
+          : 'Network failure during OpenRouter sign-in.',
+      };
+    } finally {
+      inflightExchanges.delete(code);
+    }
+  })();
+
+  inflightExchanges.set(code, exchangePromise);
+  return exchangePromise;
 }
 
 export async function enhanceDeltaWithOpenRouterFree(params: {
@@ -277,14 +326,7 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
     };
   }
 
-  const topTwo = matchTopGoldenBuilds(params.prompt, 2).map((bp) => ({
-    id: bp.id,
-    brandEn: bp.brandEn,
-    brandAr: bp.brandAr,
-    currency: bp.currency,
-    views: bp.views,
-    workflows: bp.workflows,
-  }));
+  const compactGoldenContext = buildCompactGoldenPromptContext(params.prompt, 2);
 
   const preferred = params.preferredModel || getSelectedFreeModel();
   const orderedModels: OpenRouterFreeModelId[] = [
@@ -293,10 +335,12 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
   ];
 
   const systemPrompt = [
-    'You are Endlock Studio Architect Brain.',
-    'Given the user prompt and the top 2 matching Golden Reference Builds, return ONLY valid JSON matching PartialBrainDelta:',
-    '{ "brandEn"?: string, "brandAr"?: string, "subtitleEn"?: string, "subtitleAr"?: string, "currency"?: "SAR"|"USD", "primaryView"?: "storefront"|"table"|"kanban"|"charts"|"calendar"|"wizard", "addViews"?: string[], "workflows"?: { "vat15"?: boolean, "zakat25"?: boolean, "zatcaQr"?: boolean, "stockDeduction"?: boolean }, "buttonAccentOverride"?: "#D97706"|"#047857"|"#0891B2"|null, "extraItem"?: { "titleEn": string, "titleAr": string, "price": number, "stock": number, "categoryEn": string } }',
-    `Top 2 Golden Reference Builds: ${JSON.stringify(topTwo)}`,
+    'You are Endlock Studio Architect Brain (4 Universal Primitives: Entities, Views, Workflows, Roles).',
+    'Output architecture targets globally neutral multi-file TSX (Customer View + Owner Dashboard + window.endlockDB).',
+    'Default currency is USD unless the user requests another currency.',
+    'Given the user prompt and the top 2 on-demand Golden Reference Builds below, return ONLY valid JSON matching PartialBrainDelta:',
+    '{ "brandEn"?: string, "brandAr"?: string, "subtitleEn"?: string, "subtitleAr"?: string, "currency"?: "USD"|"EUR"|"GBP"|"SAR"|"AED"|"TRY"|"JPY"|"CNY"|"INR", "primaryView"?: "storefront"|"table"|"kanban"|"charts"|"calendar"|"wizard", "addViews"?: string[], "workflows"?: { "vat15"?: boolean, "zakat25"?: boolean, "zatcaQr"?: boolean, "stockDeduction"?: boolean }, "buttonAccentOverride"?: "#D97706"|"#047857"|"#0891B2"|null, "extraItem"?: { "titleEn": string, "titleAr": string, "price": number, "stock": number, "categoryEn": string } }',
+    `Top 2 Golden Reference Builds (compact): ${compactGoldenContext}`,
   ].join('\n');
 
   for (const modelId of orderedModels) {
@@ -351,4 +395,56 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
     usedRemoteAi: false,
     fallbackReason: 'Remote :free model unavailable — used <5ms zero-login local brain',
   };
+}
+
+export async function chatWithOpenRouterFree(params: {
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  preferredModel?: OpenRouterFreeModelId;
+  maxTokens?: number;
+  temperature?: number;
+}): Promise<{ text: string | null; usedModel: string; usedRemoteAi: boolean }> {
+  const apiKey = getStoredOpenRouterKey();
+  if (!apiKey) {
+    return { text: null, usedModel: 'local-co-architect', usedRemoteAi: false };
+  }
+
+  const preferred = params.preferredModel || getSelectedFreeModel();
+  const orderedModels: OpenRouterFreeModelId[] = [
+    preferred,
+    ...OPENROUTER_FREE_MODELS.map((m) => m.id).filter((id) => id !== preferred),
+  ];
+
+  for (const modelId of orderedModels) {
+    try {
+      const controller = new AbortController();
+      const timer = globalThis.setTimeout(() => controller.abort(), 14000);
+      const response = await fetch(`${OPENROUTER_ORIGIN}/api/v1/chat/completions`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          Authorization: 'Bearer ' + apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: modelId,
+          temperature: params.temperature ?? 0.65,
+          max_tokens: params.maxTokens ?? 650,
+          messages: params.messages,
+        }),
+      });
+      globalThis.clearTimeout(timer);
+      if (!response.ok) continue;
+      const data = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = String(data.choices?.[0]?.message?.content || '').trim();
+      if (text.length > 20) {
+        return { text, usedModel: modelId, usedRemoteAi: true };
+      }
+    } catch {
+      // fall through to next free model
+    }
+  }
+
+  return { text: null, usedModel: 'local-co-architect', usedRemoteAi: false };
 }

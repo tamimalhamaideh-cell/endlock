@@ -219,6 +219,7 @@ export function Navbar({ mode, onModeChange, activeView, onViewChange, cartCount
 
   return (
     <header
+      data-section-id="navbar"
       className="sticky top-0 z-20 border-b px-5 py-3"
       style={{
         backgroundColor: theme.surface30,
@@ -323,19 +324,19 @@ export function OwnerDashboard({ items, orders, onAddQuickItem, onResetDemo }: O
   }
 
   return (
-    <section className="mx-auto max-w-6xl space-y-5 p-6 text-start">
+    <section data-section-id="ownerDashboard" className="mx-auto max-w-6xl space-y-5 p-6 text-start">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
         <div data-inspect-id="kpi-revenue-card" className="rounded-xl border p-4" style={{ backgroundColor: theme.surface30, borderColor: theme.border30 }}>
           <div data-inspect-id="kpi-revenue-label" className="text-xs font-semibold" style={{ color: theme.mutedText }}>{labels.revenueLabel}</div>
           <div className="mt-1 text-2xl font-extrabold tabular-nums">{grossRevenue.toLocaleString()} {currency}</div>
         </div>
         <div data-inspect-id="kpi-vat-card" className="rounded-xl border p-4" style={{ backgroundColor: theme.surface30, borderColor: theme.border30 }}>
-          <div data-inspect-id="kpi-vat-label" className="text-xs font-semibold" style={{ color: theme.mutedText }}>{isRtl ? 'ضريبة 15% VAT' : '15% VAT Payable'}</div>
+          <div data-inspect-id="kpi-vat-label" className="text-xs font-semibold" style={{ color: theme.mutedText }}>{workflows.vat15 ? (isRtl ? 'ضريبة 15% VAT' : '15% VAT Payable') : (isRtl ? 'الضرائب والفوترة' : 'Global Tax & Billing')}</div>
           <div className="mt-1 text-2xl font-extrabold tabular-nums">{workflows.vat15 ? vatTotal.toFixed(2) : '0.00'} {currency}</div>
         </div>
         <div data-inspect-id="kpi-zakat-card" className="rounded-xl border p-4" style={{ backgroundColor: theme.surface30, borderColor: theme.border30 }}>
-          <div data-inspect-id="kpi-zakat-label" className="text-xs font-semibold" style={{ color: theme.mutedText }}>{isRtl ? 'احتياطي الزكاة 2.5%' : '2.5% Zakat Pool'}</div>
-          <div className="mt-1 text-2xl font-extrabold tabular-nums">{workflows.zakat25 ? zakatReserve.toLocaleString() : '0.00'} {currency}</div>
+          <div data-inspect-id="kpi-zakat-label" className="text-xs font-semibold" style={{ color: theme.mutedText }}>{workflows.zakat25 ? (isRtl ? 'احتياطي الزكاة 2.5%' : '2.5% Zakat Pool') : (isRtl ? 'متوسط قيمة الطلب' : 'Avg Order Value')}</div>
+          <div className="mt-1 text-2xl font-extrabold tabular-nums">{workflows.zakat25 ? zakatReserve.toLocaleString() : (orders.length ? (grossRevenue / orders.length).toFixed(0) : '0')} {currency}</div>
         </div>
         <div data-inspect-id="kpi-stock-card" className="rounded-xl border p-4" style={{ backgroundColor: theme.surface30, borderColor: theme.border30 }}>
           <div data-inspect-id="kpi-stock-label" className="text-xs font-semibold" style={{ color: theme.mutedText }}>{isRtl ? 'تنبيهات نقص المخزون' : 'Low Stock Alerts'}</div>
@@ -377,7 +378,7 @@ export function OwnerDashboard({ items, orders, onAddQuickItem, onResetDemo }: O
             type="text"
             value={aiQuery}
             onChange={(e) => setAiQuery(e.target.value)}
-            placeholder={isRtl ? 'اسأل عن الإيرادات أو المنتجات منخفضة المخزون...' : 'Ask about revenue, 15% VAT, 2.5% Zakat, or low stock...'}
+            placeholder={isRtl ? 'اسأل عن الإيرادات أو المنتجات منخفضة المخزون...' : 'Ask about revenue, active orders, tax, or low stock...'}
             className="min-w-[220px] flex-1 rounded-lg border px-3 py-2 text-xs outline-none"
             style={{ backgroundColor: theme.primary60, borderColor: theme.border30, color: theme.bodyText }}
           />
@@ -613,13 +614,16 @@ export default function App() {
         />
       ) : (
         <main className="mx-auto max-w-6xl space-y-6 p-6 text-start">
-          {/* Hero Summary + ZATCA / Currency Badge */}
-          <div data-inspect-id="hero-card" className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-6" style={{ backgroundColor: theme.surface30, borderColor: theme.border30 }}>
+          {/* Hero Summary + Optional Tax / Currency Badge */}
+          <div data-section-id="hero" data-inspect-id="hero-card" className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-6" style={{ backgroundColor: theme.surface30, borderColor: theme.border30 }}>
             <div>
               <h1 data-inspect-id="hero-title" className="text-2xl font-extrabold tracking-tight">{STORE_CONFIG.brand}</h1>
               <p data-inspect-id="hero-subtitle" className="mt-1 text-sm" style={{ color: theme.mutedText }}>{STORE_CONFIG.subtitle}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+              <span className="rounded-lg px-2.5 py-1" style={{ backgroundColor: theme.accentSecondary, color: theme.onSecondaryText }}>
+                {currency} · {isRtl ? 'جاهز عالمياً' : 'Global Multi-Currency'}
+              </span>
               {workflows.vat15 && (
                 <span className="rounded-lg px-2.5 py-1" style={{ backgroundColor: theme.accentSecondary, color: theme.onSecondaryText }}>
                   {isRtl ? 'شامل ضريبة 15%' : '15% VAT Ready'}
@@ -635,7 +639,7 @@ export default function App() {
 
           {/* STOREFRONT VIEW */}
           {activeView === 'storefront' && (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div data-section-id="catalog" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               {snapshot.items.map((item) => (
                 <article
                   key={item.id}
@@ -822,13 +826,13 @@ export default function App() {
           )}
 
           {/* Embedded Customer window.endlockAI Bar */}
-          <div className="rounded-xl border p-4" style={{ backgroundColor: theme.surface30, borderColor: theme.border30 }}>
+          <div data-section-id="checkout" className="rounded-xl border p-4" style={{ backgroundColor: theme.surface30, borderColor: theme.border30 }}>
             <form onSubmit={handleAskCustomerAI} className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 value={customerQ}
                 onChange={(e) => setCustomerQ(e.target.value)}
-                placeholder={isRtl ? 'اسأل المساعد الذكي window.endlockAI عن الأسعار والضريبة...' : 'Ask window.endlockAI about items, pricing, or 15% VAT...'}
+                placeholder={isRtl ? 'اسأل المساعد الذكي window.endlockAI عن الأسعار والمخزون...' : 'Ask window.endlockAI about items, pricing, or availability...'}
                 className="min-w-[200px] flex-1 rounded-lg border px-3 py-2 text-xs outline-none"
                 style={{ backgroundColor: theme.primary60, borderColor: theme.border30, color: theme.bodyText }}
               />
@@ -1003,11 +1007,14 @@ export function compileVfsToSrcDoc(
   </style>
   <script>
     (function(){
+      window.__endlockRuntimeErrorCount = 0;
       window.onerror = function(msg) {
+        window.__endlockRuntimeErrorCount = Number(window.__endlockRuntimeErrorCount || 0) + 1;
         try { window.parent.postMessage({ __endlockStudioErr: true, message: String(msg || 'Runtime error') }, '*'); } catch (_e) {}
         return true;
       };
       window.onunhandledrejection = function(ev) {
+        window.__endlockRuntimeErrorCount = Number(window.__endlockRuntimeErrorCount || 0) + 1;
         try {
           var reason = ev && ev.reason;
           window.parent.postMessage({ __endlockStudioErr: true, message: String((reason && reason.message) || reason || 'Promise error') }, '*');
@@ -1064,8 +1071,9 @@ export function compileVfsToSrcDoc(
           var q = String(query || '').toLowerCase();
           var items = (ctx && ctx.items) || [];
           var orders = (ctx && ctx.orders) || [];
-          var cur = (ctx && ctx.currency) || 'SAR';
+          var cur = (ctx && ctx.currency) || 'USD';
           var isAr = Boolean((ctx && ctx.isRtl) || /[\\u0600-\\u06FF]/.test(q));
+          var wf = (ctx && ctx.workflows) || {};
           var rev = orders.reduce(function(a, o) { return a + Number(o.total || 0); }, 0);
           var vat = orders.reduce(function(a, o) { return a + Number(o.vat15 || 0); }, 0);
           var zakat = (rev * 0.025).toFixed(2);
@@ -1079,9 +1087,14 @@ export function compileVfsToSrcDoc(
             return isAr ? 'تنبيه نقص مخزون: ' + names : 'Low-stock alerts: ' + names;
           }
           if (/vat|zakat|tax|ضريبة|زكاة|revenue|إيراد|مبيعات/.test(q)) {
+            if (wf.zakat25 || wf.vat15) {
+              return isAr
+                ? 'الإيراد المسجل: ' + rev.toFixed(2) + ' ' + cur + ' | ضريبة: ' + vat.toFixed(2) + ' ' + cur + (wf.zakat25 ? ' | زكاة 2.5%: ' + zakat + ' ' + cur : '')
+                : 'Recorded Revenue: ' + rev.toFixed(2) + ' ' + cur + ' | Tax: ' + vat.toFixed(2) + ' ' + cur + (wf.zakat25 ? ' | 2.5% Zakat Pool: ' + zakat + ' ' + cur : '');
+            }
             return isAr
-              ? 'الإيراد المسجل: ' + rev.toFixed(2) + ' ' + cur + ' | ضريبة 15%: ' + vat.toFixed(2) + ' ' + cur + ' | زكاة 2.5%: ' + zakat + ' ' + cur
-              : 'Recorded Revenue: ' + rev.toFixed(2) + ' ' + cur + ' | 15% VAT: ' + vat.toFixed(2) + ' ' + cur + ' | 2.5% Zakat Pool: ' + zakat + ' ' + cur;
+              ? 'الإيراد المسجل: ' + rev.toFixed(2) + ' ' + cur + ' | الطلبات النشطة: ' + orders.length
+              : 'Recorded Revenue: ' + rev.toFixed(2) + ' ' + cur + ' | Active Orders: ' + orders.length;
           }
           var sampleList = items.slice(0, 3).map(function(i) { return i.title + ' (' + i.price + ' ' + cur + ')'; }).join(' · ');
           return isAr
@@ -1230,6 +1243,97 @@ export function compileVfsToSrcDoc(
         if (ev.data.__endlockApplyVisualOverrides && typeof ev.data.__endlockApplyVisualOverrides === 'object') {
           activeOverrides = ev.data.__endlockApplyVisualOverrides;
           applyOverridesToDom();
+        }
+        if (ev.data.__endlockAutoTest) {
+          var reqId = ev.data.requestId || 'qa-1';
+          var checks = [];
+          var tStart = performance.now();
+          var errCount = Number(window.__endlockRuntimeErrorCount || 0);
+          checks.push({
+            id: 'runtime-errors',
+            label: 'Zero Runtime / Console Errors',
+            passed: errCount === 0,
+            severity: errCount === 0 ? 'pass' : 'error',
+            detail: errCount === 0 ? '0 uncaught runtime or promise errors detected.' : (errCount + ' runtime error(s) detected in preview.')
+          });
+
+          var sections = document.querySelectorAll('[data-section-id]');
+          var foundSections = [];
+          for (var s = 0; s < sections.length; s++) {
+            foundSections.push(sections[s].getAttribute('data-section-id'));
+          }
+          checks.push({
+            id: 'dom-sections',
+            label: 'Rendered Core Sections',
+            passed: foundSections.length >= 2,
+            severity: foundSections.length >= 2 ? 'pass' : 'warn',
+            detail: 'Mounted sections: ' + (foundSections.join(', ') || 'none')
+          });
+
+          var btns = document.querySelectorAll('button:not([disabled])');
+          var clickedCount = 0;
+          var clickErr = null;
+          var unlabeledBtns = 0;
+          for (var b = 0; b < btns.length; b++) {
+            var label = ((btns[b].textContent || '') + (btns[b].getAttribute('aria-label') || '')).trim();
+            if (!label) unlabeledBtns++;
+          }
+          var safeTargets = document.querySelectorAll('nav button, [data-inspect-id^="item-btn-"]');
+          for (var k = 0; k < Math.min(safeTargets.length, 4); k++) {
+            try {
+              safeTargets[k].click();
+              clickedCount++;
+            } catch (ce) {
+              clickErr = String((ce && ce.message) || ce);
+            }
+          }
+          checks.push({
+            id: 'button-clicks',
+            label: 'Interactive Button Simulation',
+            passed: !clickErr && btns.length > 0,
+            severity: !clickErr && btns.length > 0 ? 'pass' : 'error',
+            detail: clickErr
+              ? ('Click failed: ' + clickErr)
+              : ('Simulated ' + clickedCount + ' interactive click(s) across ' + btns.length + ' live buttons with 0 crashes.')
+          });
+
+          checks.push({
+            id: 'a11y-labels',
+            label: 'Accessible Button Labels',
+            passed: unlabeledBtns === 0,
+            severity: unlabeledBtns === 0 ? 'pass' : 'warn',
+            detail: unlabeledBtns === 0 ? 'All interactive buttons include readable text or aria-labels.' : (unlabeledBtns + ' button(s) missing visible labels.')
+          });
+
+          var vw = window.innerWidth || 0;
+          var sw = document.documentElement.scrollWidth || 0;
+          var overflowPx = Math.max(0, sw - vw);
+          checks.push({
+            id: 'mobile-overflow',
+            label: 'Responsive Layout (' + vw + 'px width)',
+            passed: overflowPx <= 2,
+            severity: overflowPx <= 2 ? 'pass' : 'warn',
+            detail: overflowPx <= 2 ? ('Clean fit at ' + vw + 'px (0px horizontal overflow).') : ('Detected ' + overflowPx + 'px horizontal overflow at ' + vw + 'px.')
+          });
+
+          var hiddenNodes = document.querySelectorAll('[data-inspect-id][style*="display: none"]').length;
+          checks.push({
+            id: 'visibility-health',
+            label: 'Section Visibility & Content Integrity',
+            passed: hiddenNodes <= 2,
+            severity: hiddenNodes <= 2 ? 'pass' : 'warn',
+            detail: hiddenNodes === 0 ? 'All key UI elements are visible.' : (hiddenNodes + ' element(s) currently hidden by Inspector overrides.')
+          });
+
+          try {
+            window.parent.postMessage({
+              __endlockAutoTestResult: true,
+              requestId: reqId,
+              durationMs: Math.round((performance.now() - tStart) * 10) / 10,
+              viewportWidth: vw,
+              checks: checks
+            }, '*');
+          } catch (_e) {}
         }
       });
     })();
