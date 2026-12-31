@@ -6,6 +6,13 @@
 
 import { buildCompactGoldenPromptContext } from './goldenBuildsCatalog';
 import type { AppBlueprintGraph, PartialBrainDelta } from './appArchitectBrain';
+import type { StudioVfsMap } from './inBrowserCompiler';
+import {
+  SURGICAL_PATCH_SYSTEM_RULES,
+  applySurgicalPatches,
+  buildSurgicalPromptContext,
+  type SurgicalPatchApplyResult,
+} from './surgicalPatchEngine';
 
 export const OPENROUTER_FREE_MODELS = [
   {
@@ -27,6 +34,8 @@ export type OpenRouterFreeModelId = (typeof OPENROUTER_FREE_MODELS)[number]['id'
 const PKCE_VERIFIER_KEY = 'openrouter_code_verifier';
 const LEGACY_PKCE_VERIFIER_KEY = 'endlock_openrouter_pkce_verifier';
 const OPENROUTER_API_KEY_STORAGE = 'endlock_openrouter_key';
+const USER_ID_STORAGE_KEY = 'endlock_user_id';
+const SESSIONS_STORAGE_KEY = 'endlock_sessions';
 const MODEL_PREF_KEY = 'endlock_openrouter_free_model';
 const OPENROUTER_ORIGIN = 'https://openrouter.ai';
 
@@ -39,6 +48,7 @@ let lastOpenRouterExchangeError: string | null = null;
 // Module-level StrictMode & multi-mount guard: prevents exchanging a single-use ?code= twice
 const exchangedCodes = new Set<string>();
 const inflightExchanges = new Map<string, Promise<{ connected: boolean; error: string | null }>>();
+let activeExchangePromise: Promise<{ connected: boolean; error: string | null }> | null = null;
 
 export interface OpenRouterLoginLaunchResult {
   redirected: boolean;
@@ -73,11 +83,63 @@ function notifyOpenRouterAuthError(error: string): void {
   }
 }
 
+export function getSafeStoredUserId(): string | null {
+  try {
+    const raw = localStorage.getItem(USER_ID_STORAGE_KEY);
+    if (!raw) return null;
+    const clean = raw.trim();
+    return /^[1-9]\d{4}$/.test(clean) ? clean : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getOrCreateSafeUserId(): string {
+  const existing = getSafeStoredUserId();
+  if (existing) return existing;
+  const generated = String(Math.floor(10000 + Math.random() * 90000));
+  try {
+    localStorage.setItem(USER_ID_STORAGE_KEY, generated);
+  } catch {
+    // ignore storage errors
+  }
+  return generated;
+}
+
+export function getSafeStoredSessions(): Array<{ id: string; connectedAt: number }> {
+  try {
+    const raw = localStorage.getItem(SESSIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is { id: string; connectedAt: number } =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as { id?: unknown }).id === 'string'
+      )
+      .slice(-10);
+  } catch {
+    return [];
+  }
+}
+
+export function saveSafeSessionRecord(userId: string): void {
+  try {
+    const prev = getSafeStoredSessions().filter((s) => s.id !== userId);
+    const next = [...prev, { id: userId, connectedAt: Date.now() }].slice(-10);
+    localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function getStoredOpenRouterKey(): string | null {
   if (inMemoryUserOpenRouterKey) return inMemoryUserOpenRouterKey;
   try {
     const saved = localStorage.getItem(OPENROUTER_API_KEY_STORAGE);
-    if (saved && saved.trim().length > 8) {
+    if (typeof saved === 'string' && saved.trim().length > 8) {
       inMemoryUserOpenRouterKey = saved.trim();
       return inMemoryUserOpenRouterKey;
     }
@@ -88,7 +150,7 @@ function getStoredOpenRouterKey(): string | null {
 }
 
 function saveOpenRouterKey(key: string): void {
-  const clean = key.trim();
+  const clean = typeof key === 'string' ? key.trim() : '';
   if (clean.length <= 8) return;
   lastOpenRouterExchangeError = null;
   inMemoryUserOpenRouterKey = clean;
@@ -97,6 +159,8 @@ function saveOpenRouterKey(key: string): void {
   } catch {
     // ignore storage errors
   }
+  const uid = getOrCreateSafeUserId();
+  saveSafeSessionRecord(uid);
   notifyOpenRouterAuthChanged();
 }
 
@@ -246,25 +310,54 @@ export async function startOpenRouterPkceLogin(): Promise<OpenRouterLoginLaunchR
   }
 }
 
+function stripOAuthParamsFromUrl(): void {
+  try {
+    const url = new URL(window.location.href);
+    const hadOAuthParam =
+      url.searchParams.has('code') ||
+      url.searchParams.has('error') ||
+      url.searchParams.has('error_description');
+    if (!hadOAuthParam) return;
+    url.searchParams.delete('code');
+    url.searchParams.delete('error');
+    url.searchParams.delete('error_description');
+    const cleanTarget = url.search
+      ? `${window.location.pathname}${url.search}${window.location.hash}`
+      : `${window.location.pathname}${window.location.hash || ''}`;
+    window.history.replaceState({}, '', cleanTarget || window.location.pathname);
+  } catch {
+    try {
+      window.history.replaceState({}, '', window.location.pathname);
+    } catch {
+      // ignore URL cleanup error
+    }
+  }
+}
+
 export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: boolean; error: string | null }> {
   if (typeof window === 'undefined') return { connected: false, error: null };
-  const params = new URLSearchParams(window.location.search);
-  // Leave GitHub OAuth redirect callbacks untouched for githubSync.ts
-  if (params.get('provider') === 'github' || params.get('github_oauth') === '1' || params.get('state')?.length === 48) {
+
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(window.location.search);
+  } catch {
     return { connected: isOpenRouterConnected(), error: lastOpenRouterExchangeError };
   }
+
+  // Leave GitHub OAuth redirect callbacks untouched for githubSync.ts
+  if (
+    params.get('provider') === 'github' ||
+    params.get('github_oauth') === '1' ||
+    params.get('state')?.length === 48
+  ) {
+    return { connected: isOpenRouterConnected(), error: lastOpenRouterExchangeError };
+  }
+
   const urlError = params.get('error_description') || params.get('error');
   const code = params.get('code');
 
   if (!code && urlError) {
-    try {
-      const cleaned = new URL(window.location.href);
-      cleaned.searchParams.delete('error');
-      cleaned.searchParams.delete('error_description');
-      window.history.replaceState({}, document.title, cleaned.toString());
-    } catch {
-      // ignore URL cleanup error
-    }
+    stripOAuthParamsFromUrl();
     consumePkceVerifier();
     const msg = `OpenRouter sign-in error: ${urlError}`;
     notifyOpenRouterAuthError(msg);
@@ -272,8 +365,14 @@ export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: bool
   }
 
   if (!code) {
+    if (activeExchangePromise) {
+      return activeExchangePromise;
+    }
     return { connected: isOpenRouterConnected(), error: lastOpenRouterExchangeError };
   }
+
+  // Strip ?code=... immediately BEFORE starting any async fetch so StrictMode/re-renders never re-read it
+  stripOAuthParamsFromUrl();
 
   // StrictMode & multi-mount guard: share in-flight exchange and never replay a single-use ?code=
   const existingPromise = inflightExchanges.get(code);
@@ -281,24 +380,17 @@ export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: bool
     return existingPromise;
   }
   if (exchangedCodes.has(code)) {
+    if (activeExchangePromise) {
+      return activeExchangePromise;
+    }
     return { connected: isOpenRouterConnected(), error: lastOpenRouterExchangeError };
   }
 
   exchangedCodes.add(code);
 
-  const exchangePromise = (async (): Promise<{ connected: boolean; error: string | null }> => {
+  let exchangePromise: Promise<{ connected: boolean; error: string | null }> | undefined;
+  exchangePromise = (async (): Promise<{ connected: boolean; error: string | null }> => {
     const verifier = consumePkceVerifier();
-
-    // Strip ?code= from the address bar immediately so refresh doesn't replay a spent code
-    try {
-      const cleaned = new URL(window.location.href);
-      cleaned.searchParams.delete('code');
-      cleaned.searchParams.delete('error');
-      cleaned.searchParams.delete('error_description');
-      window.history.replaceState({}, document.title, cleaned.toString());
-    } catch {
-      // ignore URL cleanup error
-    }
 
     if (!verifier) {
       // Never wipe an existing valid key if verifier was missing/already consumed
@@ -367,10 +459,14 @@ export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: bool
       return { connected: false, error: msg };
     } finally {
       inflightExchanges.delete(code);
+      if (exchangePromise && activeExchangePromise === exchangePromise) {
+        activeExchangePromise = null;
+      }
     }
   })();
 
   inflightExchanges.set(code, exchangePromise);
+  activeExchangePromise = exchangePromise;
   return exchangePromise;
 }
 
@@ -516,3 +612,107 @@ export async function chatWithOpenRouterFree(params: {
 
   return { text: null, usedModel: 'local-co-architect', usedRemoteAi: false };
 }
+
+export async function generateSurgicalPatchWithOpenRouterFree(params: {
+  prompt: string;
+  existingFiles: StudioVfsMap;
+  currentGraph: AppBlueprintGraph;
+  preferredModel?: OpenRouterFreeModelId;
+  errorTrace?: string;
+  fileHint?: string;
+}): Promise<{
+  patchResult: SurgicalPatchApplyResult | null;
+  usedModel: string;
+  usedRemoteAi: boolean;
+}> {
+  const apiKey = getStoredOpenRouterKey();
+  const fileCount = Object.keys(params.existingFiles).length;
+  if (!apiKey || fileCount === 0) {
+    return {
+      patchResult: null,
+      usedModel: 'local-surgical-patcher',
+      usedRemoteAi: false,
+    };
+  }
+
+  const preferred = params.preferredModel || getSelectedFreeModel();
+  const orderedModels: OpenRouterFreeModelId[] = [
+    preferred,
+    ...OPENROUTER_FREE_MODELS.map((m) => m.id).filter((id) => id !== preferred),
+  ];
+
+  const compactContext = buildSurgicalPromptContext(
+    params.existingFiles,
+    params.errorTrace ? `${params.prompt} ${params.errorTrace}` : params.prompt,
+    params.fileHint
+  );
+
+  const systemPrompt = [
+    SURGICAL_PATCH_SYSTEM_RULES,
+    `App: ${params.currentGraph.brandEn} (${params.currentGraph.currency}) | View: ${params.currentGraph.views.primary}`,
+    params.errorTrace
+      ? 'TASK: Fix ONLY the runtime/syntax error below with the smallest valid SEARCH/REPLACE block.'
+      : 'TASK: Apply ONLY the user requested change with minimal SEARCH/REPLACE blocks. Do not rewrite untouched files.',
+  ].join('\n');
+
+  const userContent = params.errorTrace
+    ? [
+        `Runtime Error: ${params.errorTrace}`,
+        params.fileHint ? `File Hint: ${params.fileHint}` : '',
+        '',
+        compactContext,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : [`Requested Edit: ${params.prompt}`, '', compactContext].join('\n');
+
+  for (const modelId of orderedModels) {
+    try {
+      const controller = new AbortController();
+      const timer = globalThis.setTimeout(() => controller.abort(), 9500);
+      const response = await fetch(`${OPENROUTER_ORIGIN}/api/v1/chat/completions`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          Authorization: 'Bearer ' + apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: modelId,
+          temperature: 0.15,
+          max_tokens: 550,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userContent },
+          ],
+        }),
+      });
+      globalThis.clearTimeout(timer);
+
+      if (!response.ok) continue;
+      const data = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const raw = String(data.choices?.[0]?.message?.content || '').trim();
+      if (!raw) continue;
+
+      const applied = applySurgicalPatches(params.existingFiles, raw);
+      if (applied.ok && applied.appliedCount > 0) {
+        return {
+          patchResult: applied,
+          usedModel: modelId,
+          usedRemoteAi: true,
+        };
+      }
+    } catch {
+      // Waterfall to next free model or local fallback
+    }
+  }
+
+  return {
+    patchResult: null,
+    usedModel: 'local-surgical-patcher',
+    usedRemoteAi: false,
+  };
+}
+

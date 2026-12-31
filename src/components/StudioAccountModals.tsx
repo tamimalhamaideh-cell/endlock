@@ -82,8 +82,9 @@ export const StudioOnboardingGate: React.FC<StudioOnboardingGateProps> = ({
 
   if (!open) return null;
 
-  const labels = getAccountLocaleLabels(lang);
-  const meta = STUDIO_LOCALE_META[lang];
+  const safeLang: StudioLangCode = STUDIO_LOCALE_META[lang] ? lang : 'en';
+  const labels = getAccountLocaleLabels(safeLang);
+  const meta = STUDIO_LOCALE_META[safeLang] || STUDIO_LOCALE_META.en;
   const isRtl = meta.dir === 'rtl';
 
   const handleConnectClick = async () => {
@@ -437,7 +438,7 @@ export const StudioOnboardingGate: React.FC<StudioOnboardingGateProps> = ({
                   <span>{labels.backBtn}</span>
                 </button>
                 <div className="text-[11px] font-medium text-slate-500">
-                  {STUDIO_LOCALE_META[lang].nativeName}
+                  {meta.nativeName}
                 </div>
               </div>
             </div>

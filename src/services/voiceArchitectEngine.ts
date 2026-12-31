@@ -1493,18 +1493,25 @@ function playAudioUrl(url: string, sessionId: number): Promise<boolean> {
       resolve(false);
       return;
     }
-    const audio = new Audio(url);
-    activeAudioEl = audio;
-    let done = false;
-    const finish = (ok: boolean) => {
-      if (done) return;
-      done = true;
-      if (activeAudioEl === audio) activeAudioEl = null;
-      resolve(ok);
-    };
-    audio.onended = () => finish(true);
-    audio.onerror = () => finish(false);
-    audio.play().catch(() => finish(false));
+    try {
+      const audio = new Audio(url);
+      activeAudioEl = audio;
+      let done = false;
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        if (activeAudioEl === audio) activeAudioEl = null;
+        resolve(ok);
+      };
+      audio.onended = () => finish(true);
+      audio.onerror = () => finish(false);
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => finish(false));
+      }
+    } catch {
+      resolve(false);
+    }
   });
 }
 
@@ -1515,75 +1522,79 @@ function playBrowserFallbackAsync(
   sessionId: number
 ): Promise<void> {
   return new Promise<void>((resolve) => {
-    if (sessionId !== speakSessionId || !isSpeechSynthesisSupported()) {
-      resolve();
-      return;
-    }
-    const chunks = splitSpeechChunks(text);
-    if (chunks.length === 0) {
-      resolve();
-      return;
-    }
-    const pack = getVoiceLocalePack(lang);
-    const { voice, exactGenderMatch } = pickBestVoiceForLanguage(lang, mode);
-    const calibratedRate = 1.02;
-    const calibratedPitch =
-      mode === 'male'
-        ? exactGenderMatch ? 0.94 : 0.78
-        : exactGenderMatch ? 1.04 : 1.15;
-
-    currentVoiceName = voice
-      ? `${voice.name} (local)`
-      : `${mode === 'male' ? 'Male' : 'Female'} (${pack.bcp47})`;
-    emitVoiceState();
-
-    let idx = 0;
-    const speakNext = () => {
-      if (sessionId !== speakSessionId) {
+    try {
+      if (sessionId !== speakSessionId || !isSpeechSynthesisSupported()) {
         resolve();
         return;
       }
-      if (idx >= chunks.length) {
+      const chunks = splitSpeechChunks(text);
+      if (chunks.length === 0) {
         resolve();
         return;
       }
-      const utterance = new SpeechSynthesisUtterance(chunks[idx]);
-      utterance.lang = voice?.lang || pack.bcp47;
-      if (voice) utterance.voice = voice;
-      utterance.rate = calibratedRate;
-      utterance.pitch = calibratedPitch;
-      utterance.volume = 1;
-      utterance.onend = () => {
-        idx += 1;
-        if (idx < chunks.length) {
-          window.setTimeout(speakNext, 40);
-        } else {
+      const pack = getVoiceLocalePack(lang);
+      const { voice, exactGenderMatch } = pickBestVoiceForLanguage(lang, mode);
+      const calibratedRate = 1.02;
+      const calibratedPitch =
+        mode === 'male'
+          ? exactGenderMatch ? 0.94 : 0.78
+          : exactGenderMatch ? 1.04 : 1.15;
+
+      currentVoiceName = voice
+        ? `${voice.name} (local)`
+        : `${mode === 'male' ? 'Male' : 'Female'} (${pack.bcp47})`;
+      emitVoiceState();
+
+      let idx = 0;
+      const speakNext = () => {
+        if (sessionId !== speakSessionId) {
+          resolve();
+          return;
+        }
+        if (idx >= chunks.length) {
+          resolve();
+          return;
+        }
+        try {
+          const utterance = new SpeechSynthesisUtterance(chunks[idx]);
+          utterance.lang = voice?.lang || pack.bcp47;
+          if (voice) utterance.voice = voice;
+          utterance.rate = calibratedRate;
+          utterance.pitch = calibratedPitch;
+          utterance.volume = 1;
+          utterance.onend = () => {
+            idx += 1;
+            if (idx < chunks.length) {
+              window.setTimeout(speakNext, 40);
+            } else {
+              resolve();
+            }
+          };
+          utterance.onerror = () => resolve();
+          window.speechSynthesis.speak(utterance);
+        } catch {
           resolve();
         }
       };
-      utterance.onerror = () => resolve();
-      try {
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        resolve();
+
+      const existingVoices = window.speechSynthesis.getVoices();
+      if (existingVoices.length === 0) {
+        const onReady = () => {
+          window.speechSynthesis.removeEventListener?.('voiceschanged', onReady);
+          speakNext();
+        };
+        window.speechSynthesis.addEventListener?.('voiceschanged', onReady);
+        window.setTimeout(() => {
+          window.speechSynthesis.removeEventListener?.('voiceschanged', onReady);
+          if (sessionId === speakSessionId && idx === 0) speakNext();
+        }, 160);
+        return;
       }
-    };
 
-    const existingVoices = window.speechSynthesis.getVoices();
-    if (existingVoices.length === 0) {
-      const onReady = () => {
-        window.speechSynthesis.removeEventListener?.('voiceschanged', onReady);
-        speakNext();
-      };
-      window.speechSynthesis.addEventListener?.('voiceschanged', onReady);
-      window.setTimeout(() => {
-        window.speechSynthesis.removeEventListener?.('voiceschanged', onReady);
-        if (sessionId === speakSessionId && idx === 0) speakNext();
-      }, 160);
-      return;
+      speakNext();
+    } catch {
+      resolve();
     }
-
-    speakNext();
   });
 }
 
@@ -1618,6 +1629,8 @@ async function drainSpeechQueue(): Promise<void> {
       // 2) Graceful automatic fallback: gender-filtered browser speechSynthesis (zero console errors)
       await playBrowserFallbackAsync(cleanText, task.lang, task.mode, task.sessionId);
     }
+  } catch {
+    // autoplay or audio decode rejection must never crash UI
   } finally {
     isDrainingQueue = false;
     if (speechQueue.length === 0) {
@@ -1633,24 +1646,30 @@ export function speakWithArchitectVoice(params: {
   modeOverride?: VoiceGenderMode;
   interrupt?: boolean;
 }): void {
-  const mode = params.modeOverride ?? currentMode;
-  if (mode === 'mute') return;
-  const clean = stripMarkdownForSpeech(params.text);
-  if (!clean) return;
+  try {
+    const mode = params.modeOverride ?? currentMode;
+    if (mode === 'mute') return;
+    const clean = stripMarkdownForSpeech(params.text);
+    if (!clean) return;
 
-  const shouldInterrupt = params.interrupt !== false;
-  if (shouldInterrupt) {
-    stopSpeaking();
+    const shouldInterrupt = params.interrupt !== false;
+    if (shouldInterrupt) {
+      stopSpeaking();
+    }
+
+    const activeSession = speakSessionId;
+    speechQueue.push({
+      text: clean,
+      lang: params.lang,
+      mode,
+      sessionId: activeSession,
+    });
+    void drainSpeechQueue().catch(() => {
+      // ignore autoplay block errors
+    });
+  } catch {
+    // ignore speech errors
   }
-
-  const activeSession = speakSessionId;
-  speechQueue.push({
-    text: clean,
-    lang: params.lang,
-    mode,
-    sessionId: activeSession,
-  });
-  void drainSpeechQueue();
 }
 
 export interface SpeechRecognitionHandle {

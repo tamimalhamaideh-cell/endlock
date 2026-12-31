@@ -73,26 +73,32 @@ export function normalizeFiveDigitInput(raw: string): string {
 }
 
 export function generateFiveDigitId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const buf = new Uint32Array(1);
-    crypto.getRandomValues(buf);
-    return String(10000 + (buf[0] % 90000));
+  try {
+    const stored = localStorage.getItem('endlock_user_id');
+    if (stored && ACCOUNT_ID_REGEX.test(stored.trim())) {
+      return stored.trim();
+    }
+  } catch {
+    // ignore storage errors
   }
-  return String(10000 + Math.floor(Math.random() * 90000));
+  return String(Math.floor(10000 + Math.random() * 90000));
 }
 
 export function loadLocalAccount(): StudioAccountProfile | null {
   try {
     const raw = localStorage.getItem(ACCOUNT_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<StudioAccountProfile>;
+    const parsed = JSON.parse(raw) as Partial<StudioAccountProfile> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     if (!parsed.accountId || !isValidFiveDigitId(parsed.accountId)) return null;
+    const rawLang = typeof parsed.lang === 'string' ? (parsed.lang as StudioLangCode) : 'en';
+    const safeLang: StudioLangCode = LOCALE_LABELS[rawLang] ? rawLang : 'en';
     return {
-      accountId: parsed.accountId,
+      accountId: String(parsed.accountId).trim(),
       email: typeof parsed.email === 'string' && parsed.email.trim() ? parsed.email.trim().toLowerCase() : undefined,
       createdAt: Number(parsed.createdAt) || Date.now(),
       updatedAt: Number(parsed.updatedAt) || Date.now(),
-      lang: (parsed.lang as StudioLangCode) || 'en',
+      lang: safeLang,
       tokens: Math.max(0, Math.min(9999, Math.round(Number(parsed.tokens ?? INITIAL_FREE_TOKENS)))),
       openRouterConnected: Boolean(parsed.openRouterConnected),
       appCount: Math.max(0, Math.round(Number(parsed.appCount ?? 0))),
@@ -107,6 +113,13 @@ export function loadLocalAccount(): StudioAccountProfile | null {
 export function saveLocalAccount(profile: StudioAccountProfile): void {
   try {
     localStorage.setItem(ACCOUNT_STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    // ignore storage quota errors
+  }
+  try {
+    if (profile.accountId && isValidFiveDigitId(profile.accountId)) {
+      localStorage.setItem('endlock_user_id', profile.accountId);
+    }
   } catch {
     // ignore storage quota errors
   }
@@ -200,12 +213,13 @@ export function getOrCreateAccountForEmail(email: string, lang: StudioLangCode):
 }
 
 export function getOrCreateAccountForOpenRouter(lang: StudioLangCode): StudioAccountProfile {
+  const safeLang: StudioLangCode = LOCALE_LABELS[lang] ? lang : 'en';
   const existing = loadLocalAccount();
   setGuestModeActive(false);
   if (existing && isValidFiveDigitId(existing.accountId)) {
     const updated: StudioAccountProfile = {
       ...existing,
-      lang,
+      lang: safeLang,
       openRouterConnected: true,
       updatedAt: Date.now(),
     };
@@ -217,7 +231,7 @@ export function getOrCreateAccountForOpenRouter(lang: StudioLangCode): StudioAcc
     accountId: generateFiveDigitId(),
     createdAt: now,
     updatedAt: now,
-    lang,
+    lang: safeLang,
     tokens: INITIAL_FREE_TOKENS,
     openRouterConnected: true,
     appCount: 0,

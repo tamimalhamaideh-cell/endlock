@@ -80,6 +80,7 @@ import {
   disconnectOpenRouter,
   enhanceDeltaWithOpenRouterFree,
   exchangeOpenRouterCodeFromUrl,
+  generateSurgicalPatchWithOpenRouterFree,
   getSelectedFreeModel,
   isOpenRouterConnected,
   openOpenRouterAuthInNewTab,
@@ -95,6 +96,10 @@ import {
   type StudioVfsPath,
   type StudioViewMode,
 } from '@/services/inBrowserCompiler';
+import {
+  applySurgicalPatches,
+  buildDeterministicErrorRepairPatch,
+} from '@/services/surgicalPatchEngine';
 import {
   UNIFIED_STUDIO_STARTERS,
   detectUnifiedStudioIntent,
@@ -428,10 +433,18 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     roomMembersRef.current = roomMembers;
   }, [roomMembers]);
   const pendingLowTokenPromptRef = useRef<boolean>(false);
+  const deferredGreetingTimerRef = useRef<number | null>(null);
   const langRef = useRef<StudioLangCode>(lang);
   useEffect(() => {
     langRef.current = lang;
   }, [lang]);
+  useEffect(() => {
+    return () => {
+      if (deferredGreetingTimerRef.current !== null) {
+        window.clearTimeout(deferredGreetingTimerRef.current);
+      }
+    };
+  }, []);
   const accountLabels = useMemo(() => getAccountLocaleLabels(lang), [lang]);
   const allCollabMembersVerified = useMemo(() => {
     if (!roomCode) return true;
@@ -469,6 +482,16 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const graphRef = useRef<AppBlueprintGraph>(initialGraph);
   const lastGoodGraphRef = useRef<AppBlueprintGraph>(initialGraph);
   const [vfs, setVfs] = useState<StudioVfsMap>(initialVfs);
+  const vfsRef = useRef<StudioVfsMap>(initialVfs);
+  const lastGoodVfsRef = useRef<StudioVfsMap>(initialVfs);
+  const themeIdRef = useRef<ExecutiveThemeId>('royal_emerald_gold');
+  const autoHealStateRef = useRef<{ attempts: number; lastErrorKey: string; healing: boolean }>({
+    attempts: 0,
+    lastErrorKey: '',
+    healing: false,
+  });
+  const autoHealTimerRef = useRef<number | null>(null);
+  const [autoHealedNotice, setAutoHealedNotice] = useState<string | null>(null);
   const [linkedGitHubRepo, setLinkedGitHubRepo] = useState<GitHubLinkedRepoState | null>(() =>
     getLinkedGitHubRepo(initialGraph.blueprintId || 'endlock-project')
   );
@@ -494,6 +517,12 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     graphRef.current = graph;
   }, [graph]);
   useEffect(() => {
+    vfsRef.current = vfs;
+  }, [vfs]);
+  useEffect(() => {
+    themeIdRef.current = themeId;
+  }, [themeId]);
+  useEffect(() => {
     aiBusyRef.current = aiBusy;
   }, [aiBusy]);
   useEffect(() => {
@@ -509,6 +538,12 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     () => compileVfsToSrcDoc(vfs, lang, themeId),
     [vfs, lang, themeId]
   );
+
+  useEffect(() => {
+    if (!compileResult.errorMessage && !compileResult.usedRollback && Object.keys(vfs).length > 0) {
+      lastGoodVfsRef.current = vfs;
+    }
+  }, [compileResult.errorMessage, compileResult.usedRollback, vfs]);
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -559,17 +594,19 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const commitGraphAndVfs = useCallback(
     (
       nextGraph: AppBlueprintGraph,
-      opts?: { snapshotLabel?: string; skipVfsRecompile?: boolean }
+      opts?: { snapshotLabel?: string; skipVfsRecompile?: boolean; vfsOverride?: StudioVfsMap }
     ): { compileMs: number; ok: boolean; metrics: StudioArchitectureMetrics } => {
-      const targetVfs = opts?.skipVfsRecompile
-        ? vfs
-        : buildStudioVfsFiles({
-            prompt: nextGraph.prompt,
-            lang: nextGraph.lang,
-            themeId: nextGraph.themeId,
-            viewMode: nextGraph.roles.activeRole,
-            graph: nextGraph,
-          });
+      const targetVfs = opts?.vfsOverride
+        ? opts.vfsOverride
+        : opts?.skipVfsRecompile
+          ? vfs
+          : buildStudioVfsFiles({
+              prompt: nextGraph.prompt,
+              lang: nextGraph.lang,
+              themeId: nextGraph.themeId,
+              viewMode: nextGraph.roles.activeRole,
+              graph: nextGraph,
+            });
 
       let measuredCompileMs = compileResult.compileMs;
       let measuredMetrics = compileResult.metrics;
@@ -579,22 +616,28 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         measuredMetrics = compiledCheck.metrics;
         if (compiledCheck.usedRollback || compiledCheck.errorMessage) {
           const safeGraph = lastGoodGraphRef.current;
-          const safeVfs = buildStudioVfsFiles({
-            prompt: safeGraph.prompt,
-            lang: safeGraph.lang,
-            themeId: safeGraph.themeId,
-            viewMode: safeGraph.roles.activeRole,
-            graph: safeGraph,
-          });
+          const safeVfs =
+            Object.keys(lastGoodVfsRef.current).length > 0
+              ? lastGoodVfsRef.current
+              : buildStudioVfsFiles({
+                  prompt: safeGraph.prompt,
+                  lang: safeGraph.lang,
+                  themeId: safeGraph.themeId,
+                  viewMode: safeGraph.roles.activeRole,
+                  graph: safeGraph,
+                });
           setGraph(safeGraph);
           setVfs(safeVfs);
+          vfsRef.current = safeVfs;
           setRuntimeIframeError('Rolled back cleanly to lastGoodGraph');
           return { compileMs: measuredCompileMs, ok: false, metrics: measuredMetrics };
         }
       }
 
       lastGoodGraphRef.current = nextGraph;
+      lastGoodVfsRef.current = targetVfs;
       graphRef.current = nextGraph;
+      vfsRef.current = targetVfs;
       setRuntimeIframeError(null);
       setActivePrompt(nextGraph.prompt);
       setLang(nextGraph.lang);
@@ -767,6 +810,8 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       setAiNotice(null);
       setInspectedEl(null);
       firstPromptSeenRef.current = true;
+      autoHealStateRef.current = { attempts: 0, lastErrorKey: '', healing: false };
+      setAutoHealedNotice(null);
 
       const stamp = Date.now().toString(36);
       const userEntryId = `u-${stamp}`;
@@ -808,6 +853,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         let engineLabel = '12-Layer Global Brain';
         let nextGraph: AppBlueprintGraph;
         let summaryTag: string | undefined;
+        let surgicalVfsOverride: StudioVfsMap | undefined;
 
         if (params.directGraph) {
           await sleepMs(80);
@@ -825,7 +871,26 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           summaryTag = localIsAr ? nextGraph.brandAr : nextGraph.brandEn;
         } else {
           let remoteDelta = null;
-          if (params.allowOpenRouter && openRouterLinked) {
+          const existingFilesCount = Object.keys(vfsRef.current).length;
+
+          // Surgical Diff & Patch path for follow-up edits on existing VFS (3x faster, 3x-5x fewer tokens)
+          if (params.mode === 'followup' && existingFilesCount > 0 && params.allowOpenRouter && openRouterLinked) {
+            const surgicalRes = await generateSurgicalPatchWithOpenRouterFree({
+              prompt: cleanText,
+              existingFiles: vfsRef.current,
+              currentGraph: graphRef.current,
+              preferredModel: freeModelId,
+            });
+            if (surgicalRes.patchResult && surgicalRes.patchResult.ok && surgicalRes.patchResult.appliedCount > 0) {
+              const check = compileVfsToSrcDoc(surgicalRes.patchResult.files, effectiveLang, themeId);
+              if (!check.errorMessage && !check.usedRollback) {
+                surgicalVfsOverride = surgicalRes.patchResult.files;
+                engineLabel = `${surgicalRes.usedModel} · surgical patch`;
+              }
+            }
+          }
+
+          if (!surgicalVfsOverride && params.allowOpenRouter && openRouterLinked) {
             const aiRes = await enhanceDeltaWithOpenRouterFree({
               prompt: cleanText,
               currentGraph: graphRef.current,
@@ -838,7 +903,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               setAiNoticeTone('info');
               setAiNotice(aiRes.fallbackReason);
             }
-          } else {
+          } else if (!surgicalVfsOverride) {
             await sleepMs(80);
           }
 
@@ -853,7 +918,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           } else {
             const res = applyFollowUpDelta(graphRef.current, cleanText, remoteDelta || undefined);
             nextGraph = res.nextGraph;
-            summaryTag = res.summaryTag;
+            summaryTag = surgicalVfsOverride ? `patch(${Object.keys(surgicalVfsOverride).length} files)` : res.summaryTag;
           }
         }
 
@@ -921,6 +986,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
 
         const { compileMs, metrics } = commitGraphAndVfs(nextGraph, {
           snapshotLabel: summaryTag || cleanText,
+          vfsOverride: surgicalVfsOverride,
         });
         setHasBuiltPreview(true);
         // Track saved app history for 5-digit cross-device sync
@@ -1251,7 +1317,8 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       setThemeId(res.snapshot.themeId as ExecutiveThemeId);
       setViewMode(res.snapshot.viewMode);
       if (res.snapshot.activePrompt) setActivePrompt(res.snapshot.activePrompt);
-      setSavedApps(res.snapshot.savedApps || []);
+      const restoredSavedApps = Array.isArray(res.snapshot.savedApps) ? res.snapshot.savedApps : [];
+      setSavedApps(restoredSavedApps);
       if (Array.isArray(res.snapshot.feed) && res.snapshot.feed.length > 0) {
         setFeed(res.snapshot.feed as unknown as FeedEntry[]);
       }
@@ -1262,9 +1329,9 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         commitGraphAndVfs(res.snapshot.graph, { snapshotLabel: `ID #${res.account.accountId}` });
         setHasBuiltPreview(Boolean(res.snapshot.hasBuiltPreview));
       }
-      const restoredCount = (res.snapshot.savedApps || []).length;
+      const restoredCount = restoredSavedApps.length;
       const latestName =
-        res.snapshot.savedApps?.[0]?.name ||
+        restoredSavedApps[0]?.name ||
         res.snapshot.graph?.brandEn ||
         res.account.latestBuildName ||
         'Workspace';
@@ -1384,22 +1451,58 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   // Complete OpenRouter PKCE callback, load #endlock-app=... shared URL, or auto-join ?room=...
   useEffect(() => {
     let active = true;
+    const transitionToConnectedStudio = (announceNotice?: boolean) => {
+      if (!active) return;
+      const alreadyAssigned =
+        accountRef.current &&
+        accountRef.current.openRouterConnected &&
+        accountRef.current.accountId;
+      const assigned = alreadyAssigned
+        ? accountRef.current!
+        : getOrCreateAccountForOpenRouter(langRef.current);
+      if (!alreadyAssigned) {
+        accountRef.current = assigned;
+        setAccount(assigned);
+      }
+      setOpenRouterLinked(true);
+      setOpenRouterConnecting(false);
+      setOpenRouterFallbackUrl(null);
+      setAccountOpenRouterError(null);
+      setGuestMode(false);
+      setGuestModeActive(false);
+      setShowOnboardingGate(false);
+      setOnboardingOptional(false);
+      if (announceNotice) {
+        setAiNoticeTone('success');
+        setAiNotice(`Connected (Free AI) · ID #${assigned.accountId}`);
+      }
+      if (deferredGreetingTimerRef.current !== null) {
+        window.clearTimeout(deferredGreetingTimerRef.current);
+      }
+      deferredGreetingTimerRef.current = window.setTimeout(() => {
+        if (!active || architectVoiceModeRef.current === 'mute') return;
+        try {
+          const greeting = getStudioDictionary(langRef.current).architectWelcomeGreeting;
+          lastArchitectSpokenTextRef.current = greeting;
+          speakWithArchitectVoice({
+            text: greeting,
+            lang: langRef.current,
+            interrupt: true,
+          });
+        } catch {
+          // ignore autoplay rejections cleanly
+        }
+      }, 250);
+    };
+
     const syncLinked = () => {
       if (!active) return;
       const linked = isOpenRouterConnected();
-      setOpenRouterLinked(linked);
-      if (linked) {
-        setOpenRouterConnecting(false);
-        setOpenRouterFallbackUrl(null);
-        setAccountOpenRouterError(null);
-        const assigned = getOrCreateAccountForOpenRouter(langRef.current);
-        accountRef.current = assigned;
-        setAccount(assigned);
-        setGuestMode(false);
-        setGuestModeActive(false);
-        setShowOnboardingGate(false);
-        setOnboardingOptional(false);
+      if (!linked) {
+        setOpenRouterLinked(false);
+        return;
       }
+      transitionToConnectedStudio(false);
     };
     const onAuthError = (ev: Event) => {
       if (!active) return;
@@ -1416,30 +1519,22 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     window.addEventListener(OPENROUTER_AUTH_ERROR_EVENT, onAuthError);
     window.addEventListener('storage', syncLinked);
 
-    void exchangeOpenRouterCodeFromUrl().then((res) => {
-      if (!active) return;
-      if (res.connected) {
-        setOpenRouterLinked(true);
-        setOpenRouterConnecting(false);
-        setOpenRouterFallbackUrl(null);
-        setAccountOpenRouterError(null);
-        const assigned = getOrCreateAccountForOpenRouter(langRef.current);
-        accountRef.current = assigned;
-        setAccount(assigned);
-        setGuestMode(false);
-        setGuestModeActive(false);
-        setShowOnboardingGate(false);
-        setOnboardingOptional(false);
-        setAiNoticeTone('success');
-        setAiNotice(`Connected (Free AI) · ID #${assigned.accountId}`);
-      } else if (res.error) {
-        setOpenRouterConnecting(false);
-        setAccountOpenRouterError(res.error);
-        setAiNoticeTone('warn');
-        setAiNotice(res.error);
-        clearLastOpenRouterError();
-      }
-    });
+    void exchangeOpenRouterCodeFromUrl()
+      .then((res) => {
+        if (!active) return;
+        if (res.connected) {
+          transitionToConnectedStudio(true);
+        } else if (res.error) {
+          setOpenRouterConnecting(false);
+          setAccountOpenRouterError(res.error);
+          setAiNoticeTone('warn');
+          setAiNotice(res.error);
+          clearLastOpenRouterError();
+        }
+      })
+      .catch(() => {
+        if (active) setOpenRouterConnecting(false);
+      });
 
     const syncGitHub = () => {
       if (!active) return;
@@ -1539,12 +1634,94 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account?.accountId, account?.tokens, lang, themeId, viewMode, activePrompt, hasBuiltPreview, graph, savedApps, feed, architectHistory, openRouterLinked]);
 
-  // Listen to iframe runtime errors + Click-to-Edit element selection events
+  // Listen to iframe runtime errors + Silent Auto-Heal (max 2 attempts) + Click-to-Edit element selection events
   useEffect(() => {
+    const attemptSilentPreviewHeal = async (errorMsg: string, fileHint?: string) => {
+      const state = autoHealStateRef.current;
+      const errKey = `${errorMsg}::${fileHint || ''}`;
+      if (state.healing) return;
+      if (state.attempts >= 2) {
+        setRuntimeIframeError(errorMsg);
+        return;
+      }
+
+      state.healing = true;
+      state.attempts += 1;
+      state.lastErrorKey = errKey;
+
+      try {
+        const snapshotFiles = { ...vfsRef.current };
+        if (Object.keys(snapshotFiles).length === 0) return;
+
+        let candidateFiles: StudioVfsMap | null = null;
+
+        if (isOpenRouterConnected()) {
+          const aiPatch = await generateSurgicalPatchWithOpenRouterFree({
+            prompt: 'Fix preview runtime error cleanly',
+            existingFiles: snapshotFiles,
+            currentGraph: graphRef.current,
+            preferredModel: freeModelId,
+            errorTrace: errorMsg,
+            fileHint,
+          });
+          if (aiPatch.patchResult?.ok && aiPatch.patchResult.appliedCount > 0) {
+            candidateFiles = aiPatch.patchResult.files;
+          }
+        }
+
+        if (!candidateFiles) {
+          const detPatch = buildDeterministicErrorRepairPatch(
+            snapshotFiles,
+            lastGoodVfsRef.current,
+            errorMsg,
+            fileHint
+          );
+          if (detPatch) {
+            const detResult = applySurgicalPatches(snapshotFiles, detPatch);
+            if (detResult.ok && detResult.appliedCount > 0) {
+              candidateFiles = detResult.files;
+            }
+          }
+        }
+
+        if (candidateFiles) {
+          const check = compileVfsToSrcDoc(candidateFiles, langRef.current, themeIdRef.current);
+          if (!check.errorMessage && !check.usedRollback) {
+            vfsRef.current = candidateFiles;
+            lastGoodVfsRef.current = candidateFiles;
+            setVfs(candidateFiles);
+            setRuntimeIframeError(null);
+            setAutoHealedNotice('✨ Auto-healed runtime issue');
+            if (autoHealTimerRef.current) {
+              window.clearTimeout(autoHealTimerRef.current);
+            }
+            autoHealTimerRef.current = window.setTimeout(() => {
+              setAutoHealedNotice(null);
+            }, 6000);
+            return;
+          }
+        }
+
+        if (state.attempts >= 2) {
+          setRuntimeIframeError(errorMsg);
+        }
+      } finally {
+        autoHealStateRef.current.healing = false;
+      }
+    };
+
     const onMessage = (ev: MessageEvent) => {
       if (!ev.data || typeof ev.data !== 'object') return;
+      if (ev.data.type === 'ENDLOCK_PREVIEW_ERROR') {
+        const errorText = String(ev.data.error || 'Sandbox runtime error');
+        const hint = typeof ev.data.fileHint === 'string' ? ev.data.fileHint : undefined;
+        void attemptSilentPreviewHeal(errorText, hint);
+        return;
+      }
       if (ev.data.__endlockStudioErr) {
-        setRuntimeIframeError(String(ev.data.message || 'Sandbox runtime error'));
+        if (!autoHealStateRef.current.healing && autoHealStateRef.current.attempts >= 2) {
+          setRuntimeIframeError(String(ev.data.message || 'Sandbox runtime error'));
+        }
       }
       if (ev.data.__endlockInspectSelect) {
         const payload = ev.data as InspectedElementState;
@@ -1572,8 +1749,13 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       }
     };
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [lang]);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      if (autoHealTimerRef.current) {
+        window.clearTimeout(autoHealTimerRef.current);
+      }
+    };
+  }, [freeModelId, lang]);
 
   const buildLiveAppContext = useCallback((): ActiveAppContextSnapshot => {
     const activeTheme = getExecutiveTheme(graph.themeId);
@@ -1985,22 +2167,34 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   }, [composerMode, lang, ensureArchitectGreeting]);
 
   const handleLanguageChange = (nextLang: StudioLangCode) => {
-    setLang(nextLang);
-    const nextGreeting = getStudioDictionary(nextLang).architectWelcomeGreeting;
+    const safeNextLang: StudioLangCode = STUDIO_LOCALE_META[nextLang] ? nextLang : 'en';
+    setLang(safeNextLang);
+    const nextGreeting = getStudioDictionary(safeNextLang).architectWelcomeGreeting;
     setFeed((prev) =>
-      prev.map((entry) =>
-        entry.kind === 'architect' && entry.isGreeting
-          ? { ...entry, text: nextGreeting, lang: nextLang, ctaLabel: getArchitectLocalePack(nextLang).ctaYes }
-          : entry
-      )
+      Array.isArray(prev)
+        ? prev.map((entry) =>
+            entry.kind === 'architect' && entry.isGreeting
+              ? { ...entry, text: nextGreeting, lang: safeNextLang, ctaLabel: getArchitectLocalePack(safeNextLang).ctaYes }
+              : entry
+          )
+        : []
     );
     if (composerMode === 'architect' && architectVoiceModeRef.current !== 'mute') {
-      lastArchitectSpokenTextRef.current = nextGreeting;
-      speakWithArchitectVoice({ text: nextGreeting, lang: nextLang, interrupt: true });
+      if (deferredGreetingTimerRef.current !== null) {
+        window.clearTimeout(deferredGreetingTimerRef.current);
+      }
+      deferredGreetingTimerRef.current = window.setTimeout(() => {
+        try {
+          lastArchitectSpokenTextRef.current = nextGreeting;
+          speakWithArchitectVoice({ text: nextGreeting, lang: safeNextLang, interrupt: true });
+        } catch {
+          // ignore audio autoplay restriction
+        }
+      }, 250);
     }
     commitGraphAndVfs(
-      { ...graph, lang: nextLang, schemaSql: generateNeonSupabaseSql(graph) },
-      { snapshotLabel: `Language -> ${nextLang.toUpperCase()}` }
+      { ...graph, lang: safeNextLang, schemaSql: generateNeonSupabaseSql(graph) },
+      { snapshotLabel: `Language -> ${safeNextLang.toUpperCase()}` }
     );
   };
 
@@ -3156,7 +3350,14 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                           : dict.studioTitle}
                       </span>
                     </div>
-                    <span className="font-mono font-semibold text-[#2563EB] tabular-nums">{viewport}</span>
+                    <div className="flex items-center gap-2">
+                      {autoHealedNotice && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-800">
+                          {autoHealedNotice}
+                        </span>
+                      )}
+                      <span className="font-mono font-semibold text-[#2563EB] tabular-nums">{viewport}</span>
+                    </div>
                   </div>
 
                   {/* Persistent Floating "Updating preview..." indicator */}

@@ -1201,17 +1201,42 @@ ${serializedImportMap}
   <script>
     (function(){
       window.__endlockRuntimeErrorCount = 0;
-      window.onerror = function(msg) {
+      window.__endlockReportPreviewError = function(rawErr, explicitHint) {
         window.__endlockRuntimeErrorCount = Number(window.__endlockRuntimeErrorCount || 0) + 1;
-        try { window.parent.postMessage({ __endlockStudioErr: true, message: String(msg || 'Runtime error') }, '*'); } catch (_e) {}
+        var errText = String((rawErr && rawErr.message) || rawErr || 'Runtime error');
+        var stackText = String((rawErr && rawErr.stack) || '');
+        var hint = explicitHint || '';
+        if (!hint) {
+          var srcMatch = (errText + '\n' + stackText).match(/\b(src\/[a-zA-Z0-9_./-]+\.(?:tsx?|jsx?|css|json))\b/);
+          if (srcMatch) hint = srcMatch[1];
+        }
+        try {
+          window.parent.postMessage({
+            type: 'ENDLOCK_PREVIEW_ERROR',
+            error: errText,
+            fileHint: hint || undefined
+          }, '*');
+          window.parent.postMessage({
+            __endlockStudioErr: true,
+            message: errText,
+            fileHint: hint || undefined
+          }, '*');
+        } catch (_e) {}
+      };
+      window.onerror = function(msg, source, lineno, colno, err) {
+        var loc = lineno ? (' (line ' + lineno + (colno ? ':' + colno : '') + ')') : '';
+        var detail = String((err && err.message) || msg || 'Runtime error') + loc;
+        var hint = '';
+        if (typeof source === 'string' && source.indexOf('src/') !== -1) {
+          var m = source.match(/\b(src\/[a-zA-Z0-9_./-]+)\b/);
+          if (m) hint = m[1];
+        }
+        window.__endlockReportPreviewError(err || detail, hint);
         return true;
       };
       window.onunhandledrejection = function(ev) {
-        window.__endlockRuntimeErrorCount = Number(window.__endlockRuntimeErrorCount || 0) + 1;
-        try {
-          var reason = ev && ev.reason;
-          window.parent.postMessage({ __endlockStudioErr: true, message: String((reason && reason.message) || reason || 'Promise error') }, '*');
-        } catch (_e) {}
+        var reason = ev && ev.reason;
+        window.__endlockReportPreviewError(reason || 'Promise error');
       };
 
       var APP_ID = '${safeAppId}';
@@ -1794,19 +1819,33 @@ ${serializedImportMap}
         'react/jsx-runtime': __JSX_RUNTIME__,
         'react/jsx-dev-runtime': __JSX_RUNTIME__,
       };
-      function req(id) {
+      function req(id, callerHint) {
         if (__CACHE__[id]) return __CACHE__[id];
         var src = __MODULES__[id] || __MODULES__['src/' + id];
-        if (!src) return {};
+        if (!src) {
+          if (callerHint && typeof window.__endlockReportPreviewError === 'function') {
+            window.__endlockReportPreviewError('Missing module import: ' + id, callerHint || id);
+          }
+          return {};
+        }
         var mod = { exports: {} };
-        var fn = new Function('require', 'module', 'exports', src);
-        fn(req, mod, mod.exports);
+        try {
+          var scopedReq = function(subId) {
+            return req(subId, id);
+          };
+          var fn = new Function('require', 'module', 'exports', src);
+          fn(scopedReq, mod, mod.exports);
+        } catch (modErr) {
+          if (typeof window.__endlockReportPreviewError === 'function') {
+            window.__endlockReportPreviewError(modErr, id);
+          }
+        }
         __CACHE__[id] = mod.exports;
         return mod.exports;
       }
       var rootEl = document.getElementById('root');
       try {
-        var appMod = req('src/App');
+        var appMod = req('src/App', 'src/App');
         var RootComp = appMod && (appMod.default || appMod.App);
         if (RootComp && window.ReactDOM && rootEl) {
           if (typeof window.ReactDOM.createRoot === 'function') {
@@ -1816,13 +1855,13 @@ ${serializedImportMap}
           }
         }
       } catch (renderErr) {
-        try {
-          window.parent.postMessage({ __endlockStudioErr: true, message: String((renderErr && renderErr.message) || renderErr || 'Render error') }, '*');
-        } catch (_e) {}
+        if (typeof window.__endlockReportPreviewError === 'function') {
+          window.__endlockReportPreviewError(renderErr, 'src/App');
+        }
       }
 
       // Click-to-Edit Visual Inspector Bridge (< 5ms live DOM patching, zero reload)
-      var storeMod = req('src/data/store');
+      var storeMod = __MODULES__['src/data/store'] ? req('src/data/store') : null;
       var activeOverrides = Object.assign({}, (storeMod && storeMod.STORE_CONFIG && storeMod.STORE_CONFIG.visualOverrides) || {});
       var inspectEnabled = false;
       var selectedId = null;

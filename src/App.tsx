@@ -1850,7 +1850,23 @@ export default function App() {
 
   // Exchange single-use OpenRouter PKCE ?code= once at root (StrictMode-safe via module guard)
   useEffect(() => {
-    void exchangeOpenRouterCodeFromUrl();
+    let active = true;
+    void exchangeOpenRouterCodeFromUrl()
+      .then((res) => {
+        if (!active || !res.connected) return;
+        setHasCompletedOnboarding(true);
+        try {
+          localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+        } catch {
+          // ignore storage failure
+        }
+      })
+      .catch(() => {
+        // fallback handled inside openRouterAuth
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Dedicated Unstoppable Engine (6-stage AAA 3D Game Studio) state
