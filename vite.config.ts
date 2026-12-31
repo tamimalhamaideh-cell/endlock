@@ -10,6 +10,9 @@ import {handleGitHubCallbackRequest, handleGitHubExchangeRequest} from './functi
 import {handleOpenRouterExchangeRequest} from './functions/api/openrouter-exchange.ts';
 import {handleSyncAccountRequest} from './functions/api/sync-account.ts';
 import {handleEdgeTtsRequest} from './functions/api/tts.ts';
+import {handlePublishAppRequest} from './functions/api/publish-app.ts';
+import {handleAppDbRequest} from './functions/api/app-db.ts';
+import {handleCloudFnRequest} from './functions/api/cloud-fn.ts';
 
 interface DevFeedbackEntry {
   id: string;
@@ -302,6 +305,147 @@ function devFeedbackPlugin(): Plugin {
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
             res.setHeader('Cache-Control', 'no-store');
             res.end(JSON.stringify({error: 'Account sync proxy error.'}));
+          }
+          return;
+        }
+
+        if (pathname === '/api/publish-app' || pathname === '/api/publish-app/') {
+          try {
+            const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+            const host = String(req.headers.host || 'localhost:3000');
+            const targetUrl = new URL(req.url || pathname, `${proto}://${host}`);
+            const headers = new Headers();
+            for (const [k, v] of Object.entries(req.headers)) {
+              if (k.toLowerCase() === 'content-length') continue;
+              if (typeof v === 'string') headers.set(k, v);
+              else if (Array.isArray(v)) headers.set(k, v.join(', '));
+            }
+            const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+            let bodyText: string | undefined;
+            if (hasBody) {
+              const chunks: Buffer[] = [];
+              let total = 0;
+              for await (const chunk of req) {
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                total += buf.length;
+                if (total > 768 * 1024) {
+                  res.statusCode = 400;
+                  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                  res.setHeader('Cache-Control', 'no-store');
+                  res.end(JSON.stringify({error: 'Invalid or oversized publish payload.'}));
+                  return;
+                }
+                chunks.push(buf);
+              }
+              bodyText = Buffer.concat(chunks).toString('utf8');
+            }
+            const workerRes = await handlePublishAppRequest(
+              new Request(targetUrl.toString(), {method, headers, body: bodyText}),
+              {ENDLOCK_DB_URL: process.env['ENDLOCK_DB_URL']}
+            );
+            res.statusCode = workerRes.status;
+            workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+            const outText = await workerRes.text();
+            res.end(outText);
+          } catch {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(JSON.stringify({error: 'Endlock Cloud publish proxy error.'}));
+          }
+          return;
+        }
+
+        if (pathname === '/api/app-db' || pathname === '/api/app-db/') {
+          try {
+            const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+            const host = String(req.headers.host || 'localhost:3000');
+            const targetUrl = new URL(req.url || pathname, `${proto}://${host}`);
+            const headers = new Headers();
+            for (const [k, v] of Object.entries(req.headers)) {
+              if (k.toLowerCase() === 'content-length') continue;
+              if (typeof v === 'string') headers.set(k, v);
+              else if (Array.isArray(v)) headers.set(k, v.join(', '));
+            }
+            const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+            let bodyText: string | undefined;
+            if (hasBody) {
+              const chunks: Buffer[] = [];
+              let total = 0;
+              for await (const chunk of req) {
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                total += buf.length;
+                if (total > 64 * 1024) {
+                  res.statusCode = 400;
+                  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                  res.setHeader('Cache-Control', 'no-store');
+                  res.end(JSON.stringify({error: 'Invalid or oversized database payload.'}));
+                  return;
+                }
+                chunks.push(buf);
+              }
+              bodyText = Buffer.concat(chunks).toString('utf8');
+            }
+            const workerRes = await handleAppDbRequest(
+              new Request(targetUrl.toString(), {method, headers, body: bodyText}),
+              {ENDLOCK_DB_URL: process.env['ENDLOCK_DB_URL']}
+            );
+            res.statusCode = workerRes.status;
+            workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+            const outText = await workerRes.text();
+            res.end(outText);
+          } catch {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(JSON.stringify({error: 'Endlock DB proxy error.'}));
+          }
+          return;
+        }
+
+        if (pathname === '/api/cloud-fn' || pathname === '/api/cloud-fn/') {
+          try {
+            const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+            const host = String(req.headers.host || 'localhost:3000');
+            const targetUrl = new URL(req.url || pathname, `${proto}://${host}`);
+            const headers = new Headers();
+            for (const [k, v] of Object.entries(req.headers)) {
+              if (k.toLowerCase() === 'content-length') continue;
+              if (typeof v === 'string') headers.set(k, v);
+              else if (Array.isArray(v)) headers.set(k, v.join(', '));
+            }
+            const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+            let bodyText: string | undefined;
+            if (hasBody) {
+              const chunks: Buffer[] = [];
+              let total = 0;
+              for await (const chunk of req) {
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                total += buf.length;
+                if (total > 52 * 1024) {
+                  res.statusCode = 413;
+                  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                  res.setHeader('Cache-Control', 'no-store');
+                  res.end(JSON.stringify({error: 'Edge function payload exceeds 50 KB limit.'}));
+                  return;
+                }
+                chunks.push(buf);
+              }
+              bodyText = Buffer.concat(chunks).toString('utf8');
+            }
+            const workerRes = await handleCloudFnRequest(
+              new Request(targetUrl.toString(), {method, headers, body: bodyText}),
+              {ENDLOCK_DB_URL: process.env['ENDLOCK_DB_URL']}
+            );
+            res.statusCode = workerRes.status;
+            workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+            const outText = await workerRes.text();
+            res.end(outText);
+          } catch {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(JSON.stringify({error: 'Endlock Edge Function proxy error.'}));
           }
           return;
         }

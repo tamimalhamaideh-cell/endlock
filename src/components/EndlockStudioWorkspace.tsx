@@ -4,6 +4,7 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Code2,
   Cpu,
   Dices,
@@ -35,6 +36,7 @@ import {
   Smartphone,
   Sparkles,
   Tablet,
+  Terminal,
   Undo2,
   Unlock,
   Unplug,
@@ -193,6 +195,10 @@ import {
   type GitHubLinkedRepoState,
   type GitHubUserProfile,
 } from '@/services/githubSync';
+import { getCloudLocaleLabels } from '@/services/endlockCloudEngine';
+import { getTerminalLocaleLabels } from '@/services/sandboxRuntimeEngine';
+import { EndlockCloudHub } from './EndlockCloudHub';
+import { SandboxTerminalDrawer } from './SandboxTerminalDrawer';
 
 type StudioTabMode = 'preview' | 'code' | 'graph';
 type ViewportSize = '1440px' | '768px' | '375px';
@@ -374,6 +380,13 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const [githubUser, setGithubUser] = useState<GitHubUserProfile | null>(() => getStoredGitHubUser());
   const githubLabels = useMemo(() => getGitHubLocaleLabels(lang), [lang]);
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
+  const [showCloudHub, setShowCloudHub] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('cloud') === '1';
+  });
+  const cloudLabels = useMemo(() => getCloudLocaleLabels(lang), [lang]);
+  const [showTerminalDrawer, setShowTerminalDrawer] = useState<boolean>(false);
+  const terminalLabels = useMemo(() => getTerminalLocaleLabels(lang), [lang]);
   const [standaloneSharedMode, setStandaloneSharedMode] = useState<boolean>(false);
   const [hasBuiltPreview, setHasBuiltPreview] = useState<boolean>(false);
 
@@ -2307,6 +2320,34 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             <span>{roomCode ? `Room ${roomCode}` : dict.collabBtn}</span>
           </button>
 
+          {/* Endlock Cloud (Hosting, Endlock DB Inspector, QR Share & Health Telemetry) */}
+          <button
+            type="button"
+            onClick={() => setShowCloudHub(true)}
+            title={cloudLabels.consoleTitle}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#2563EB]/35 bg-gradient-to-r from-[#2563EB]/10 to-[#7C3AED]/10 px-2.5 py-1.5 text-xs font-bold text-[#1D4ED8] transition hover:border-[#7C3AED]/60 hover:brightness-95 ${
+              phoneMode ? 'min-h-[44px]' : ''
+            }`}
+          >
+            <Cloud size={12} className="text-[#2563EB]" />
+            <span>{cloudLabels.headerCloudBtn}</span>
+          </button>
+
+          {/* Optional Endlock Sandbox Terminal (Python Pyodide WASM + Node / Shell) */}
+          <button
+            type="button"
+            onClick={() => setShowTerminalDrawer((v) => !v)}
+            title={terminalLabels.drawerTitle}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
+              showTerminalDrawer
+                ? 'border-[#2563EB] bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white shadow-sm'
+                : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:border-[#2563EB]/50'
+            } ${phoneMode ? 'min-h-[44px]' : ''}`}
+          >
+            <Terminal size={12} />
+            <span>{terminalLabels.headerTerminalBtn}</span>
+          </button>
+
           {/* Feature 5: I Am Working on Phone One-Tap Mode */}
           <button
             type="button"
@@ -3338,6 +3379,35 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         </main>
       </div>
 
+      <SandboxTerminalDrawer
+        open={showTerminalDrawer}
+        onClose={() => setShowTerminalDrawer(false)}
+        lang={lang}
+        themeId={themeId}
+        vfs={vfs}
+        onUpdateVfs={(nextVfs, label) => {
+          setVfs(nextVfs);
+          setRuntimeIframeError(null);
+          setAiNoticeTone('success');
+          setAiNotice(label);
+        }}
+        onAskAiFix={({ runtime, source, errorText }) => {
+          const fixPrompt = `Fix the ${
+            runtime === 'python' ? 'Python (Pyodide)' : 'Node / TSX build'
+          } error from Sandbox Terminal:\nError: ${errorText.slice(0, 500)}\nContext: ${source.slice(0, 400)}`;
+          if (composerMode === 'architect') {
+            void handleArchitectSubmit(fixPrompt);
+          } else {
+            enqueueOrRunBuild({
+              userText: fixPrompt,
+              mode: 'followup',
+              targetLang: lang,
+              allowOpenRouter: true,
+            });
+          }
+        }}
+      />
+
       {/* Feature 5: Sticky Bottom Navigation Dock for Single-Hand Phone Mode */}
       {phoneMode && (
         <nav
@@ -3491,6 +3561,28 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         graph={graph}
         accentColor="#2563EB"
         onAccentText="#FFFFFF"
+      />
+
+      <EndlockCloudHub
+        open={showCloudHub}
+        onClose={() => {
+          setShowCloudHub(false);
+          try {
+            const url = new URL(window.location.href);
+            if (url.searchParams.has('cloud')) {
+              url.searchParams.delete('cloud');
+              window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+            }
+          } catch {
+            // ignore URL cleanup error
+          }
+        }}
+        lang={lang}
+        accountId={account?.accountId || null}
+        activeAppId={graph.seed || graph.blueprintId || 'endlock-app'}
+        activeAppTitle={isArUi ? graph.brandAr : graph.brandEn}
+        activeAppDescription={graph.prompt}
+        activeCompiledHtml={compileResult.srcDoc}
       />
     </section>
   );

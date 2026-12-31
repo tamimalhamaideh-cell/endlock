@@ -36,6 +36,7 @@ import { FounderRadarModal } from '@/components/FounderRadarModal';
 import { TitanOSUnifiedShell } from '@/components/TitanOSUnifiedShell';
 import { EndlockChatWorkspace } from '@/components/EndlockChatWorkspace';
 import { EndlockStudioWorkspace } from '@/components/EndlockStudioWorkspace';
+import { StandaloneLiveAppHost } from '@/components/StandaloneLiveAppHost';
 import { exchangeOpenRouterCodeFromUrl } from '@/services/openRouterAuth';
 import { FounderRadarPrivate } from '@/services/FounderRadarPrivate';
 import { OPFSDiskVault } from '@/services/hybridNeuralBrain';
@@ -1840,6 +1841,11 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('build');
   const [studioSection, setStudioSection] = useState<'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio'>('studio');
   const [studioHandoffPrompt, setStudioHandoffPrompt] = useState<string | null>(null);
+  const [cloudLiveSlug, setCloudLiveSlug] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('live');
+    return raw && raw.trim() ? raw.trim() : null;
+  });
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('build');
 
   // Exchange single-use OpenRouter PKCE ?code= once at root (StrictMode-safe via module guard)
@@ -5507,6 +5513,24 @@ export default function App() {
     },
     [handleSwitchStudioSection, runGeneration]
   );
+
+  if (cloudLiveSlug) {
+    return (
+      <StandaloneLiveAppHost
+        slug={cloudLiveSlug}
+        onExitToStudio={() => {
+          setCloudLiveSlug(null);
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('live');
+            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          } catch {
+            // ignore URL cleanup error
+          }
+        }}
+      />
+    );
+  }
 
   if (resolvingSharedApp) {
     return (

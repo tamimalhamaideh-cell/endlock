@@ -1076,6 +1076,47 @@ function compileSingleModule(filePath: StudioVfsPath, source: string): string {
   return rewritten;
 }
 
+export function runCrossFileIntegrityCheckPublic(files: StudioVfsMap): CrossFileIntegrityResult {
+  return runCrossFileIntegrityCheck(files);
+}
+
+const VALID_NPM_IMPORT_PKG_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+
+function extractPackageJsonImportMapEntries(files: StudioVfsMap): Record<string, string> {
+  const out: Record<string, string> = {
+    three: 'https://esm.sh/three@0.170.0',
+    'chart.js': 'https://esm.sh/chart.js@4.4.7',
+    'canvas-confetti': 'https://esm.sh/canvas-confetti@1.9.3',
+    'framer-motion': 'https://esm.sh/framer-motion@11.15.0',
+    'date-fns': 'https://esm.sh/date-fns@4.1.0',
+    '@xenova/transformers': 'https://esm.sh/@xenova/transformers@2.17.2',
+  };
+  const rawPkg = files['package.json'];
+  if (!rawPkg) return out;
+  try {
+    const parsed = JSON.parse(rawPkg) as {
+      dependencies?: Record<string, unknown>;
+      devDependencies?: Record<string, unknown>;
+    };
+    const allDeps = {
+      ...(parsed.dependencies && typeof parsed.dependencies === 'object' ? parsed.dependencies : {}),
+      ...(parsed.devDependencies && typeof parsed.devDependencies === 'object'
+        ? parsed.devDependencies
+        : {}),
+    };
+    for (const pkgName of Object.keys(allDeps)) {
+      if (pkgName === 'react' || pkgName === 'react-dom') continue;
+      if (!VALID_NPM_IMPORT_PKG_RE.test(pkgName)) continue;
+      if (!out[pkgName]) {
+        out[pkgName] = `https://esm.sh/${pkgName}?external=react,react-dom`;
+      }
+    }
+  } catch {
+    // ignore malformed package.json
+  }
+  return out;
+}
+
 export function compileVfsToSrcDoc(
   files: StudioVfsMap,
   lang: StudioLangCode,
@@ -1118,12 +1159,20 @@ export function compileVfsToSrcDoc(
     const appIdMatch = (safeFiles['src/data/store.ts'] || safeFiles['src/game/config.ts'] || '').match(/"?appId"?\s*:\s*["']([^"']+)["']/);
     const safeAppId = (appIdMatch ? appIdMatch[1] : 'app').replace(/[^a-zA-Z0-9_-]/g, '');
     const dbChannelId = 'endlock_db_' + safeAppId + '_' + String(lang);
+    const serializedImportMap = JSON.stringify(
+      { imports: extractPackageJsonImportMapEntries(safeFiles) },
+      null,
+      2
+    ).replace(/<\/script/gi, '<\\/script');
 
     const html = `<!doctype html>
 <html lang="${lang}" dir="${layout.dir}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script type="importmap">
+${serializedImportMap}
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;600;700&family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;600;700&family=Noto+Sans+JP:wght@400;600;700&family=Noto+Sans+SC:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet" />
   <style>
@@ -1165,27 +1214,239 @@ export function compileVfsToSrcDoc(
         } catch (_e) {}
       };
 
+      var APP_ID = '${safeAppId}';
       var DB_KEY = '${dbChannelId}';
+      var CLOUD_LOCAL_KEY = 'endlock_cloud_local_db_v1:' + APP_ID;
       var SCHEMA_SQL = ${serializedSql};
+      var ALLOWED_COLS = { orders: true, bookings: true, users: true, items: true };
       var bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(DB_KEY) : null;
       var listeners = [];
+      var rpcWaiters = {};
+      var syncTimer = null;
+      var lastSyncDigest = '';
+
+      function safeReadStorage(key) {
+        try {
+          if (typeof window.localStorage !== 'undefined') {
+            return window.localStorage.getItem(key);
+          }
+        } catch (_e) {}
+        return null;
+      }
+
+      function safeWriteStorage(key, val) {
+        try {
+          if (typeof window.localStorage !== 'undefined') {
+            window.localStorage.setItem(key, val);
+          }
+        } catch (_e) {}
+      }
+
+      function safeRemoveStorage(key) {
+        try {
+          if (typeof window.localStorage !== 'undefined') {
+            window.localStorage.removeItem(key);
+          }
+        } catch (_e) {}
+      }
+
+      function readLocalCloudRows() {
+        try {
+          var raw = safeReadStorage(CLOUD_LOCAL_KEY);
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) return parsed;
+          }
+        } catch (_e) {}
+        return [];
+      }
+
+      function writeLocalCloudRows(rows) {
+        safeWriteStorage(CLOUD_LOCAL_KEY, JSON.stringify((rows || []).slice(0, 500)));
+      }
+
+      window.addEventListener('message', function(ev) {
+        var d = ev && ev.data;
+        if (!d || d.__endlockDbRes !== true || !d.requestId) return;
+        var entry = rpcWaiters[d.requestId];
+        if (!entry) return;
+        delete rpcWaiters[d.requestId];
+        clearTimeout(entry.timer);
+        entry.resolve(d);
+      });
+
+      function callCloudDb(action, params) {
+        var bridge = window.__ENDLOCK_CLOUD_BRIDGE__;
+        var reqAppId = (bridge && bridge.appId) ? bridge.appId : APP_ID;
+        if (bridge && bridge.token && window.parent && window.parent !== window) {
+          return new Promise(function(resolve) {
+            var reqId = 'edb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+            var timer = setTimeout(function() {
+              delete rpcWaiters[reqId];
+              resolve({ ok: false, error: 'Bridge timeout', rows: [] });
+            }, 6000);
+            rpcWaiters[reqId] = { resolve: resolve, timer: timer };
+            try {
+              window.parent.postMessage({
+                __endlockDbRpc: true,
+                bridgeToken: bridge.token,
+                requestId: reqId,
+                action: action,
+                appId: reqAppId,
+                collection: params && params.collection,
+                id: params && params.id,
+                data: params && params.data,
+                patch: params && params.patch
+              }, '*');
+            } catch (_e) {
+              clearTimeout(timer);
+              delete rpcWaiters[reqId];
+              resolve({ ok: false, error: 'Bridge postMessage failed', rows: [] });
+            }
+          });
+        }
+
+        if (typeof fetch === 'function' && window.location && /^https?:/i.test(window.location.origin)) {
+          var endpoint = '/api/app-db';
+          var reqPromise = action === 'getAll'
+            ? fetch(endpoint + '?appId=' + encodeURIComponent(reqAppId) + (params && params.collection ? '&collection=' + encodeURIComponent(params.collection) : ''), { method: 'GET', cache: 'no-store' })
+            : fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  action: action,
+                  appId: reqAppId,
+                  collection: params && params.collection,
+                  id: params && params.id,
+                  data: params && params.data,
+                  patch: params && params.patch
+                })
+              });
+          return reqPromise
+            .then(function(res) { return res.json(); })
+            .then(function(json) {
+              if (json && json.ok && Array.isArray(json.rows)) {
+                if (!params || !params.collection) writeLocalCloudRows(json.rows);
+              }
+              return json || { ok: false };
+            })
+            .catch(function() { return localCloudFallback(action, reqAppId, params); });
+        }
+        return Promise.resolve(localCloudFallback(action, reqAppId, params));
+      }
+
+      function localCloudFallback(action, reqAppId, params) {
+        var rows = readLocalCloudRows();
+        var col = params && params.collection;
+        if (action === 'getAll') {
+          var filtered = (col && col !== 'all') ? rows.filter(function(r) { return r.collection === col; }) : rows;
+          return { ok: true, storage: 'local', rows: filtered };
+        }
+        if (action === 'insert') {
+          if (!ALLOWED_COLS[col]) return { ok: false, error: 'Invalid collection' };
+          if (rows.length >= 500) return { ok: false, error: '500 record limit reached' };
+          var now = Date.now();
+          var rec = {
+            id: (params && params.id) || (String(col).slice(0, 3) + '_' + now.toString(36) + '_' + Math.random().toString(36).slice(2, 6)),
+            appId: reqAppId,
+            collection: col,
+            data: (params && params.data) || {},
+            createdAt: now,
+            updatedAt: now
+          };
+          rows.unshift(rec);
+          writeLocalCloudRows(rows);
+          return { ok: true, storage: 'local', record: rec, rows: rows };
+        }
+        if (action === 'update') {
+          var id = params && params.id;
+          var patch = (params && (params.patch || params.data)) || {};
+          var updated = null;
+          rows = rows.map(function(r) {
+            if (r.id !== id) return r;
+            updated = Object.assign({}, r, { data: Object.assign({}, r.data, patch), updatedAt: Date.now() });
+            return updated;
+          });
+          writeLocalCloudRows(rows);
+          return { ok: Boolean(updated), storage: 'local', record: updated, rows: rows };
+        }
+        if (action === 'remove') {
+          var rid = params && params.id;
+          rows = rows.filter(function(r) { return r.id !== rid; });
+          writeLocalCloudRows(rows);
+          return { ok: true, storage: 'local', deleted: true, rows: rows };
+        }
+        return { ok: false, error: 'Unsupported action' };
+      }
+
+      function notifyAll(payload) {
+        listeners.forEach(function(fn) {
+          try { fn(payload); } catch (_e) {}
+        });
+      }
+
+      function ensureLiveSyncTimer() {
+        if (syncTimer) return;
+        syncTimer = setInterval(function() {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          if (!listeners.length) return;
+          callCloudDb('getAll', {}).then(function(res) {
+            if (!res || !res.ok || !Array.isArray(res.rows)) return;
+            var digest = res.rows.length + ':' + (res.rows[0] ? (res.rows[0].id + '_' + res.rows[0].updatedAt) : '0');
+            if (digest !== lastSyncDigest) {
+              lastSyncDigest = digest;
+              notifyAll({ type: 'CLOUD_ROWS', rows: res.rows });
+            }
+          });
+        }, 3000);
+      }
 
       window.endlockDB = {
+        appId: APP_ID,
+        getAll: function(collection) {
+          return callCloudDb('getAll', { collection: collection }).then(function(res) {
+            return Array.isArray(res && res.rows) ? res.rows : [];
+          });
+        },
+        insert: function(collection, data) {
+          return callCloudDb('insert', { collection: collection, data: data }).then(function(res) {
+            if (res && res.ok) notifyAll({ type: 'CLOUD_MUTATION', action: 'insert', collection: collection, record: res.record });
+            return res;
+          });
+        },
+        update: function(collectionOrId, idOrPatch, maybePatch) {
+          var isThreeArg = typeof idOrPatch === 'string';
+          var col = isThreeArg ? collectionOrId : undefined;
+          var id = isThreeArg ? idOrPatch : collectionOrId;
+          var patch = isThreeArg ? maybePatch : idOrPatch;
+          return callCloudDb('update', { collection: col, id: id, patch: patch }).then(function(res) {
+            if (res && res.ok) notifyAll({ type: 'CLOUD_MUTATION', action: 'update', collection: col, record: res.record });
+            return res;
+          });
+        },
+        remove: function(collectionOrId, maybeId) {
+          var col = typeof maybeId === 'string' ? collectionOrId : undefined;
+          var id = typeof maybeId === 'string' ? maybeId : collectionOrId;
+          return callCloudDb('remove', { collection: col, id: id }).then(function(res) {
+            if (res && res.ok) notifyAll({ type: 'CLOUD_MUTATION', action: 'remove', collection: col, id: id });
+            return res;
+          });
+        },
         getSnapshot: function(defaults) {
           try {
-            var raw = localStorage.getItem(DB_KEY);
+            var raw = safeReadStorage(DB_KEY);
             if (raw) return JSON.parse(raw);
           } catch (_e) {}
           return defaults;
         },
         saveSnapshot: function(next) {
-          try { localStorage.setItem(DB_KEY, JSON.stringify(next)); } catch (_e) {}
+          safeWriteStorage(DB_KEY, JSON.stringify(next));
           if (bc) {
             try { bc.postMessage({ type: 'SYNC', payload: next }); } catch (_e) {}
           }
         },
         reset: function(defaults) {
-          try { localStorage.removeItem(DB_KEY); } catch (_e) {}
+          safeRemoveStorage(DB_KEY);
           if (bc) {
             try { bc.postMessage({ type: 'SYNC', payload: defaults }); } catch (_e) {}
           }
@@ -1193,6 +1454,7 @@ export function compileVfsToSrcDoc(
         },
         subscribe: function(cb) {
           listeners.push(cb);
+          ensureLiveSyncTimer();
           return function() {
             listeners = listeners.filter(function(fn) { return fn !== cb; });
           };
@@ -1209,6 +1471,147 @@ export function compileVfsToSrcDoc(
           }
         };
       }
+
+      var serverRpcWaiters = {};
+      window.addEventListener('message', function(ev) {
+        var d = ev && ev.data;
+        if (!d || d.__endlockServerRes !== true || !d.requestId) return;
+        var w = serverRpcWaiters[d.requestId];
+        if (!w) return;
+        delete serverRpcWaiters[d.requestId];
+        clearTimeout(w.timer);
+        w.resolve(d.result || d);
+      });
+
+      window.endlockServer = {
+        appId: APP_ID,
+        call: function(action, payload) {
+          var bridge = window.__ENDLOCK_CLOUD_BRIDGE__;
+          var reqAppId = (bridge && bridge.appId) ? bridge.appId : APP_ID;
+          if (bridge && bridge.token && window.parent && window.parent !== window) {
+            return new Promise(function(resolve) {
+              var reqId = 'esrv_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+              var timer = setTimeout(function() {
+                delete serverRpcWaiters[reqId];
+                resolve({ ok: false, error: 'Edge function timeout (5s cap)' });
+              }, 5500);
+              serverRpcWaiters[reqId] = { resolve: resolve, timer: timer };
+              try {
+                window.parent.postMessage({
+                  __endlockServerRpc: true,
+                  bridgeToken: bridge.token,
+                  requestId: reqId,
+                  action: String(action || ''),
+                  appId: reqAppId,
+                  payload: payload || {}
+                }, '*');
+              } catch (_e) {
+                clearTimeout(timer);
+                delete serverRpcWaiters[reqId];
+                resolve({ ok: false, error: 'Server bridge failed' });
+              }
+            });
+          }
+
+          if (typeof fetch === 'function' && window.location && /^https?:/i.test(window.location.origin)) {
+            return fetch('/api/cloud-fn', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                appId: reqAppId,
+                action: String(action || ''),
+                payload: payload || {}
+              })
+            }).then(function(r) { return r.json(); }).catch(function() {
+              return { ok: false, error: 'Offline preview fallback active' };
+            });
+          }
+          return Promise.resolve({ ok: false, error: 'Offline mode' });
+        }
+      };
+
+      var computeCache = {};
+      var COMPUTE_URLS = {
+        three: 'https://esm.sh/three@0.170.0',
+        'chart.js': 'https://esm.sh/chart.js@4.4.7',
+        'canvas-confetti': 'https://esm.sh/canvas-confetti@1.9.3',
+        ffmpeg: 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js',
+        'transformers-ai': 'https://esm.sh/@xenova/transformers@2.17.2'
+      };
+      var SSD_CACHE_NAME = 'endlock-virtual-cloud-20tb-v1';
+
+      function fetchWithQuotaSafeCache(url) {
+        if (typeof caches === 'undefined') {
+          return fetch(url).then(function(r) { return r.json(); });
+        }
+        return caches.open(SSD_CACHE_NAME).then(function(cache) {
+          return cache.match(url).then(function(hit) {
+            if (hit && hit.ok) return hit.json();
+            return fetch(url).then(function(netRes) {
+              if (!netRes.ok) throw new Error('Open data request failed (' + netRes.status + ')');
+              return netRes.text().then(function(txt) {
+                var byteLen = txt.length;
+                var canWritePromise = (navigator.storage && navigator.storage.estimate)
+                  ? navigator.storage.estimate().then(function(est) {
+                      var free = Math.max(0, Number(est.quota || 0) - Number(est.usage || 0));
+                      return free > 0 && byteLen <= free * 0.15;
+                    }).catch(function() { return false; })
+                  : Promise.resolve(byteLen <= 4 * 1024 * 1024);
+
+                canWritePromise.then(function(ok) {
+                  if (!ok) return;
+                  cache.put(url, new Response(txt, {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json', 'X-Endlock-Bytes': String(byteLen) }
+                  })).catch(function() {});
+                });
+                return JSON.parse(txt);
+              });
+            });
+          });
+        }).catch(function() {
+          return fetch(url).then(function(r) { return r.json(); });
+        });
+      }
+
+      window.endlockCompute = {
+        load: function(modName) {
+          var key = String(modName || '').trim();
+          if (computeCache[key]) return computeCache[key];
+          var url = COMPUTE_URLS[key] || ('https://esm.sh/' + encodeURIComponent(key) + '?external=react,react-dom');
+          var p = import(url);
+          computeCache[key] = p;
+          return p;
+        },
+        loadLocalAI: function() {
+          return this.load('transformers-ai');
+        },
+        cachedKeys: function() {
+          return Object.keys(computeCache);
+        }
+      };
+
+      window.endlockCloudData = {
+        exchangeRates: function(baseCurrency) {
+          var base = String(baseCurrency || 'USD').trim().toUpperCase().slice(0, 3) || 'USD';
+          return fetchWithQuotaSafeCache('https://api.frankfurter.app/latest?from=' + encodeURIComponent(base));
+        },
+        geocode: function(query) {
+          return fetchWithQuotaSafeCache('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(String(query || 'London')) + '&count=5&language=en&format=json');
+        },
+        searchProducts: function(query) {
+          return fetchWithQuotaSafeCache('https://world.openfoodfacts.org/cgi/search.pl?search_terms=' + encodeURIComponent(String(query || 'espresso')) + '&search_simple=1&action=process&json=1&page_size=5');
+        },
+        searchOpenMedia: function(query) {
+          return fetchWithQuotaSafeCache('https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=' + encodeURIComponent(String(query || 'Architecture')) + '&srlimit=5&utf8=&format=json&origin=*');
+        },
+        query: function(connector, q) {
+          if (connector === 'currency-fx-rates' || connector === 'fx') return this.exchangeRates(q);
+          if (connector === 'open-maps-geocoding' || connector === 'geocode') return this.geocode(q);
+          if (connector === 'open-products-nutrition' || connector === 'products') return this.searchProducts(q);
+          return this.searchOpenMedia(q);
+        }
+      };
 
       window.endlockAI = {
         ask: function(query, ctx) {
@@ -1654,3 +2057,45 @@ export async function exportStudioVfsZip(
   );
   return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
 }
+
+export function injectCloudLiveBridge(
+  compiledHtml: string,
+  appId: string,
+  bridgeToken: string
+): string {
+  const safeAppId = (appId || 'app').replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 64) || 'app';
+  const serializedBridge = JSON.stringify({
+    appId: safeAppId,
+    token: bridgeToken,
+  }).replace(/</g, '\\u003c');
+
+  const importMapTag = `<script type="importmap">
+  {
+    "imports": {
+      "three": "https://esm.sh/three@0.170.0",
+      "chart.js": "https://esm.sh/chart.js@4.4.7",
+      "canvas-confetti": "https://esm.sh/canvas-confetti@1.9.3",
+      "framer-motion": "https://esm.sh/framer-motion@11.15.0",
+      "date-fns": "https://esm.sh/date-fns@4.1.0",
+      "@xenova/transformers": "https://esm.sh/@xenova/transformers@2.17.2"
+    }
+  }
+  </script>`;
+
+  const bridgeScript = `<script>window.__ENDLOCK_CLOUD_BRIDGE__=${serializedBridge};</script>`;
+  let out = String(compiledHtml || '');
+
+  if (!out.includes('"imports"') && !out.includes("type=\"importmap\"")) {
+    if (/<head[^>]*>/i.test(out)) {
+      out = out.replace(/<head[^>]*>/i, (m) => `${m}\n  ${importMapTag}`);
+    } else {
+      out = importMapTag + out;
+    }
+  }
+
+  if (/<head[^>]*>/i.test(out)) {
+    return out.replace(/<head[^>]*>/i, (m) => `${m}\n  ${bridgeScript}`);
+  }
+  return bridgeScript + out;
+}
+

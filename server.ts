@@ -7,6 +7,9 @@ import { handleGitHubCallbackRequest, handleGitHubExchangeRequest } from './func
 import { handleOpenRouterExchangeRequest } from './functions/api/openrouter-exchange.ts';
 import { handleSyncAccountRequest } from './functions/api/sync-account.ts';
 import { handleEdgeTtsRequest } from './functions/api/tts.ts';
+import { handlePublishAppRequest } from './functions/api/publish-app.ts';
+import { handleAppDbRequest } from './functions/api/app-db.ts';
+import { handleCloudFnRequest } from './functions/api/cloud-fn.ts';
 import { handleNexusChatRequest } from './server/nexusChatHandler.ts';
 
 loadEnv();
@@ -128,6 +131,135 @@ async function startServer(): Promise<void> {
       if (!res.headersSent) {
         res.setHeader('Cache-Control', 'no-store');
         res.status(500).json({ error: 'Account sync service error.' });
+      }
+    }
+  });
+
+  app.all(['/api/publish-app', '/api/publish-app/'], async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    try {
+      const proto = req.protocol === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/api/publish-app', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (k.toLowerCase() === 'content-length') continue;
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+      const bodyStr = hasBody
+        ? typeof req.body === 'string'
+          ? req.body
+          : JSON.stringify(req.body ?? {})
+        : undefined;
+      if (bodyStr && bodyStr.length > 768 * 1024) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(400).json({ error: 'Invalid or oversized publish payload.' });
+        return;
+      }
+      const webReq = new Request(targetUrl.toString(), {
+        method,
+        headers,
+        body: bodyStr,
+      });
+      const workerRes = await handlePublishAppRequest(webReq, {
+        ENDLOCK_DB_URL: process.env['ENDLOCK_DB_URL'],
+      });
+      res.status(workerRes.status);
+      workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+      const text = await workerRes.text();
+      if (!res.writableEnded) res.end(text);
+    } catch {
+      if (!res.headersSent) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(500).json({ error: 'Endlock Cloud publish service error.' });
+      }
+    }
+  });
+
+  app.all(['/api/app-db', '/api/app-db/'], async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    try {
+      const proto = req.protocol === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/api/app-db', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (k.toLowerCase() === 'content-length') continue;
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+      const bodyStr = hasBody
+        ? typeof req.body === 'string'
+          ? req.body
+          : JSON.stringify(req.body ?? {})
+        : undefined;
+      if (bodyStr && bodyStr.length > 64 * 1024) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(400).json({ error: 'Invalid or oversized database request payload.' });
+        return;
+      }
+      const webReq = new Request(targetUrl.toString(), {
+        method,
+        headers,
+        body: bodyStr,
+      });
+      const workerRes = await handleAppDbRequest(webReq, {
+        ENDLOCK_DB_URL: process.env['ENDLOCK_DB_URL'],
+      });
+      res.status(workerRes.status);
+      workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+      const text = await workerRes.text();
+      if (!res.writableEnded) res.end(text);
+    } catch {
+      if (!res.headersSent) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(500).json({ error: 'Endlock DB service error.' });
+      }
+    }
+  });
+
+  app.all(['/api/cloud-fn', '/api/cloud-fn/'], async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    try {
+      const proto = req.protocol === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/api/cloud-fn', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (k.toLowerCase() === 'content-length') continue;
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+      const bodyStr = hasBody
+        ? typeof req.body === 'string'
+          ? req.body
+          : JSON.stringify(req.body ?? {})
+        : undefined;
+      if (bodyStr && bodyStr.length > 52 * 1024) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(413).json({ error: 'Edge function payload exceeds 50 KB limit.' });
+        return;
+      }
+      const webReq = new Request(targetUrl.toString(), {
+        method,
+        headers,
+        body: bodyStr,
+      });
+      const workerRes = await handleCloudFnRequest(webReq, {
+        ENDLOCK_DB_URL: process.env['ENDLOCK_DB_URL'],
+      });
+      res.status(workerRes.status);
+      workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+      const text = await workerRes.text();
+      if (!res.writableEnded) res.end(text);
+    } catch {
+      if (!res.headersSent) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(500).json({ error: 'Endlock Edge Function service error.' });
       }
     }
   });
