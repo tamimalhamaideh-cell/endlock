@@ -31,50 +31,87 @@ export interface BuildSummaryData {
   brainMs: number;
   compileMs: number;
   engineLabel: string;
+  scaleBadge?: string;
+  verifiedImports?: number;
+  autoHealedCount?: number;
+  creationKind?: 'app' | 'game';
 }
 
-export function createBuildSteps(isAr: boolean, mode: 'full' | 'followup'): BuildLogStep[] {
+export function createBuildSteps(
+  isAr: boolean,
+  mode: 'full' | 'followup',
+  kind: 'app' | 'game' = 'app'
+): BuildLogStep[] {
+  if (kind === 'game') {
+    if (isAr) {
+      return [
+        { id: 'analyze', label: 'توجيه النية تلقائياً إلى محرك الألعاب 60 FPS...', fileTag: 'Unified Brain', status: 'pending' },
+        { id: 'engine', label: 'إنشاء وحدات game/physics.ts و particles.ts و audioSynth.ts...', fileTag: 'Game Core', status: 'pending' },
+        { id: 'stage', label: 'بناء واجهة اللعب GameStage.tsx ولوحة GameStatsDashboard.tsx...', fileTag: 'TSX · HUD', status: 'pending' },
+        { id: 'guard', label: 'فحص سلامة الاستيرادات بين الملفات (Cross-File Integrity)...', fileTag: 'Guard', status: 'pending' },
+        { id: 'compile', label: 'تشغيل اللعبة الحية بسرعة 60 إطار مع window.endlockDB...', fileTag: '60 FPS', status: 'pending' },
+      ];
+    }
+    return [
+      { id: 'analyze', label: 'Routing intent to Unstoppable 60 FPS Game Engine...', fileTag: 'Unified Brain', status: 'pending' },
+      { id: 'engine', label: 'Writing game/physics.ts, particles.ts & audioSynth.ts...', fileTag: 'Game Core', status: 'pending' },
+      { id: 'stage', label: 'Building GameStage.tsx, GameHud.tsx & GameStatsDashboard.tsx...', fileTag: 'TSX · HUD', status: 'pending' },
+      { id: 'guard', label: 'Running Pre-Render Cross-File Integrity Guard...', fileTag: 'Guard', status: 'pending' },
+      { id: 'compile', label: 'Mounting playable 60 FPS game with window.endlockDB...', fileTag: '60 FPS', status: 'pending' },
+    ];
+  }
+
   if (mode === 'followup') {
     if (isAr) {
       return [
-        { id: 'analyze', label: 'تحليل طلب التعديل ومطابقة مخطط التطبيق...', fileTag: '12-Layer Brain', status: 'pending' },
+        { id: 'analyze', label: 'تحليل طلب التعديل ومطابقة مخطط التطبيق...', fileTag: 'Unified Brain', status: 'pending' },
         { id: 'store', label: 'تحديث src/data/store.ts ومخطط window.endlockDB...', fileTag: 'store.ts', status: 'pending' },
-        { id: 'components', label: 'تعديل الواجهات في Navbar.tsx و OwnerDashboard.tsx...', fileTag: 'TSX', status: 'pending' },
-        { id: 'guard', label: 'التحقق من RTL/LTR وتباين الألوان WCAG AA...', fileTag: 'i18n · AA', status: 'pending' },
+        { id: 'components', label: 'تعديل الواجهات والوحدات التفاعلية...', fileTag: 'TSX', status: 'pending' },
+        { id: 'guard', label: 'فحص سلامة الاستيرادات وتباين الألوان WCAG AA...', fileTag: 'Guard · AA', status: 'pending' },
         { id: 'compile', label: 'إعادة ترجمة المعاينة المباشرة لـ React...', fileTag: 'preview', status: 'pending' },
       ];
     }
     return [
-      { id: 'analyze', label: 'Analyzing follow-up edit & 12-Layer App Graph...', fileTag: '12-Layer Brain', status: 'pending' },
+      { id: 'analyze', label: 'Analyzing follow-up edit & Adaptive Architecture Graph...', fileTag: 'Unified Brain', status: 'pending' },
       { id: 'store', label: 'Updating src/data/store.ts & window.endlockDB state...', fileTag: 'store.ts', status: 'pending' },
-      { id: 'components', label: 'Patching Navbar.tsx & OwnerDashboard.tsx views...', fileTag: 'TSX', status: 'pending' },
-      { id: 'guard', label: 'Verifying 11-language RTL/LTR & WCAG contrast guard...', fileTag: 'i18n · AA', status: 'pending' },
+      { id: 'components', label: 'Patching modular components & theme tokens...', fileTag: 'TSX', status: 'pending' },
+      { id: 'guard', label: 'Running Cross-File Integrity Guard & WCAG AA check...', fileTag: 'Guard · AA', status: 'pending' },
       { id: 'compile', label: 'Recompiling live React preview...', fileTag: 'preview', status: 'pending' },
     ];
   }
 
   if (isAr) {
     return [
-      { id: 'analyze', label: 'تحليل الفكرة وتوليد مخطط 12 طبقة (App Graph)...', fileTag: '12-Layer Brain', status: 'pending' },
-      { id: 'store', label: 'كتابة src/data/store.ts ومخطط قاعدة بيانات window.endlockDB...', fileTag: 'schema.sql', status: 'pending' },
-      { id: 'components', label: 'إنشاء src/components/Navbar.tsx و OwnerDashboard.tsx...', fileTag: 'TSX', status: 'pending' },
-      { id: 'guard', label: 'تطبيق دعم 11 لغة RTL/LTR وحارس التباين WCAG AA...', fileTag: 'i18n · AA', status: 'pending' },
+      { id: 'analyze', label: 'تحديد الحجم الأمثل للمشروع وتوليد المعمارية المتعددة الملفات...', fileTag: 'Unified Brain', status: 'pending' },
+      { id: 'store', label: 'إنشاء وحدات البيانات store.ts و models.ts و schema.sql...', fileTag: 'schema.sql', status: 'pending' },
+      { id: 'components', label: 'بناء Navbar.tsx و OwnerDashboard.tsx وتوكنز 60-30-10...', fileTag: 'TSX', status: 'pending' },
+      { id: 'guard', label: 'فحص سلامة الاستيرادات بين الملفات ودعم 11 لغة RTL/LTR...', fileTag: 'Guard · AA', status: 'pending' },
       { id: 'compile', label: 'ترجمة وتشغيل المعاينة المباشرة لـ React...', fileTag: 'preview', status: 'pending' },
     ];
   }
 
   return [
-    { id: 'analyze', label: 'Analyzing prompt & 12-Layer App Graph...', fileTag: '12-Layer Brain', status: 'pending' },
-    { id: 'store', label: 'Writing src/data/store.ts & window.endlockDB schema...', fileTag: 'schema.sql', status: 'pending' },
-    { id: 'components', label: 'Creating src/components/Navbar.tsx & OwnerDashboard.tsx...', fileTag: 'TSX', status: 'pending' },
-    { id: 'guard', label: 'Applying 11-language RTL/LTR & WCAG contrast guard...', fileTag: 'i18n · AA', status: 'pending' },
+    { id: 'analyze', label: 'Sizing adaptive multi-file architecture & intent routing...', fileTag: 'Unified Brain', status: 'pending' },
+    { id: 'store', label: 'Writing src/data/store.ts, models.ts & schema.sql...', fileTag: 'schema.sql', status: 'pending' },
+    { id: 'components', label: 'Building modular UI components & 60-30-10 tokens...', fileTag: 'TSX', status: 'pending' },
+    { id: 'guard', label: 'Running Cross-File Integrity Guard & 11-language RTL/LTR...', fileTag: 'Guard · AA', status: 'pending' },
     { id: 'compile', label: 'Compiling live React preview...', fileTag: 'preview', status: 'pending' },
   ];
 }
 
 export function buildSummaryForGraph(
   graph: AppBlueprintGraph,
-  opts: { isAr: boolean; brainMs: number; compileMs: number; engineLabel: string; summaryTag?: string }
+  opts: {
+    isAr: boolean;
+    brainMs: number;
+    compileMs: number;
+    engineLabel: string;
+    summaryTag?: string;
+    scaleBadge?: string;
+    verifiedImports?: number;
+    autoHealedCount?: number;
+    creationKind?: 'app' | 'game';
+  }
 ): BuildSummaryData {
   const { isAr } = opts;
   const brand = isAr ? graph.brandAr : graph.brandEn;
@@ -172,7 +209,9 @@ export function buildSummaryForGraph(
       ];
 
   return {
-    heading: isAr ? 'اكتمل بناء فكرتك!' : 'Done building your idea!',
+    heading: isAr
+      ? opts.creationKind === 'game' ? 'اللعبة جاهزة للعب!' : 'اكتمل بناء فكرتك!'
+      : opts.creationKind === 'game' ? 'Your playable game is live!' : 'Done building your idea!',
     subheading: isAr
       ? opts.summaryTag
         ? `إليك ما تم إنشاؤه وتحديثه (${opts.summaryTag}):`
@@ -185,6 +224,10 @@ export function buildSummaryForGraph(
     brainMs: opts.brainMs,
     compileMs: opts.compileMs,
     engineLabel: opts.engineLabel,
+    scaleBadge: opts.scaleBadge,
+    verifiedImports: opts.verifiedImports,
+    autoHealedCount: opts.autoHealedCount,
+    creationKind: opts.creationKind,
   };
 }
 
@@ -328,12 +371,24 @@ export const StudioCompletionSummaryCard: React.FC<StudioCompletionSummaryCardPr
           ))}
         </ol>
 
+        {summary.scaleBadge && (
+          <div className="mt-3 rounded-xl border border-[#2563EB]/25 bg-gradient-to-r from-[#2563EB]/8 via-indigo-50 to-[#7C3AED]/10 px-3 py-2 font-mono text-[10.5px] font-bold text-[#1D4ED8]">
+            {summary.scaleBadge}
+          </div>
+        )}
+
         <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-[#E2E8F0] pt-2.5 font-mono text-[10.5px] text-slate-500 tabular-nums">
           <span className="font-semibold text-[#7C3AED]">{summary.engineLabel}</span>
           <span aria-hidden="true">·</span>
           <span>{summary.brainMs}ms graph</span>
           <span aria-hidden="true">·</span>
           <span>{summary.compileMs}ms compile</span>
+          {typeof summary.verifiedImports === 'number' && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{summary.verifiedImports} imports OK</span>
+            </>
+          )}
           <span aria-hidden="true">·</span>
           <span className="font-medium text-[#2563EB]">{isAr ? '0 أخطاء' : '0 errors'}</span>
         </div>

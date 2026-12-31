@@ -14,6 +14,24 @@ export interface ArchitectTurn {
   usedModel?: string;
 }
 
+export interface ActiveAppContextSnapshot {
+  hasBuiltPreview: boolean;
+  brand: string;
+  currency: string;
+  primaryView: string;
+  enabledViews: string[];
+  activeRole: string;
+  themeName: string;
+  accentHex: string;
+  fileCount: number;
+  totalLines: number;
+  filePaths: string[];
+  itemCount: number;
+  orderCount: number;
+  workflows: string[];
+  activeError: string | null;
+}
+
 interface ArchitectLocalePack {
   greetingTitle: string;
   greetingBody: string;
@@ -282,6 +300,177 @@ const ARCH_PACKS: Record<StudioLangCode, ArchitectLocalePack> = {
     buildPromptPrefix: 'एक वैश्विक, रिस्पॉन्सिव और मल्टी-व्यू वेब ऐप बनाएँ:',
     affirmRegex: /(हाँ|हां|जी|ठीक|बनाओ|बनाएँ|शुरू|yes|ok)/i,
   },
+  ko: {
+    greetingTitle: '글로벌 AI 공동 아키텍트입니다',
+    greetingBody: '아이디어를 들려주세요. 핵심 질문으로 다듬고, 놓치기 쉬운 기능을 제안하며, 약한 UX는 솔직하게 피드백해 드립니다. 준비되면 전체 프롬프트를 작성해 바로 빌드합니다.',
+    clarifyHeader: '핵심 확인 질문',
+    suggestHeader: '추천하는 고효율 기능',
+    debateHeader: '프로덕트 피드백 및 제안',
+    confirmQuestion: '전체 빌드 프롬프트를 작성해서 지금 바로 앱을 만들까요?',
+    ctaYes: '✨ 네 — 프롬프트 작성 및 즉시 빌드',
+    questions: {
+      store: ['주 고객층은 모바일 일반 소비자인가요, B2B 도매 고객인가요?', '단건 결제, 구독, 다중 통화 중 어떤 결제가 필요한가요?'],
+      booking: ['예약 단위가 시간 슬롯인가요, 숙박 단위인가요?', '사전 보증금을 받나요, 현장 결제인가요?'],
+      saas: ['수익 모델: 좌석당 월 구독인가요, 사용량 기반인가요?', '고객이 먼저 데이터를 입력하나요, 내부 팀이 입력하나요?'],
+      general: ['핵심 사용자와 30초 안에 완료해야 할 행동은 무엇인가요?', '커머스, 예약 시스템, 구독 SaaS 중 어디에 가까운가요?'],
+    },
+    suggestions: ['비회원 빠른 결제 및 로열티 포인트 지갑.', '재고 부족 알림이 있는 관리자 분석 대시보드.', '다중 통화 가격 및 실시간 주문 알림.'],
+    debates: ['상품을 보기 전에 로그인을 강제하면 전환율이 약 60% 떨어집니다 — 비회원 탐색과 결제를 먼저 열어두는 것에 동의하시나요?'],
+    buildPromptPrefix: '글로벌 반응형 멀티뷰 웹 애플리케이션을 구축하세요:',
+    affirmRegex: /(네|예|좋아|좋아요|시작|만들어|빌드|확인|yes|ok)/i,
+  },
+  fi: {
+    greetingTitle: 'Globaali AI-arkkitehtisi',
+    greetingBody: 'Kerro ideasi. Kysyn teräviä kysymyksiä, ehdotan tehokkaita ominaisuuksia ja haastan heikot UX-ratkaisut — sitten kirjoitan valmiin kehotteen ja rakennan sovelluksen heti.',
+    clarifyHeader: 'Tärkeät tarkentavat kysymykset',
+    suggestHeader: 'Suosittelemani avainominaisuudet',
+    debateHeader: 'Tuotepalaute ja parannusehdotus',
+    confirmQuestion: 'Kirjoitanko täyden rakennuskehotteen ja aloitanko heti?',
+    ctaYes: '✨ Kyllä — Kirjoita kehote ja rakenna',
+    questions: {
+      store: ['Ovatko ostajasi mobiilikuluttajia vai B2B-asiakkaita?', 'Tarvitsetko kertaostot, tilaukset vai monivaluutan?'],
+      booking: ['Onko varaus tuntipohjainen vai öiden mukaan?', 'Peritäänkö ennakkomaksu vai maksu paikan päällä?'],
+      saas: ['Hinnoittelu: käyttäjäkohtainen kuukausimaksu vai käyttöperusteinen?', 'Syöttääkö tiedot asiakas vai oma tiimi?'],
+      general: ['Kuka on pääkäyttäjä ja mikä on 30 sekunnin tärkein toiminto?', 'Sopiiko verkkokauppa, varausjärjestelmä vai SaaS parhaiten?'],
+    },
+    suggestions: ['Vieraskassa ja kanta-asiakaspisteet.', 'Omistajan analytiikkanäkymä ja varastohälytykset.', 'Monivaluuttahinnoittelu ja reaaliaikaiset ilmoitukset.'],
+    debates: ['Pakollinen kirjautuminen ennen selaamista pudottaa konversiota ~60 % — aloitetaanko vierasselauksella ja nopealla kassalla?'],
+    buildPromptPrefix: 'Rakenna globaali, responsiivinen moninäkymäinen verkkosovellus:',
+    affirmRegex: /(kyllä|joo|ok|aloita|rakenna|selvä|yes)/i,
+  },
+  pl: {
+    greetingTitle: 'Twój globalny AI Współarchitekt',
+    greetingBody: 'Opisz swój pomysł. Zadaję trafne pytania, podpowiadam wartościowe funkcje i otwarcie poprawiam słabe pomysły UX — a gdy się zgodzisz, piszę pełny prompt i buduję.',
+    clarifyHeader: 'Kluczowe pytania doprecyzowujące',
+    suggestHeader: 'Funkcje o wysokim wpływie',
+    debateHeader: 'Dyskusja produktowa i sugestia',
+    confirmQuestion: 'Czy mam napisać pełny prompt i od razu zbudować aplikację?',
+    ctaYes: '✨ Tak — Napisz prompt i zbuduj teraz',
+    questions: {
+      store: ['Czy Twoi klienci to kupujący mobilni B2C, czy hurtowi B2B?', 'Płatności jednorazowe, subskrypcje czy wiele walut?'],
+      booking: ['Rezerwacje na godziny czy na noce?', 'Zaliczka online czy płatność na miejscu?'],
+      saas: ['Model: miesięcznie za stanowisko czy według użycia?', 'Kto najpierw wprowadza dane: klient czy zespół?'],
+      general: ['Kim jest główny użytkownik i co ma zrobić w 30 sekund?', 'Najlepszy model: sklep, rezerwacje czy SaaS?'],
+    },
+    suggestions: ['Szybkie zakupy gościa i portfel lojalnościowy.', 'Panel analityczny właściciela z alertami magazynu.', 'Ceny w wielu walutach i powiadomienia na żywo.'],
+    debates: ['Wymuszanie logowania przed przeglądaniem obniża konwersję o ~60% — zacznijmy od przeglądania bez logowania, zgoda?'],
+    buildPromptPrefix: 'Zbuduj globalną, responsywną aplikację webową z wieloma widokami:',
+    affirmRegex: /(tak|ok|dobrze|buduj|zaczynamy|jasne|yes)/i,
+  },
+  id: {
+    greetingTitle: 'Co-Architect AI Global Anda',
+    greetingBody: 'Ceritakan ide Anda. Saya akan bertanya tajam, mengusulkan fitur bernilai tinggi, dan memberi masukan jujur untuk UX — lalu menulis prompt lengkap dan membangunnya.',
+    clarifyHeader: 'Pertanyaan Klarifikasi Utama',
+    suggestHeader: 'Fitur Berdampak Tinggi yang Disarankan',
+    debateHeader: 'Diskusi Produk & Saran',
+    confirmQuestion: 'Boleh saya tulis prompt build lengkap dan langsung mulai membangun?',
+    ctaYes: '✨ Ya — Tulis Prompt & Bangun Sekarang',
+    questions: {
+      store: ['Pembeli utama Anda ritel mobile atau grosir B2B?', 'Ingin sekali beli, langganan, atau multi-mata uang?'],
+      booking: ['Booking berbasis slot jam atau per malam?', 'Butuh DP online atau bayar di tempat?'],
+      saas: ['Monetisasi: per kursi bulanan atau sesuai pemakaian?', 'Siapa yang mengisi data pertama: pelanggan atau tim?'],
+      general: ['Siapa pengguna utama dan aksi terpenting dalam 30 detik?', 'Model terbaik: toko online, booking, atau SaaS?'],
+    },
+    suggestions: ['Checkout tamu cepat dengan dompet poin loyalitas.', 'Dasbor analitik pemilik dengan peringatan stok.', 'Harga multi-mata uang dan notifikasi pesanan langsung.'],
+    debates: ['Wajib login sebelum melihat produk menurunkan konversi ~60% — setuju kita utamakan akses tamu dulu?'],
+    buildPromptPrefix: 'Bangun aplikasi web global, responsif, dan multi-tampilan:',
+    affirmRegex: /(ya|iya|ok|oke|mulai|bangun|siap|yes)/i,
+  },
+  bn: {
+    greetingTitle: 'আপনার বৈশ্বিক AI কো-আর্কিটেক্ট',
+    greetingBody: 'আপনার আইডিয়া বলুন। আমি তীক্ষ্ণ প্রশ্ন করব, কার্যকর ফিচার প্রস্তাব করব এবং UX দুর্বল হলে সৎ পরামর্শ দেব — তারপর পূর্ণ প্রম্পট লিখে এখনই বানিয়ে দেব।',
+    clarifyHeader: 'গুরুত্বপূর্ণ প্রশ্নাবলী',
+    suggestHeader: 'প্রস্তাবিত উচ্চ-প্রভাব ফিচার',
+    debateHeader: 'প্রোডাক্ট আলোচনা ও পরামর্শ',
+    confirmQuestion: 'আমি কি সম্পূর্ণ বিল্ড প্রম্পট লিখে এখনই অ্যাপ তৈরি করব?',
+    ctaYes: '✨ হ্যাঁ — প্রম্পট লিখে এখনই বানান',
+    questions: {
+      store: ['আপনার ক্রেতারা কি মোবাইল রিটেইল নাকি B2B পাইকারি?', 'একবার কেনা, সাবস্ক্রিপশন নাকি মাল্টি-কারেন্সি চান?'],
+      booking: ['বুকিং কি ঘণ্টাভিত্তিক নাকি রাতের হিসাবে?', 'অনলাইন অগ্রিম পেমেন্ট নাকি এসে পরিশোধ?'],
+      saas: ['আয়ের মডেল: মাসিক সিট প্ল্যান নাকি ব্যবহার অনুযায়ী?', 'প্রথমে ডেটা কে দেবে: গ্রাহক নাকি টিম?'],
+      general: ['মূল ব্যবহারকারী কে এবং ৩০ সেকেন্ডে প্রধান কাজ কী?', 'সেরা মডেল কোনটি: ই-কমার্স, বুকিং নাকি SaaS?'],
+    },
+    suggestions: ['গেস্ট চেকআউট ও লয়্যালটি পয়েন্ট ওয়ালেট।', 'স্টক অ্যালার্টসহ মালিক অ্যানালিটিক্স ড্যাশবোর্ড।', 'মাল্টি-কারেন্সি মূল্য ও লাইভ অর্ডার নোটিফিকেশন।'],
+    debates: ['পণ্য দেখার আগেই লগইন বাধ্যতামূলক করলে কনভার্সন ~৬০% কমে যায় — গেস্ট ব্রাউজিং চালু রাখব, রাজি?'],
+    buildPromptPrefix: 'একটি বৈশ্বিক, রেসপন্সিভ ও মাল্টি-ভিউ ওয়েব অ্যাপ তৈরি করুন:',
+    affirmRegex: /(হ্যাঁ|জি|ঠিক|শুরু|বানাও|তৈরি|yes|ok)/i,
+  },
+  nl: {
+    greetingTitle: 'Jouw wereldwijde AI Co-Architect',
+    greetingBody: 'Vertel je idee. Ik stel scherpe vragen, doe sterke functievoorstellen en geef eerlijke UX-feedback — zodra je akkoord bent schrijf ik de prompt en bouw ik het direct.',
+    clarifyHeader: 'Belangrijke verhelderende vragen',
+    suggestHeader: 'Aanbevolen topfuncties',
+    debateHeader: 'Productadvies & discussie',
+    confirmQuestion: 'Zal ik de volledige bouwprompt schrijven en meteen beginnen?',
+    ctaYes: '✨ Ja — Schrijf prompt & bouw nu',
+    questions: {
+      store: ['Zijn je kopers vooral mobiele consumenten of B2B?', 'Eenmalige verkoop, abonnement of meerdere valuta?'],
+      booking: ['Boekingen per tijdslot of per nacht?', 'Vooraf betalen of ter plaatse afrekenen?'],
+      saas: ['Verdienmodel: per gebruiker of naar verbruik?', 'Wie vult eerst gegevens in: klant of team?'],
+      general: ['Wie is de kerngebruiker en wat doet hij binnen 30 seconden?', 'Past een webshop, boekingssysteem of SaaS het best?'],
+    },
+    suggestions: ['Gastafrekening met spaarpuntenportemonnee.', 'Dashboard voor eigenaars met voorraadwaarschuwingen.', 'Meerdere valuta en directe bestelmeldingen.'],
+    debates: ['Verplichte login vóór het bekijken verlaagt de conversie met ~60% — starten met gastweergave, akkoord?'],
+    buildPromptPrefix: 'Bouw een wereldwijde, responsieve webapp met meerdere weergaven:',
+    affirmRegex: /(ja|ok|oke|prima|start|bouw|goed|yes)/i,
+  },
+  ka: {
+    greetingTitle: 'შენი გლობალური AI თანა-არქიტექტორი',
+    greetingBody: 'მომიყევი იდეა. დაგისვამ ზუსტ კითხვებს, შემოგთავაზებ ძლიერ ფუნქციებს და გირჩევ UX გაუმჯობესებებს — შემდეგ დავწერ სრულ პრომპტს და მაშინვე ავაშენებ.',
+    clarifyHeader: 'მთავარი დამაზუსტებელი კითხვები',
+    suggestHeader: 'მაღალეფექტური რეკომენდებული ფუნქციები',
+    debateHeader: 'პროდუქტის განხილვა და რჩევა',
+    confirmQuestion: 'დავწერო სრული პრომპტი და ახლავე დავიწყო აგება?',
+    ctaYes: '✨ დიახ — დაწერე პრომპტი და ააშენე',
+    questions: {
+      store: ['მყიდველები მობილური საცალო მომხმარებლები არიან თუ B2B?', 'ერთჯერადი გადახდა, გამოწერა თუ მულტივალუტა?'],
+      booking: ['ჯავშანი საათობრივია თუ ღამით?', 'ონლაინ წინასწარი გადახდა თუ ადგილზე?'],
+      saas: ['მონეტიზაცია: თვიური ადგილით თუ მოხმარებით?', 'მონაცემებს პირველად მომხმარებელი ავსებს თუ გუნდი?'],
+      general: ['ვინ არის მთავარი მომხმარებელი და რას აკეთებს 30 წამში?', 'რომელი მოდელია უკეთესი: მაღაზია, ჯავშანი თუ SaaS?'],
+    },
+    suggestions: ['სტუმრის სწრაფი შეკვეთა და ლოიალობის ქულები.', 'მფლობელის ანალიტიკა მარაგების შეტყობინებით.', 'მულტივალუტა და რეალურ დროში შეტყობინებები.'],
+    debates: ['დათვალიერებამდე სავალდებულო ავტორიზაცია კონვერსიას ~60%-ით ამცირებს — ჯერ სტუმრის რეჟიმი დავტოვოთ?'],
+    buildPromptPrefix: 'შექმენი გლობალური, ადაპტური და მრავალხედიანი ვებ აპლიკაცია:',
+    affirmRegex: /(დიახ|კი|კარგი|დაიწყე|ააშენე|yes|ok)/i,
+  },
+  cs: {
+    greetingTitle: 'Tvůj globální AI spoluarchitekt',
+    greetingBody: 'Popiš svůj nápad. Položím ostré otázky, navrhnu silné funkce a otevřeně zhodnotím UX — jakmile souhlasíš, napíšu celý prompt a hned to postavím.',
+    clarifyHeader: 'Klíčové upřesňující otázky',
+    suggestHeader: 'Doporučené funkce s vysokým dopadem',
+    debateHeader: 'Produktová debata a doporučení',
+    confirmQuestion: 'Mám napsat kompletní prompt a rovnou začít stavět?',
+    ctaYes: '✨ Ano — Napsat prompt a postavit',
+    questions: {
+      store: ['Jsou hlavní zákazníci mobilní spotřebitelé nebo B2B?', 'Jednorázový nákup, předplatné nebo více měn?'],
+      booking: ['Rezervace na hodinové sloty nebo na noci?', 'Záloha online nebo platba na místě?'],
+      saas: ['Model: měsíčně za uživatele nebo dle spotřeby?', 'Kdo zadává data jako první: klient nebo tým?'],
+      general: ['Kdo je hlavní uživatel a co musí udělat do 30 sekund?', 'Nejvhodnější model: e-shop, rezervace nebo SaaS?'],
+    },
+    suggestions: ['Nákup bez registrace a věrnostní peněženka.', 'Analytický přehled majitele s upozorněním na sklad.', 'Více měn a okamžitá upozornění na objednávky.'],
+    debates: ['Povinné přihlášení před prohlížením snižuje konverzi o ~60 % — začneme režimem hosta, souhlasíš?'],
+    buildPromptPrefix: 'Vytvoř globální, responzivní webovou aplikaci s více pohledy:',
+    affirmRegex: /(ano|jo|ok|dobře|začni|postav|yes)/i,
+  },
+  hr: {
+    greetingTitle: 'Tvoj globalni AI su-arhitekt',
+    greetingBody: 'Reci mi svoju ideju. Postavit ću jasna pitanja, predložiti jake značajke i otvoreno komentirati UX — čim potvrdiš, pišem puni prompt i odmah gradim.',
+    clarifyHeader: 'Ključna pitanja za pojašnjenje',
+    suggestHeader: 'Preporučene značajke visokog učinka',
+    debateHeader: 'Rasprava o proizvodu i savjet',
+    confirmQuestion: 'Želiš li da napišem cijeli prompt i odmah započnem izradu?',
+    ctaYes: '✨ Da — Napiši prompt i izgradi',
+    questions: {
+      store: ['Jesu li kupci mobilni krajnji korisnici ili B2B?', 'Jednokratna kupnja, pretplata ili više valuta?'],
+      booking: ['Rezervacije po satima ili po noćenjima?', 'Online predujam ili plaćanje na dolasku?'],
+      saas: ['Monetizacija: mjesečno po mjestu ili po potrošnji?', 'Tko prvi unosi podatke: klijent ili tim?'],
+      general: ['Tko je glavni korisnik i što mora obaviti u 30 sekundi?', 'Najbolji model: trgovina, rezervacije ili SaaS?'],
+    },
+    suggestions: ['Kupnja kao gost i novčanik vjernosti.', 'Nadzorna ploča vlasnika s upozorenjima za zalihe.', 'Više valuta i obavijesti o narudžbama uživo.'],
+    debates: ['Obavezna prijava prije pregleda smanjuje konverziju za ~60% — idemo prvo s pristupom za goste, slažeš se?'],
+    buildPromptPrefix: 'Izradi globalnu, responzivnu web aplikaciju s više prikaza:',
+    affirmRegex: /(da|može|ok|dobro|kreni|izgradi|yes)/i,
+  },
 };
 
 export function getArchitectLocalePack(lang: StudioLangCode): ArchitectLocalePack {
@@ -310,25 +499,77 @@ function detectDomainBucket(text: string): 'store' | 'booking' | 'saas' | 'gener
   return 'general';
 }
 
+function detectDirectLiveEditIntent(text: string): boolean {
+  const l = String(text || '').toLowerCase();
+  return /\b(change|make|switch|set|turn|add|update|fix|translate|paint|color|colour|hero|button|emerald|gold|blue|purple|cyan|dark|light|kanban|calendar|booking|chart|table|currency|eur|usd|gbp|sar|aed|rtl|ltr|error|bug)\b/.test(l)
+    || /(غير|غيّر|اجعل|حول|حوّل|أضف|اضف|عدّل|عدل|أصلح|لون|الزر|الأزرار|الهيرو|تقويم|حجز|كانبان|عملة|خطأ)/.test(l);
+}
+
+function buildContextSummaryLine(ctx: ActiveAppContextSnapshot, isAr: boolean): string {
+  if (!ctx.hasBuiltPreview) {
+    return isAr
+      ? 'لا توجد معاينة مبنية حالياً — بمجرد الموافقة سأبني التطبيق من الصفر.'
+      : 'No live preview is built yet — ready to architect and generate from scratch.';
+  }
+  const errNote = ctx.activeError
+    ? isAr
+      ? ` · تنبيه/خطأ نشط: ${ctx.activeError}`
+      : ` · Active error: ${ctx.activeError}`
+    : isAr
+      ? ' · 0 أخطاء'
+      : ' · 0 errors';
+  return isAr
+    ? `أرى الآن معاينتك الحية لـ "${ctx.brand}" (${ctx.currency}) بنمط "${ctx.themeName}" (${ctx.accentHex})، الشاشة الرئيسية: ${ctx.primaryView}، الشاشات المفعلة: ${ctx.enabledViews.join('، ')}، ${ctx.fileCount} ملفات (${ctx.totalLines} سطر)، ${ctx.itemCount} عناصر${errNote}.`
+    : `I can see your live preview of "${ctx.brand}" (${ctx.currency}) using the "${ctx.themeName}" theme (${ctx.accentHex}) — primary view: ${ctx.primaryView}, enabled views: ${ctx.enabledViews.join(', ')}, ${ctx.fileCount} files (${ctx.totalLines.toLocaleString()}L), ${ctx.itemCount} catalog items${errNote}.`;
+}
+
 export async function generateCoArchitectReply(params: {
   userText: string;
   lang: StudioLangCode;
   history: ArchitectTurn[];
   preferredModel?: OpenRouterFreeModelId;
-}): Promise<{ reply: string; usedModel: string; usedRemoteAi: boolean }> {
+  appContext?: ActiveAppContextSnapshot;
+}): Promise<{
+  reply: string;
+  usedModel: string;
+  usedRemoteAi: boolean;
+  suggestedEditPrompt?: string;
+}> {
   const pack = getArchitectLocalePack(params.lang);
   const meta = STUDIO_LOCALE_META[params.lang] || STUDIO_LOCALE_META.en;
+  const ctx = params.appContext;
+  const isAr = params.lang === 'ar' || params.lang === 'ur';
+  const wantsLiveEdit = Boolean(ctx?.hasBuiltPreview && detectDirectLiveEditIntent(params.userText));
+
+  const contextBlock = ctx
+    ? [
+        `LIVE APP CONTEXT (you can SEE this on the user's screen right now):`,
+        `- Built Preview Open: ${ctx.hasBuiltPreview ? 'YES' : 'NO'}`,
+        `- Brand: ${ctx.brand} | Currency: ${ctx.currency} | Active Role: ${ctx.activeRole}`,
+        `- Theme: ${ctx.themeName} (Accent: ${ctx.accentHex})`,
+        `- Primary View: ${ctx.primaryView} | Enabled Views: ${ctx.enabledViews.join(', ')}`,
+        `- Architecture: ${ctx.fileCount} files (${ctx.totalLines} lines) -> ${ctx.filePaths.slice(0, 8).join(', ')}`,
+        `- Data: ${ctx.itemCount} catalog items, ${ctx.orderCount} orders | Workflows: ${ctx.workflows.join(', ') || 'standard'}`,
+        `- Active Runtime Error: ${ctx.activeError || 'None (0 errors)'}`,
+      ].join('\n')
+    : 'No live app context provided.';
 
   if (isOpenRouterConnected()) {
     const sysPrompt = [
-      `You are Endlock Studio's elite, opinionated global startup CTO & product designer.`,
+      `You are Endlock Studio's elite, opinionated global startup CTO & product designer who can HEAR the user and SEE their live app preview.`,
       `CRITICAL: Reply 100% fluently in ${meta.englishName} (${meta.nativeName}, code: ${meta.code}).`,
       `Be globally neutral by default (USD multi-currency) unless the user mentions a specific region or currency.`,
-      `Structure every response tightly with:`,
-      `1) 2 sharp clarifying questions (audience, monetization, workflow).`,
-      `2) 2–3 high-impact features the user missed (loyalty rewards, instant notifications, role-based Owner analytics, multi-currency checkout).`,
-      `3) 1 respectful UX debate / pushback where you challenge a conversion killer (e.g., guest browsing before forced login).`,
-      `4) End with EXACTLY this closing line: "${pack.confirmQuestion}"`,
+      contextBlock,
+      wantsLiveEdit
+        ? `The user asked for a live change to their open app. Acknowledge the exact current brand/theme/views you see, explain briefly how this edit will improve the preview, and end with EXACTLY: "${pack.confirmQuestion}"`
+        : [
+            `Structure every response tightly with:`,
+            `1) Acknowledge what you currently see on screen (if a preview is open).`,
+            `2) 2 sharp clarifying questions (audience, monetization, workflow).`,
+            `3) 2–3 high-impact features the user missed.`,
+            `4) 1 respectful UX debate / pushback where you challenge a conversion killer.`,
+            `5) End with EXACTLY this closing line: "${pack.confirmQuestion}"`,
+          ].join('\n'),
     ].join('\n');
 
     const remote = await chatWithOpenRouterFree({
@@ -348,16 +589,40 @@ export async function generateCoArchitectReply(params: {
         reply: hasQuestion ? remote.text : `${remote.text}\n\n${pack.confirmQuestion}`,
         usedModel: remote.usedModel,
         usedRemoteAi: true,
+        suggestedEditPrompt: wantsLiveEdit ? params.userText.trim() : undefined,
       };
     }
   }
 
-  // Rich 11-language local CTO Co-Architect fallback (< 5ms)
+  // Rich 11-language local CTO Co-Architect fallback (< 5ms) with full live-screen awareness
+  if (wantsLiveEdit && ctx) {
+    const sightLine = buildContextSummaryLine(ctx, isAr);
+    const editAdvice = isAr
+      ? `سأطبّق طلبك مباشرة على المعاينة الحية الحالية: "${params.userText.trim()}". تبقى كل بياناتك ومحتواك محفوظة، وسأفحص تباين الألوان وسلامة الاستيرادات تلقائياً.`
+      : `I can apply "${params.userText.trim()}" directly onto your live preview of "${ctx.brand}" while preserving all existing data, files, and layout harmony — plus running an automatic import and contrast check.`;
+    const reply = [
+      sightLine,
+      ``,
+      `**${isAr ? 'خطة التعديل المباشر' : 'Live Preview Update Plan'}**`,
+      editAdvice,
+      ``,
+      pack.confirmQuestion,
+    ].join('\n');
+    return {
+      reply,
+      usedModel: 'local-co-architect',
+      usedRemoteAi: false,
+      suggestedEditPrompt: params.userText.trim(),
+    };
+  }
+
   const bucket = detectDomainBucket(params.userText);
   const qs = pack.questions[bucket];
   const debate = pack.debates[params.history.length % pack.debates.length];
+  const sightIntro = ctx?.hasBuiltPreview ? [buildContextSummaryLine(ctx, isAr), ``] : [];
 
   const reply = [
+    ...sightIntro,
     `**${pack.clarifyHeader}**`,
     `• ${qs[0]}`,
     `• ${qs[1]}`,

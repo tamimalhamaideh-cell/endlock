@@ -23,10 +23,12 @@ export interface CollabMember {
   clientId: string;
   label: string;
   joinedAt: number;
+  adStatus?: 'pending' | 'watching' | 'verified';
 }
 
 export type CollabEventPayload =
   | { kind: 'presence'; action: 'join' | 'leave' | 'ping'; label: string }
+  | { kind: 'ad-status'; adState: 'pending' | 'watching' | 'verified'; label: string }
   | { kind: 'prompt'; prompt: string; mode: 'full' | 'followup'; lang: StudioLangCode; goldenId?: string; isFirstPrompt?: boolean }
   | { kind: 'build-progress'; steps: BuildLogStep[]; isRunning: boolean; feedId: string; promptText: string }
   | { kind: 'build-complete'; graph: AppBlueprintGraph; summary: BuildSummaryData; feedId: string }

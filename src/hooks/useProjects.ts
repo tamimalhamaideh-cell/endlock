@@ -6,9 +6,10 @@ import { AtomicLedgerAndChecksumGuard } from '@/utils/atomicLedger';
 const LOCAL_PROJECTS_KEY = 'endlock_saved_projects';
 let localProjectsRev = 0;
 
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.replace(/\/+$/, '');
-const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
-const hasSupabaseRest = Boolean(supabaseUrl && supabaseKey);
+// Keep frontend free of import.meta.env/process.env reads so preview uses localStorage ledger with zero env prompts.
+const supabaseUrl: string | undefined = undefined;
+const supabaseKey: string | undefined = undefined;
+const hasSupabaseRest = false;
 
 async function supabaseRest<T>(path: string, init?: RequestInit): Promise<T | null> {
   if (!supabaseUrl || !supabaseKey) return null;

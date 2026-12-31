@@ -20,6 +20,8 @@ import {
   Loader2,
   Lock,
   MessageSquare,
+  Mic,
+  MicOff,
   Monitor,
   MousePointerClick,
   Palette,
@@ -37,6 +39,7 @@ import {
   Unlock,
   Unplug,
   Users,
+  Volume2,
   X,
   Zap,
 } from 'lucide-react';
@@ -69,7 +72,9 @@ import {
 } from '@/services/appArchitectBrain';
 import {
   OPENROUTER_AUTH_CHANGE_EVENT,
+  OPENROUTER_AUTH_ERROR_EVENT,
   OPENROUTER_FREE_MODELS,
+  clearLastOpenRouterError,
   disconnectOpenRouter,
   enhanceDeltaWithOpenRouterFree,
   exchangeOpenRouterCodeFromUrl,
@@ -88,12 +93,19 @@ import {
   type StudioVfsPath,
   type StudioViewMode,
 } from '@/services/inBrowserCompiler';
+import {
+  UNIFIED_STUDIO_STARTERS,
+  detectUnifiedStudioIntent,
+  generateUnifiedSurprisePrompt,
+  type StudioArchitectureMetrics,
+} from '@/services/studioScalingEngine';
 import { decodeAppGraphFromHash } from '@/services/shareAppLink';
 import {
   generateCoArchitectReply,
   getArchitectLocalePack,
   isAffirmativeBuildReply,
   synthesizeFullBuildPrompt,
+  type ActiveAppContextSnapshot,
   type ArchitectTurn,
 } from '@/services/coArchitectEngine';
 import {
@@ -128,6 +140,59 @@ import {
   type BuildLogStep,
   type BuildSummaryData,
 } from './StudioBuildFeed';
+import {
+  getVoiceLocalePack,
+  getVoiceStateSnapshot,
+  setVoiceMode,
+  speakWithArchitectVoice,
+  startContinuousMicHearing,
+  startSpeechRecognitionSession,
+  stopSpeaking,
+  subscribeVoiceState,
+  type BuildTimelineStageId,
+  type ContinuousMicHandle,
+  type SpeechRecognitionHandle,
+  type VoiceGenderMode,
+  type VoiceStateSnapshot,
+} from '@/services/voiceArchitectEngine';
+import {
+  LiveHearingTranscriptBar,
+  LivePromptWriterCard,
+  SoundwaveEqualizer,
+  VoiceModeSwitcherBar,
+} from './StudioVoiceArchitectUI';
+import {
+  LOW_TOKEN_PROMPT_THRESHOLD,
+  PHONE_BUILD_TOKEN_COST,
+  REWARDED_AD_TOKEN_BONUS,
+  getAccountLocaleLabels,
+  getOrCreateAccountForEmail,
+  getOrCreateAccountForOpenRouter,
+  isGuestModeActive,
+  loadLocalAccount,
+  restoreAccountFromCloud,
+  saveLocalAccount,
+  setGuestModeActive,
+  syncAccountToCloud,
+  type SavedStudioAppRecord,
+  type StudioAccountProfile,
+  type SyncedStudioSnapshot,
+} from '@/services/studioAccountEngine';
+import {
+  StudioOnboardingGate,
+  StudioRewardedAdModal,
+  StudioYourIdPopover,
+} from './StudioAccountModals';
+import {
+  GITHUB_AUTH_CHANGE_EVENT,
+  checkGitHubOAuthSession,
+  exchangeGitHubCodeFromUrl,
+  getGitHubLocaleLabels,
+  getLinkedGitHubRepo,
+  getStoredGitHubUser,
+  type GitHubLinkedRepoState,
+  type GitHubUserProfile,
+} from '@/services/githubSync';
 
 type StudioTabMode = 'preview' | 'code' | 'graph';
 type ViewportSize = '1440px' | '768px' | '375px';
@@ -146,8 +211,16 @@ interface StudioSnapshot {
 
 type FeedEntry =
   | { id: string; kind: 'user'; text: string; lang: StudioLangCode; senderLabel?: string }
-  | { id: string; kind: 'architect'; text: string; lang: StudioLangCode; usedModel: string; ctaLabel: string }
-  | { id: string; kind: 'synthesized-prompt'; prompt: string; lang: StudioLangCode }
+  | { id: string; kind: 'architect'; text: string; lang: StudioLangCode; usedModel: string; ctaLabel: string; isGreeting?: boolean }
+  | {
+      id: string;
+      kind: 'synthesized-prompt';
+      prompt: string;
+      lang: StudioLangCode;
+      activeStage?: BuildTimelineStageId;
+      completedStages?: BuildTimelineStageId[];
+      isGame?: boolean;
+    }
   | { id: string; kind: 'steps'; steps: BuildLogStep[]; isRunning: boolean; collapsed: boolean }
   | { id: string; kind: 'summary'; summary: BuildSummaryData };
 
@@ -256,9 +329,19 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [aiNoticeTone, setAiNoticeTone] = useState<'success' | 'info' | 'warn'>('info');
 
-  // Feature 2: AI Co-Architect conversation memory
+  // Feature 2: AI Co-Architect conversation memory & Real Spoken Voice + Continuous Hearing Engine
   const [architectHistory, setArchitectHistory] = useState<ArchitectTurn[]>([]);
   const [architectThinking, setArchitectThinking] = useState<boolean>(false);
+  const [voiceState, setVoiceState] = useState<VoiceStateSnapshot>(() => getVoiceStateSnapshot());
+  const [micListening, setMicListening] = useState<boolean>(false);
+  const [micHearEnabled, setMicHearEnabled] = useState<boolean>(false);
+  const [micInterimText, setMicInterimText] = useState<string>('');
+  const recognitionRef = useRef<SpeechRecognitionHandle | null>(null);
+  const continuousMicRef = useRef<ContinuousMicHandle | null>(null);
+  const lastArchitectSpokenTextRef = useRef<string>('');
+  const architectVoiceModeRef = useRef<VoiceGenderMode>(voiceState.mode);
+  const pendingSuggestedEditRef = useRef<string | null>(null);
+  const handleArchitectSubmitRef = useRef<(rawText: string) => Promise<void>>(async () => {});
 
   // Feature 3: "Build With a Friend" Live Co-Building Room
   const clientIdRef = useRef<string>(createClientId());
@@ -288,9 +371,62 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const [inspectedEl, setInspectedEl] = useState<InspectedElementState | null>(null);
   const [draftInspectText, setDraftInspectText] = useState<string>('');
   const [showGitHubModal, setShowGitHubModal] = useState<boolean>(false);
+  const [githubUser, setGithubUser] = useState<GitHubUserProfile | null>(() => getStoredGitHubUser());
+  const githubLabels = useMemo(() => getGitHubLocaleLabels(lang), [lang]);
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
   const [standaloneSharedMode, setStandaloneSharedMode] = useState<boolean>(false);
   const [hasBuiltPreview, setHasBuiltPreview] = useState<boolean>(false);
+
+  // Onboarding Gate, 5-Digit Cross-Device Account ID Sync & Rewarded Ad-Token Economy
+  const [account, setAccount] = useState<StudioAccountProfile | null>(() => loadLocalAccount());
+  const accountRef = useRef<StudioAccountProfile | null>(account);
+  useEffect(() => {
+    accountRef.current = account;
+  }, [account]);
+  const [guestMode, setGuestMode] = useState<boolean>(
+    () => !loadLocalAccount()?.accountId && isGuestModeActive()
+  );
+  const [showOnboardingGate, setShowOnboardingGate] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.location.hash.startsWith('#endlock-app=')) {
+      return false;
+    }
+    return !isOpenRouterConnected() && !loadLocalAccount()?.accountId && !isGuestModeActive();
+  });
+  const [onboardingInitialStep, setOnboardingInitialStep] = useState<1 | 2>(1);
+  const [onboardingInitialTab, setOnboardingInitialTab] = useState<'connect' | 'restore'>('connect');
+  const [onboardingOptional, setOnboardingOptional] = useState<boolean>(false);
+  const [accountOpenRouterError, setAccountOpenRouterError] = useState<string | null>(null);
+  const [showIdPopover, setShowIdPopover] = useState<boolean>(false);
+  const [showAdModal, setShowAdModal] = useState<boolean>(false);
+  const [adModalPurpose, setAdModalPurpose] = useState<'tokens' | 'collab-gate'>('tokens');
+  const [syncBanner, setSyncBanner] = useState<string | null>(null);
+  const [savedApps, setSavedApps] = useState<SavedStudioAppRecord[]>([]);
+  const savedAppsRef = useRef<SavedStudioAppRecord[]>([]);
+  useEffect(() => {
+    savedAppsRef.current = savedApps;
+  }, [savedApps]);
+  const [myCollabAdStatus, setMyCollabAdStatus] = useState<'pending' | 'watching' | 'verified'>('pending');
+  const myCollabAdStatusRef = useRef<'pending' | 'watching' | 'verified'>('pending');
+  useEffect(() => {
+    myCollabAdStatusRef.current = myCollabAdStatus;
+  }, [myCollabAdStatus]);
+  const roomMembersRef = useRef<CollabMember[]>([]);
+  useEffect(() => {
+    roomMembersRef.current = roomMembers;
+  }, [roomMembers]);
+  const pendingLowTokenPromptRef = useRef<boolean>(false);
+  const langRef = useRef<StudioLangCode>(lang);
+  useEffect(() => {
+    langRef.current = lang;
+  }, [lang]);
+  const accountLabels = useMemo(() => getAccountLocaleLabels(lang), [lang]);
+  const allCollabMembersVerified = useMemo(() => {
+    if (!roomCode) return true;
+    if (roomMembers.length === 0) return myCollabAdStatus === 'verified';
+    return roomMembers.every((m) =>
+      m.clientId === clientIdRef.current ? myCollabAdStatus === 'verified' : m.adStatus === 'verified'
+    );
+  }, [roomCode, roomMembers, myCollabAdStatus]);
 
   const initialGraph = useMemo(
     () =>
@@ -320,6 +456,12 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const graphRef = useRef<AppBlueprintGraph>(initialGraph);
   const lastGoodGraphRef = useRef<AppBlueprintGraph>(initialGraph);
   const [vfs, setVfs] = useState<StudioVfsMap>(initialVfs);
+  const [linkedGitHubRepo, setLinkedGitHubRepo] = useState<GitHubLinkedRepoState | null>(() =>
+    getLinkedGitHubRepo(initialGraph.blueprintId || 'endlock-project')
+  );
+  useEffect(() => {
+    setLinkedGitHubRepo(getLinkedGitHubRepo(graph.blueprintId || 'endlock-project'));
+  }, [graph.blueprintId]);
 
   const [history, setHistory] = useState<StudioSnapshot[]>([
     {
@@ -405,7 +547,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     (
       nextGraph: AppBlueprintGraph,
       opts?: { snapshotLabel?: string; skipVfsRecompile?: boolean }
-    ): { compileMs: number; ok: boolean } => {
+    ): { compileMs: number; ok: boolean; metrics: StudioArchitectureMetrics } => {
       const targetVfs = opts?.skipVfsRecompile
         ? vfs
         : buildStudioVfsFiles({
@@ -417,9 +559,11 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           });
 
       let measuredCompileMs = compileResult.compileMs;
+      let measuredMetrics = compileResult.metrics;
       if (!opts?.skipVfsRecompile) {
         const compiledCheck = compileVfsToSrcDoc(targetVfs, nextGraph.lang, nextGraph.themeId);
         measuredCompileMs = compiledCheck.compileMs;
+        measuredMetrics = compiledCheck.metrics;
         if (compiledCheck.usedRollback || compiledCheck.errorMessage) {
           const safeGraph = lastGoodGraphRef.current;
           const safeVfs = buildStudioVfsFiles({
@@ -432,7 +576,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           setGraph(safeGraph);
           setVfs(safeVfs);
           setRuntimeIframeError('Rolled back cleanly to lastGoodGraph');
-          return { compileMs: measuredCompileMs, ok: false };
+          return { compileMs: measuredCompileMs, ok: false, metrics: measuredMetrics };
         }
       }
 
@@ -456,9 +600,9 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         label: opts?.snapshotLabel || nextGraph.prompt,
       });
 
-      return { compileMs: measuredCompileMs, ok: true };
+      return { compileMs: measuredCompileMs, ok: true, metrics: measuredMetrics };
     },
-    [pushSnapshot, vfs, compileResult.compileMs]
+    [pushSnapshot, vfs, compileResult.compileMs, compileResult.metrics]
   );
 
   const updateStepsEntry = useCallback(
@@ -468,6 +612,22 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     ) => {
       setFeed((prev) =>
         prev.map((item) => (item.id === entryId && item.kind === 'steps' ? updater(item) : item))
+      );
+    },
+    []
+  );
+
+  const updatePromptWriterEntry = useCallback(
+    (
+      entryId: string,
+      updater: (
+        prev: Extract<FeedEntry, { kind: 'synthesized-prompt' }>
+      ) => Extract<FeedEntry, { kind: 'synthesized-prompt' }>
+    ) => {
+      setFeed((prev) =>
+        prev.map((item) =>
+          item.id === entryId && item.kind === 'synthesized-prompt' ? updater(item) : item
+        )
       );
     },
     []
@@ -483,6 +643,8 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       senderLabel?: string;
       directGraph?: AppBlueprintGraph;
       targetLang?: StudioLangCode;
+      promptWriterId?: string;
+      narrateStages?: boolean;
     }) => Promise<void>
   >(async () => {});
 
@@ -499,10 +661,51 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       eventId?: string;
       directGraph?: AppBlueprintGraph;
       targetLang?: StudioLangCode;
+      promptWriterId?: string;
+      narrateStages?: boolean;
     }) => {
       const effectiveTs = params.ts ?? Date.now();
       const effectiveSender = params.senderId || clientIdRef.current;
       const effectiveId = params.eventId || `${effectiveSender}_${effectiveTs}`;
+
+      // Multiplayer Room Per-Player Ad Gate: require all connected players to finish 1 ad check first
+      if (roomCode && roomHandleRef.current) {
+        const everyoneReady = roomMembersRef.current.every((m) =>
+          m.clientId === clientIdRef.current
+            ? myCollabAdStatusRef.current === 'verified'
+            : m.adStatus === 'verified'
+        );
+        if (!everyoneReady) {
+          setShowCollabModal(true);
+          setAiNoticeTone('warn');
+          setAiNotice(accountLabels.waitingPlayersAds);
+          return;
+        }
+      }
+
+      // Phone Mode Rewarded Ad-Token Economy: consume 1 token per phone build
+      if (phoneMode && !params.fromRemote && accountRef.current) {
+        const currentTokens = accountRef.current.tokens;
+        if (currentTokens < PHONE_BUILD_TOKEN_COST) {
+          setAdModalPurpose('tokens');
+          setShowAdModal(true);
+          setAiNoticeTone('warn');
+          setAiNotice(accountLabels.lowTokensToast);
+          return;
+        }
+        const remaining = Math.max(0, currentTokens - PHONE_BUILD_TOKEN_COST);
+        const updatedProfile: StudioAccountProfile = {
+          ...accountRef.current,
+          tokens: remaining,
+          updatedAt: Date.now(),
+        };
+        accountRef.current = updatedProfile;
+        setAccount(updatedProfile);
+        saveLocalAccount(updatedProfile);
+        if (remaining <= LOW_TOKEN_PROMPT_THRESHOLD) {
+          pendingLowTokenPromptRef.current = true;
+        }
+      }
 
       if (aiBusyRef.current) {
         const queuedItem: QueuedCollabPrompt = {
@@ -522,7 +725,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
 
       void runAnimatedBuildRef.current(params);
     },
-    [dict.collabQueuedNotice, lang]
+    [accountLabels.lowTokensToast, accountLabels.waitingPlayersAds, dict.collabQueuedNotice, lang, phoneMode, roomCode]
   );
 
   const runAnimatedBuild = useCallback(
@@ -535,6 +738,8 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       senderLabel?: string;
       directGraph?: AppBlueprintGraph;
       targetLang?: StudioLangCode;
+      promptWriterId?: string;
+      narrateStages?: boolean;
     }) => {
       if (aiBusyRef.current) return;
       const cleanText = params.userText.trim();
@@ -542,6 +747,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
 
       const effectiveLang = params.targetLang || lang;
       const localIsAr = effectiveLang === 'ar' || effectiveLang === 'ur';
+      const vPack = getVoiceLocalePack(effectiveLang);
 
       setAiBusy(true);
       aiBusyRef.current = true;
@@ -553,7 +759,8 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       const userEntryId = `u-${stamp}`;
       const stepsEntryId = `s-${stamp}`;
       const summaryEntryId = `sum-${stamp}`;
-      const initialSteps = createBuildSteps(localIsAr, params.mode);
+      const unifiedIntent = detectUnifiedStudioIntent(cleanText || params.directGraph?.prompt || '');
+      const initialSteps = createBuildSteps(localIsAr, params.mode, unifiedIntent.kind);
 
       setFeed((prev) => [
         ...prev,
@@ -637,23 +844,95 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           }
         }
 
-        const stepUpdates = [0, 1, 2, 3];
-        for (const stepIdx of stepUpdates) {
+        const isGameBuild = unifiedIntent.kind === 'game';
+        const timelineStages: Array<{
+          stepIdx: number;
+          stageId: BuildTimelineStageId;
+          completed: BuildTimelineStageId[];
+          spoken: string;
+          delayMs: number;
+        }> = [
+          {
+            stepIdx: 0,
+            stageId: 'arch',
+            completed: ['prompt'],
+            spoken: isGameBuild ? vPack.narrationStages.gameArch : vPack.narrationStages.arch,
+            delayMs: params.narrateStages ? 340 : 75,
+          },
+          {
+            stepIdx: 1,
+            stageId: 'ui',
+            completed: ['prompt', 'arch'],
+            spoken: isGameBuild ? vPack.narrationStages.gameUi : vPack.narrationStages.ui,
+            delayMs: params.narrateStages ? 360 : 75,
+          },
+          {
+            stepIdx: 2,
+            stageId: 'qa',
+            completed: ['prompt', 'arch', 'ui'],
+            spoken: vPack.narrationStages.qa,
+            delayMs: params.narrateStages ? 300 : 75,
+          },
+          {
+            stepIdx: 3,
+            stageId: 'ready',
+            completed: ['prompt', 'arch', 'ui', 'qa'],
+            spoken: isGameBuild ? vPack.narrationStages.gameReady : vPack.narrationStages.ready,
+            delayMs: params.narrateStages ? 180 : 0,
+          },
+        ];
+
+        for (const st of timelineStages) {
           const nextSteps = initialSteps.map((s, i) => ({
             ...s,
-            status: (i <= stepIdx ? 'done' : i === stepIdx + 1 ? 'running' : 'pending') as BuildLogStep['status'],
+            status: (i <= st.stepIdx ? 'done' : i === st.stepIdx + 1 ? 'running' : 'pending') as BuildLogStep['status'],
           }));
           updateStepsEntry(stepsEntryId, (entry) => ({ ...entry, steps: nextSteps }));
-          if (stepIdx < 3) await sleepMs(75);
+          if (params.promptWriterId) {
+            updatePromptWriterEntry(params.promptWriterId, (entry) => ({
+              ...entry,
+              activeStage: st.stageId,
+              completedStages: st.completed,
+              isGame: isGameBuild,
+            }));
+          }
+          if (params.narrateStages && st.stageId !== 'ready') {
+            speakWithArchitectVoice({
+              text: st.spoken,
+              lang: effectiveLang,
+              interrupt: false,
+            });
+          }
+          if (st.delayMs > 0) await sleepMs(st.delayMs);
         }
 
-        const { compileMs } = commitGraphAndVfs(nextGraph, {
+        const { compileMs, metrics } = commitGraphAndVfs(nextGraph, {
           snapshotLabel: summaryTag || cleanText,
         });
         setHasBuiltPreview(true);
+        // Track saved app history for 5-digit cross-device sync
+        setSavedApps((prev) => {
+          const entry: SavedStudioAppRecord = {
+            id: nextGraph.seed,
+            name: nextGraph.brandEn || cleanText.slice(0, 42) || 'Studio App',
+            prompt: cleanText.slice(0, 300),
+            updatedAt: Date.now(),
+            graph: nextGraph,
+          };
+          return [entry, ...prev.filter((item) => item.id !== entry.id)].slice(0, 12);
+        });
         if (phoneMode) {
           setViewport('375px');
           setMobilePane('preview');
+        }
+        if (pendingLowTokenPromptRef.current) {
+          pendingLowTokenPromptRef.current = false;
+          setAiNoticeTone('warn');
+          setAiNotice(getAccountLocaleLabels(effectiveLang).lowTokensToast);
+          window.setTimeout(() => {
+            setAdModalPurpose('tokens');
+            setShowAdModal(true);
+          }, 550);
         }
         await sleepMs(75);
 
@@ -663,14 +942,33 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           collapsed: false,
           steps: entry.steps.map((s) => ({ ...s, status: 'done' })),
         }));
+        if (params.promptWriterId) {
+          updatePromptWriterEntry(params.promptWriterId, (entry) => ({
+            ...entry,
+            activeStage: 'ready',
+            completedStages: ['prompt', 'arch', 'ui', 'qa', 'ready'],
+            isGame: isGameBuild,
+          }));
+        }
+        if (params.narrateStages) {
+          speakWithArchitectVoice({
+            text: isGameBuild ? vPack.narrationStages.gameReady : vPack.narrationStages.ready,
+            lang: effectiveLang,
+            interrupt: false,
+          });
+        }
 
         const targetIsAr = nextGraph.lang === 'ar' || nextGraph.lang === 'ur';
         const summary = buildSummaryForGraph(nextGraph, {
           isAr: targetIsAr,
           brainMs: nextGraph.brainMs,
           compileMs,
-          engineLabel,
+          engineLabel: isGameBuild ? '60 FPS Game Engine' : engineLabel,
           summaryTag: `${nextGraph.seed}${summaryTag ? ` · ${summaryTag}` : ''}`,
+          scaleBadge: metrics.badgeText,
+          verifiedImports: metrics.verifiedImports,
+          autoHealedCount: metrics.autoHealedCount,
+          creationKind: unifiedIntent.kind,
         });
 
         setFeed((prev) => [...prev, { id: summaryEntryId, kind: 'summary', summary }]);
@@ -716,7 +1014,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         }
       }
     },
-    [lang, themeId, viewMode, openRouterLinked, freeModelId, commitGraphAndVfs, updateStepsEntry, phoneMode]
+    [lang, themeId, viewMode, openRouterLinked, freeModelId, commitGraphAndVfs, updateStepsEntry, updatePromptWriterEntry, phoneMode]
   );
 
   useEffect(() => {
@@ -741,7 +1039,44 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             setRoomMembers((prev) => {
               if (p.action === 'leave') return prev.filter((m) => m.clientId !== env.clientId);
               if (prev.some((m) => m.clientId === env.clientId)) return prev;
-              return [...prev, { clientId: env.clientId, label: p.label, joinedAt: env.ts }];
+              return [
+                ...prev,
+                {
+                  clientId: env.clientId,
+                  label: p.label,
+                  joinedAt: env.ts,
+                  adStatus: env.clientId === clientIdRef.current ? myCollabAdStatusRef.current : 'pending',
+                },
+              ];
+            });
+            // Rebroadcast our current ad check status so late joiners see an accurate checklist
+            if (isRemote && p.action === 'join') {
+              handle.send({
+                kind: 'ad-status',
+                adState: myCollabAdStatusRef.current,
+                label: isArUi ? 'مشارك' : 'Builder',
+              });
+            }
+            return;
+          }
+
+          if (p.kind === 'ad-status') {
+            setRoomMembers((prev) => {
+              const exists = prev.some((m) => m.clientId === env.clientId);
+              if (!exists) {
+                return [
+                  ...prev,
+                  {
+                    clientId: env.clientId,
+                    label: p.label,
+                    joinedAt: env.ts,
+                    adStatus: p.adState,
+                  },
+                ];
+              }
+              return prev.map((m) =>
+                m.clientId === env.clientId ? { ...m, adStatus: p.adState } : m
+              );
             });
             return;
           }
@@ -818,7 +1153,9 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       roomHandleRef.current = handle;
       setRoomCode(clean);
       setRoomShareUrl(handle.shareUrl);
-      setRoomMembers([{ clientId: clientIdRef.current, label: 'You', joinedAt: Date.now() }]);
+      setMyCollabAdStatus('pending');
+      myCollabAdStatusRef.current = 'pending';
+      setRoomMembers([{ clientId: clientIdRef.current, label: 'You', joinedAt: Date.now(), adStatus: 'pending' }]);
       setAiNoticeTone('success');
       setAiNotice(
         isArUi ? `متصل بغرفة الأصدقاء: ${clean}` : `Connected to Live Room ${clean}`
@@ -840,7 +1177,189 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     setRoomTransport('offline');
     setRoomMembers([]);
     setQueuedPrompts([]);
+    setMyCollabAdStatus('pending');
+    myCollabAdStatusRef.current = 'pending';
   };
+
+  const handleStartMyCollabAdCheck = useCallback(() => {
+    setMyCollabAdStatus('watching');
+    myCollabAdStatusRef.current = 'watching';
+    setRoomMembers((prev) =>
+      prev.map((m) => (m.clientId === clientIdRef.current ? { ...m, adStatus: 'watching' } : m))
+    );
+    roomHandleRef.current?.send({
+      kind: 'ad-status',
+      adState: 'watching',
+      label: isArUi ? 'مشارك' : 'Builder',
+    });
+    setAdModalPurpose('collab-gate');
+    setShowAdModal(true);
+  }, [isArUi]);
+
+  const handleAdModalComplete = useCallback(() => {
+    if (adModalPurpose === 'collab-gate') {
+      setMyCollabAdStatus('verified');
+      myCollabAdStatusRef.current = 'verified';
+      setRoomMembers((prev) =>
+        prev.map((m) => (m.clientId === clientIdRef.current ? { ...m, adStatus: 'verified' } : m))
+      );
+      roomHandleRef.current?.send({
+        kind: 'ad-status',
+        adState: 'verified',
+        label: isArUi ? 'مشارك' : 'Builder',
+      });
+      setAiNoticeTone('success');
+      setAiNotice(accountLabels.allPlayersReady);
+      return;
+    }
+
+    const baseAccount = accountRef.current || getOrCreateAccountForOpenRouter(langRef.current);
+    const updated: StudioAccountProfile = {
+      ...baseAccount,
+      tokens: baseAccount.tokens + REWARDED_AD_TOKEN_BONUS,
+      updatedAt: Date.now(),
+    };
+    accountRef.current = updated;
+    setAccount(updated);
+    saveLocalAccount(updated);
+    setAiNoticeTone('success');
+    setAiNotice(`+${REWARDED_AD_TOKEN_BONUS} ${accountLabels.tokensLabel}! (${updated.tokens})`);
+  }, [accountLabels.allPlayersReady, accountLabels.tokensLabel, adModalPurpose, isArUi]);
+
+  const handleRestoreAccountById = useCallback(
+    async (rawId: string): Promise<{ ok: boolean; error: string | null }> => {
+      const res = await restoreAccountFromCloud(rawId);
+      if (!res.found || !res.account || !res.snapshot) {
+        return { ok: false, error: res.error || 'Account ID not found.' };
+      }
+      accountRef.current = res.account;
+      setAccount(res.account);
+      setLang(res.snapshot.lang);
+      setThemeId(res.snapshot.themeId as ExecutiveThemeId);
+      setViewMode(res.snapshot.viewMode);
+      if (res.snapshot.activePrompt) setActivePrompt(res.snapshot.activePrompt);
+      setSavedApps(res.snapshot.savedApps || []);
+      if (Array.isArray(res.snapshot.feed) && res.snapshot.feed.length > 0) {
+        setFeed(res.snapshot.feed as unknown as FeedEntry[]);
+      }
+      if (Array.isArray(res.snapshot.architectHistory)) {
+        setArchitectHistory(res.snapshot.architectHistory);
+      }
+      if (res.snapshot.graph) {
+        commitGraphAndVfs(res.snapshot.graph, { snapshotLabel: `ID #${res.account.accountId}` });
+        setHasBuiltPreview(Boolean(res.snapshot.hasBuiltPreview));
+      }
+      const restoredCount = (res.snapshot.savedApps || []).length;
+      const latestName =
+        res.snapshot.savedApps?.[0]?.name ||
+        res.snapshot.graph?.brandEn ||
+        res.account.latestBuildName ||
+        'Workspace';
+      const labels = getAccountLocaleLabels(res.snapshot.lang);
+      setSyncBanner(
+        `${labels.syncedFromPrefix} #${res.account.accountId}: ${restoredCount} ${labels.savedAppsLabel.toLowerCase()}, ${labels.latestBuildLabel.toLowerCase()} '${latestName}' ready`
+      );
+      setGuestModeActive(false);
+      setGuestMode(false);
+      setShowOnboardingGate(false);
+      setOnboardingOptional(false);
+      setAiNoticeTone('success');
+      setAiNotice(`${labels.syncedFromPrefix} #${res.account.accountId}`);
+      return { ok: true, error: null };
+    },
+    [commitGraphAndVfs]
+  );
+
+  const handleConnectEmail = useCallback(
+    (email: string) => {
+      const assigned = getOrCreateAccountForEmail(email, langRef.current);
+      accountRef.current = assigned;
+      setAccount(assigned);
+      setGuestMode(false);
+      setGuestModeActive(false);
+      setShowOnboardingGate(false);
+      setOnboardingOptional(false);
+      setSyncBanner(`Account ID #${assigned.accountId} unlocked for ${email} — Laptop ↔ Phone sync is live!`);
+      setAiNoticeTone('success');
+      setAiNotice(`Unlocked Sync ID #${assigned.accountId}`);
+    },
+    []
+  );
+
+  const handleContinueGuest = useCallback(() => {
+    setGuestModeActive(true);
+    setGuestMode(true);
+    setShowOnboardingGate(false);
+    setOnboardingOptional(false);
+    setSyncBanner(
+      "Guest Mode active — add your email/account anytime via 'Get Your ID' in the header to unlock your 5-digit Laptop ↔ Phone Sync ID."
+    );
+  }, []);
+
+  // Subscribe to voice synthesis state & cleanup on unmount
+  useEffect(() => {
+    const unsubscribe = subscribeVoiceState((snap) => {
+      setVoiceState(snap);
+      architectVoiceModeRef.current = snap.mode;
+    });
+    return () => {
+      unsubscribe();
+      continuousMicRef.current?.stop();
+      continuousMicRef.current = null;
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+      stopSpeaking();
+    };
+  }, []);
+
+  // Echo-safe continuous microphone lifecycle in Talk to AI Architect mode
+  useEffect(() => {
+    if (composerMode !== 'architect' || !micHearEnabled) {
+      if (continuousMicRef.current) {
+        continuousMicRef.current.stop();
+        continuousMicRef.current = null;
+      }
+      setMicInterimText('');
+      return;
+    }
+
+    const vPack = getVoiceLocalePack(lang);
+    const handle = startContinuousMicHearing({
+      lang,
+      onInterim: (text) => setMicInterimText(text),
+      onFinalSentence: (sentence) => {
+        setMicInterimText('');
+        void handleArchitectSubmitRef.current(sentence);
+      },
+      onError: (message) => {
+        setMicHearEnabled(false);
+        setMicInterimText('');
+        continuousMicRef.current = null;
+        setAiNoticeTone('warn');
+        setAiNotice(message || vPack.micUnsupported);
+      },
+    });
+    continuousMicRef.current = handle;
+
+    if (handle && (voiceState.isSpeaking || architectThinking)) {
+      handle.setPaused(true);
+    }
+
+    return () => {
+      handle?.stop();
+      if (continuousMicRef.current === handle) {
+        continuousMicRef.current = null;
+      }
+    };
+    // Only restart recognition when mode, enabled flag, or language changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [composerMode, micHearEnabled, lang]);
+
+  // Pause mic capture automatically while Endlock AI is speaking so it never hears its own voice
+  useEffect(() => {
+    if (!continuousMicRef.current) return;
+    continuousMicRef.current.setPaused(voiceState.isSpeaking || architectThinking);
+  }, [voiceState.isSpeaking, architectThinking]);
 
   // Cleanup collab room on unmount
   useEffect(() => {
@@ -859,9 +1378,29 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       if (linked) {
         setOpenRouterConnecting(false);
         setOpenRouterFallbackUrl(null);
+        setAccountOpenRouterError(null);
+        const assigned = getOrCreateAccountForOpenRouter(langRef.current);
+        accountRef.current = assigned;
+        setAccount(assigned);
+        setGuestMode(false);
+        setGuestModeActive(false);
+        setShowOnboardingGate(false);
+        setOnboardingOptional(false);
       }
     };
+    const onAuthError = (ev: Event) => {
+      if (!active) return;
+      const detail = (ev as CustomEvent<{ error?: string }>).detail;
+      const msg = detail?.error?.trim();
+      if (!msg) return;
+      setOpenRouterConnecting(false);
+      setAccountOpenRouterError(msg);
+      setAiNoticeTone('warn');
+      setAiNotice(msg);
+      clearLastOpenRouterError();
+    };
     window.addEventListener(OPENROUTER_AUTH_CHANGE_EVENT, syncLinked);
+    window.addEventListener(OPENROUTER_AUTH_ERROR_EVENT, onAuthError);
     window.addEventListener('storage', syncLinked);
 
     void exchangeOpenRouterCodeFromUrl().then((res) => {
@@ -870,13 +1409,44 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         setOpenRouterLinked(true);
         setOpenRouterConnecting(false);
         setOpenRouterFallbackUrl(null);
+        setAccountOpenRouterError(null);
+        const assigned = getOrCreateAccountForOpenRouter(langRef.current);
+        accountRef.current = assigned;
+        setAccount(assigned);
+        setGuestMode(false);
+        setGuestModeActive(false);
+        setShowOnboardingGate(false);
+        setOnboardingOptional(false);
         setAiNoticeTone('success');
-        setAiNotice('Connected (Free AI)');
+        setAiNotice(`Connected (Free AI) · ID #${assigned.accountId}`);
       } else if (res.error) {
         setOpenRouterConnecting(false);
+        setAccountOpenRouterError(res.error);
         setAiNoticeTone('warn');
-        setAiNotice(res.error + ' — using <5ms local brain');
+        setAiNotice(res.error);
+        clearLastOpenRouterError();
       }
+    });
+
+    const syncGitHub = () => {
+      if (!active) return;
+      setGithubUser(getStoredGitHubUser());
+      setLinkedGitHubRepo(getLinkedGitHubRepo(graphRef.current.blueprintId || 'endlock-project'));
+    };
+    window.addEventListener(GITHUB_AUTH_CHANGE_EVENT, syncGitHub);
+    void exchangeGitHubCodeFromUrl().then((ghRes) => {
+      if (!active) return;
+      if (ghRes.connected && ghRes.user) {
+        setGithubUser(ghRes.user);
+        setAiNoticeTone('success');
+        setAiNotice(`GitHub connected as @${ghRes.user.login}`);
+      } else if (ghRes.error) {
+        setAiNoticeTone('warn');
+        setAiNotice(ghRes.error);
+      }
+    });
+    void checkGitHubOAuthSession().then((profile) => {
+      if (active && profile) setGithubUser(profile);
     });
 
     if (typeof window !== 'undefined') {
@@ -914,6 +1484,8 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     return () => {
       active = false;
       window.removeEventListener(OPENROUTER_AUTH_CHANGE_EVENT, syncLinked);
+      window.removeEventListener(OPENROUTER_AUTH_ERROR_EVENT, onAuthError);
+      window.removeEventListener(GITHUB_AUTH_CHANGE_EVENT, syncGitHub);
       window.removeEventListener('storage', syncLinked);
       if (openRouterFallbackTimerRef.current !== null) {
         window.clearTimeout(openRouterFallbackTimerRef.current);
@@ -922,6 +1494,37 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Debounced cross-device sync to /api/sync-account (Neon PostgreSQL / KV / localStorage; never syncs API keys)
+  useEffect(() => {
+    if (!account) return;
+    const timer = window.setTimeout(() => {
+      const snapshot: SyncedStudioSnapshot = {
+        lang,
+        themeId,
+        viewMode,
+        activePrompt,
+        hasBuiltPreview,
+        graph,
+        feed: feed as unknown as Array<Record<string, unknown>>,
+        architectHistory,
+        savedApps,
+      };
+      void syncAccountToCloud({ ...account, lang, openRouterConnected: openRouterLinked }, snapshot).then(
+        (res) => {
+          if (res.storage && res.storage !== account.lastSyncStorage) {
+            setAccount((prev) =>
+              prev && prev.accountId === account.accountId
+                ? { ...prev, lastSyncStorage: res.storage, updatedAt: res.updatedAt }
+                : prev
+            );
+          }
+        }
+      );
+    }, 900);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account?.accountId, account?.tokens, lang, themeId, viewMode, activePrompt, hasBuiltPreview, graph, savedApps, feed, architectHistory, openRouterLinked]);
 
   // Listen to iframe runtime errors + Click-to-Edit element selection events
   useEffect(() => {
@@ -937,18 +1540,61 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           setDraftInspectText(payload.text || '');
         }
       }
+      if (ev.data.__endlockVoiceStop && ev.source === iframeRef.current?.contentWindow) {
+        stopSpeaking();
+      }
+      if (ev.data.__endlockVoiceSpeak && ev.source === iframeRef.current?.contentWindow) {
+        const spokenText = typeof ev.data.text === 'string' ? ev.data.text.trim() : '';
+        if (spokenText) {
+          const requestedGender: VoiceGenderMode = ev.data.gender === 'male' ? 'male' : 'female';
+          const rawLang = typeof ev.data.lang === 'string' ? ev.data.lang.slice(0, 2) : lang;
+          const validLang = (STUDIO_LANG_CODES.includes(rawLang as StudioLangCode) ? rawLang : lang) as StudioLangCode;
+          speakWithArchitectVoice({
+            text: spokenText,
+            lang: validLang,
+            modeOverride: requestedGender,
+            interrupt: true,
+          });
+        }
+      }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [lang]);
 
-  // Trigger AI Co-Architect conversation turn or auto-build on "yes"
+  const buildLiveAppContext = useCallback((): ActiveAppContextSnapshot => {
+    const activeTheme = getExecutiveTheme(graph.themeId);
+    const workflowFlags: string[] = [];
+    if (graph.workflows.stockDeduction) workflowFlags.push('stockDeduction');
+    if (graph.workflows.vat15) workflowFlags.push('vat15');
+    if (graph.workflows.zakat25) workflowFlags.push('zakat25');
+    if (graph.workflows.zatcaQr) workflowFlags.push('zatcaQr');
+    return {
+      hasBuiltPreview,
+      brand: isArUi ? graph.brandAr : graph.brandEn,
+      currency: graph.currency,
+      primaryView: graph.views.primary,
+      enabledViews: [...graph.views.enabled],
+      activeRole: graph.roles.activeRole,
+      themeName: activeTheme.name,
+      accentHex: graph.buttonAccentOverride || activeTheme.accent10,
+      fileCount: compileResult.metrics.fileCount,
+      totalLines: compileResult.metrics.totalLines,
+      filePaths: Object.keys(vfs),
+      itemCount: graph.entities.items.length,
+      orderCount: graph.entities.orders.length,
+      workflows: workflowFlags,
+      activeError: runtimeIframeError || compileResult.errorMessage || null,
+    };
+  }, [graph, hasBuiltPreview, isArUi, compileResult.metrics.fileCount, compileResult.metrics.totalLines, compileResult.errorMessage, vfs, runtimeIframeError]);
+
+  // Trigger AI Co-Architect conversation turn or auto-build/edit on "yes"
   const handleArchitectSubmit = async (rawText: string) => {
     const cleaned = rawText.trim();
     if (!cleaned || architectThinking || aiBusy) return;
 
-    // If user replies "yes" / "نعم" / "oui" / etc. after an architect turn, synthesize & build immediately!
-    if (architectHistory.length > 0 && isAffirmativeBuildReply(cleaned, lang)) {
+    // If user replies "yes" / "نعم" / "oui" / etc. after an architect turn, apply suggested edit or synthesize & build immediately!
+    if ((architectHistory.length > 0 || pendingSuggestedEditRef.current) && isAffirmativeBuildReply(cleaned, lang)) {
       await handleArchitectApproveAndBuild(cleaned);
       return;
     }
@@ -965,9 +1611,13 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       lang,
       history: architectHistory,
       preferredModel: freeModelId,
+      appContext: buildLiveAppContext(),
     });
 
+    pendingSuggestedEditRef.current = res.suggestedEditPrompt || null;
+
     setArchitectHistory((prev) => [...prev, { role: 'assistant', text: res.reply, usedModel: res.usedModel }]);
+    lastArchitectSpokenTextRef.current = res.reply;
     setFeed((prev) => [
       ...prev,
       {
@@ -976,21 +1626,57 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         text: res.reply,
         lang,
         usedModel: res.usedModel,
-        ctaLabel: getArchitectLocalePack(lang).ctaYes,
+        ctaLabel: res.suggestedEditPrompt
+          ? isArUi
+            ? '✨ نعم — طبّق التعديل على المعاينة الحية'
+            : '✨ Yes — Apply Edit to Live Preview'
+          : getArchitectLocalePack(lang).ctaYes,
       },
     ]);
     setArchitectThinking(false);
+    speakWithArchitectVoice({
+      text: res.reply,
+      lang,
+      interrupt: true,
+    });
   };
+  handleArchitectSubmitRef.current = handleArchitectSubmit;
 
   const handleArchitectApproveAndBuild = async (latestReply?: string) => {
-    const fullPrompt = synthesizeFullBuildPrompt({
-      history: architectHistory,
-      latestIdea: latestReply,
-      lang,
-    });
+    const suggestedEdit = pendingSuggestedEditRef.current;
+    pendingSuggestedEditRef.current = null;
+    const isTargetedFollowUp = Boolean(suggestedEdit && hasBuiltPreview);
+    const fullPrompt = isTargetedFollowUp
+      ? suggestedEdit!
+      : synthesizeFullBuildPrompt({
+          history: architectHistory,
+          latestIdea: latestReply,
+          lang,
+        });
     const stamp = Date.now().toString(36);
-    setFeed((prev) => [...prev, { id: `sp-${stamp}`, kind: 'synthesized-prompt', prompt: fullPrompt, lang }]);
-    setComposerMode('instant');
+    const promptWriterId = `sp-${stamp}`;
+    const detected = detectUnifiedStudioIntent(fullPrompt);
+    const vPack = getVoiceLocalePack(lang);
+
+    setFeed((prev) => [
+      ...prev,
+      {
+        id: promptWriterId,
+        kind: 'synthesized-prompt',
+        prompt: fullPrompt,
+        lang,
+        activeStage: 'prompt',
+        completedStages: [],
+        isGame: detected.kind === 'game',
+      },
+    ]);
+
+    lastArchitectSpokenTextRef.current = vPack.narrationStages.promptCrafted;
+    speakWithArchitectVoice({
+      text: vPack.narrationStages.promptCrafted,
+      lang,
+      interrupt: true,
+    });
 
     if (roomHandleRef.current) {
       roomHandleRef.current.send({
@@ -1002,11 +1688,16 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       });
     }
 
+    // Give the live character-by-character typewriter card a moment to visibly write before advancing stages
+    await sleepMs(1100);
+
     await enqueueOrRunBuild({
       userText: fullPrompt,
       mode: hasBuiltPreview ? 'followup' : 'full',
       targetLang: lang,
       allowOpenRouter: true,
+      promptWriterId,
+      narrateStages: true,
     });
   };
 
@@ -1067,7 +1758,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   };
 
   const handleSurpriseMe = () => {
-    const surprise = generateSurprisePrompt(lang);
+    const surprise = generateUnifiedSurprisePrompt(lang);
     void runAnimatedBuild({
       userText: surprise.prompt,
       mode: 'full',
@@ -1136,8 +1827,164 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     [history, inspectorActive, syncInspectorToIframe]
   );
 
+  const ensureArchitectGreeting = useCallback((targetLang: StudioLangCode) => {
+    const welcomeText = getStudioDictionary(targetLang).architectWelcomeGreeting;
+    setFeed((prev) => {
+      if (prev.some((entry) => entry.kind === 'architect' && entry.isGreeting)) {
+        return prev;
+      }
+      return [
+        ...prev,
+        {
+          id: `ag-${Date.now().toString(36)}`,
+          kind: 'architect',
+          text: welcomeText,
+          lang: targetLang,
+          usedModel: openRouterLinked ? 'Endlock AI' : 'Endlock AI · Local',
+          ctaLabel: getArchitectLocalePack(targetLang).ctaYes,
+          isGreeting: true,
+        },
+      ];
+    });
+  }, [openRouterLinked]);
+
+  // Switching Talk to AI Architect -> Instant Building: silence TTS & stop Mic immediately, keep ALL messages & preview intact
+  const handleEnterInstantMode = () => {
+    stopSpeaking();
+    setMicHearEnabled(false);
+    setMicInterimText('');
+    continuousMicRef.current?.stop();
+    continuousMicRef.current = null;
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
+    setMicListening(false);
+    setComposerMode('instant');
+  };
+
+  // Switching Instant Building -> Talk to AI Architect: keep ALL messages & preview intact so Endlock AI sees everything built so far
+  const handleEnterArchitectMode = () => {
+    setComposerMode('architect');
+    ensureArchitectGreeting(lang);
+    const activeVoice: VoiceGenderMode =
+      architectVoiceModeRef.current === 'mute' ? 'female' : architectVoiceModeRef.current;
+    if (architectVoiceModeRef.current === 'mute') {
+      setVoiceMode(activeVoice);
+    }
+    const brandName = isArUi ? graph.brandAr : graph.brandEn;
+    const greeting = hasBuiltPreview
+      ? isArUi
+        ? `أرى معاينتك الحية لـ ${brandName} مفتوحة الآن وفيها ${compileResult.metrics.fileCount} ملفات. ما الذي تريد تطويره أو تعديله؟`
+        : `I can see your live preview of ${brandName} is open with ${compileResult.metrics.fileCount} files. What would you like to review or upgrade?`
+      : getStudioDictionary(lang).architectWelcomeGreeting;
+    lastArchitectSpokenTextRef.current = greeting;
+    speakWithArchitectVoice({
+      text: greeting,
+      lang,
+      modeOverride: activeVoice,
+      interrupt: true,
+    });
+  };
+
+  const handleToggleMicHearing = () => {
+    if (micHearEnabled) {
+      setMicHearEnabled(false);
+      setMicInterimText('');
+      continuousMicRef.current?.stop();
+      continuousMicRef.current = null;
+      return;
+    }
+    // Pause one-shot composer mic if active
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+      setMicListening(false);
+    }
+    setMicHearEnabled(true);
+  };
+
+  const handleVoiceModeChange = (nextMode: VoiceGenderMode) => {
+    setVoiceMode(nextMode);
+    if (nextMode === 'mute') {
+      stopSpeaking();
+      return;
+    }
+    const greeting = getStudioDictionary(lang).architectWelcomeGreeting;
+    lastArchitectSpokenTextRef.current = greeting;
+    speakWithArchitectVoice({
+      text: greeting,
+      lang,
+      modeOverride: nextMode,
+      interrupt: true,
+    });
+  };
+
+  const handleToggleMicInput = () => {
+    if (micListening) {
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+      setMicListening(false);
+      return;
+    }
+
+    if (micHearEnabled || continuousMicRef.current) {
+      setMicHearEnabled(false);
+      setMicInterimText('');
+      continuousMicRef.current?.stop();
+      continuousMicRef.current = null;
+    }
+    const vPack = getVoiceLocalePack(lang);
+    setMicListening(true);
+    let capturedFinal = '';
+    const session = startSpeechRecognitionSession({
+      lang,
+      onTranscript: (text, isFinal) => {
+        setPromptInput(text);
+        if (isFinal) capturedFinal = text;
+      },
+      onError: (message) => {
+        setMicListening(false);
+        recognitionRef.current = null;
+        setAiNoticeTone('warn');
+        setAiNotice(message || vPack.micUnsupported);
+      },
+      onEnd: () => {
+        setMicListening(false);
+        recognitionRef.current = null;
+        const finalText = capturedFinal.trim();
+        if (!finalText) return;
+        if (composerMode === 'architect') {
+          setPromptInput('');
+          void handleArchitectSubmit(finalText);
+        }
+      },
+    });
+    if (!session) {
+      setMicListening(false);
+      return;
+    }
+    recognitionRef.current = session;
+  };
+
+  useEffect(() => {
+    if (composerMode === 'architect') {
+      ensureArchitectGreeting(lang);
+    }
+  }, [composerMode, lang, ensureArchitectGreeting]);
+
   const handleLanguageChange = (nextLang: StudioLangCode) => {
     setLang(nextLang);
+    const nextGreeting = getStudioDictionary(nextLang).architectWelcomeGreeting;
+    setFeed((prev) =>
+      prev.map((entry) =>
+        entry.kind === 'architect' && entry.isGreeting
+          ? { ...entry, text: nextGreeting, lang: nextLang, ctaLabel: getArchitectLocalePack(nextLang).ctaYes }
+          : entry
+      )
+    );
+    if (composerMode === 'architect' && architectVoiceModeRef.current !== 'mute') {
+      lastArchitectSpokenTextRef.current = nextGreeting;
+      speakWithArchitectVoice({ text: nextGreeting, lang: nextLang, interrupt: true });
+    }
     commitGraphAndVfs(
       { ...graph, lang: nextLang, schemaSql: generateNeonSupabaseSql(graph) },
       { snapshotLabel: `Language -> ${nextLang.toUpperCase()}` }
@@ -1296,6 +2143,76 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
 
         {/* Right Controls */}
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          {/* Endlock AI Top-Bar Mic Listen/Mute + Male / Female Voice Switcher + Voice Mute */}
+          {(composerMode === 'architect' || voiceState.isSpeaking) && (
+            <VoiceModeSwitcherBar
+              lang={lang}
+              voiceMode={voiceState.mode}
+              isSpeaking={voiceState.isSpeaking}
+              activeVoiceName={voiceState.activeVoiceName}
+              micHearEnabled={micHearEnabled && composerMode === 'architect'}
+              micPausedForSpeech={voiceState.isSpeaking || architectThinking}
+              onChangeMode={handleVoiceModeChange}
+              onToggleMicHearing={handleToggleMicHearing}
+              onStopSpeaking={stopSpeaking}
+              phoneMode={phoneMode}
+            />
+          )}
+
+          {/* Header 5-Digit "Your ID" Badge (Connected) or "Get Your ID" Button (Guest Mode) */}
+          {account ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowIdPopover((v) => !v)}
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#2563EB]/30 bg-gradient-to-r from-[#2563EB]/8 to-[#7C3AED]/8 px-2.5 py-1.5 text-xs font-bold text-[#1D4ED8] transition hover:border-[#2563EB]/60 ${
+                  phoneMode ? 'min-h-[44px]' : ''
+                }`}
+              >
+                <Hash size={12} />
+                <span className="font-mono">#{account.accountId}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdModalPurpose('tokens');
+                  setShowAdModal(true);
+                }}
+                title={accountLabels.watchAdTitle}
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
+                  account.tokens <= LOW_TOKEN_PROMPT_THRESHOLD
+                    ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    : 'border-amber-200 bg-amber-50/70 text-amber-800 hover:border-amber-400'
+                } ${phoneMode ? 'min-h-[44px]' : ''}`}
+              >
+                <Zap size={12} className="fill-amber-500 text-amber-600" />
+                <span className="font-mono">{account.tokens}</span>
+                <span className="hidden sm:inline">{accountLabels.tokensLabel}</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setOnboardingInitialStep(2);
+                setOnboardingInitialTab('connect');
+                setOnboardingOptional(true);
+                setShowOnboardingGate(true);
+              }}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#2563EB]/40 bg-gradient-to-r from-[#2563EB]/10 to-[#7C3AED]/10 px-2.5 py-1.5 text-xs font-bold text-[#1D4ED8] transition hover:border-[#2563EB]/70 hover:brightness-95 ${
+                phoneMode ? 'min-h-[44px]' : ''
+              }`}
+              title={
+                guestMode
+                  ? 'Guest Mode active — unlock your 5-digit Laptop ↔ Phone Sync ID'
+                  : 'Get your 5-digit Sync ID'
+              }
+            >
+              <Hash size={12} />
+              <span>Get Your ID</span>
+            </button>
+          )}
+
           {/* OpenRouter Free OAuth (Zero Manual Key Input Box) */}
           {openRouterLinked ? (
             <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-900">
@@ -1477,10 +2394,33 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setShowGitHubModal(true)}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0F172A] hover:border-[#2563EB]/50"
+                title={
+                  githubUser && linkedGitHubRepo
+                    ? `${githubLabels.headerPushChangesBtn} (@${githubUser.login}/${linkedGitHubRepo.repoName})`
+                    : githubLabels.modalTitle
+                }
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  githubUser
+                    ? 'border-emerald-300 bg-emerald-50/80 text-[#0F172A] hover:border-emerald-400'
+                    : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:border-[#2563EB]/50'
+                }`}
               >
-                <GitBranch size={12} />
-                <span className="hidden xl:inline">GitHub</span>
+                {githubUser?.avatarUrl ? (
+                  <img
+                    src={githubUser.avatarUrl}
+                    alt={githubUser.login}
+                    className="h-4 w-4 rounded-full object-cover"
+                  />
+                ) : (
+                  <GitBranch size={12} />
+                )}
+                <span className="hidden xl:inline">
+                  {githubUser && linkedGitHubRepo
+                    ? githubLabels.headerPushChangesBtn
+                    : githubUser
+                      ? `@${githubUser.login} · ${githubLabels.headerConnectBtn}`
+                      : githubLabels.headerConnectBtn}
+                </span>
               </button>
 
               <button
@@ -1506,6 +2446,24 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         </div>
       </header>
 
+      {/* Cross-Device Account Sync Summary Banner */}
+      {syncBanner && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-900">
+          <div className="flex items-center gap-2 truncate">
+            <ShieldCheck size={14} className="shrink-0 text-emerald-600" />
+            <span className="truncate">{syncBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncBanner(null)}
+            aria-label="Dismiss sync banner"
+            className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
       {/* Main Split-Screen Workspace (adapts to Single-Hand Phone Mode) */}
       <div className={`flex min-h-0 flex-1 ${phoneMode ? 'flex-col pb-16' : 'flex-col lg:flex-row'}`}>
         {/* START / PROMPT & CO-ARCHITECT RAIL */}
@@ -1530,7 +2488,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               >
                 <span className="flex items-center gap-2">
                   <Layers size={13} className="text-[#7C3AED]" />
-                  <span>{isArUi ? '10 قوالب عالمية جاهزة' : '10 Global Reference Builds'}</span>
+                  <span>{isArUi ? 'قوالب التطبيقات والألعاب (موحدة)' : 'Unified App & Game Starters'}</span>
                 </span>
                 {showBlueprintsShelf ? <ChevronDown size={14} className="text-slate-400" /> : <ChevronRight size={14} className="text-slate-400" />}
               </button>
@@ -1549,10 +2507,42 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             </div>
 
             {showBlueprintsShelf && (
-              <div className="mt-2 grid max-h-40 grid-cols-2 gap-1.5 overflow-y-auto pe-1">
-                {GOLDEN_BUILDS_CATALOG.map((bp) => {
-                  const isSelected = graph.blueprintId === bp.id;
-                  return (
+              <div className="mt-2 space-y-2">
+                <div className="grid max-h-52 grid-cols-2 gap-1.5 overflow-y-auto pe-1">
+                  {UNIFIED_STUDIO_STARTERS.map((starter) => (
+                    <button
+                      key={starter.id}
+                      type="button"
+                      disabled={aiBusy}
+                      onClick={() => {
+                        setShowBlueprintsShelf(false);
+                        void runAnimatedBuild({
+                          userText: isArUi ? starter.promptAr : starter.promptEn,
+                          mode: 'full',
+                          goldenId: starter.blueprintId,
+                          targetLang: lang,
+                        });
+                      }}
+                      className={`flex flex-col gap-0.5 rounded-lg border px-2.5 py-2 text-start text-[11px] font-medium transition disabled:opacity-50 ${
+                        starter.kind === 'game'
+                          ? 'border-[#7C3AED]/30 bg-violet-50/70 text-[#4C1D95] hover:border-[#7C3AED]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-slate-800 hover:border-[#2563EB]/45 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-1">
+                        <span className="font-mono text-[9.5px] font-bold uppercase tracking-wider opacity-75">
+                          {isArUi ? starter.badgeAr : starter.badgeEn}
+                        </span>
+                        <Play size={10} className="shrink-0 text-[#7C3AED]" />
+                      </div>
+                      <span className="truncate font-semibold">
+                        {isArUi ? starter.labelAr : starter.labelEn}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <div className="grid max-h-24 grid-cols-2 gap-1 overflow-y-auto border-t border-[#E2E8F0] pt-2 pe-1">
+                  {GOLDEN_BUILDS_CATALOG.slice(0, 6).map((bp) => (
                     <button
                       key={bp.id}
                       type="button"
@@ -1566,17 +2556,12 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                           targetLang: lang,
                         });
                       }}
-                      className={`flex items-center justify-between gap-1.5 rounded-lg border px-2.5 py-2 text-start text-[11px] font-medium transition disabled:opacity-50 ${
-                        isSelected
-                          ? 'border-[#2563EB]/45 bg-[#2563EB]/10 text-[#1D4ED8]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-slate-700 hover:border-[#2563EB]/40 hover:bg-white'
-                      }`}
+                      className="truncate rounded-md border border-[#E2E8F0] bg-white px-2 py-1 text-start text-[10.5px] text-slate-600 hover:border-[#2563EB]/40 hover:text-[#2563EB]"
                     >
-                      <span className="truncate">{isArUi ? bp.brandAr : bp.brandEn}</span>
-                      <Play size={10} className="shrink-0 text-[#7C3AED]" />
+                      {isArUi ? bp.brandAr : bp.brandEn}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -1670,38 +2655,75 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                 );
               }
               if (entry.kind === 'architect') {
+                const vPack = getVoiceLocalePack(entry.lang);
                 return (
                   <div key={entry.id} className="rounded-2xl border border-[#2563EB]/25 bg-white p-4 text-start shadow-sm">
                     <div className="mb-2 flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2">
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#2563EB]">
                         <Brain size={13} />
-                        <span>AI Co-Architect</span>
+                        <span>Endlock AI</span>
+                        {voiceState.isSpeaking && lastArchitectSpokenTextRef.current === entry.text && (
+                          <SoundwaveEqualizer active compact />
+                        )}
                       </span>
-                      <span className="font-mono text-[10px] text-slate-400">{entry.usedModel}</span>
+                      <div className="flex items-center gap-2">
+                        {voiceState.mode !== 'mute' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              lastArchitectSpokenTextRef.current = entry.text;
+                              speakWithArchitectVoice({
+                                text: entry.text,
+                                lang: entry.lang,
+                                interrupt: true,
+                              });
+                            }}
+                            title={vPack.replayLabel}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 text-[10px] font-semibold text-[#2563EB] transition hover:border-[#7C3AED]/50 hover:bg-white"
+                          >
+                            <Volume2 size={10} />
+                            <span>{vPack.replayLabel}</span>
+                          </button>
+                        )}
+                        <span className="font-mono text-[10px] text-slate-400">{entry.usedModel}</span>
+                      </div>
                     </div>
                     <div className="space-y-1">{renderBoldLines(entry.text)}</div>
-                    <button
-                      type="button"
-                      disabled={aiBusy}
-                      onClick={() => void handleArchitectApproveAndBuild()}
-                      className={`mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-4 py-2.5 text-xs font-bold text-white shadow-[0_6px_18px_rgba(37,99,235,0.28)] transition hover:brightness-105 disabled:opacity-50 ${
-                        phoneMode ? 'min-h-[48px]' : ''
-                      }`}
-                    >
-                      <Sparkles size={13} />
-                      <span>{entry.ctaLabel}</span>
-                    </button>
+                    {!entry.isGreeting && (
+                      <button
+                        type="button"
+                        disabled={aiBusy}
+                        onClick={() => void handleArchitectApproveAndBuild()}
+                        className={`mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-4 py-2.5 text-xs font-bold text-white shadow-[0_6px_18px_rgba(37,99,235,0.28)] transition hover:brightness-105 disabled:opacity-50 ${
+                          phoneMode ? 'min-h-[48px]' : ''
+                        }`}
+                      >
+                        <Sparkles size={13} />
+                        <span>{entry.ctaLabel}</span>
+                      </button>
+                    )}
                   </div>
                 );
               }
               if (entry.kind === 'synthesized-prompt') {
                 return (
-                  <div key={entry.id} className="rounded-xl border border-[#7C3AED]/30 bg-violet-50/70 p-3 text-start">
-                    <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wider text-[#6D28D9]">
-                      {isArUi ? 'أمر البناء المولّد تلقائياً' : 'Synthesized Build Prompt'}
-                    </div>
-                    <p className="text-[11.5px] leading-relaxed text-[#0F172A]">{entry.prompt}</p>
-                  </div>
+                  <LivePromptWriterCard
+                    key={entry.id}
+                    prompt={entry.prompt}
+                    lang={entry.lang}
+                    activeStage={entry.activeStage || 'prompt'}
+                    completedStages={entry.completedStages || []}
+                    isGame={entry.isGame}
+                    voiceMode={voiceState.mode}
+                    onReplayNarration={() => {
+                      const vPack = getVoiceLocalePack(entry.lang);
+                      speakWithArchitectVoice({
+                        text: vPack.narrationStages.promptCrafted,
+                        lang: entry.lang,
+                        interrupt: true,
+                      });
+                    }}
+                  />
                 );
               }
               if (entry.kind === 'steps') {
@@ -1791,12 +2813,22 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             );
           })()}
 
+          {/* Live Hearing Transcript Preview Banner (when continuous Mic ON in Architect mode) */}
+          {composerMode === 'architect' && micHearEnabled && (
+            <LiveHearingTranscriptBar
+              lang={lang}
+              interimText={micInterimText}
+              pausedForSpeech={voiceState.isSpeaking || architectThinking}
+              onMute={handleToggleMicHearing}
+            />
+          )}
+
           {/* Composer with ⚡ Instant Build / 🧠 Talk to AI Architect Mode Switch */}
           <form onSubmit={handleSubmitPrompt} className="border-t border-[#E2E8F0] bg-[#FFFFFF] p-3">
             <div className="mb-2 flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setComposerMode('instant')}
+                onClick={handleEnterInstantMode}
                 className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-bold transition ${
                   composerMode === 'instant'
                     ? 'border-[#2563EB] bg-[#2563EB]/10 text-[#1D4ED8]'
@@ -1808,7 +2840,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setComposerMode('architect')}
+                onClick={handleEnterArchitectMode}
                 className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-bold transition ${
                   composerMode === 'architect'
                     ? 'border-[#7C3AED] bg-gradient-to-r from-[#2563EB]/10 to-[#7C3AED]/15 text-[#6D28D9]'
@@ -1839,18 +2871,42 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                 />
                 <div className="mt-1.5 flex items-center justify-between gap-2">
                   <span className="truncate font-mono text-[10px] text-slate-500 tabular-nums">
-                    {`${graph.currency} · ${graph.views.enabled.length} views · ${graph.seed}`}
+                    {`${compileResult.metrics.tierLabel} · ${compileResult.metrics.fileCount} files · ${compileResult.metrics.totalLines.toLocaleString()}L · ${graph.seed}`}
                   </span>
-                  <button
-                    type="submit"
-                    disabled={architectThinking || !promptInput.trim()}
-                    className={`inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:brightness-105 disabled:opacity-40 ${
-                      phoneMode ? 'min-h-[48px] px-5' : ''
-                    }`}
-                  >
-                    {aiBusy || architectThinking ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
-                    <span>{composerMode === 'architect' ? (isArUi ? 'اسأل المهندس' : 'Discuss') : dict.buildBtn}</span>
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleToggleMicInput}
+                      disabled={architectThinking}
+                      title={
+                        micListening
+                          ? getVoiceLocalePack(lang).micListeningLabel
+                          : getVoiceLocalePack(lang).micSpeakLabel
+                      }
+                      className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition disabled:opacity-40 ${
+                        micListening
+                          ? 'border-rose-400 bg-rose-50 text-rose-700 shadow-sm animate-pulse'
+                          : 'border-[#2563EB]/30 bg-[#F8FAFC] text-[#2563EB] hover:border-[#7C3AED]/50 hover:bg-white'
+                      } ${phoneMode ? 'min-h-[48px] px-3' : ''}`}
+                    >
+                      {micListening ? <MicOff size={12} /> : <Mic size={12} />}
+                      <span className="hidden sm:inline">
+                        {micListening
+                          ? getVoiceLocalePack(lang).micListeningLabel
+                          : getVoiceLocalePack(lang).micSpeakLabel}
+                      </span>
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={architectThinking || !promptInput.trim()}
+                      className={`inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:brightness-105 disabled:opacity-40 ${
+                        phoneMode ? 'min-h-[48px] px-5' : ''
+                      }`}
+                    >
+                      {aiBusy || architectThinking ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
+                      <span>{composerMode === 'architect' ? (isArUi ? 'اسأل المهندس' : 'Discuss') : dict.buildBtn}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2211,28 +3267,44 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             {activeTab === 'code' && (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] lg:flex-row">
                 <div className="w-full shrink-0 border-b border-[#E2E8F0] bg-[#F8FAFC] p-3 lg:w-60 lg:border-b-0 lg:border-e">
-                  <div className="mb-2 text-[11px] font-semibold text-slate-500">{dict.filesLabel}</div>
-                  <div className="space-y-1">
-                    {VFS_FILE_LIST.map((filePath) => (
-                      <button
-                        key={filePath}
-                        type="button"
-                        onClick={() => setActiveFile(filePath)}
-                        className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-start font-mono text-xs ${
-                          activeFile === filePath ? 'bg-[#2563EB]/12 font-bold text-[#1D4ED8]' : 'text-slate-600 hover:bg-white'
-                        }`}
-                      >
-                        <FileCode2 size={13} className="shrink-0" />
-                        <span className="truncate">{filePath}</span>
-                      </button>
-                    ))}
+                  <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                    <span>{dict.filesLabel}</span>
+                    <span className="font-mono text-[10px] text-[#7C3AED] tabular-nums">
+                      {compileResult.metrics.fileCount} files · {compileResult.metrics.totalLines.toLocaleString()} lines
+                    </span>
+                  </div>
+                  <div className="max-h-[420px] space-y-1 overflow-y-auto pe-1">
+                    {Object.keys(vfs)
+                      .sort((a, b) => {
+                        if (a === 'src/App.tsx') return -1;
+                        if (b === 'src/App.tsx') return 1;
+                        return a.localeCompare(b);
+                      })
+                      .map((filePath) => (
+                        <button
+                          key={filePath}
+                          type="button"
+                          onClick={() => setActiveFile(filePath)}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-start font-mono text-[11px] ${
+                            activeFile === filePath ? 'bg-[#2563EB]/12 font-bold text-[#1D4ED8]' : 'text-slate-600 hover:bg-white'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <FileCode2 size={12} className="shrink-0" />
+                            <span className="truncate">{filePath}</span>
+                          </span>
+                          <span className="shrink-0 text-[9.5px] opacity-60 tabular-nums">
+                            {(vfs[filePath] || '').split('\n').length}L
+                          </span>
+                        </button>
+                      ))}
                   </div>
                 </div>
                 <div className="flex min-h-0 flex-1 flex-col">
                   <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-white px-4 py-2 text-xs">
                     <span className="font-mono font-semibold text-[#0F172A]">{activeFile}</span>
                     <span className="font-mono text-[11px] font-semibold text-[#7C3AED] tabular-nums">
-                      {dict.compiledIn} {compileResult.compileMs}ms
+                      {compileResult.metrics.tierLabel} · {dict.compiledIn} {compileResult.compileMs}ms
                     </span>
                   </div>
                   <textarea
@@ -2315,11 +3387,70 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         shareUrl={roomShareUrl}
         transport={roomTransport}
         members={roomMembers}
+        myClientId={clientIdRef.current}
+        myAdStatus={myCollabAdStatus}
+        allMembersVerified={allCollabMembersVerified}
+        onStartMyAdCheck={handleStartMyCollabAdCheck}
         queuedCount={queuedPrompts.length}
         isAr={isArUi}
         onCreateRoom={handleCreateRoom}
         onJoinRoom={joinCollabRoomByCode}
         onLeaveRoom={handleLeaveRoom}
+      />
+
+      {account && (
+        <StudioYourIdPopover
+          open={showIdPopover}
+          onClose={() => setShowIdPopover(false)}
+          account={account}
+          lang={lang}
+          savedAppCount={savedApps.length}
+          latestBuildName={savedApps[0]?.name || graph.brandEn || account.latestBuildName}
+          onOpenSwitchId={() => {
+            setOnboardingInitialStep(2);
+            setOnboardingInitialTab('restore');
+            setOnboardingOptional(true);
+            setShowOnboardingGate(true);
+          }}
+          onOpenTokensModal={() => {
+            setAdModalPurpose('tokens');
+            setShowAdModal(true);
+          }}
+        />
+      )}
+
+      <StudioRewardedAdModal
+        open={showAdModal}
+        purpose={adModalPurpose}
+        lang={lang}
+        currentTokens={account?.tokens ?? 0}
+        onClose={() => setShowAdModal(false)}
+        onComplete={handleAdModalComplete}
+      />
+
+      <StudioOnboardingGate
+        open={showOnboardingGate}
+        initialStep={onboardingInitialStep}
+        initialTab={onboardingInitialTab}
+        lang={lang}
+        onSelectLang={handleLanguageChange}
+        onStartOpenRouter={async () => {
+          const res = await startOpenRouterPkceLogin();
+          return { blocked: res.blocked, authUrl: res.authUrl };
+        }}
+        onOpenAuthTab={(authUrl) => openOpenRouterAuthInNewTab(authUrl)}
+        openRouterError={accountOpenRouterError}
+        onConnectEmail={handleConnectEmail}
+        onContinueGuest={handleContinueGuest}
+        onRestoreById={handleRestoreAccountById}
+        onCloseIfOptional={
+          onboardingOptional
+            ? () => {
+                setShowOnboardingGate(false);
+                setOnboardingOptional(false);
+              }
+            : undefined
+        }
       />
 
       <StudioQaReportModal
@@ -2343,7 +3474,11 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
 
       <StudioGitHubSyncModal
         open={showGitHubModal}
-        onClose={() => setShowGitHubModal(false)}
+        onClose={() => {
+          setShowGitHubModal(false);
+          setLinkedGitHubRepo(getLinkedGitHubRepo(graph.blueprintId || 'endlock-project'));
+        }}
+        lang={lang}
         graph={graph}
         vfs={vfs}
         accentColor="#2563EB"

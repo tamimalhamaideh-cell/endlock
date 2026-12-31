@@ -393,7 +393,7 @@ Run \`schema.sql\` inside your Neon or Supabase SQL Editor to create all typed t
 Includes \`public/manifest.json\`, \`public/sw.js\`, \`public/icon.svg\`, \`public/pwa-192x192.png\`, \`public/pwa-512x512.png\`, \`public/pwa-maskable-512x512.png\`, and \`public/apple-touch-icon.png\`.
 `;
 
-  return {
+  const bundle: Record<string, string | Uint8Array> = {
     'package.json': packageJson,
     'vite.config.ts': viteConfig,
     'tsconfig.json': tsConfig,
@@ -415,4 +415,13 @@ Includes \`public/manifest.json\`, \`public/sw.js\`, \`public/icon.svg\`, \`publ
     'src/components/OwnerDashboard.tsx': vfs['src/components/OwnerDashboard.tsx'],
     'src/data/store.ts': vfs['src/data/store.ts'],
   };
+
+  for (const [vfsPath, content] of Object.entries(vfs)) {
+    if (!content || typeof content !== 'string') continue;
+    if (vfsPath in bundle) continue;
+    if (vfsPath === 'manifest.json') continue;
+    bundle[vfsPath] = content;
+  }
+
+  return bundle;
 }

@@ -6,6 +6,10 @@ import type {IncomingMessage, ServerResponse} from 'http';
 import os from 'os';
 import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
+import {handleGitHubCallbackRequest, handleGitHubExchangeRequest} from './functions/api/github-exchange.ts';
+import {handleOpenRouterExchangeRequest} from './functions/api/openrouter-exchange.ts';
+import {handleSyncAccountRequest} from './functions/api/sync-account.ts';
+import {handleEdgeTtsRequest} from './functions/api/tts.ts';
 
 interface DevFeedbackEntry {
   id: string;
@@ -162,6 +166,234 @@ function devFeedbackPlugin(): Plugin {
         const reqUrl = new URL(req.url || '/', 'http://localhost');
         const pathname = reqUrl.pathname;
         const method = (req.method || 'GET').toUpperCase();
+
+        if (pathname === '/api/openrouter-exchange' || pathname === '/api/openrouter-exchange/') {
+          try {
+            const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+            const host = String(req.headers.host || 'localhost:3000');
+            const targetUrl = new URL(req.url || pathname, `${proto}://${host}`);
+            const headers = new Headers();
+            for (const [k, v] of Object.entries(req.headers)) {
+              if (k.toLowerCase() === 'content-length') continue;
+              if (typeof v === 'string') headers.set(k, v);
+              else if (Array.isArray(v)) headers.set(k, v.join(', '));
+            }
+            const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+            let bodyText: string | undefined;
+            if (hasBody) {
+              const chunks: Buffer[] = [];
+              let total = 0;
+              for await (const chunk of req) {
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                total += buf.length;
+                if (total > 16 * 1024) {
+                  res.statusCode = 400;
+                  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                  res.setHeader('Cache-Control', 'no-store');
+                  res.end(JSON.stringify({error: 'Invalid or oversized request payload.'}));
+                  return;
+                }
+                chunks.push(buf);
+              }
+              bodyText = Buffer.concat(chunks).toString('utf8');
+            }
+            const workerRes = await handleOpenRouterExchangeRequest(
+              new Request(targetUrl.toString(), {method, headers, body: bodyText})
+            );
+            res.statusCode = workerRes.status;
+            workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+            const outText = await workerRes.text();
+            res.end(outText);
+          } catch {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(JSON.stringify({error: 'OpenRouter exchange proxy error.'}));
+          }
+          return;
+        }
+
+        if (pathname === '/api/tts' || pathname === '/api/tts/') {
+          try {
+            const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+            const host = String(req.headers.host || 'localhost:3000');
+            const targetUrl = new URL(req.url || pathname, `${proto}://${host}`);
+            const headers = new Headers();
+            for (const [k, v] of Object.entries(req.headers)) {
+              if (k.toLowerCase() === 'content-length') continue;
+              if (typeof v === 'string') headers.set(k, v);
+              else if (Array.isArray(v)) headers.set(k, v.join(', '));
+            }
+            const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+            let bodyText: string | undefined;
+            if (hasBody) {
+              const chunks: Buffer[] = [];
+              let total = 0;
+              for await (const chunk of req) {
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                total += buf.length;
+                if (total > 16 * 1024) {
+                  res.statusCode = 400;
+                  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                  res.setHeader('Cache-Control', 'no-store');
+                  res.end(JSON.stringify({error: 'Invalid or oversized request payload.'}));
+                  return;
+                }
+                chunks.push(buf);
+              }
+              bodyText = Buffer.concat(chunks).toString('utf8');
+            }
+            const workerRes = await handleEdgeTtsRequest(
+              new Request(targetUrl.toString(), {method, headers, body: bodyText})
+            );
+            res.statusCode = workerRes.status;
+            workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+            const outBuf = Buffer.from(await workerRes.arrayBuffer());
+            res.end(outBuf);
+          } catch {
+            res.statusCode = 503;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(JSON.stringify({error: 'Edge Neural TTS proxy error.', fallback: 'browser-tts'}));
+          }
+          return;
+        }
+
+        if (pathname === '/api/sync-account' || pathname === '/api/sync-account/') {
+          try {
+            const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+            const host = String(req.headers.host || 'localhost:3000');
+            const targetUrl = new URL(req.url || pathname, `${proto}://${host}`);
+            const headers = new Headers();
+            for (const [k, v] of Object.entries(req.headers)) {
+              if (k.toLowerCase() === 'content-length') continue;
+              if (typeof v === 'string') headers.set(k, v);
+              else if (Array.isArray(v)) headers.set(k, v.join(', '));
+            }
+            const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+            let bodyText: string | undefined;
+            if (hasBody) {
+              const chunks: Buffer[] = [];
+              let total = 0;
+              for await (const chunk of req) {
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                total += buf.length;
+                if (total > 256 * 1024) {
+                  res.statusCode = 400;
+                  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                  res.setHeader('Cache-Control', 'no-store');
+                  res.end(JSON.stringify({error: 'Invalid or oversized sync payload.'}));
+                  return;
+                }
+                chunks.push(buf);
+              }
+              bodyText = Buffer.concat(chunks).toString('utf8');
+            }
+            const workerRes = await handleSyncAccountRequest(
+              new Request(targetUrl.toString(), {method, headers, body: bodyText}),
+              {DATABASE_URL: process.env.DATABASE_URL}
+            );
+            res.statusCode = workerRes.status;
+            workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+            const outText = await workerRes.text();
+            res.end(outText);
+          } catch {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(JSON.stringify({error: 'Account sync proxy error.'}));
+          }
+          return;
+        }
+
+        if (pathname === '/api/github-exchange' || pathname === '/api/github-exchange/') {
+          try {
+            const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+            const host = String(req.headers.host || 'localhost:3000');
+            const targetUrl = new URL(req.url || pathname, `${proto}://${host}`);
+            const headers = new Headers();
+            for (const [k, v] of Object.entries(req.headers)) {
+              if (k.toLowerCase() === 'content-length') continue;
+              if (typeof v === 'string') headers.set(k, v);
+              else if (Array.isArray(v)) headers.set(k, v.join(', '));
+            }
+            const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+            let bodyText: string | undefined;
+            if (hasBody) {
+              const chunks: Buffer[] = [];
+              let total = 0;
+              for await (const chunk of req) {
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                total += buf.length;
+                if (total > 2 * 1024 * 1024) {
+                  res.statusCode = 400;
+                  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                  res.setHeader('Cache-Control', 'no-store');
+                  res.end(JSON.stringify({error: 'Invalid or oversized request payload.'}));
+                  return;
+                }
+                chunks.push(buf);
+              }
+              bodyText = Buffer.concat(chunks).toString('utf8');
+            }
+            const workerRes = await handleGitHubExchangeRequest(
+              new Request(targetUrl.toString(), {method, headers, body: bodyText}),
+              {
+                GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID,
+                GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET,
+                APP_URL: process.env.APP_URL,
+              }
+            );
+            res.statusCode = workerRes.status;
+            workerRes.headers.forEach((val, key) => {
+              if (key.toLowerCase() !== 'set-cookie') res.setHeader(key, val);
+            });
+            const setCookies = workerRes.headers.getSetCookie?.() || [];
+            if (setCookies.length > 0) res.setHeader('Set-Cookie', setCookies);
+            const outText = await workerRes.text();
+            res.end(outText);
+          } catch {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(JSON.stringify({error: 'GitHub OAuth proxy error.'}));
+          }
+          return;
+        }
+
+        if (pathname === '/auth/callback' || pathname === '/auth/callback/') {
+          try {
+            const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+            const host = String(req.headers.host || 'localhost:3000');
+            const targetUrl = new URL(req.url || pathname, `${proto}://${host}`);
+            const headers = new Headers();
+            for (const [k, v] of Object.entries(req.headers)) {
+              if (typeof v === 'string') headers.set(k, v);
+              else if (Array.isArray(v)) headers.set(k, v.join(', '));
+            }
+            const workerRes = await handleGitHubCallbackRequest(
+              new Request(targetUrl.toString(), {method: 'GET', headers}),
+              {
+                GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID,
+                GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET,
+                APP_URL: process.env.APP_URL,
+              }
+            );
+            res.statusCode = workerRes.status;
+            workerRes.headers.forEach((val, key) => {
+              if (key.toLowerCase() !== 'set-cookie') res.setHeader(key, val);
+            });
+            const setCookies = workerRes.headers.getSetCookie?.() || [];
+            if (setCookies.length > 0) res.setHeader('Set-Cookie', setCookies);
+            const outHtml = await workerRes.text();
+            res.end(outHtml);
+          } catch {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.end('<p>GitHub OAuth callback error. You can close this window.</p>');
+          }
+          return;
+        }
 
         if (pathname === '/api/feedback' || pathname === '/api/feedback/') {
           const headerPin = String(req.headers['x-admin-pin'] || '');

@@ -22,18 +22,27 @@ import {
   type AppBlueprintGraph,
 } from './appArchitectBrain';
 import { buildCloudflarePwaProjectFiles } from './pwaProjectPackager';
+import {
+  buildPlayableGameVfs,
+  computeArchitectureMetrics,
+  detectUnifiedStudioIntent,
+  expandAppVfsByScale,
+  type StudioArchitectureMetrics,
+} from './studioScalingEngine';
 
-export type StudioVfsPath =
-  | 'src/App.tsx'
-  | 'src/components/Navbar.tsx'
-  | 'src/components/OwnerDashboard.tsx'
-  | 'src/data/store.ts'
-  | 'manifest.json'
-  | 'schema.sql';
+export type StudioVfsPath = string;
 
 export type StudioVfsMap = Record<StudioVfsPath, string>;
 
 export type StudioViewMode = 'customer' | 'owner';
+
+export interface CrossFileIntegrityResult {
+  ok: boolean;
+  verifiedImports: number;
+  autoHealedCount: number;
+  missingImports: string[];
+  healedFiles: StudioVfsMap;
+}
 
 export interface CompileVfsResult {
   srcDoc: string;
@@ -41,6 +50,8 @@ export interface CompileVfsResult {
   usedRollback: boolean;
   errorMessage: string | null;
   moduleGraph: Array<{ id: StudioVfsPath; deps: StudioVfsPath[]; lines: number }>;
+  metrics: StudioArchitectureMetrics;
+  integrity: CrossFileIntegrityResult;
 }
 
 export function buildStudioVfsFiles(params: {
@@ -58,6 +69,19 @@ export function buildStudioVfsFiles(params: {
       themeId: params.themeId,
       viewMode: params.viewMode,
     });
+
+  // Unified Intent Router: automatically detect playable 2D/3D game vs commercial app
+  const unifiedIntent = detectUnifiedStudioIntent(params.prompt || graph.prompt);
+  if (unifiedIntent.kind === 'game' && unifiedIntent.gameGenre) {
+    return buildPlayableGameVfs({
+      prompt: params.prompt || graph.prompt,
+      lang: params.lang,
+      themeId: params.themeId,
+      genre: unifiedIntent.gameGenre,
+      scaleTier: unifiedIntent.scaleTier,
+      graph,
+    });
+  }
 
   const dict = getStudioDictionary(params.lang);
   const layout = getScriptLayoutStyle(params.lang);
@@ -493,6 +517,14 @@ export default function App() {
   const [wizardStep, setWizardStep] = useState(0);
   const [customerQ, setCustomerQ] = useState('');
   const [customerAiReply, setCustomerAiReply] = useState('');
+  const [voiceGender, setVoiceGender] = useState<'male' | 'female'>('female');
+  const endlockVoice = (window as unknown as {
+    endlockVoice?: {
+      speak: (text: string, opts?: { gender?: 'male' | 'female'; lang?: string; rate?: number }) => void;
+      stop: () => void;
+      setVoice: (gender: 'male' | 'female', lang?: string) => void;
+    };
+  }).endlockVoice;
 
   useEffect(() => {
     if (!db) return;
@@ -825,7 +857,7 @@ export default function App() {
             </div>
           )}
 
-          {/* Embedded Customer window.endlockAI Bar */}
+          {/* Embedded Customer window.endlockAI + window.endlockVoice Bar */}
           <div data-section-id="checkout" className="rounded-xl border p-4" style={{ backgroundColor: theme.surface30, borderColor: theme.border30 }}>
             <form onSubmit={handleAskCustomerAI} className="flex flex-wrap items-center gap-2">
               <input
@@ -836,6 +868,20 @@ export default function App() {
                 className="min-w-[200px] flex-1 rounded-lg border px-3 py-2 text-xs outline-none"
                 style={{ backgroundColor: theme.primary60, borderColor: theme.border30, color: theme.bodyText }}
               />
+              <select
+                aria-label="Voice"
+                value={voiceGender}
+                onChange={(e) => {
+                  const g = e.target.value === 'male' ? 'male' : 'female';
+                  setVoiceGender(g);
+                  endlockVoice?.setVoice(g, STORE_CONFIG.lang);
+                }}
+                className="rounded-lg border px-2.5 py-2 text-[11px] font-bold outline-none"
+                style={{ backgroundColor: theme.primary60, borderColor: theme.border30, color: theme.bodyText }}
+              >
+                <option value="female">{isRtl ? 'صوت أنثى' : 'Female Voice'}</option>
+                <option value="male">{isRtl ? 'صوت ذكر' : 'Male Voice'}</option>
+              </select>
               <button
                 type="submit"
                 className="rounded-lg px-3.5 py-2 text-xs font-extrabold"
@@ -845,7 +891,27 @@ export default function App() {
               </button>
             </form>
             {customerAiReply && (
-              <p className="mt-2.5 text-xs" style={{ color: theme.mutedText }}>{customerAiReply}</p>
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs" style={{ color: theme.mutedText }}>{customerAiReply}</p>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => endlockVoice?.speak(customerAiReply, { gender: voiceGender, lang: STORE_CONFIG.lang })}
+                    className="rounded-md border px-2.5 py-1 text-[11px] font-bold"
+                    style={{ borderColor: theme.border30, color: theme.accent10 }}
+                  >
+                    {isRtl ? 'استمع' : 'Listen'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => endlockVoice?.stop()}
+                    className="rounded-md border px-2 py-1 text-[11px] font-semibold"
+                    style={{ borderColor: theme.border30, color: theme.mutedText }}
+                  >
+                    {isRtl ? 'إيقاف' : 'Stop'}
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         </main>
@@ -869,7 +935,7 @@ export default function App() {
     2
   );
 
-  return {
+  const baseAppVfs: StudioVfsMap = {
     'src/App.tsx': appTsx,
     'src/components/Navbar.tsx': navbarTsx,
     'src/components/OwnerDashboard.tsx': ownerDashboardTsx,
@@ -877,6 +943,12 @@ export default function App() {
     'manifest.json': manifestJson,
     'schema.sql': graph.schemaSql,
   };
+
+  return expandAppVfsByScale({
+    baseFiles: baseAppVfs,
+    graph,
+    scaleTier: unifiedIntent.scaleTier,
+  });
 }
 
 function normalizeModulePath(rawImport: string, importer: StudioVfsPath): string {
@@ -892,12 +964,64 @@ function normalizeModulePath(rawImport: string, importer: StudioVfsPath): string
   return base;
 }
 
-const COMPILABLE_PATHS: StudioVfsPath[] = [
-  'src/data/store.ts',
-  'src/components/Navbar.tsx',
-  'src/components/OwnerDashboard.tsx',
-  'src/App.tsx',
-];
+function getCompilablePaths(files: StudioVfsMap): StudioVfsPath[] {
+  const keys = Object.keys(files).filter((p) => /\.(tsx?|ts)$/.test(p));
+  // Ensure entry src/App.tsx is always compiled last after helper/data/component modules
+  return keys.sort((a, b) => {
+    if (a === 'src/App.tsx') return 1;
+    if (b === 'src/App.tsx') return -1;
+    return a.localeCompare(b);
+  });
+}
+
+/**
+ * Pre-Render Cross-File Integrity Guard
+ * Verifies every relative import across all dynamic VFS modules resolves cleanly,
+ * auto-healing missing module references with safe stubs so builds never blank out.
+ */
+export function runCrossFileIntegrityCheck(files: StudioVfsMap): CrossFileIntegrityResult {
+  const healedFiles: StudioVfsMap = { ...files };
+  const missingImports: string[] = [];
+  let verifiedImports = 0;
+  let autoHealedCount = 0;
+
+  const findModuleHit = (resolvedBase: string): boolean => {
+    const keys = Object.keys(healedFiles);
+    return keys.some(
+      (cand) =>
+        cand === resolvedBase ||
+        cand === `${resolvedBase}.ts` ||
+        cand === `${resolvedBase}.tsx` ||
+        cand.replace(/\.(tsx?|ts)$/, '') === resolvedBase
+    );
+  };
+
+  const importRe = /(?:from|import)\s+['"](\.[^'"]+)['"]/g;
+  for (const [filePath, src] of Object.entries(files)) {
+    if (!/\.(tsx?|ts)$/.test(filePath)) continue;
+    let match: RegExpExecArray | null;
+    while ((match = importRe.exec(src || '')) !== null) {
+      const spec = match[1];
+      const resolved = normalizeModulePath(spec, filePath);
+      if (findModuleHit(resolved)) {
+        verifiedImports += 1;
+      } else {
+        missingImports.push(`${filePath} -> ${spec}`);
+        const stubPath = /\.(tsx?|ts)$/.test(resolved) ? resolved : `${resolved}.ts`;
+        healedFiles[stubPath] = `// Auto-healed stub by Endlock Cross-File Integrity Guard\nexport default {};\n`;
+        autoHealedCount += 1;
+      }
+    }
+  }
+
+  return {
+    ok: missingImports.length === 0,
+    verifiedImports,
+    autoHealedCount,
+    missingImports,
+    healedFiles,
+  };
+}
 
 function extractDependencies(files: StudioVfsMap): Array<{ id: StudioVfsPath; deps: StudioVfsPath[]; lines: number }> {
   const all = Object.keys(files) as StudioVfsPath[];
@@ -960,18 +1084,38 @@ export function compileVfsToSrcDoc(
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const layout = getScriptLayoutStyle(lang);
   const theme = getExecutiveTheme(themeId);
-  const moduleGraph = extractDependencies(files);
+  const integrity = runCrossFileIntegrityCheck(files);
+  const safeFiles = integrity.healedFiles;
+  const moduleGraph = extractDependencies(safeFiles);
+  const promptHint =
+    (safeFiles['src/game/config.ts'] ? 'game ' : '') +
+    Object.keys(safeFiles).length +
+    ' files ' +
+    (safeFiles['src/data/store.ts']?.slice(0, 120) || safeFiles['src/game/config.ts']?.slice(0, 120) || '');
+  const detectedIntent = detectUnifiedStudioIntent(promptHint);
+  const metrics = computeArchitectureMetrics({
+    files: safeFiles,
+    intent: {
+      ...detectedIntent,
+      kind: safeFiles['src/game/config.ts'] ? 'game' : 'app',
+      enginePipeline: safeFiles['src/game/config.ts']
+        ? 'Unstoppable WebGL/Canvas Game Engine'
+        : 'Commercial App Architecture',
+    },
+    verifiedImports: integrity.verifiedImports,
+    autoHealedCount: integrity.autoHealedCount,
+  });
 
   try {
     const compiledModules: Record<string, string> = {};
-    for (const filePath of COMPILABLE_PATHS) {
-      const source = files[filePath] || '';
+    for (const filePath of getCompilablePaths(safeFiles)) {
+      const source = safeFiles[filePath] || '';
       compiledModules[filePath.replace(/\.(tsx?|ts)$/, '')] = compileSingleModule(filePath, source);
     }
 
     const serializedModules = JSON.stringify(compiledModules).replace(/<\/script/gi, '<\\/script');
-    const serializedSql = JSON.stringify(files['schema.sql'] || '-- schema.sql').replace(/<\/script/gi, '<\\/script');
-    const appIdMatch = (files['src/data/store.ts'] || '').match(/"appId"\s*:\s*"([^"]+)"/);
+    const serializedSql = JSON.stringify(safeFiles['schema.sql'] || '-- schema.sql').replace(/<\/script/gi, '<\\/script');
+    const appIdMatch = (safeFiles['src/data/store.ts'] || safeFiles['src/game/config.ts'] || '').match(/"?appId"?\s*:\s*["']([^"']+)["']/);
     const safeAppId = (appIdMatch ? appIdMatch[1] : 'app').replace(/[^a-zA-Z0-9_-]/g, '');
     const dbChannelId = 'endlock_db_' + safeAppId + '_' + String(lang);
 
@@ -1100,6 +1244,116 @@ export function compileVfsToSrcDoc(
           return isAr
             ? 'المنتجات المتاحة حالياً: ' + sampleList + ' | عدد الطلبات: ' + orders.length
             : 'Featured catalog: ' + sampleList + ' | Active orders: ' + orders.length;
+        }
+      };
+
+      var ENDLOCK_VOICE_MAP = {
+        en: { male: 'en-US-AndrewMultilingualNeural', female: 'en-US-AriaNeural', bcp47: 'en-US' },
+        ar: { male: 'ar-SA-HamedNeural', female: 'ar-SA-ZariyahNeural', bcp47: 'ar-SA' },
+        fr: { male: 'fr-FR-HenriNeural', female: 'fr-FR-DeniseNeural', bcp47: 'fr-FR' },
+        es: { male: 'es-ES-AlvaroNeural', female: 'es-ES-ElviraNeural', bcp47: 'es-ES' },
+        de: { male: 'de-DE-ConradNeural', female: 'de-DE-KatjaNeural', bcp47: 'de-DE' },
+        tr: { male: 'tr-TR-AhmetNeural', female: 'tr-TR-EmelNeural', bcp47: 'tr-TR' },
+        ur: { male: 'ur-PK-AsadNeural', female: 'ur-PK-UzmaNeural', bcp47: 'ur-PK' },
+        ru: { male: 'ru-RU-DmitryNeural', female: 'ru-RU-SvetlanaNeural', bcp47: 'ru-RU' },
+        zh: { male: 'zh-CN-YunxiNeural', female: 'zh-CN-XiaoxiaoNeural', bcp47: 'zh-CN' },
+        ja: { male: 'ja-JP-KeitaNeural', female: 'ja-JP-NanamiNeural', bcp47: 'ja-JP' },
+        hi: { male: 'hi-IN-MadhurNeural', female: 'hi-IN-SwaraNeural', bcp47: 'hi-IN' }
+      };
+      var voiceState = { gender: 'female', lang: ${JSON.stringify(String(lang || 'en').toLowerCase().slice(0, 2))} };
+      var activeTtsAudio = null;
+
+      function stripTtsText(raw) {
+        return String(raw || '').replace(/\\*\\*|\\*|\\x60|^#{1,6}\\s*/gm, '').replace(/\\s+/g, ' ').trim();
+      }
+
+      function browserSpeakFallback(text, gender, langCode, rate) {
+        try {
+          if (!('speechSynthesis' in window)) return;
+          window.speechSynthesis.cancel();
+          var meta = ENDLOCK_VOICE_MAP[langCode] || ENDLOCK_VOICE_MAP.en;
+          var u = new SpeechSynthesisUtterance(text);
+          u.lang = meta.bcp47;
+          u.rate = rate || 1.02;
+          u.pitch = gender === 'male' ? 0.9 : 1.05;
+          var voices = window.speechSynthesis.getVoices() || [];
+          var langVoices = voices.filter(function(v) { return (v.lang || '').toLowerCase().indexOf(langCode) === 0; });
+          var pool = langVoices.length ? langVoices : voices;
+          var hintRe = gender === 'male'
+            ? /male|guy|daniel|david|mark|hamed|asad|henri|alvaro|conrad|ahmet|dmitry|yunxi|keita|madhur/i
+            : /female|aria|ava|jenny|samantha|zariyah|uzma|denise|elvira|katja|emel|svetlana|xiaoxiao|nanami|swara/i;
+          var picked = pool.find(function(v) { return hintRe.test(v.name || ''); }) || pool[0];
+          if (picked) u.voice = picked;
+          window.speechSynthesis.speak(u);
+        } catch (_e) {}
+      }
+
+      window.endlockVoice = {
+        setVoice: function(gender, langCode) {
+          if (gender === 'male' || gender === 'female') voiceState.gender = gender;
+          if (langCode && ENDLOCK_VOICE_MAP[String(langCode).toLowerCase().slice(0, 2)]) {
+            voiceState.lang = String(langCode).toLowerCase().slice(0, 2);
+          }
+          return { gender: voiceState.gender, lang: voiceState.lang, voice: (ENDLOCK_VOICE_MAP[voiceState.lang] || ENDLOCK_VOICE_MAP.en)[voiceState.gender] };
+        },
+        getVoice: function() {
+          var meta = ENDLOCK_VOICE_MAP[voiceState.lang] || ENDLOCK_VOICE_MAP.en;
+          return { gender: voiceState.gender, lang: voiceState.lang, voice: meta[voiceState.gender] };
+        },
+        stop: function() {
+          try {
+            if (activeTtsAudio) { activeTtsAudio.pause(); activeTtsAudio.src = ''; activeTtsAudio = null; }
+            if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage({ __endlockVoiceStop: true }, '*');
+            }
+          } catch (_e) {}
+        },
+        speak: function(text, opts) {
+          var clean = stripTtsText(text);
+          if (!clean) return;
+          var gender = (opts && (opts.gender === 'male' || opts.gender === 'female')) ? opts.gender : voiceState.gender;
+          var langCode = (opts && opts.lang) ? String(opts.lang).toLowerCase().slice(0, 2) : voiceState.lang;
+          if (!ENDLOCK_VOICE_MAP[langCode]) langCode = 'en';
+          var rate = (opts && Number(opts.rate)) || 1.02;
+
+          // Inside Endlock Studio srcDoc preview iframe: relay to parent studio Edge Neural /api/tts engine
+          var isOpaquePreview = window.location.protocol === 'about:' || window.origin === 'null';
+          if (isOpaquePreview && window.parent && window.parent !== window) {
+            try {
+              window.parent.postMessage({ __endlockVoiceSpeak: true, text: clean, gender: gender, lang: langCode, rate: rate }, '*');
+              return;
+            } catch (_e) {}
+          }
+
+          // Standalone exported app: call /api/tts directly with automatic browser speechSynthesis fallback
+          try {
+            fetch('/api/tts', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text: clean, gender: gender, lang: langCode, rate: rate })
+            }).then(function(res) {
+              var ct = (res.headers.get('content-type') || '').toLowerCase();
+              if (!res.ok || ct.indexOf('audio/') === -1) {
+                browserSpeakFallback(clean, gender, langCode, rate);
+                return null;
+              }
+              return res.blob();
+            }).then(function(blob) {
+              if (!blob) return;
+              if (activeTtsAudio) { activeTtsAudio.pause(); activeTtsAudio = null; }
+              var url = URL.createObjectURL(blob);
+              var audio = new Audio(url);
+              activeTtsAudio = audio;
+              audio.onended = function() { URL.revokeObjectURL(url); if (activeTtsAudio === audio) activeTtsAudio = null; };
+              audio.onerror = function() { URL.revokeObjectURL(url); browserSpeakFallback(clean, gender, langCode, rate); };
+              audio.play().catch(function() { browserSpeakFallback(clean, gender, langCode, rate); });
+            }).catch(function() {
+              browserSpeakFallback(clean, gender, langCode, rate);
+            });
+          } catch (_e) {
+            browserSpeakFallback(clean, gender, langCode, rate);
+          }
         }
       };
     })();
@@ -1349,6 +1603,8 @@ export function compileVfsToSrcDoc(
       usedRollback: false,
       errorMessage: null,
       moduleGraph,
+      metrics,
+      integrity,
     };
   } catch (err) {
     const compileMs = Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(2));
@@ -1361,6 +1617,8 @@ export function compileVfsToSrcDoc(
       usedRollback: Boolean(lastHealthySrcDoc),
       errorMessage: msg,
       moduleGraph,
+      metrics,
+      integrity,
     };
   }
 }

@@ -3,6 +3,10 @@ import path from 'node:path';
 import express from 'express';
 import { config as loadEnv } from 'dotenv';
 import { handleMultiplayerRequest, handleReferenceSearchRequest } from './functions/api/chat.ts';
+import { handleGitHubCallbackRequest, handleGitHubExchangeRequest } from './functions/api/github-exchange.ts';
+import { handleOpenRouterExchangeRequest } from './functions/api/openrouter-exchange.ts';
+import { handleSyncAccountRequest } from './functions/api/sync-account.ts';
+import { handleEdgeTtsRequest } from './functions/api/tts.ts';
 import { handleNexusChatRequest } from './server/nexusChatHandler.ts';
 
 loadEnv();
@@ -14,6 +18,192 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
+
+  app.all(['/api/openrouter-exchange', '/api/openrouter-exchange/'], async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    try {
+      const proto = req.protocol === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/api/openrouter-exchange', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (k.toLowerCase() === 'content-length') continue;
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+      const webReq = new Request(targetUrl.toString(), {
+        method,
+        headers,
+        body: hasBody
+          ? typeof req.body === 'string'
+            ? req.body
+            : JSON.stringify(req.body ?? {})
+          : undefined,
+      });
+      const workerRes = await handleOpenRouterExchangeRequest(webReq);
+      res.status(workerRes.status);
+      workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+      const text = await workerRes.text();
+      if (!res.writableEnded) res.end(text);
+    } catch {
+      if (!res.headersSent) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(500).json({ error: 'OpenRouter exchange service error.' });
+      }
+    }
+  });
+
+  app.all(['/api/tts', '/api/tts/'], async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    try {
+      const proto = req.protocol === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/api/tts', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (k.toLowerCase() === 'content-length') continue;
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+      const webReq = new Request(targetUrl.toString(), {
+        method,
+        headers,
+        body: hasBody
+          ? typeof req.body === 'string'
+            ? req.body
+            : JSON.stringify(req.body ?? {})
+          : undefined,
+      });
+      const workerRes = await handleEdgeTtsRequest(webReq);
+      res.status(workerRes.status);
+      workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+      const outBuf = Buffer.from(await workerRes.arrayBuffer());
+      if (!res.writableEnded) res.end(outBuf);
+    } catch {
+      if (!res.headersSent) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(503).json({ error: 'Edge Neural TTS service unavailable.', fallback: 'browser-tts' });
+      }
+    }
+  });
+
+  app.all(['/api/sync-account', '/api/sync-account/'], async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    try {
+      const proto = req.protocol === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/api/sync-account', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (k.toLowerCase() === 'content-length') continue;
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+      const bodyStr = hasBody
+        ? typeof req.body === 'string'
+          ? req.body
+          : JSON.stringify(req.body ?? {})
+        : undefined;
+      if (bodyStr && bodyStr.length > 256 * 1024) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(400).json({ error: 'Invalid or oversized sync payload.' });
+        return;
+      }
+      const webReq = new Request(targetUrl.toString(), {
+        method,
+        headers,
+        body: bodyStr,
+      });
+      const workerRes = await handleSyncAccountRequest(webReq, {
+        DATABASE_URL: process.env.DATABASE_URL,
+      });
+      res.status(workerRes.status);
+      workerRes.headers.forEach((val, key) => res.setHeader(key, val));
+      const text = await workerRes.text();
+      if (!res.writableEnded) res.end(text);
+    } catch {
+      if (!res.headersSent) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(500).json({ error: 'Account sync service error.' });
+      }
+    }
+  });
+
+  app.all(['/api/github-exchange', '/api/github-exchange/'], async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    try {
+      const proto = req.protocol === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/api/github-exchange', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (k.toLowerCase() === 'content-length') continue;
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+      const bodyStr = hasBody
+        ? typeof req.body === 'string'
+          ? req.body
+          : JSON.stringify(req.body ?? {})
+        : undefined;
+      const webReq = new Request(targetUrl.toString(), { method, headers, body: bodyStr });
+      const workerRes = await handleGitHubExchangeRequest(webReq, {
+        GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID,
+        GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET,
+        APP_URL: process.env.APP_URL,
+      });
+      res.status(workerRes.status);
+      workerRes.headers.forEach((val, key) => {
+        if (key.toLowerCase() !== 'set-cookie') res.setHeader(key, val);
+      });
+      const setCookies = workerRes.headers.getSetCookie?.() || [];
+      if (setCookies.length > 0) res.setHeader('Set-Cookie', setCookies);
+      const text = await workerRes.text();
+      if (!res.writableEnded) res.end(text);
+    } catch {
+      if (!res.headersSent) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(500).json({ error: 'GitHub OAuth service error.' });
+      }
+    }
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    try {
+      const proto = req.protocol === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      const targetUrl = new URL(req.originalUrl || req.url || '/auth/callback', origin);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === 'string') headers.set(k, v);
+        else if (Array.isArray(v)) headers.set(k, v.join(', '));
+      }
+      const workerRes = await handleGitHubCallbackRequest(
+        new Request(targetUrl.toString(), { method: 'GET', headers }),
+        {
+          GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID,
+          GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET,
+          APP_URL: process.env.APP_URL,
+        }
+      );
+      res.status(workerRes.status);
+      workerRes.headers.forEach((val, key) => {
+        if (key.toLowerCase() !== 'set-cookie') res.setHeader(key, val);
+      });
+      const setCookies = workerRes.headers.getSetCookie?.() || [];
+      if (setCookies.length > 0) res.setHeader('Set-Cookie', setCookies);
+      const html = await workerRes.text();
+      if (!res.writableEnded) res.end(html);
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).type('html').send('<p>GitHub OAuth callback failed. You can close this window.</p>');
+      }
+    }
+  });
 
   app.all(['/api/chat', '/api/chat/'], async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();

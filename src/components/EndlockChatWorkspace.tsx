@@ -55,6 +55,8 @@ import {
 } from '@/services/i18nEngine';
 import {
   OPENROUTER_AUTH_CHANGE_EVENT,
+  OPENROUTER_AUTH_ERROR_EVENT,
+  clearLastOpenRouterError,
   disconnectOpenRouter,
   exchangeOpenRouterCodeFromUrl,
   getOpenRouterSessionKey,
@@ -273,7 +275,17 @@ export function EndlockChatWorkspace({
         setOpenRouterFallbackUrl(null);
       }
     };
+    const onAuthError = (ev: Event) => {
+      if (!mounted) return;
+      const detail = (ev as CustomEvent<{ error?: string }>).detail;
+      const msg = detail?.error?.trim();
+      if (!msg) return;
+      setOpenRouterConnecting(false);
+      setOpenRouterNotice(msg);
+      clearLastOpenRouterError();
+    };
     window.addEventListener(OPENROUTER_AUTH_CHANGE_EVENT, syncLinked);
+    window.addEventListener(OPENROUTER_AUTH_ERROR_EVENT, onAuthError);
     window.addEventListener('storage', syncLinked);
 
     void exchangeOpenRouterCodeFromUrl().then((res) => {
@@ -285,12 +297,14 @@ export function EndlockChatWorkspace({
         setOpenRouterNotice('Connected (Free AI)');
       } else if (res.error) {
         setOpenRouterConnecting(false);
-        setOpenRouterNotice(`${res.error} — guest mode active`);
+        setOpenRouterNotice(res.error);
+        clearLastOpenRouterError();
       }
     });
     return () => {
       mounted = false;
       window.removeEventListener(OPENROUTER_AUTH_CHANGE_EVENT, syncLinked);
+      window.removeEventListener(OPENROUTER_AUTH_ERROR_EVENT, onAuthError);
       window.removeEventListener('storage', syncLinked);
       if (fallbackTimerRef.current !== null) {
         window.clearTimeout(fallbackTimerRef.current);
@@ -949,17 +963,24 @@ export function EndlockChatWorkspace({
         </header>
 
         {/* Subtle status / OAuth notice */}
-        {openRouterNotice && (
-          <div className={`flex items-center justify-between border-b px-4 py-1.5 text-xs ${isDark ? 'border-slate-800 bg-slate-900 text-slate-200' : 'border-blue-100 bg-blue-50/70 text-[#0F172A]'}`}>
-            <span className="flex items-center gap-1.5">
-              <ShieldCheck size={13} className="text-[#2563EB]" />
-              {openRouterNotice}
-            </span>
-            <button type="button" onClick={() => setOpenRouterNotice(null)} className="opacity-70 hover:opacity-100">
-              <X size={13} />
-            </button>
-          </div>
-        )}
+        {openRouterNotice && (() => {
+          const isConnectedMsg = openRouterNotice === 'Connected (Free AI)';
+          return (
+            <div className={`flex items-center justify-between border-b px-4 py-1.5 text-xs ${
+              isConnectedMsg
+                ? (isDark ? 'border-emerald-900 bg-emerald-950/60 text-emerald-200' : 'border-emerald-200 bg-emerald-50 text-emerald-900')
+                : (isDark ? 'border-amber-900 bg-amber-950/60 text-amber-200' : 'border-amber-200 bg-amber-50 text-amber-900')
+            }`}>
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck size={13} className={isConnectedMsg ? 'text-emerald-600' : 'text-amber-600'} />
+                {openRouterNotice}
+              </span>
+              <button type="button" onClick={() => setOpenRouterNotice(null)} className="opacity-70 hover:opacity-100">
+                <X size={13} />
+              </button>
+            </div>
+          );
+        })()}
 
         {/* Messages Feed */}
         <div className="flex-1 overflow-y-auto px-4 py-6">

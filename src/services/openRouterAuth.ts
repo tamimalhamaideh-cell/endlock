@@ -31,8 +31,11 @@ const MODEL_PREF_KEY = 'endlock_openrouter_free_model';
 const OPENROUTER_ORIGIN = 'https://openrouter.ai';
 
 export const OPENROUTER_AUTH_CHANGE_EVENT = 'endlock:openrouter-changed';
+export const OPENROUTER_AUTH_ERROR_EVENT = 'endlock:openrouter-error';
+const OPENROUTER_EXCHANGE_ENDPOINT = '/api/openrouter-exchange';
 
 let inMemoryUserOpenRouterKey: string | null = null;
+let lastOpenRouterExchangeError: string | null = null;
 // Module-level StrictMode & multi-mount guard: prevents exchanging a single-use ?code= twice
 const exchangedCodes = new Set<string>();
 const inflightExchanges = new Map<string, Promise<{ connected: boolean; error: string | null }>>();
@@ -43,10 +46,28 @@ export interface OpenRouterLoginLaunchResult {
   authUrl: string;
 }
 
+export function getLastOpenRouterError(): string | null {
+  return lastOpenRouterExchangeError;
+}
+
+export function clearLastOpenRouterError(): void {
+  lastOpenRouterExchangeError = null;
+}
+
 function notifyOpenRouterAuthChanged(): void {
   if (typeof window === 'undefined') return;
   try {
     window.dispatchEvent(new Event(OPENROUTER_AUTH_CHANGE_EVENT));
+  } catch {
+    // ignore
+  }
+}
+
+function notifyOpenRouterAuthError(error: string): void {
+  lastOpenRouterExchangeError = error;
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(OPENROUTER_AUTH_ERROR_EVENT, { detail: { error } }));
   } catch {
     // ignore
   }
@@ -69,6 +90,7 @@ function getStoredOpenRouterKey(): string | null {
 function saveOpenRouterKey(key: string): void {
   const clean = key.trim();
   if (clean.length <= 8) return;
+  lastOpenRouterExchangeError = null;
   inMemoryUserOpenRouterKey = clean;
   try {
     localStorage.setItem(OPENROUTER_API_KEY_STORAGE, clean);
@@ -83,7 +105,7 @@ function toBase64Url(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 async function generatePkcePair(): Promise<{ verifier: string; challenge: string }> {
@@ -227,9 +249,30 @@ export async function startOpenRouterPkceLogin(): Promise<OpenRouterLoginLaunchR
 export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: boolean; error: string | null }> {
   if (typeof window === 'undefined') return { connected: false, error: null };
   const params = new URLSearchParams(window.location.search);
+  // Leave GitHub OAuth redirect callbacks untouched for githubSync.ts
+  if (params.get('provider') === 'github' || params.get('github_oauth') === '1' || params.get('state')?.length === 48) {
+    return { connected: isOpenRouterConnected(), error: lastOpenRouterExchangeError };
+  }
+  const urlError = params.get('error_description') || params.get('error');
   const code = params.get('code');
+
+  if (!code && urlError) {
+    try {
+      const cleaned = new URL(window.location.href);
+      cleaned.searchParams.delete('error');
+      cleaned.searchParams.delete('error_description');
+      window.history.replaceState({}, document.title, cleaned.toString());
+    } catch {
+      // ignore URL cleanup error
+    }
+    consumePkceVerifier();
+    const msg = `OpenRouter sign-in error: ${urlError}`;
+    notifyOpenRouterAuthError(msg);
+    return { connected: isOpenRouterConnected(), error: msg };
+  }
+
   if (!code) {
-    return { connected: isOpenRouterConnected(), error: null };
+    return { connected: isOpenRouterConnected(), error: lastOpenRouterExchangeError };
   }
 
   // StrictMode & multi-mount guard: share in-flight exchange and never replay a single-use ?code=
@@ -238,7 +281,7 @@ export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: bool
     return existingPromise;
   }
   if (exchangedCodes.has(code)) {
-    return { connected: isOpenRouterConnected(), error: null };
+    return { connected: isOpenRouterConnected(), error: lastOpenRouterExchangeError };
   }
 
   exchangedCodes.add(code);
@@ -250,6 +293,8 @@ export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: bool
     try {
       const cleaned = new URL(window.location.href);
       cleaned.searchParams.delete('code');
+      cleaned.searchParams.delete('error');
+      cleaned.searchParams.delete('error_description');
       window.history.replaceState({}, document.title, cleaned.toString());
     } catch {
       // ignore URL cleanup error
@@ -257,46 +302,69 @@ export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: bool
 
     if (!verifier) {
       // Never wipe an existing valid key if verifier was missing/already consumed
-      return {
-        connected: isOpenRouterConnected(),
-        error: isOpenRouterConnected() ? null : 'Missing openrouter_code_verifier for sign-in.',
-      };
+      if (isOpenRouterConnected()) {
+        return { connected: true, error: null };
+      }
+      const msg = 'Missing PKCE verifier for OpenRouter sign-in. Please try again.';
+      notifyOpenRouterAuthError(msg);
+      return { connected: false, error: msg };
     }
 
     try {
-      const res = await fetch(`${OPENROUTER_ORIGIN}/api/v1/auth/keys`, {
+      const res = await fetch(OPENROUTER_EXCHANGE_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           code,
           code_verifier: verifier,
-          code_challenge_method: 'S256',
         }),
       });
-      if (!res.ok) {
-        return {
-          connected: isOpenRouterConnected(),
-          error: isOpenRouterConnected() ? null : `OpenRouter sign-in failed (${res.status}).`,
-        };
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.status === 404 || !contentType.includes('application/json')) {
+        if (isOpenRouterConnected()) {
+          return { connected: true, error: null };
+        }
+        const msg =
+          'Cloudflare Pages `/api/openrouter-exchange` is active after deployment — continuing with the <5ms local engine for now.';
+        notifyOpenRouterAuthError(msg);
+        return { connected: false, error: msg };
       }
-      const data = (await res.json()) as { key?: string };
+
+      const data = (await res.json().catch(() => ({}))) as { key?: string; error?: string };
+
+      if (!res.ok || data.error) {
+        if (isOpenRouterConnected()) {
+          return { connected: true, error: null };
+        }
+        const msg =
+          typeof data.error === 'string' && data.error.trim()
+            ? data.error.trim()
+            : `OpenRouter sign-in failed (${res.status}).`;
+        notifyOpenRouterAuthError(msg);
+        return { connected: false, error: msg };
+      }
+
       if (data && typeof data.key === 'string' && data.key.trim().length > 8) {
         saveOpenRouterKey(data.key);
         return { connected: true, error: null };
       }
-      return {
-        connected: isOpenRouterConnected(),
-        error: isOpenRouterConnected() ? null : 'OpenRouter did not return a session key.',
-      };
+
+      if (isOpenRouterConnected()) {
+        return { connected: true, error: null };
+      }
+      const msg = 'OpenRouter did not return a session key.';
+      notifyOpenRouterAuthError(msg);
+      return { connected: false, error: msg };
     } catch (err) {
-      return {
-        connected: isOpenRouterConnected(),
-        error: isOpenRouterConnected()
-          ? null
-          : err instanceof Error
-          ? err.message
-          : 'Network failure during OpenRouter sign-in.',
-      };
+      if (isOpenRouterConnected()) {
+        return { connected: true, error: null };
+      }
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : 'Network failure during OpenRouter sign-in.';
+      notifyOpenRouterAuthError(msg);
+      return { connected: false, error: msg };
     } finally {
       inflightExchanges.delete(code);
     }

@@ -470,57 +470,89 @@ export const StudioLogicGraph: React.FC<StudioLogicGraphProps> = ({
         </div>
       ) : (
         <div className="relative min-h-[390px] w-full overflow-x-auto rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-          <svg viewBox="0 0 720 400" className="h-[360px] w-full min-w-[640px]">
-            <defs>
-              <linearGradient id="endlock-mod-grad" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#2563EB" />
-                <stop offset="100%" stopColor="#7C3AED" />
-              </linearGradient>
-              <marker id="studio-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
-                <path d="M0,0 L0,6 L7,3 z" fill="#7C3AED" />
-              </marker>
-            </defs>
-            {moduleGraph.flatMap((node) =>
-              node.deps.map((dep) => {
-                const from = FILE_COORDS[node.id];
-                const to = FILE_COORDS[dep];
-                if (!from || !to) return null;
-                return (
-                  <line
-                    key={`${node.id}->${dep}`}
-                    x1={from.x}
-                    y1={from.y}
-                    x2={to.x}
-                    y2={to.y}
-                    stroke="url(#endlock-mod-grad)"
-                    strokeOpacity="0.6"
-                    strokeWidth="2"
-                    markerEnd="url(#studio-arrow)"
-                  />
-                );
-              })
-            )}
-            {moduleGraph.map((node) => {
-              const pos = FILE_COORDS[node.id];
-              if (!pos) return null;
-              return (
-                <g
-                  key={node.id}
-                  transform={`translate(${pos.x - 105}, ${pos.y - 30})`}
-                  onClick={() => onOpenFile(node.id)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <rect width="210" height="60" rx="12" fill="#FFFFFF" stroke="url(#endlock-mod-grad)" strokeWidth="1.6" />
-                  <text x="14" y="24" fill="#0F172A" fontSize="12" fontWeight="700" fontFamily="monospace">
-                    {node.id}
-                  </text>
-                  <text x="14" y="43" fill="#64748B" fontSize="10">
-                    {pos.role} · {node.lines} lines
-                  </text>
-                </g>
-              );
-            })}
-          </svg>
+          {(() => {
+            const dynamicCoords: Record<string, { x: number; y: number; role: string }> = {};
+            const cols = 3;
+            const colSpacing = 275;
+            const rowSpacing = 88;
+            moduleGraph.forEach((node, idx) => {
+              const preset = FILE_COORDS[node.id];
+              if (preset && moduleGraph.length <= 6) {
+                dynamicCoords[node.id] = preset;
+              } else {
+                const col = idx % cols;
+                const row = Math.floor(idx / cols);
+                dynamicCoords[node.id] = {
+                  x: 135 + col * colSpacing,
+                  y: 62 + row * rowSpacing,
+                  role:
+                    preset?.role ||
+                    (node.id.startsWith('src/game/')
+                      ? '60 FPS Game Module'
+                      : node.id.startsWith('src/lib/')
+                        ? 'Core Utility'
+                        : node.id.startsWith('src/components/')
+                          ? 'UI Component'
+                          : 'App Module'),
+                };
+              }
+            });
+            const totalRows = Math.max(1, Math.ceil(moduleGraph.length / cols));
+            const svgHeight = moduleGraph.length <= 6 ? 400 : Math.max(400, totalRows * rowSpacing + 60);
+            return (
+              <svg viewBox={`0 0 860 ${svgHeight}`} className="w-full min-w-[680px]">
+                <defs>
+                  <linearGradient id="endlock-mod-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#2563EB" />
+                    <stop offset="100%" stopColor="#7C3AED" />
+                  </linearGradient>
+                  <marker id="studio-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+                    <path d="M0,0 L0,6 L7,3 z" fill="#7C3AED" />
+                  </marker>
+                </defs>
+                {moduleGraph.flatMap((node) =>
+                  node.deps.map((dep) => {
+                    const from = dynamicCoords[node.id];
+                    const to = dynamicCoords[dep];
+                    if (!from || !to) return null;
+                    return (
+                      <line
+                        key={`${node.id}->${dep}`}
+                        x1={from.x}
+                        y1={from.y}
+                        x2={to.x}
+                        y2={to.y}
+                        stroke="url(#endlock-mod-grad)"
+                        strokeOpacity="0.45"
+                        strokeWidth="1.6"
+                        markerEnd="url(#studio-arrow)"
+                      />
+                    );
+                  })
+                )}
+                {moduleGraph.map((node) => {
+                  const pos = dynamicCoords[node.id];
+                  if (!pos) return null;
+                  return (
+                    <g
+                      key={node.id}
+                      transform={`translate(${pos.x - 118}, ${pos.y - 28})`}
+                      onClick={() => onOpenFile(node.id)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <rect width="236" height="56" rx="12" fill="#FFFFFF" stroke="url(#endlock-mod-grad)" strokeWidth="1.4" />
+                      <text x="12" y="23" fill="#0F172A" fontSize="10.5" fontWeight="700" fontFamily="monospace">
+                        {node.id.length > 29 ? '…' + node.id.slice(-28) : node.id}
+                      </text>
+                      <text x="12" y="41" fill="#64748B" fontSize="10">
+                        {pos.role} · {node.lines} lines
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            );
+          })()}
         </div>
       )}
     </div>

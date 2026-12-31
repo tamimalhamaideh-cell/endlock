@@ -5775,9 +5775,7 @@ export default function App() {
         >
           {(
             [
-              { id: 'studio', label: '✨ Endlock Studio', subtitle: '(11-Lang IDE)', tour: 'nav-endlock-studio' },
-              { id: 'unstoppable', label: '🔥 Unstoppable Engine', subtitle: '(Game Builder)', tour: 'nav-unstoppable' },
-              { id: 'fast', label: '💻 App Builder', subtitle: '', tour: 'nav-app-builder' },
+              { id: 'studio', label: '✨ Endlock Studio', subtitle: '(Apps · 2D/3D Games)', tour: 'nav-endlock-studio' },
               { id: 'challenge', label: `🏆 ${parity.dailyChallengeTitle}`, subtitle: '', tour: 'nav-challenge' },
               { id: 'chat', label: 'Endlock Chat', subtitle: '', tour: 'nav-endlock-chat' },
             ] as const
@@ -5786,8 +5784,6 @@ export default function App() {
             const activeCls =
               tab.id === 'studio'
                 ? 'bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white shadow-[0_4px_14px_rgba(37,99,235,0.28)]'
-                : tab.id === 'unstoppable'
-                ? 'bg-gradient-to-r from-rose-600/25 via-amber-500/20 to-emerald-500/20 text-amber-200 ring-1 ring-amber-400/40'
                 : isDarkNav
                   ? 'bg-slate-800 text-white'
                   : 'bg-white text-[#2563EB] shadow-2xs ring-1 ring-[#E2E8F0]';
@@ -5826,7 +5822,7 @@ export default function App() {
         </nav>
 
         <div className="flex shrink-0 items-center gap-2">
-          {/* Unified live credit wallet shared across App Builder & Unstoppable Engine */}
+          {/* Unified live credit wallet across Endlock Studio */}
           <button
             type="button"
             data-tour="credit-wallet"
@@ -5834,7 +5830,7 @@ export default function App() {
             title={
               !hasExternalByokKey
                 ? 'Shared credit wallet — click to watch a fast ad for +3.0 credits or redeem a promo code'
-                : 'Shared credit wallet across App Builder & Unstoppable Engine'
+                : 'Unified credit wallet for Endlock Studio apps & 2D/3D games'
             }
             className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-bold tabular-nums transition-colors ${
               buildCredits < 3 && !hasExternalByokKey

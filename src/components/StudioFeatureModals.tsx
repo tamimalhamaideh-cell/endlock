@@ -24,6 +24,10 @@ interface CollabRoomModalProps {
   shareUrl: string;
   transport: CollabTransportState;
   members: CollabMember[];
+  myClientId?: string;
+  myAdStatus?: 'pending' | 'watching' | 'verified';
+  allMembersVerified?: boolean;
+  onStartMyAdCheck?: () => void;
   queuedCount: number;
   isAr: boolean;
   onCreateRoom: () => void;
@@ -38,6 +42,10 @@ export const StudioCollabRoomModal: React.FC<CollabRoomModalProps> = ({
   shareUrl,
   transport,
   members,
+  myClientId,
+  myAdStatus = 'pending',
+  allMembersVerified = false,
+  onStartMyAdCheck,
   queuedCount,
   isAr,
   onCreateRoom,
@@ -177,13 +185,79 @@ export const StudioCollabRoomModal: React.FC<CollabRoomModalProps> = ({
               <div className="flex items-center justify-between text-xs text-slate-600">
                 <span>
                   {isAr
-                    ? `الأصدقاء المتصلون: ${Math.max(1, members.length)}`
-                    : `Active peers: ${Math.max(1, members.length)}`}
+                    ? `اللاعبون المتصلون: ${Math.max(1, members.length)}`
+                    : `Connected players: ${Math.max(1, members.length)}`}
                 </span>
                 {queuedCount > 0 && (
                   <span className="font-semibold text-[#7C3AED]">
                     {isAr ? `في الانتظار: ${queuedCount}` : `Queued next: ${queuedCount}`}
                   </span>
+                )}
+              </div>
+
+              {/* Per-Player Rewarded Ad Gate Checklist (2 to 7+ Friends) */}
+              <div
+                className={`rounded-xl border p-3 ${
+                  allMembersVerified
+                    ? 'border-emerald-200 bg-emerald-50/70'
+                    : 'border-amber-200 bg-amber-50/70'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                  <span className={allMembersVerified ? 'text-emerald-800' : 'text-amber-900'}>
+                    {allMembersVerified
+                      ? isAr
+                        ? 'جميع اللاعبين جاهزون — البناء مفتوح!'
+                        : 'All players verified — building unlocked!'
+                      : isAr
+                        ? 'بوابة الإعلان: مطلوب 1 إعلان لكل لاعب'
+                        : 'Room Ad Gate: 1 check required per player'}
+                  </span>
+                  <span className="font-mono text-[10px] text-slate-600">
+                    {members.filter((m) => m.adStatus === 'verified').length}/{Math.max(1, members.length)}
+                  </span>
+                </div>
+
+                <div className="mt-2 max-h-36 space-y-1.5 overflow-y-auto">
+                  {members.map((member, idx) => {
+                    const isSelf = myClientId ? member.clientId === myClientId : idx === 0;
+                    const status = isSelf ? myAdStatus : member.adStatus || 'pending';
+                    return (
+                      <div
+                        key={member.clientId}
+                        className="flex items-center justify-between rounded-lg border border-white bg-white/90 px-2.5 py-1.5 text-[11px]"
+                      >
+                        <span className="truncate font-semibold text-[#0F172A]">
+                          {`Player ${idx + 1} · ${member.label}${isSelf ? (isAr ? ' (أنت)' : ' (You)') : ''}`}
+                        </span>
+                        <span
+                          className={`shrink-0 font-bold ${
+                            status === 'verified'
+                              ? 'text-emerald-700'
+                              : status === 'watching'
+                                ? 'text-[#2563EB]'
+                                : 'text-slate-500'
+                          }`}
+                        >
+                          {status === 'verified'
+                            ? isAr ? '✅ تم التحقق' : '✅ Ready'
+                            : status === 'watching'
+                              ? isAr ? '⏳ يشاهد الإعلان...' : '⏳ Watching Ad...'
+                              : isAr ? '⬜ بانتظار الإعلان' : '⬜ Pending'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {myAdStatus !== 'verified' && onStartMyAdCheck && (
+                  <button
+                    type="button"
+                    onClick={onStartMyAdCheck}
+                    className="mt-2.5 flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-3 text-xs font-bold text-white shadow-sm hover:brightness-105"
+                  >
+                    <span>{isAr ? '🎬 إكمال التحقق الإعلاني الخاص بي' : '🎬 Complete My Ad Check'}</span>
+                  </button>
                 )}
               </div>
 
