@@ -55,7 +55,7 @@ export const EDGE_NEURAL_VOICES: Record<EdgeTtsLang, EdgeNeuralVoicePair> = {
 };
 
 export interface CloudflareTtsEnv {
-  DATABASE_URL?: string;
+  [key: string]: unknown;
 }
 
 interface PagesFunctionContext {

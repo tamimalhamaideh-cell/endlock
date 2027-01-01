@@ -294,7 +294,7 @@ function devFeedbackPlugin(): Plugin {
             }
             const workerRes = await handleSyncAccountRequest(
               new Request(targetUrl.toString(), {method, headers, body: bodyText}),
-              {DATABASE_URL: process.env.DATABASE_URL}
+              {ENDLOCK_DB_URL: process.env['ENDLOCK_DB_URL']}
             );
             res.statusCode = workerRes.status;
             workerRes.headers.forEach((val, key) => res.setHeader(key, val));

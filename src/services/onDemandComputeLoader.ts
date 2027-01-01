@@ -14,7 +14,9 @@ import {
 
 export type ComputeCapabilityId =
   | 'pyodide'
+  | 'pglite'
   | 'three'
+  | 'phaser'
   | 'chart.js'
   | 'canvas-confetti'
   | 'ffmpeg'
@@ -23,7 +25,15 @@ export type ComputeCapabilityId =
 export interface ComputeCapabilityDescriptor {
   id: ComputeCapabilityId;
   label: string;
-  category: 'Python WASM' | '3D WebGL' | 'Charts' | 'Effects' | 'Media WASM' | 'Local AI WebGPU';
+  category:
+    | 'Python WASM'
+    | 'SQL WASM'
+    | '3D WebGL'
+    | '2D Game Engine'
+    | 'Charts'
+    | 'Effects'
+    | 'Media WASM'
+    | 'Local AI WebGPU';
   cdnUrl: string;
   fallbackUrl?: string;
   estimatedSavedMb: number;
@@ -45,11 +55,25 @@ export const ON_DEMAND_COMPUTE_CATALOG: ComputeCapabilityDescriptor[] = [
     estimatedSavedMb: 12.4,
   },
   {
+    id: 'pglite',
+    label: 'PGlite PostgreSQL WASM (IndexedDB)',
+    category: 'SQL WASM',
+    cdnUrl: 'https://esm.sh/@electric-sql/pglite',
+    estimatedSavedMb: 8.6,
+  },
+  {
     id: 'three',
     label: 'Three.js WebGL Engine',
     category: '3D WebGL',
     cdnUrl: 'https://esm.sh/three@0.170.0',
     estimatedSavedMb: 2.1,
+  },
+  {
+    id: 'phaser',
+    label: 'Phaser 3 2D Game Engine',
+    category: '2D Game Engine',
+    cdnUrl: 'https://esm.sh/phaser@3.87.0',
+    estimatedSavedMb: 3.4,
   },
   {
     id: 'chart.js',
@@ -234,3 +258,37 @@ export function loadOnDemandComputeModule(id: ComputeCapabilityId): Promise<unkn
   computeModuleCache.set(id, loaderPromise);
   return loaderPromise;
 }
+
+const pgliteProjectCache = new Map<string, Promise<unknown>>();
+
+export function loadPGliteForProject(projectId: string): Promise<unknown> {
+  const safeId =
+    String(projectId || 'default')
+      .replace(/[^a-zA-Z0-9_-]/g, '-')
+      .slice(0, 48) || 'default';
+  const existing = pgliteProjectCache.get(safeId);
+  if (existing) return existing;
+
+  const p = (async () => {
+    try {
+      const mod = (await loadOnDemandComputeModule('pglite')) as {
+        PGlite?: new (dataDir: string) => unknown;
+        default?: { PGlite?: new (dataDir: string) => unknown } | (new (dataDir: string) => unknown);
+      };
+      const Ctor =
+        mod?.PGlite ||
+        (typeof mod?.default === 'function' ? mod.default : mod?.default?.PGlite);
+      if (typeof Ctor !== 'function') {
+        throw new Error('PGlite constructor unavailable from CDN module');
+      }
+      return new Ctor(`idb://endlock-pglite-${safeId}`);
+    } catch (err) {
+      pgliteProjectCache.delete(safeId);
+      throw err;
+    }
+  })();
+
+  pgliteProjectCache.set(safeId, p);
+  return p;
+}
+

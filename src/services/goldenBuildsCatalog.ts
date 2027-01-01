@@ -8,6 +8,35 @@
 export type UniversalViewId = 'storefront' | 'table' | 'kanban' | 'charts' | 'calendar' | 'wizard';
 export type StudioCurrencyCode = 'USD' | 'EUR' | 'GBP' | 'SAR' | 'AED' | 'TRY' | 'JPY' | 'CNY' | 'INR';
 
+export const AGENCY_DESIGN_SYSTEM_TOKENS = {
+  fontDisplay: "'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif",
+  fontBody: "'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif",
+  borderLight: 'border border-slate-200/80',
+  borderDark: 'border border-white/10',
+  cardLight:
+    'rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_rgba(15,23,42,0.04)] transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-slate-300/90 hover:shadow-[0_4px_12px_rgba(15,23,42,0.06),0_16px_36px_rgba(15,23,42,0.07)]',
+  cardDark:
+    'rounded-2xl border border-white/10 bg-slate-900/80 shadow-[0_2px_8px_rgba(2,6,23,0.35),0_14px_32px_rgba(2,6,23,0.45)] transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-white/20',
+  surfaceLight: 'bg-[#F8FAFC] text-[#0F172A]',
+  surfaceDark: 'bg-[#0B1120] text-slate-100',
+  transitionMicro: 'transition-all duration-200 ease-out',
+  sectionSpacing: 'px-5 py-8 sm:px-8 sm:py-12',
+  promptSummary:
+    'Typography: Plus Jakarta Sans (headings, tight tracking) & Inter (body, tabular numbers). Surfaces: clean light (#F8FAFC / #FFFFFF) or deep dark (#0B1120 / #0F172A) contrast with crisp 1px subtle borders (border-slate-200/80 or border-white/10), refined layered shadows, balanced whitespace, and smooth 200ms micro-hover transitions.',
+} as const;
+
+export function buildAgencyStarterCssVars(): string {
+  return [
+    `--endlock-font-display: ${AGENCY_DESIGN_SYSTEM_TOKENS.fontDisplay};`,
+    `--endlock-font-body: ${AGENCY_DESIGN_SYSTEM_TOKENS.fontBody};`,
+    '--endlock-border-subtle: rgba(226, 232, 240, 0.8);',
+    '--endlock-border-dark: rgba(255, 255, 255, 0.1);',
+    '--endlock-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px rgba(15, 23, 42, 0.04);',
+    '--endlock-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06), 0 16px 36px rgba(15, 23, 42, 0.07);',
+    '--endlock-ease-micro: cubic-bezier(0.22, 1, 0.36, 1);',
+  ].join('\n      ');
+}
+
 export interface GoldenEntityItem {
   id: string;
   sku: string;

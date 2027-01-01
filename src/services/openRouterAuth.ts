@@ -5,7 +5,14 @@
  */
 
 import { buildCompactGoldenPromptContext } from './goldenBuildsCatalog';
-import type { AppBlueprintGraph, PartialBrainDelta } from './appArchitectBrain';
+import {
+  buildLeanCreativeSystemPrompt,
+  buildTwoPassPrompts,
+  shouldUseTwoPassBuild,
+  type AppBlueprintGraph,
+  type BuildPassKind,
+  type PartialBrainDelta,
+} from './appArchitectBrain';
 import type { StudioVfsMap } from './inBrowserCompiler';
 import {
   SURGICAL_PATCH_SYSTEM_RULES,
@@ -13,6 +20,13 @@ import {
   buildSurgicalPromptContext,
   type SurgicalPatchApplyResult,
 } from './surgicalPatchEngine';
+import {
+  XML_ARTIFACT_SYSTEM_RULES,
+  XmlArtifactStreamParser,
+  buildLockedConfigPromptGuard,
+  type ParsedXmlArtifactSummary,
+  type XmlArtifactStreamCallbacks,
+} from './xmlArtifactStreamer';
 
 export const OPENROUTER_FREE_MODELS = [
   {
@@ -649,6 +663,7 @@ export async function generateSurgicalPatchWithOpenRouterFree(params: {
 
   const systemPrompt = [
     SURGICAL_PATCH_SYSTEM_RULES,
+    buildLockedConfigPromptGuard(),
     `App: ${params.currentGraph.brandEn} (${params.currentGraph.currency}) | View: ${params.currentGraph.views.primary}`,
     params.errorTrace
       ? 'TASK: Fix ONLY the runtime/syntax error below with the smallest valid SEARCH/REPLACE block.'
@@ -714,5 +729,246 @@ export async function generateSurgicalPatchWithOpenRouterFree(params: {
     usedModel: 'local-surgical-patcher',
     usedRemoteAi: false,
   };
+}
+
+async function executeSingleXmlStreamPass(params: {
+  apiKey: string;
+  orderedModels: OpenRouterFreeModelId[];
+  systemPrompt: string;
+  userPrompt: string;
+  temperature: number;
+  maxTokens: number;
+  callbacks: XmlArtifactStreamCallbacks;
+}): Promise<{
+  summary: ParsedXmlArtifactSummary | null;
+  usedModel: string;
+  usedRemoteAi: boolean;
+}> {
+  for (const modelId of params.orderedModels) {
+    const parser = new XmlArtifactStreamParser(params.callbacks);
+    let receivedAnyToken = false;
+    try {
+      const controller = new AbortController();
+      const timer = globalThis.setTimeout(() => controller.abort(), 16000);
+      const response = await fetch(`${OPENROUTER_ORIGIN}/api/v1/chat/completions`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          Authorization: 'Bearer ' + params.apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: modelId,
+          stream: true,
+          temperature: params.temperature,
+          max_tokens: params.maxTokens,
+          messages: [
+            { role: 'system', content: params.systemPrompt },
+            { role: 'user', content: params.userPrompt },
+          ],
+        }),
+      });
+      globalThis.clearTimeout(timer);
+
+      if (!response.ok || !response.body) continue;
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lines = sseBuffer.split(/\r?\n/);
+        sseBuffer = lines.pop() || '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line || !line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (payload === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(payload) as {
+              choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+            };
+            const token = parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? '';
+            if (typeof token === 'string' && token.length > 0) {
+              receivedAnyToken = true;
+              parser.push(token);
+            }
+          } catch {
+            // ignore partial SSE JSON frames
+          }
+        }
+      }
+
+      if (sseBuffer.trim().startsWith('data:')) {
+        const tailPayload = sseBuffer.trim().slice(5).trim();
+        if (tailPayload && tailPayload !== '[DONE]') {
+          try {
+            const parsed = JSON.parse(tailPayload) as {
+              choices?: Array<{ delta?: { content?: string } }>;
+            };
+            const token = parsed.choices?.[0]?.delta?.content ?? '';
+            if (typeof token === 'string' && token.length > 0) {
+              receivedAnyToken = true;
+              parser.push(token);
+            }
+          } catch {
+            // ignore trailing non-JSON
+          }
+        }
+      }
+
+      if (!receivedAnyToken) continue;
+      const summary = parser.flush();
+      if (summary.filesCompleted.length > 0 || summary.installedPackages.length > 0) {
+        return { summary, usedModel: modelId, usedRemoteAi: true };
+      }
+    } catch {
+      // Fallback to next free model or local engine
+    }
+  }
+
+  return { summary: null, usedModel: 'local-xml-fallback', usedRemoteAi: false };
+}
+
+export async function streamXmlArtifactWithOpenRouterFree(params: {
+  prompt: string;
+  mode: 'full' | 'followup';
+  existingFiles: StudioVfsMap;
+  currentGraph: AppBlueprintGraph;
+  preferredModel?: OpenRouterFreeModelId;
+  targetFileCountEstimate?: number;
+  callbacks: XmlArtifactStreamCallbacks;
+}): Promise<{
+  summary: ParsedXmlArtifactSummary | null;
+  usedModel: string;
+  usedRemoteAi: boolean;
+  usedTwoPass?: boolean;
+}> {
+  const apiKey = getStoredOpenRouterKey();
+  if (!apiKey) {
+    return {
+      summary: null,
+      usedModel: 'local-xml-fallback',
+      usedRemoteAi: false,
+      usedTwoPass: false,
+    };
+  }
+
+  const preferred = params.preferredModel || getSelectedFreeModel();
+  const orderedModels: OpenRouterFreeModelId[] = [
+    preferred,
+    ...OPENROUTER_FREE_MODELS.map((m) => m.id).filter((id) => id !== preferred),
+  ];
+
+  const isFollowUp = params.mode === 'followup' && Object.keys(params.existingFiles).length > 0;
+
+  // Smart 2-Pass Build Pipeline (Types & State -> Full UI) for multi-file initial builds
+  if (
+    !isFollowUp &&
+    shouldUseTwoPassBuild(params.prompt, 'full', params.targetFileCountEstimate ?? 3)
+  ) {
+    let pass1TypesCode = '';
+    let pass1StateCode = '';
+    const { pass1UserPrompt } = buildTwoPassPrompts({
+      prompt: params.prompt,
+      graph: params.currentGraph,
+    });
+
+    const pass1Callbacks: XmlArtifactStreamCallbacks = {
+      ...params.callbacks,
+      onFileClose: (ev) => {
+        if (ev.filePath === 'src/types.ts') pass1TypesCode = ev.content;
+        if (ev.filePath === 'src/data/state.ts' || ev.filePath === 'src/data/store.ts') {
+          pass1StateCode = ev.content;
+        }
+        params.callbacks.onFileClose?.(ev);
+      },
+    };
+
+    const pass1Res = await executeSingleXmlStreamPass({
+      apiKey,
+      orderedModels,
+      systemPrompt: buildLeanCreativeSystemPrompt({
+        graph: params.currentGraph,
+        pass: 'pass1-types-state',
+      }),
+      userPrompt: pass1UserPrompt,
+      temperature: 0.3,
+      maxTokens: 1100,
+      callbacks: pass1Callbacks,
+    });
+
+    const { pass2UserPrompt } = buildTwoPassPrompts({
+      prompt: params.prompt,
+      graph: params.currentGraph,
+      pass1TypesCode: pass1TypesCode || undefined,
+      pass1StateCode: pass1StateCode || undefined,
+    });
+
+    const pass2Res = await executeSingleXmlStreamPass({
+      apiKey,
+      orderedModels: pass1Res.usedRemoteAi
+        ? [pass1Res.usedModel as OpenRouterFreeModelId, ...orderedModels.filter((m) => m !== pass1Res.usedModel)]
+        : orderedModels,
+      systemPrompt: buildLeanCreativeSystemPrompt({
+        graph: params.currentGraph,
+        pass: 'pass2-ui',
+      }),
+      userPrompt: pass2UserPrompt,
+      temperature: 0.45,
+      maxTokens: 2000,
+      callbacks: params.callbacks,
+    });
+
+    if (pass2Res.usedRemoteAi && pass2Res.summary) {
+      return {
+        summary: {
+          ...pass2Res.summary,
+          planText: pass1Res.summary?.planText || pass2Res.summary.planText,
+          filesCompleted: [
+            ...(pass1Res.summary?.filesCompleted || []),
+            ...pass2Res.summary.filesCompleted,
+          ],
+          installedPackages: Array.from(
+            new Set([
+              ...(pass1Res.summary?.installedPackages || []),
+              ...pass2Res.summary.installedPackages,
+            ])
+          ),
+        },
+        usedModel: pass2Res.usedModel,
+        usedRemoteAi: true,
+        usedTwoPass: Boolean(pass1Res.usedRemoteAi),
+      };
+    }
+    if (pass1Res.usedRemoteAi && pass1Res.summary) {
+      return { ...pass1Res, usedTwoPass: false };
+    }
+    return { summary: null, usedModel: 'local-xml-fallback', usedRemoteAi: false, usedTwoPass: false };
+  }
+
+  // Single-pass lean streaming path for targeted follow-up edits
+  const passKind: BuildPassKind = isFollowUp ? 'followup' : 'pass2-ui';
+  const contextText = isFollowUp
+    ? buildSurgicalPromptContext(params.existingFiles, params.prompt)
+    : `Brand: ${params.currentGraph.brandEn} | Currency: ${params.currentGraph.currency} | Primary View: ${params.currentGraph.views.primary}`;
+
+  const singleRes = await executeSingleXmlStreamPass({
+    apiKey,
+    orderedModels,
+    systemPrompt: buildLeanCreativeSystemPrompt({
+      graph: params.currentGraph,
+      pass: passKind,
+    }),
+    userPrompt: [`Request: ${params.prompt}`, '', contextText].join('\n'),
+    temperature: isFollowUp ? 0.2 : 0.45,
+    maxTokens: isFollowUp ? 950 : 1850,
+    callbacks: params.callbacks,
+  });
+
+  return { ...singleRes, usedTwoPass: false };
 }
 

@@ -30,7 +30,8 @@ import {
 } from '../src/services/endlockNexusCore.ts';
 
 export interface NexusWorkerEnv {
-  DATABASE_URL?: string;
+  ENDLOCK_DB_URL?: string;
+  [key: string]: unknown;
 }
 
 interface CacheEntry {

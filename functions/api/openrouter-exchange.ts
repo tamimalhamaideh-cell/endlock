@@ -14,8 +14,8 @@ const PKCE_VERIFIER_REGEX = /^[A-Za-z0-9._~-]{43,128}$/;
 const UPSTREAM_TIMEOUT_MS = 12_000;
 
 export interface CloudflareExchangeEnv {
-  DATABASE_URL?: string;
   OPENROUTER_API_KEY?: string;
+  [key: string]: unknown;
 }
 
 interface PagesFunctionContext {

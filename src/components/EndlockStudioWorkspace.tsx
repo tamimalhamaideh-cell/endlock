@@ -86,20 +86,29 @@ import {
   openOpenRouterAuthInNewTab,
   setSelectedFreeModel,
   startOpenRouterPkceLogin,
+  streamXmlArtifactWithOpenRouterFree,
   type OpenRouterFreeModelId,
 } from '@/services/openRouterAuth';
 import {
   buildStudioVfsFiles,
   compileVfsToSrcDoc,
   exportStudioVfsZip,
+  registerEndlockPreviewServiceWorker,
+  registerEsmImportPackages,
+  upsertPackageJsonDeps,
   type StudioVfsMap,
   type StudioVfsPath,
   type StudioViewMode,
 } from '@/services/inBrowserCompiler';
 import {
+  migrateLegacyVfsIfNeeded,
+  saveProjectVfs,
+} from '@/services/indexedDbVfs';
+import {
   applySurgicalPatches,
   buildDeterministicErrorRepairPatch,
 } from '@/services/surgicalPatchEngine';
+import { applyStreamedFileToVfs } from '@/services/xmlArtifactStreamer';
 import {
   UNIFIED_STUDIO_STARTERS,
   detectUnifiedStudioIntent,
@@ -232,6 +241,7 @@ type FeedEntry =
       completedStages?: BuildTimelineStageId[];
       isGame?: boolean;
     }
+  | { id: string; kind: 'plan'; text: string; isStreaming: boolean; collapsed: boolean }
   | { id: string; kind: 'steps'; steps: BuildLogStep[]; isRunning: boolean; collapsed: boolean }
   | { id: string; kind: 'summary'; summary: BuildSummaryData };
 
@@ -519,6 +529,45 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   useEffect(() => {
     vfsRef.current = vfs;
   }, [vfs]);
+
+  // Layer 3: Register scoped preview Service Worker (/__preview__/ only) non-blockingly
+  useEffect(() => {
+    void registerEndlockPreviewServiceWorker().catch(() => {});
+  }, []);
+
+  // Layer 1: Hydrate/migrate per-project IndexedDB Virtual Filesystem safely
+  const vfsHydratedProjectRef = useRef<string | null>(null);
+  useEffect(() => {
+    const projectId = graph.blueprintId || 'endlock-project';
+    if (vfsHydratedProjectRef.current === projectId) return;
+    vfsHydratedProjectRef.current = projectId;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await migrateLegacyVfsIfNeeded(projectId, vfsRef.current);
+        if (!cancelled && res.files && Object.keys(res.files).length > 0 && Object.keys(vfsRef.current).length === 0) {
+          setVfs(res.files);
+        }
+      } catch {
+        // non-blocking fallback keeps active in-memory VFS
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [graph.blueprintId]);
+
+  // Layer 1: Debounced persistence of active project VFS to IndexedDB
+  useEffect(() => {
+    const projectId = graph.blueprintId || 'endlock-project';
+    if (Object.keys(vfs).length === 0) return;
+    const timer = window.setTimeout(() => {
+      void saveProjectVfs(projectId, vfs).catch(() => {});
+    }, 650);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [graph.blueprintId, vfs]);
   useEffect(() => {
     themeIdRef.current = themeId;
   }, [themeId]);
@@ -873,8 +922,122 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           let remoteDelta = null;
           const existingFilesCount = Object.keys(vfsRef.current).length;
 
-          // Surgical Diff & Patch path for follow-up edits on existing VFS (3x faster, 3x-5x fewer tokens)
-          if (params.mode === 'followup' && existingFilesCount > 0 && params.allowOpenRouter && openRouterLinked) {
+          // Live XML Artifact Streaming (<endlockArtifact> / <endlockAction>) with token-by-token file opening & instant npm install
+          if (params.allowOpenRouter && openRouterLinked) {
+            let streamCommittedVfs: StudioVfsMap = { ...vfsRef.current };
+            const streamBaseVfs: StudioVfsMap = { ...vfsRef.current };
+            let streamChangedAny = false;
+            const streamInstalledPkgs: string[] = [];
+            let lastChunkFlushMs = 0;
+            const planEntryId = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            let planEntryCreated = false;
+            let lastPlanFlushMs = 0;
+
+            const xmlRes = await streamXmlArtifactWithOpenRouterFree({
+              prompt: cleanText,
+              mode: params.mode === 'followup' && existingFilesCount > 0 ? 'followup' : 'full',
+              existingFiles: streamBaseVfs,
+              currentGraph: graphRef.current,
+              preferredModel: freeModelId,
+              callbacks: {
+                onArtifactStart: (meta) => {
+                  setAiNoticeTone('info');
+                  setAiNotice(`Streaming artifact: ${meta.title}`);
+                },
+                onPlanOpen: () => {
+                  if (planEntryCreated) return;
+                  planEntryCreated = true;
+                  setFeed((prev) => [
+                    ...prev,
+                    { id: planEntryId, kind: 'plan', text: '', isStreaming: true, collapsed: false },
+                  ]);
+                },
+                onPlanChunk: ({ fullContent }) => {
+                  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                  if (now - lastPlanFlushMs < 48) return;
+                  lastPlanFlushMs = now;
+                  setFeed((prev) =>
+                    prev.map((item) =>
+                      item.id === planEntryId && item.kind === 'plan'
+                        ? { ...item, text: fullContent, isStreaming: true }
+                        : item
+                    )
+                  );
+                },
+                onPlanClose: ({ content }) => {
+                  setFeed((prev) => {
+                    const exists = prev.some((item) => item.id === planEntryId);
+                    if (!exists) {
+                      return [
+                        ...prev,
+                        { id: planEntryId, kind: 'plan', text: content, isStreaming: false, collapsed: false },
+                      ];
+                    }
+                    return prev.map((item) =>
+                      item.id === planEntryId && item.kind === 'plan'
+                        ? { ...item, text: content, isStreaming: false }
+                        : item
+                    );
+                  });
+                },
+                onFileOpen: ({ filePath }) => {
+                  setActiveFile(filePath as StudioVfsPath);
+                  setActiveTab('code');
+                  setAiNoticeTone('info');
+                  setAiNotice(`Opening & streaming ${filePath}...`);
+                },
+                onFileChunk: ({ filePath, fullContent, isPatch }) => {
+                  if (isPatch) return;
+                  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                  if (now - lastChunkFlushMs < 48) return;
+                  lastChunkFlushMs = now;
+                  const liveVfs: StudioVfsMap = { ...streamCommittedVfs, [filePath]: fullContent };
+                  setVfs(liveVfs);
+                },
+                onFileClose: ({ filePath, content, isPatch }) => {
+                  const applied = applyStreamedFileToVfs(streamCommittedVfs, filePath, content, isPatch);
+                  if (applied.ok && !applied.blocked) {
+                    streamCommittedVfs = applied.files;
+                    streamChangedAny = true;
+                    setVfs({ ...streamCommittedVfs });
+                    setActiveFile(filePath as StudioVfsPath);
+                  }
+                },
+                onShellCommand: ({ packages }) => {
+                  if (packages.length === 0) return;
+                  registerEsmImportPackages(packages);
+                  streamCommittedVfs = upsertPackageJsonDeps(streamCommittedVfs, packages);
+                  streamChangedAny = true;
+                  for (const pkg of packages) {
+                    if (!streamInstalledPkgs.includes(pkg)) streamInstalledPkgs.push(pkg);
+                  }
+                  setVfs({ ...streamCommittedVfs });
+                  setAiNoticeTone('success');
+                  setAiNotice(`Registered ${packages.join(', ')} -> esm.sh importmap`);
+                },
+                onLockedFileBlocked: (blockedPath) => {
+                  setAiNoticeTone('warn');
+                  setAiNotice(`Protected config file locked: ${blockedPath}`);
+                },
+              },
+            });
+
+            if (xmlRes.usedRemoteAi && streamChangedAny) {
+              const check = compileVfsToSrcDoc(streamCommittedVfs, effectiveLang, themeId);
+              if (!check.errorMessage && !check.usedRollback) {
+                surgicalVfsOverride = streamCommittedVfs;
+                engineLabel = `${xmlRes.usedModel} · xml stream${
+                  streamInstalledPkgs.length > 0 ? ` (+${streamInstalledPkgs.length} pkg)` : ''
+                }`;
+              } else {
+                // Restore safe baseline if streamed output did not compile cleanly
+                setVfs(streamBaseVfs);
+              }
+            }
+          }
+
+          // Surgical Diff & Patch fallback for follow-up edits on existing VFS (3x faster, 3x-5x fewer tokens)
+          if (!surgicalVfsOverride && params.mode === 'followup' && existingFilesCount > 0 && params.allowOpenRouter && openRouterLinked) {
             const surgicalRes = await generateSurgicalPatchWithOpenRouterFree({
               prompt: cleanText,
               existingFiles: vfsRef.current,
@@ -1716,6 +1879,11 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         const errorText = String(ev.data.error || 'Sandbox runtime error');
         const hint = typeof ev.data.fileHint === 'string' ? ev.data.fileHint : undefined;
         void attemptSilentPreviewHeal(errorText, hint);
+        return;
+      }
+      if (ev.data.type === 'ENDLOCK_VISUAL_ISSUE') {
+        const issueText = String(ev.data.issue || 'Visual layout issue detected');
+        void attemptSilentPreviewHeal(issueText, 'src/App.tsx');
         return;
       }
       if (ev.data.__endlockStudioErr) {
@@ -2959,6 +3127,49 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                       });
                     }}
                   />
+                );
+              }
+              if (entry.kind === 'plan') {
+                return (
+                  <div
+                    key={entry.id}
+                    className="overflow-hidden rounded-2xl border border-[#7C3AED]/25 bg-white text-start shadow-sm"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFeed((prev) =>
+                          prev.map((item) =>
+                            item.id === entry.id && item.kind === 'plan'
+                              ? { ...item, collapsed: !item.collapsed }
+                              : item
+                          )
+                        )
+                      }
+                      className="flex w-full items-center justify-between gap-2 bg-gradient-to-r from-[#2563EB]/6 to-[#7C3AED]/6 px-3.5 py-2.5 text-start transition hover:from-[#2563EB]/10 hover:to-[#7C3AED]/10"
+                    >
+                      <span className="inline-flex items-center gap-2 text-xs font-bold text-[#0F172A]">
+                        <span>📐 Architect Plan</span>
+                        {entry.isStreaming && (
+                          <span className="h-2 w-2 animate-pulse rounded-full bg-[#7C3AED]" />
+                        )}
+                      </span>
+                      {entry.collapsed ? (
+                        <ChevronRight size={14} className="shrink-0 text-slate-400" />
+                      ) : (
+                        <ChevronDown size={14} className="shrink-0 text-slate-400" />
+                      )}
+                    </button>
+                    {!entry.collapsed && (
+                      <div className="space-y-1 border-t border-[#E2E8F0] px-4 py-3 text-[11.5px] leading-relaxed text-slate-700">
+                        {entry.text.trim() ? (
+                          renderBoldLines(entry.text)
+                        ) : (
+                          <span className="text-slate-400">Drafting blueprint...</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 );
               }
               if (entry.kind === 'steps') {

@@ -41,6 +41,7 @@ export interface CrossFileIntegrityResult {
   verifiedImports: number;
   autoHealedCount: number;
   missingImports: string[];
+  autoRegisteredPackages?: string[];
   healedFiles: StudioVfsMap;
 }
 
@@ -952,6 +953,10 @@ export default function App() {
 }
 
 function normalizeModulePath(rawImport: string, importer: StudioVfsPath): string {
+  if (rawImport.startsWith('@/')) {
+    const aliasBase = `src/${rawImport.slice(2)}`.replace(/\/+/g, '/');
+    return /\.(tsx?|json|sql)$/.test(aliasBase) ? aliasBase : aliasBase;
+  }
   if (!rawImport.startsWith('.')) return rawImport;
   const dirParts = importer.split('/').slice(0, -1);
   for (const seg of rawImport.split('/')) {
@@ -974,14 +979,80 @@ function getCompilablePaths(files: StudioVfsMap): StudioVfsPath[] {
   });
 }
 
+const NODE_BUILTIN_MODULES = new Set([
+  'fs',
+  'path',
+  'crypto',
+  'url',
+  'buffer',
+  'stream',
+  'util',
+  'events',
+  'http',
+  'https',
+  'os',
+  'zlib',
+  'assert',
+  'child_process',
+  'net',
+  'tls',
+  'dns',
+  'readline',
+  'worker_threads',
+  'node:fs',
+  'node:path',
+  'node:crypto',
+  'node:url',
+  'node:buffer',
+  'node:stream',
+  'node:util',
+  'node:events',
+  'node:http',
+  'node:https',
+]);
+
+function extractBarePackageName(specifier: string): string | null {
+  const clean = String(specifier || '').trim();
+  if (
+    !clean ||
+    clean.startsWith('.') ||
+    clean.startsWith('/') ||
+    clean.startsWith('@/') ||
+    /^https?:/i.test(clean) ||
+    clean.startsWith('data:') ||
+    clean.startsWith('blob:')
+  ) {
+    return null;
+  }
+  if (NODE_BUILTIN_MODULES.has(clean)) return null;
+  const parts = clean.split('/');
+  const pkgName = clean.startsWith('@')
+    ? parts.length >= 2
+      ? `${parts[0]}/${parts[1]}`
+      : clean
+    : parts[0];
+  if (
+    !pkgName ||
+    pkgName === 'react' ||
+    pkgName === 'react-dom' ||
+    pkgName === 'lucide-react' ||
+    NODE_BUILTIN_MODULES.has(pkgName)
+  ) {
+    return null;
+  }
+  return VALID_NPM_IMPORT_PKG_RE.test(pkgName) ? pkgName : null;
+}
+
 /**
  * Pre-Render Cross-File Integrity Guard
- * Verifies every relative import across all dynamic VFS modules resolves cleanly,
- * auto-healing missing module references with safe stubs so builds never blank out.
+ * Verifies every relative (`./`, `../`) and alias (`@/`) import resolves cleanly
+ * (auto-stubbing missing local modules so builds never blank out) AND auto-registers
+ * missing bare NPM imports in the runtime `esm.sh` importmap registry.
  */
 export function runCrossFileIntegrityCheck(files: StudioVfsMap): CrossFileIntegrityResult {
   const healedFiles: StudioVfsMap = { ...files };
   const missingImports: string[] = [];
+  const discoveredBarePackages = new Set<string>();
   let verifiedImports = 0;
   let autoHealedCount = 0;
 
@@ -992,33 +1063,50 @@ export function runCrossFileIntegrityCheck(files: StudioVfsMap): CrossFileIntegr
         cand === resolvedBase ||
         cand === `${resolvedBase}.ts` ||
         cand === `${resolvedBase}.tsx` ||
+        cand === `${resolvedBase}/index.ts` ||
+        cand === `${resolvedBase}/index.tsx` ||
         cand.replace(/\.(tsx?|ts)$/, '') === resolvedBase
     );
   };
 
-  const importRe = /(?:from|import)\s+['"](\.[^'"]+)['"]/g;
+  const anyImportRe = /(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]/g;
   for (const [filePath, src] of Object.entries(files)) {
     if (!/\.(tsx?|ts)$/.test(filePath)) continue;
     let match: RegExpExecArray | null;
-    while ((match = importRe.exec(src || '')) !== null) {
+    anyImportRe.lastIndex = 0;
+    while ((match = anyImportRe.exec(src || '')) !== null) {
       const spec = match[1];
-      const resolved = normalizeModulePath(spec, filePath);
-      if (findModuleHit(resolved)) {
-        verifiedImports += 1;
+      if (!spec) continue;
+      if (spec.startsWith('.') || spec.startsWith('@/')) {
+        const resolved = normalizeModulePath(spec, filePath);
+        if (findModuleHit(resolved)) {
+          verifiedImports += 1;
+        } else {
+          missingImports.push(`${filePath} -> ${spec}`);
+          const stubPath = /\.(tsx?|ts)$/.test(resolved) ? resolved : `${resolved}.ts`;
+          healedFiles[stubPath] = `// Auto-healed stub by Endlock Cross-File Integrity Guard\nexport default {};\n`;
+          autoHealedCount += 1;
+        }
       } else {
-        missingImports.push(`${filePath} -> ${spec}`);
-        const stubPath = /\.(tsx?|ts)$/.test(resolved) ? resolved : `${resolved}.ts`;
-        healedFiles[stubPath] = `// Auto-healed stub by Endlock Cross-File Integrity Guard\nexport default {};\n`;
-        autoHealedCount += 1;
+        const pkgName = extractBarePackageName(spec);
+        if (pkgName) {
+          discoveredBarePackages.add(pkgName);
+        }
       }
     }
   }
+
+  const autoRegisteredPackages =
+    discoveredBarePackages.size > 0
+      ? registerEsmImportPackages(Array.from(discoveredBarePackages))
+      : [];
 
   return {
     ok: missingImports.length === 0,
     verifiedImports,
     autoHealedCount,
     missingImports,
+    autoRegisteredPackages,
     healedFiles,
   };
 }
@@ -1082,15 +1170,98 @@ export function runCrossFileIntegrityCheckPublic(files: StudioVfsMap): CrossFile
 
 const VALID_NPM_IMPORT_PKG_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 
+const RUNTIME_ESM_IMPORT_REGISTRY = new Map<string, string>();
+
+export const PINNED_REACT_DEPS_QUERY = 'deps=react@18.3.1,react-dom@18.3.1';
+
+export function buildPinnedEsmUrl(pkgOrUrl: string): string {
+  const clean = String(pkgOrUrl || '').trim();
+  const base = clean.startsWith('https://esm.sh/') ? clean : `https://esm.sh/${clean}`;
+  if (/[?&]deps=/.test(base)) return base;
+  return base.includes('?') ? `${base}&${PINNED_REACT_DEPS_QUERY}` : `${base}?${PINNED_REACT_DEPS_QUERY}`;
+}
+
+export function buildLocalStorageNamespaceShim(projectId: string): string {
+  const safeProjId =
+    String(projectId || 'app')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 48) || 'app';
+  const prefix = `endlock_proj_${safeProjId}_`;
+  const serializedPrefix = JSON.stringify(prefix);
+  return `<script data-endlock-storage-shim="${safeProjId}">(function(){try{var P=${serializedPrefix};var m=new Map();var n=null;try{n=window.localStorage;if(n){n.getItem('__el_probe__');}}catch(_e){n=null;}function pk(k){var s=String(k==null?'':k);return s.indexOf(P)===0?s:P+s;}function lk(){var out=[];if(n){try{for(var i=0;i<n.length;i++){var k=n.key(i);if(k&&k.indexOf(P)===0)out.push(k.slice(P.length));}return out;}catch(_e){}}m.forEach(function(_v,k){out.push(k);});return out;}var shim={getItem:function(k){var fk=pk(k);if(n){try{return n.getItem(fk);}catch(_e){}}return m.has(String(k))?m.get(String(k)):null;},setItem:function(k,v){var fk=pk(k);var sv=String(v);if(n){try{n.setItem(fk,sv);return;}catch(_e){}}m.set(String(k),sv);},removeItem:function(k){var fk=pk(k);if(n){try{n.removeItem(fk);}catch(_e){}}m.delete(String(k));},clear:function(){var ks=lk();if(n){try{for(var i=0;i<ks.length;i++)n.removeItem(pk(ks[i]));}catch(_e){}}m.clear();},key:function(i){var ks=lk();return i>=0&&i<ks.length?ks[i]:null;}};Object.defineProperty(shim,'length',{get:function(){return lk().length;},enumerable:true});Object.defineProperty(window,'localStorage',{configurable:true,enumerable:true,get:function(){return shim;}});window.__ENDLOCK_STORAGE_PREFIX__=P;}catch(_e){}})();</script>`;
+}
+
+export function registerEsmImportPackages(packages: string[]): string[] {
+  const added: string[] = [];
+  for (const raw of packages) {
+    const clean = String(raw || '').trim();
+    if (!clean || clean === 'react' || clean === 'react-dom') continue;
+    if (!VALID_NPM_IMPORT_PKG_RE.test(clean)) continue;
+    const url = buildPinnedEsmUrl(clean);
+    if (!RUNTIME_ESM_IMPORT_REGISTRY.has(clean)) {
+      RUNTIME_ESM_IMPORT_REGISTRY.set(clean, url);
+      added.push(clean);
+    }
+  }
+  return added;
+}
+
+export function getRegisteredEsmImports(): Record<string, string> {
+  return Object.fromEntries(RUNTIME_ESM_IMPORT_REGISTRY.entries());
+}
+
+export function upsertPackageJsonDeps(files: StudioVfsMap, packages: string[]): StudioVfsMap {
+  if (packages.length === 0) return files;
+  const rawPkg = files['package.json'];
+  let parsed: Record<string, unknown> = {
+    name: 'endlock-studio-app',
+    private: true,
+    version: '1.0.0',
+    dependencies: {},
+  };
+  if (rawPkg) {
+    try {
+      const obj = JSON.parse(rawPkg) as unknown;
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        parsed = obj as Record<string, unknown>;
+      }
+    } catch {
+      // keep default structure
+    }
+  }
+  const deps =
+    parsed.dependencies && typeof parsed.dependencies === 'object' && !Array.isArray(parsed.dependencies)
+      ? ({ ...(parsed.dependencies as Record<string, string>) } as Record<string, string>)
+      : {};
+  let changed = false;
+  for (const pkg of packages) {
+    if (!VALID_NPM_IMPORT_PKG_RE.test(pkg) || pkg === 'react' || pkg === 'react-dom') continue;
+    if (!deps[pkg]) {
+      deps[pkg] = 'latest';
+      changed = true;
+    }
+  }
+  if (!changed) return files;
+  return {
+    ...files,
+    'package.json': JSON.stringify({ ...parsed, dependencies: deps }, null, 2),
+  };
+}
+
 function extractPackageJsonImportMapEntries(files: StudioVfsMap): Record<string, string> {
   const out: Record<string, string> = {
-    three: 'https://esm.sh/three@0.170.0',
-    'chart.js': 'https://esm.sh/chart.js@4.4.7',
-    'canvas-confetti': 'https://esm.sh/canvas-confetti@1.9.3',
-    'framer-motion': 'https://esm.sh/framer-motion@11.15.0',
-    'date-fns': 'https://esm.sh/date-fns@4.1.0',
-    '@xenova/transformers': 'https://esm.sh/@xenova/transformers@2.17.2',
+    three: buildPinnedEsmUrl('three@0.170.0'),
+    phaser: buildPinnedEsmUrl('phaser@3.87.0'),
+    '@electric-sql/pglite': buildPinnedEsmUrl('@electric-sql/pglite'),
+    'chart.js': buildPinnedEsmUrl('chart.js@4.4.7'),
+    'canvas-confetti': buildPinnedEsmUrl('canvas-confetti@1.9.3'),
+    'framer-motion': buildPinnedEsmUrl('framer-motion@11.15.0'),
+    'date-fns': buildPinnedEsmUrl('date-fns@4.1.0'),
+    '@xenova/transformers': buildPinnedEsmUrl('@xenova/transformers@2.17.2'),
   };
+  for (const [pkgName, url] of RUNTIME_ESM_IMPORT_REGISTRY.entries()) {
+    if (!out[pkgName]) out[pkgName] = buildPinnedEsmUrl(url);
+  }
   const rawPkg = files['package.json'];
   if (!rawPkg) return out;
   try {
@@ -1108,7 +1279,7 @@ function extractPackageJsonImportMapEntries(files: StudioVfsMap): Record<string,
       if (pkgName === 'react' || pkgName === 'react-dom') continue;
       if (!VALID_NPM_IMPORT_PKG_RE.test(pkgName)) continue;
       if (!out[pkgName]) {
-        out[pkgName] = `https://esm.sh/${pkgName}?external=react,react-dom`;
+        out[pkgName] = buildPinnedEsmUrl(pkgName);
       }
     }
   } catch {
@@ -1165,25 +1336,57 @@ export function compileVfsToSrcDoc(
       2
     ).replace(/<\/script/gi, '<\\/script');
 
+    const storageShimTag = buildLocalStorageNamespaceShim(safeAppId);
+
     const html = `<!doctype html>
 <html lang="${lang}" dir="${layout.dir}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  ${storageShimTag}
   <script type="importmap">
 ${serializedImportMap}
   </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;600;700&family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;600;700&family=Noto+Sans+JP:wght@400;600;700&family=Noto+Sans+SC:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet" />
   <style>
+    :root {
+      --endlock-font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+      --endlock-font-body: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      --endlock-border-subtle: rgba(226, 232, 240, 0.8);
+      --endlock-border-dark: rgba(255, 255, 255, 0.1);
+      --endlock-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px rgba(15, 23, 42, 0.04);
+      --endlock-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06), 0 16px 36px rgba(15, 23, 42, 0.07);
+      --endlock-ease-micro: cubic-bezier(0.22, 1, 0.36, 1);
+    }
     html, body, #root {
       margin: 0;
       min-height: 100%;
       background: ${theme.primary60};
       color: ${theme.bodyText};
-      font-family: ${layout.fontFamily};
+      font-family: ${layout.fontFamily}, var(--endlock-font-body);
       line-height: ${layout.lineHeight};
       word-break: ${layout.wordBreak};
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    h1, h2, h3, h4 {
+      font-family: var(--endlock-font-display), ${layout.fontFamily};
+      letter-spacing: -0.02em;
+    }
+    button, a, [role="button"] {
+      transition: transform 180ms var(--endlock-ease-micro), box-shadow 180ms var(--endlock-ease-micro), background-color 180ms var(--endlock-ease-micro), border-color 180ms var(--endlock-ease-micro);
+    }
+    .endlock-agency-card {
+      border: 1px solid var(--endlock-border-subtle);
+      box-shadow: var(--endlock-shadow-sm);
+      border-radius: 1rem;
+      transition: transform 200ms var(--endlock-ease-micro), box-shadow 200ms var(--endlock-ease-micro), border-color 200ms var(--endlock-ease-micro);
+    }
+    .endlock-agency-card:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--endlock-shadow-md);
+      border-color: rgba(148, 163, 184, 0.55);
     }
     body.endlock-inspect-on [data-inspect-id] {
       cursor: crosshair !important;
@@ -1238,6 +1441,40 @@ ${serializedImportMap}
         var reason = ev && ev.reason;
         window.__endlockReportPreviewError(reason || 'Promise error');
       };
+
+      // 1.5-Second Post-Render Visual DOM Inspector (White-Screen & Mobile Overflow Catcher)
+      var __endlockVisualReported = false;
+      function __endlockInspectDomHealth() {
+        if (__endlockVisualReported) return;
+        try {
+          var rootEl = document.getElementById('root');
+          if (!rootEl || rootEl.innerHTML.trim() === '') {
+            __endlockVisualReported = true;
+            window.parent.postMessage({
+              type: 'ENDLOCK_VISUAL_ISSUE',
+              issue: 'Blank preview screen: #root innerHTML is empty after render.'
+            }, '*');
+            return;
+          }
+          var vw = window.innerWidth || 0;
+          var sw = document.documentElement ? (document.documentElement.scrollWidth || 0) : 0;
+          if (vw > 0 && sw > vw + 4) {
+            __endlockVisualReported = true;
+            window.parent.postMessage({
+              type: 'ENDLOCK_VISUAL_ISSUE',
+              issue: 'Mobile horizontal overflow detected (' + sw + 'px > ' + vw + 'px). Ensure responsive wrapping and overflow-x-hidden.'
+            }, '*');
+          }
+        } catch (_e) {}
+      }
+      function __endlockScheduleVisualCheck() {
+        setTimeout(__endlockInspectDomHealth, 1500);
+      }
+      if (document.readyState === 'complete') {
+        __endlockScheduleVisualCheck();
+      } else {
+        window.addEventListener('load', __endlockScheduleVisualCheck, { once: true });
+      }
 
       var APP_ID = '${safeAppId}';
       var DB_KEY = '${dbChannelId}';
@@ -1489,6 +1726,64 @@ ${serializedImportMap}
         }
       };
 
+      var pglitePromise = null;
+      var pgliteDbInstance = null;
+      function ensurePGliteDb() {
+        if (pgliteDbInstance) return Promise.resolve(pgliteDbInstance);
+        if (pglitePromise) return pglitePromise;
+        var safeSqlId = String(APP_ID || 'default').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48) || 'default';
+        pglitePromise = import('https://esm.sh/@electric-sql/pglite?deps=react@18.3.1,react-dom@18.3.1')
+          .then(function(mod) {
+            var PGliteCtor = mod && (mod.PGlite || (mod.default && mod.default.PGlite) || mod.default);
+            if (typeof PGliteCtor !== 'function') {
+              throw new Error('PGlite module missing constructor');
+            }
+            var db = new PGliteCtor('idb://endlock-pglite-' + safeSqlId);
+            pgliteDbInstance = db;
+            return db;
+          })
+          .catch(function(err) {
+            pglitePromise = null;
+            throw err;
+          });
+        return pglitePromise;
+      }
+
+      window.endlockSQL = {
+        engine: 'pglite-wasm',
+        dbName: 'idb://endlock-pglite-' + (String(APP_ID || 'default').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48) || 'default'),
+        isReady: function() { return Boolean(pgliteDbInstance); },
+        init: function(schemaSql) {
+          return ensurePGliteDb()
+            .then(function(db) {
+              var sql = typeof schemaSql === 'string' && schemaSql.trim() ? schemaSql : SCHEMA_SQL;
+              if (!sql || !sql.trim()) return { ok: true, rows: [] };
+              return db.exec(sql).then(function() { return { ok: true, rows: [] }; });
+            })
+            .catch(function(err) {
+              return { ok: false, rows: [], error: (err && err.message) ? err.message : 'SQL WASM unavailable offline' };
+            });
+        },
+        query: function(sql, params) {
+          return ensurePGliteDb()
+            .then(function(db) {
+              return db.query(String(sql || ''), Array.isArray(params) ? params : []);
+            })
+            .catch(function(err) {
+              return { rows: [], error: (err && err.message) ? err.message : 'SQL query failed' };
+            });
+        },
+        exec: function(sql) {
+          return ensurePGliteDb()
+            .then(function(db) {
+              return db.exec(String(sql || ''));
+            })
+            .catch(function(err) {
+              return { rows: [], error: (err && err.message) ? err.message : 'SQL exec failed' };
+            });
+        }
+      };
+
       if (bc) {
         bc.onmessage = function(ev) {
           if (ev && ev.data && ev.data.type === 'SYNC') {
@@ -1557,11 +1852,13 @@ ${serializedImportMap}
 
       var computeCache = {};
       var COMPUTE_URLS = {
-        three: 'https://esm.sh/three@0.170.0',
-        'chart.js': 'https://esm.sh/chart.js@4.4.7',
-        'canvas-confetti': 'https://esm.sh/canvas-confetti@1.9.3',
+        three: 'https://esm.sh/three@0.170.0?deps=react@18.3.1,react-dom@18.3.1',
+        phaser: 'https://esm.sh/phaser@3.87.0?deps=react@18.3.1,react-dom@18.3.1',
+        pglite: 'https://esm.sh/@electric-sql/pglite?deps=react@18.3.1,react-dom@18.3.1',
+        'chart.js': 'https://esm.sh/chart.js@4.4.7?deps=react@18.3.1,react-dom@18.3.1',
+        'canvas-confetti': 'https://esm.sh/canvas-confetti@1.9.3?deps=react@18.3.1,react-dom@18.3.1',
         ffmpeg: 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js',
-        'transformers-ai': 'https://esm.sh/@xenova/transformers@2.17.2'
+        'transformers-ai': 'https://esm.sh/@xenova/transformers@2.17.2?deps=react@18.3.1,react-dom@18.3.1'
       };
       var SSD_CACHE_NAME = 'endlock-virtual-cloud-20tb-v1';
 
@@ -1603,7 +1900,7 @@ ${serializedImportMap}
         load: function(modName) {
           var key = String(modName || '').trim();
           if (computeCache[key]) return computeCache[key];
-          var url = COMPUTE_URLS[key] || ('https://esm.sh/' + encodeURIComponent(key) + '?external=react,react-dom');
+          var url = COMPUTE_URLS[key] || ('https://esm.sh/' + encodeURIComponent(key) + '?deps=react@18.3.1,react-dom@18.3.1');
           var p = import(url);
           computeCache[key] = p;
           return p;
@@ -2111,18 +2408,29 @@ export function injectCloudLiveBridge(
   const importMapTag = `<script type="importmap">
   {
     "imports": {
-      "three": "https://esm.sh/three@0.170.0",
-      "chart.js": "https://esm.sh/chart.js@4.4.7",
-      "canvas-confetti": "https://esm.sh/canvas-confetti@1.9.3",
-      "framer-motion": "https://esm.sh/framer-motion@11.15.0",
-      "date-fns": "https://esm.sh/date-fns@4.1.0",
-      "@xenova/transformers": "https://esm.sh/@xenova/transformers@2.17.2"
+      "three": "https://esm.sh/three@0.170.0?deps=react@18.3.1,react-dom@18.3.1",
+      "phaser": "https://esm.sh/phaser@3.87.0?deps=react@18.3.1,react-dom@18.3.1",
+      "@electric-sql/pglite": "https://esm.sh/@electric-sql/pglite?deps=react@18.3.1,react-dom@18.3.1",
+      "chart.js": "https://esm.sh/chart.js@4.4.7?deps=react@18.3.1,react-dom@18.3.1",
+      "canvas-confetti": "https://esm.sh/canvas-confetti@1.9.3?deps=react@18.3.1,react-dom@18.3.1",
+      "framer-motion": "https://esm.sh/framer-motion@11.15.0?deps=react@18.3.1,react-dom@18.3.1",
+      "date-fns": "https://esm.sh/date-fns@4.1.0?deps=react@18.3.1,react-dom@18.3.1",
+      "@xenova/transformers": "https://esm.sh/@xenova/transformers@2.17.2?deps=react@18.3.1,react-dom@18.3.1"
     }
   }
   </script>`;
 
+  const storageShimTag = buildLocalStorageNamespaceShim(safeAppId);
   const bridgeScript = `<script>window.__ENDLOCK_CLOUD_BRIDGE__=${serializedBridge};</script>`;
   let out = String(compiledHtml || '');
+
+  if (!out.includes('data-endlock-storage-shim=')) {
+    if (/<head[^>]*>/i.test(out)) {
+      out = out.replace(/<head[^>]*>/i, (m) => `${m}\n  ${storageShimTag}`);
+    } else {
+      out = storageShimTag + out;
+    }
+  }
 
   if (!out.includes('"imports"') && !out.includes("type=\"importmap\"")) {
     if (/<head[^>]*>/i.test(out)) {
@@ -2136,5 +2444,166 @@ export function injectCloudLiveBridge(
     return out.replace(/<head[^>]*>/i, (m) => `${m}\n  ${bridgeScript}`);
   }
   return bridgeScript + out;
+}
+
+export interface EsbuildWorkerCompileResult {
+  ok: boolean;
+  code?: string;
+  warnings?: string[];
+  error?: string;
+  compileMs: number;
+  engine: 'esbuild-wasm' | 'fallback-tsx';
+}
+
+let sharedEsbuildWorker: Worker | null = null;
+let previewSwRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
+
+function getEsbuildCompilerWorker(): Worker | null {
+  if (typeof window === 'undefined' || typeof Worker === 'undefined') return null;
+  if (sharedEsbuildWorker) return sharedEsbuildWorker;
+  try {
+    sharedEsbuildWorker = new Worker(
+      new URL('../workers/esbuildCompilerWorker.ts', import.meta.url),
+      { type: 'module' }
+    );
+    return sharedEsbuildWorker;
+  } catch {
+    return null;
+  }
+}
+
+export function compileWithEsbuildWorker(
+  files: StudioVfsMap,
+  entryPoint = 'src/App.tsx'
+): Promise<EsbuildWorkerCompileResult> {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const worker = getEsbuildCompilerWorker();
+  if (!worker) {
+    return Promise.resolve({
+      ok: false,
+      error: 'Web Worker unavailable; using instant TSX compiler fallback',
+      compileMs: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0),
+      engine: 'fallback-tsx',
+    });
+  }
+
+  const requestId = `esb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onError);
+      window.clearTimeout(timer);
+    };
+
+    const finish = (result: EsbuildWorkerCompileResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish({
+        ok: false,
+        error: 'esbuild-wasm worker timeout; using instant TSX fallback',
+        compileMs: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0),
+        engine: 'fallback-tsx',
+      });
+    }, 10000);
+
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data as {
+        requestId?: string;
+        ok?: boolean;
+        code?: string;
+        warnings?: string[];
+        error?: string;
+        compileMs?: number;
+      };
+      if (!data || data.requestId !== requestId) return;
+      finish({
+        ok: Boolean(data.ok),
+        code: data.code,
+        warnings: Array.isArray(data.warnings) ? data.warnings : [],
+        error: data.error,
+        compileMs:
+          typeof data.compileMs === 'number'
+            ? data.compileMs
+            : Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0),
+        engine: data.ok ? 'esbuild-wasm' : 'fallback-tsx',
+      });
+    };
+
+    const onError = (ev: ErrorEvent) => {
+      finish({
+        ok: false,
+        error: ev.message || 'esbuild-wasm worker error',
+        compileMs: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0),
+        engine: 'fallback-tsx',
+      });
+    };
+
+    worker.addEventListener('message', onMessage);
+    worker.addEventListener('error', onError);
+
+    try {
+      worker.postMessage({
+        type: 'BUILD_PROJECT',
+        requestId,
+        files,
+        entryPoint,
+      });
+    } catch (err) {
+      finish({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Worker dispatch failed',
+        compileMs: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0),
+        engine: 'fallback-tsx',
+      });
+    }
+  });
+}
+
+export function registerEndlockPreviewServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return Promise.resolve(null);
+  }
+  if (previewSwRegistrationPromise) return previewSwRegistrationPromise;
+
+  previewSwRegistrationPromise = (async () => {
+    try {
+      const reg = await navigator.serviceWorker.register('/endlock-sw.js', {
+        scope: '/__preview__/',
+      });
+      return reg;
+    } catch {
+      return null;
+    }
+  })();
+
+  return previewSwRegistrationPromise;
+}
+
+export async function publishBundleToPreviewSw(
+  projectId: string,
+  indexHtml: string,
+  files: Record<string, { body: string; contentType: string }> = {}
+): Promise<boolean> {
+  try {
+    const reg = await registerEndlockPreviewServiceWorker();
+    const target = reg?.active || reg?.waiting || reg?.installing || null;
+    if (!target) return false;
+    target.postMessage({
+      type: 'REGISTER_PREVIEW_BUNDLE',
+      projectId,
+      indexHtml,
+      files,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 

@@ -1,7 +1,7 @@
 /**
  * nexusChatStorage.ts — Layer 4 Persistent Memory & Guest localStorage + Optional BYOK Vault
  * Instant zero-login persistence in browser localStorage.
- * Mirrors schema.sql structure for seamless Neon / Supabase PostgreSQL sync when DATABASE_URL is configured.
+ * Mirrors schema.sql structure for seamless Neon / Supabase PostgreSQL sync when ENDLOCK_DB_URL is configured.
  */
 
 import type { NexusChatMode, NexusMathFact, NexusWebSource } from './endlockNexusCore';

@@ -33,11 +33,12 @@ export interface Env {
   PAYMENT_WEBHOOK_SECRET?: string;
   NEON_SQL_URL?: string;
   SUPABASE_SQL_URL?: string;
-  DATABASE_URL?: string;
+  ENDLOCK_DB_URL?: string;
   RESEND_API_KEY?: string;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
   DISCORD_WEBHOOK_URL?: string;
+  [key: string]: unknown;
 }
 
 const MAX_DB_VALUE_BYTES = 256 * 1024;
@@ -105,7 +106,9 @@ function withSecurityHeaders(response: Response): Response {
 
 async function handleApiRequest(request: Request, url: URL, env?: Env): Promise<Response> {
   if (url.pathname === '/api/chat' || url.pathname === '/api/chat/' || url.pathname.startsWith('/api/chat/')) {
-    return handleNexusChatRequest(request, { DATABASE_URL: env?.DATABASE_URL });
+    const envMap = (env && typeof env === 'object' ? env : {}) as Record<string, unknown>;
+    const dbUrl = typeof envMap['ENDLOCK_DB_URL'] === 'string' ? (envMap['ENDLOCK_DB_URL'] as string) : undefined;
+    return handleNexusChatRequest(request, { ENDLOCK_DB_URL: dbUrl });
   }
   if (url.pathname === '/api/completions') {
     return jsonResponse(

@@ -594,6 +594,23 @@ export function buildDeterministicErrorRepairPatch(
     }
   }
 
+  // 2.5. Mobile horizontal overflow visual issue -> patch root container with overflow-x-hidden max-w-full
+  if (/horizontal overflow/i.test(err) && files['src/App.tsx'] && !files['src/App.tsx'].includes('overflow-x-hidden')) {
+    const appSrc = normalizeNewlines(files['src/App.tsx']);
+    const classMatch = appSrc.match(/return\s*\(\s*<[a-zA-Z0-9_]+\s+[^>]*className=(["'`])([^"'`]*)\1/);
+    if (classMatch && !classMatch[2].includes('overflow-x-hidden')) {
+      const origClass = classMatch[2];
+      return [
+        'File: src/App.tsx',
+        '<<<<<<< SEARCH',
+        `className=${classMatch[1]}${origClass}${classMatch[1]}`,
+        '=======',
+        `className=${classMatch[1]}${origClass} overflow-x-hidden max-w-full${classMatch[1]}`,
+        '>>>>>>> REPLACE',
+      ].join('\n');
+    }
+  }
+
   // 3. Fallback: if we have a verified last-good file for the crashing module, emit targeted restore patch
   if (candidatePath && lastGoodFiles && lastGoodFiles[candidatePath] && files[candidatePath] !== lastGoodFiles[candidatePath]) {
     return `<<<FILE: ${candidatePath}>>>\n${lastGoodFiles[candidatePath]}`;

@@ -8,6 +8,7 @@
 
 import { type StudioLangCode } from './i18nEngine';
 import {
+  AGENCY_DESIGN_SYSTEM_TOKENS,
   GOLDEN_BUILDS_CATALOG,
   getGoldenBlueprintById,
   matchTopGoldenBuilds,
@@ -20,6 +21,19 @@ import {
   type UniversalViewId,
 } from './goldenBuildsCatalog';
 import { EXECUTIVE_THEME_LIST, type ExecutiveThemeId } from './themeEngine';
+import {
+  XML_ARTIFACT_SYSTEM_RULES,
+  LOCKED_CONFIG_FILE_LIST,
+  assertUnlockedFileWrite,
+  buildLockedConfigPromptGuard,
+  isLockedConfigPath,
+} from './xmlArtifactStreamer';
+export {
+  LOCKED_CONFIG_FILE_LIST,
+  assertUnlockedFileWrite,
+  buildLockedConfigPromptGuard,
+  isLockedConfigPath,
+};
 
 export const STUDIO_SECTION_IDS = ['navbar', 'hero', 'catalog', 'checkout', 'ownerDashboard'] as const;
 export type StudioSectionId = (typeof STUDIO_SECTION_IDS)[number];
@@ -735,3 +749,74 @@ export function applyFollowUpDelta(
     summaryTag,
   };
 }
+
+/* ---------- Lean High-Creativity Prompt & Smart 2-Pass Build Pipeline ---------- */
+
+export type BuildPassKind = 'pass1-types-state' | 'pass2-ui' | 'followup';
+
+export function buildLeanCreativeSystemPrompt(options: {
+  graph: AppBlueprintGraph;
+  pass: BuildPassKind;
+}): string {
+  const { graph, pass } = options;
+  const passInstruction =
+    pass === 'pass1-types-state'
+      ? 'PASS 1 (Types & State Foundation): Emit `<endlockPlan>`, then ONLY `src/types.ts` (clean shared TypeScript interfaces) and `src/data/state.ts` (rich realistic seed data + `window.endlockDB` / `window.endlockSQL` schema & typed state hooks). Keep exports clean and self-contained.'
+      : pass === 'pass2-ui'
+        ? 'PASS 2 (Agency-Grade UI): Import and match the exact TypeScript interfaces and state hooks from Pass 1 verbatim. Design a bold, polished product with complete interactive views, charts, forms, modals, and micro-hover states.'
+        : 'FOLLOW-UP EDIT: Apply the user request cleanly using minimal `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` patch blocks inside `<endlockAction type="file">` without rewriting untouched files.';
+
+  return [
+    'You are a principal product designer and full-stack React engineer.',
+    'Design bold, cohesive, agency-grade apps with full interactivity, realistic domain seed data, and zero stubbed buttons.',
+    AGENCY_DESIGN_SYSTEM_TOKENS.promptSummary,
+    XML_ARTIFACT_SYSTEM_RULES,
+    passInstruction,
+    `App: ${graph.brandEn} (${graph.currency}) | Primary View: ${graph.views.primary}`,
+  ].join('\n');
+}
+
+export function shouldUseTwoPassBuild(
+  prompt: string,
+  mode: 'full' | 'followup',
+  targetFileCountEstimate = 3
+): boolean {
+  if (mode === 'followup') return false;
+  if (targetFileCountEstimate >= 3) return true;
+  return String(prompt || '').trim().split(/\s+/).length >= 5;
+}
+
+export function buildTwoPassPrompts(params: {
+  prompt: string;
+  graph: AppBlueprintGraph;
+  pass1TypesCode?: string;
+  pass1StateCode?: string;
+}): {
+  pass1UserPrompt: string;
+  pass2UserPrompt: string;
+} {
+  const pass1UserPrompt = [
+    `Request: ${params.prompt}`,
+    `Brand: ${params.graph.brandEn} | Currency: ${params.graph.currency} | Views: ${params.graph.views.enabled.join(', ')}`,
+    'Create `src/types.ts` and `src/data/state.ts` with realistic seed records and clean `window.endlockDB` / `window.endlockSQL` helpers.',
+  ].join('\n');
+
+  const interfaceContext = [
+    params.pass1TypesCode ? `--- src/types.ts ---\n${params.pass1TypesCode}` : '',
+    params.pass1StateCode ? `--- src/data/state.ts ---\n${params.pass1StateCode}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const pass2UserPrompt = [
+    `Request: ${params.prompt}`,
+    `Brand: ${params.graph.brandEn} | Currency: ${params.graph.currency} | Primary View: ${params.graph.views.primary}`,
+    interfaceContext
+      ? `Use these EXACT Pass 1 types and state exports so everything compiles cleanly on the first try:\n\n${interfaceContext}`
+      : 'Build the complete responsive React UI with full interactivity and clean agency styling.',
+    'Generate the UI modules (`src/App.tsx` and focused components under `src/components/`).',
+  ].join('\n\n');
+
+  return { pass1UserPrompt, pass2UserPrompt };
+}
+

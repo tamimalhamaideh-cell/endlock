@@ -3,7 +3,7 @@
  * Syncs Endlock Studio 5-digit User Accounts (ID 10000-99999) across Laptop & Phone:
  * saved apps, chat history, Endlock AI progress, active graph, language, and build tokens.
  *
- * Uses Neon PostgreSQL HTTP SQL via `context.env.DATABASE_URL` when configured
+ * Uses Neon PostgreSQL HTTP SQL via dynamic bracket lookup (`ENDLOCK_DB_URL`) when configured
  * (strictly server-side, parameterized queries), KV when bound, or bounded in-memory
  * storage in local preview so offline/sandbox sync still works cleanly.
  */
@@ -18,8 +18,15 @@ interface KVLike {
 }
 
 export interface CloudflareSyncEnv {
-  DATABASE_URL?: string;
+  ENDLOCK_DB_URL?: string;
   ENDLOCK_KV?: KVLike;
+  [key: string]: unknown;
+}
+
+function getEndlockDbUrl(env?: CloudflareSyncEnv): string {
+  if (!env || typeof env !== 'object') return '';
+  const raw = (env as Record<string, unknown>)['ENDLOCK_DB_URL'];
+  return typeof raw === 'string' ? raw.trim() : '';
 }
 
 interface PagesFunctionContext {
@@ -133,10 +140,11 @@ async function loadAccountRecord(
   accountId: string,
   env?: CloudflareSyncEnv
 ): Promise<{ record: SyncedAccountRecord | null; storage: 'neon' | 'kv' | 'memory' }> {
-  if (env?.DATABASE_URL) {
-    await ensureNeonTable(env.DATABASE_URL);
+  const dbUrl = getEndlockDbUrl(env);
+  if (dbUrl) {
+    await ensureNeonTable(dbUrl);
     const out = await neonQuery(
-      env.DATABASE_URL,
+      dbUrl,
       `SELECT account_id, updated_at, lang, tokens, openrouter_connected, app_count, latest_build_name, snapshot_json
        FROM endlock_studio_accounts
        WHERE account_id = $1
@@ -184,10 +192,11 @@ async function saveAccountRecord(
   record: SyncedAccountRecord,
   env?: CloudflareSyncEnv
 ): Promise<'neon' | 'kv' | 'memory'> {
-  if (env?.DATABASE_URL) {
-    await ensureNeonTable(env.DATABASE_URL);
+  const dbUrl = getEndlockDbUrl(env);
+  if (dbUrl) {
+    await ensureNeonTable(dbUrl);
     const res = await neonQuery(
-      env.DATABASE_URL,
+      dbUrl,
       `INSERT INTO endlock_studio_accounts
         (account_id, updated_at, lang, tokens, openrouter_connected, app_count, latest_build_name, snapshot_json)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)

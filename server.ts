@@ -121,7 +121,7 @@ async function startServer(): Promise<void> {
         body: bodyStr,
       });
       const workerRes = await handleSyncAccountRequest(webReq, {
-        DATABASE_URL: process.env.DATABASE_URL,
+        ENDLOCK_DB_URL: process.env['ENDLOCK_DB_URL'],
       });
       res.status(workerRes.status);
       workerRes.headers.forEach((val, key) => res.setHeader(key, val));
@@ -360,7 +360,7 @@ async function startServer(): Promise<void> {
           : undefined,
       });
       const workerRes = await handleNexusChatRequest(webReq, {
-        DATABASE_URL: process.env.DATABASE_URL,
+        ENDLOCK_DB_URL: process.env['ENDLOCK_DB_URL'],
       });
       res.status(workerRes.status);
       workerRes.headers.forEach((val, key) => res.setHeader(key, val));
