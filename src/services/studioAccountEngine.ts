@@ -12,11 +12,61 @@ import type { AppBlueprintGraph } from './appArchitectBrain';
 import type { ArchitectTurn } from './coArchitectEngine';
 import type { StudioLangCode } from './i18nEngine';
 import type { StudioViewMode } from './inBrowserCompiler';
+import { getUnlockedBadgeIds, mergeSyncedBadges, type StudioBadgeId } from './studioBadgesEngine';
 
 export const INITIAL_FREE_TOKENS = 10;
-export const REWARDED_AD_TOKEN_BONUS = 5;
+export const REWARDED_AD_TOKEN_BONUS = 3;
 export const PHONE_BUILD_TOKEN_COST = 1;
 export const LOW_TOKEN_PROMPT_THRESHOLD = 2;
+
+export type PromptTokenCost = 1 | 2 | 3 | 4 | 5;
+
+export function calculatePromptTokenCost(prompt: string): {
+  cost: PromptTokenCost;
+  reason: string;
+} {
+  const clean = String(prompt || '').trim().toLowerCase();
+  if (!clean) return { cost: 1, reason: 'Quick edit' };
+
+  const hasComplex3dOrMp =
+    /\b(multiplayer|real[- ]?time|webrtc|swarm|coop|co-op|3d\s+physics|cannon|babylon|three\.?js|phaser|voxel|shader|open[- ]?world|full[- ]?stack\s+saas)\b/i.test(
+      clean
+    );
+  const hasDbOrMultiPage =
+    /\b(database|endlockdb|endlocksql|sql|postgres|pglite|crud|multi[- ]?page|auth|login|dashboard|admin\s+panel|inventory|crm|erp|invoice|zatca|stripe|checkout|analytics)\b/i.test(
+      clean
+    );
+  const hasFullBuild =
+    /\b(build|create|generate|make|design)\b.{0,24}\b(app|game|store|shop|website|site|platform|marketplace|portal|calculator|tracker|planner|booking|portfolio)\b/i.test(
+      clean
+    ) || /\b(landing\s+page|web\s+app|mobile\s+app|2d\s+game|3d\s+game|saas)\b/i.test(clean);
+  const hasSectionOrFeature =
+    /\b(add|section|component|chart|graph|table|modal|kanban|calendar|carousel|sidebar|navbar|footer|form|map|filter|search|dark\s+mode|rtl|animation|responsive|tabs|export|pdf|qr)\b/i.test(
+      clean
+    );
+  const isTinyTweak =
+    clean.length <= 42 &&
+    /\b(color|colour|text|title|font|size|padding|margin|rename|typo|spacing|border|radius|background|button|label|copy|icon|change|fix)\b/i.test(
+      clean
+    );
+
+  if (hasComplex3dOrMp) {
+    return { cost: 5, reason: 'Complex full-stack / 3D / multiplayer' };
+  }
+  if (hasDbOrMultiPage && (clean.length > 48 || hasFullBuild)) {
+    return { cost: 4, reason: 'Multi-page app with database / SQL' };
+  }
+  if (hasFullBuild) {
+    return { cost: 3, reason: 'Full single-page app or game' };
+  }
+  if (isTinyTweak) {
+    return { cost: 1, reason: 'Small UI / text / color tweak' };
+  }
+  if (hasSectionOrFeature || clean.length > 65) {
+    return { cost: 2, reason: 'Section / feature addition' };
+  }
+  return { cost: 1, reason: 'Small UI / text / color tweak' };
+}
 
 const ACCOUNT_STORAGE_KEY = 'endlock_studio_account_v1';
 const LOCAL_ACCOUNTS_MAP_KEY = 'endlock_studio_accounts_local_map_v1';
@@ -44,6 +94,18 @@ export interface SyncedStudioSnapshot {
   feed: Array<Record<string, unknown>>;
   architectHistory: ArchitectTurn[];
   savedApps: SavedStudioAppRecord[];
+  voiceMode?: string;
+  composerMode?: 'instant' | 'architect';
+  activeFilePath?: string;
+  files?: Record<string, string>;
+  tokensRemaining?: number;
+  autonomousStage?: string | null;
+  autonomousRunTitle?: string | null;
+  autonomousQaSummary?: string | null;
+  controlMode?: 'plan-together' | 'full-privilege' | null;
+  activePlan?: Record<string, unknown> | null;
+  handoffChecklist?: Array<Record<string, unknown>>;
+  unlockedBadges?: StudioBadgeId[];
 }
 
 export interface StudioAccountProfile {
@@ -255,6 +317,7 @@ function trimSnapshotForSync(snapshot: SyncedStudioSnapshot): SyncedStudioSnapsh
       ? snapshot.architectHistory.slice(-20)
       : [],
     savedApps: Array.isArray(snapshot.savedApps) ? snapshot.savedApps.slice(0, 12) : [],
+    unlockedBadges: getUnlockedBadgeIds(),
   };
 }
 
@@ -387,6 +450,7 @@ export async function restoreAccountFromCloud(accountId: string): Promise<{
             ? (snap.architectHistory as ArchitectTurn[])
             : [],
           savedApps: savedApps as SavedStudioAppRecord[],
+          unlockedBadges: Object.keys(mergeSyncedBadges(snap.unlockedBadges)) as StudioBadgeId[],
         };
         saveLocalAccount(profile);
         writeLocalAccountsMapEntry(profile, fullSnapshot);

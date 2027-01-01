@@ -1,6 +1,6 @@
 /**
  * studioScalingEngine.ts — Endlock Studio Unified Creation Brain
- * Merges the Commercial App Builder + Unstoppable 2D/3D Game Engine into ONE unified
+ * Merges the Commercial App Builder + Endlock 2D/3D Game Engine into ONE unified
  * Adaptive Multi-File & Line-Budget Scaling Engine:
  * - Compact / Focused Build: 3–5 modular files (~350–650 lines)
  * - Full App or Rich 2D/3D Game: 7–11 modular files (~1,200–2,400 lines)
@@ -19,7 +19,7 @@ export type StudioScaleTier = 'compact' | 'full' | 'flagship';
 
 export interface UnifiedIntentResult {
   kind: StudioCreationKind;
-  enginePipeline: 'Commercial App Architecture' | 'Unstoppable WebGL/Canvas Game Engine';
+  enginePipeline: 'Commercial App Architecture' | 'Endlock Studio WebGL/Canvas Engine';
   gameGenre: StudioGameGenre | null;
   scaleTier: StudioScaleTier;
   tierLabel: string;
@@ -192,7 +192,7 @@ export function detectUnifiedStudioIntent(prompt: string): UnifiedIntentResult {
 
   return {
     kind: isGame ? 'game' : 'app',
-    enginePipeline: isGame ? 'Unstoppable WebGL/Canvas Game Engine' : 'Commercial App Architecture',
+    enginePipeline: isGame ? 'Endlock Studio WebGL/Canvas Engine' : 'Commercial App Architecture',
     gameGenre,
     scaleTier,
     tierLabel: tierMeta[scaleTier].label,

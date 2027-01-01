@@ -5,9 +5,19 @@
  * and dynamic bracket lookup (`ENDLOCK_DB_URL`) with KV/memory fallback.
  */
 
+import {
+  checkSlidingWindowRateLimit,
+  forbiddenOriginResponse,
+  getClientIp,
+  isSameOrTrustedOrigin,
+  rateLimitErrorResponse,
+  stripPrototypePollutionKeys,
+} from './_security.ts';
+
 const APP_ID_REGEX = /^[a-zA-Z0-9._-]{3,64}$/;
 const MAX_PAYLOAD_BYTES = 50 * 1024;
 const EXECUTION_TIMEOUT_MS = 5000;
+const CLOUD_FN_RATE_LIMIT_PER_MIN = 60;
 const ALLOWED_ACTIONS = [
   'validateOrderPricing',
   'computeStoreAnalytics',
@@ -584,6 +594,19 @@ export async function handleCloudFnRequest(
       return jsonResponse({ error: 'Method not allowed. Use GET or POST.' }, 405, corsHeaders);
     }
 
+    if (!isSameOrTrustedOrigin(request)) {
+      return forbiddenOriginResponse();
+    }
+
+    const ipRl = checkSlidingWindowRateLimit(
+      `cloudfn:ip:${getClientIp(request)}`,
+      CLOUD_FN_RATE_LIMIT_PER_MIN,
+      60_000
+    );
+    if (!ipRl.allowed) {
+      return rateLimitErrorResponse(ipRl.retryAfterSec, corsHeaders);
+    }
+
     const rawBody = await request.text();
     if (!rawBody || rawBody.length > MAX_PAYLOAD_BYTES) {
       return jsonResponse(
@@ -599,7 +622,7 @@ export async function handleCloudFnRequest(
       if (!json || typeof json !== 'object' || Array.isArray(json)) {
         return jsonResponse({ error: 'Request body must be a JSON object.' }, 400, corsHeaders);
       }
-      parsed = json as Record<string, unknown>;
+      parsed = stripPrototypePollutionKeys(json as Record<string, unknown>);
     } catch {
       return jsonResponse({ error: 'Invalid JSON payload.' }, 400, corsHeaders);
     }
@@ -607,6 +630,15 @@ export async function handleCloudFnRequest(
     const appId = String(parsed.appId || '').trim();
     if (!APP_ID_REGEX.test(appId)) {
       return jsonResponse({ error: 'Valid appId is required.' }, 400, corsHeaders);
+    }
+
+    const appRl = checkSlidingWindowRateLimit(
+      `cloudfn:app:${appId}`,
+      CLOUD_FN_RATE_LIMIT_PER_MIN,
+      60_000
+    );
+    if (!appRl.allowed) {
+      return rateLimitErrorResponse(appRl.retryAfterSec, corsHeaders);
     }
 
     const action = String(parsed.action || '').trim() as CloudFnAction;

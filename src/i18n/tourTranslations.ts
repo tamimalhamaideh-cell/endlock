@@ -96,9 +96,9 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         missingHint: 'Located in the Builder top header bar right next to Share.',
       },
       'share-menu': {
-        title: 'Share Menu, GitHub, Secrets & Showcase',
+        title: 'Share Menu, GitHub, Secrets & Endlock Cloud',
         description:
-          'Open Share to push full projects to GitHub, save encrypted Supabase or Stripe secrets, export standalone .html / .zip bundles, or publish to Community Showcase.',
+          'Open Share to push full projects to GitHub, save encrypted Supabase or Stripe secrets, export standalone .html / .zip bundles, or publish to Endlock Cloud.',
         missingHint: 'Located in the top header bar across both Home and the Builder workspace.',
       },
     },
@@ -214,9 +214,9 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         missingHint: 'Ubicado en la barra superior del editor junto a Compartir.',
       },
       'share-menu': {
-        title: 'Compartir, GitHub, Secretos y Showcase',
+        title: 'Compartir, GitHub, Secretos y Endlock Cloud',
         description:
-          'Abre Share para sincronizar con GitHub, guardar claves cifradas de Supabase o Stripe, exportar .html / .zip o publicar en Community Showcase.',
+          'Abre Share para sincronizar con GitHub, guardar claves cifradas de Supabase o Stripe, exportar .html / .zip o publicar en Endlock Cloud.',
         missingHint: 'Ubicado en la barra superior tanto en Inicio como en el editor.',
       },
     },
@@ -332,9 +332,9 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         missingHint: 'Presente nella barra superiore dell’editor accanto a Condividi.',
       },
       'share-menu': {
-        title: 'Condividi, GitHub, Segreti e Showcase',
+        title: 'Condividi, GitHub, Segreti e Endlock Cloud',
         description:
-          'Apri Condividi per inviare il progetto su GitHub, salvare chiavi cifrate Supabase o Stripe, esportare .html / .zip o pubblicare nello Showcase.',
+          'Apri Condividi per inviare il progetto su GitHub, salvare chiavi cifrate Supabase o Stripe, esportare .html / .zip o pubblicare su Endlock Cloud.',
         missingHint: 'Disponibile nella barra superiore sia nella Home che nell’editor.',
       },
     },
@@ -450,9 +450,9 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         missingHint: 'Fica na barra superior do estúdio ao lado de Compartilhar.',
       },
       'share-menu': {
-        title: 'Compartilhar, GitHub, Segredos e Showcase',
+        title: 'Compartilhar, GitHub, Segredos e Endlock Cloud',
         description:
-          'Abra Share para enviar projetos ao GitHub, salvar chaves criptografadas do Supabase/Stripe, exportar .html / .zip ou publicar no Showcase.',
+          'Abra Share para enviar projetos ao GitHub, salvar chaves criptografadas do Supabase/Stripe, exportar .html / .zip ou publicar no Endlock Cloud.',
         missingHint: 'Localizado na barra superior tanto na Home quanto no estúdio.',
       },
     },
@@ -511,7 +511,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
       'share-menu': {
         title: '共有メニュー（GitHub・Secrets・書き出し・公開）',
         description:
-          '共有メニューからGitHub連携、Supabase/Stripeシークレットの暗号化保存、.html / .zip書き出し、ショーケース公開が行えます。',
+          '共有メニューからGitHub連携、Supabase/Stripeシークレットの暗号化保存、.html / .zip書き出し、Endlock Cloudへの公開が行えます。',
         missingHint: 'ホーム画面とビルダー両方のトップヘッダーバーにあります。',
       },
     },
@@ -627,7 +627,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         missingHint: 'Oben in der Studio-Kopfzeile neben Teilen.',
       },
       'share-menu': {
-        title: 'Teilen-Menü, GitHub, Secrets & Showcase',
+        title: 'Teilen-Menü, GitHub, Secrets & Endlock Cloud',
         description:
           'Öffne Share, um Projekte zu GitHub zu pushen, Supabase-/Stripe-Keys verschlüsselt zu speichern, .html / .zip zu exportieren oder zu veröffentlichen.',
         missingHint: 'In der oberen Kopfzeile sowohl auf der Startseite als auch im Studio.',
@@ -686,7 +686,7 @@ export const TOUR_TRANSLATIONS: Record<LanguageCode, TourTranslationSet> = {
         missingHint: 'Staat in de bovenste balk van de studio naast Delen.',
       },
       'share-menu': {
-        title: 'Deelmenu, GitHub, Secrets & Showcase',
+        title: 'Deelmenu, GitHub, Secrets & Endlock Cloud',
         description:
           'Open Delen om naar GitHub te pushen, Supabase- of Stripe-sleutels versleuteld op te slaan, .html / .zip te exporteren of te publiceren.',
         missingHint: 'Staat in de bovenste headerbalk op zowel Home als in de studio.',

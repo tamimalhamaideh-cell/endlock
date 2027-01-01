@@ -7,10 +7,19 @@
  * (`context.env` on Cloudflare Pages, `process.env` in Express/Vite).
  */
 
+import {
+  checkSlidingWindowRateLimit,
+  forbiddenOriginResponse,
+  getClientIp,
+  isValidCsrfStateToken,
+  rateLimitErrorResponse,
+} from './_security.ts';
+
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_SCOPE = 'repo';
+const GH_RATE_LIMIT_PER_MIN = 30;
 
 const STATE_COOKIE_NAME = 'github_oauth_state_nonce';
 const SESSION_COOKIE_NAME = 'github_oauth_session';
@@ -683,6 +692,19 @@ export async function handleGitHubExchangeRequest(
     return jsonResponse({ error: 'Method not allowed. Use GET or POST.' }, 405, corsHeaders);
   }
 
+  if (request.headers.get('origin') && !isAllowedSameOrigin(request, env)) {
+    return forbiddenOriginResponse();
+  }
+
+  const rl = checkSlidingWindowRateLimit(
+    `github:${getClientIp(request)}`,
+    GH_RATE_LIMIT_PER_MIN,
+    60_000
+  );
+  if (!rl.allowed) {
+    return rateLimitErrorResponse(rl.retryAfterSec, corsHeaders);
+  }
+
   let rawBody = '';
   try {
     rawBody = await request.text();
@@ -757,6 +779,9 @@ export async function handleGitHubExchangeRequest(
   const code = typeof parsed.code === 'string' ? parsed.code.trim() : '';
   if (!code || code.length > MAX_CODE_LENGTH) {
     return jsonResponse({ error: 'Missing or invalid GitHub authorization code.' }, 400, corsHeaders);
+  }
+  if (parsed.state !== undefined && !isValidCsrfStateToken(parsed.state)) {
+    return jsonResponse({ error: 'Invalid GitHub OAuth state parameter.' }, 400, corsHeaders);
   }
   if (!configured) {
     return jsonResponse(

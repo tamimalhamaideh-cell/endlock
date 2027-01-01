@@ -27,7 +27,7 @@ interface FeedItem {
   iconBg: string;
 }
 
-const FEATURED_SHOWCASE: FeedItem[] = [
+const FEATURED_CREATIONS: FeedItem[] = [
   {
     title: 'PulseCRM Studio',
     author: 'alex_ships',
@@ -367,12 +367,12 @@ export function SocialFeed({
           </div>
         )}
 
-        {/* Static community showcase featuring both Apps & Games */}
+        {/* Static community builds featuring both Apps & Games */}
         <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
           {isGame ? t.feed.communityGames : t.feed.communityApps}
         </p>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {FEATURED_SHOWCASE.map(item => (
+          {FEATURED_CREATIONS.map(item => (
             <div
               key={item.title}
               className="group rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md hover:shadow-indigo-500/10"

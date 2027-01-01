@@ -779,7 +779,7 @@ function buildConcreteTechnicalOrWorkAnswer(text: string, isAr: boolean): string
           '- **[Windsurf](https://codeium.com/windsurf)** — Fast AI IDE with agentic codebase indexing and terminal execution.',
           '- **[Claude Code](https://claude.ai)** — Agentic coding assistant that reads your repo, writes features, runs tests, and debugs iteratively.',
           '',
-          '#### 3. AI Game Builders (Where the AI Codes Games)',
+          '#### 3. Interactive App & Game Builders (Endlock Studio)',
           '- **[Rosebud AI](https://rosebud.ai)** — Prompt-to-playable web and 3D games with AI-assisted scripting and assets.',
           '',
           'Tell me whether you want to build a **web app, SaaS, mobile UI, or 3D game** and I can narrow it down to the exact #1 pick for your workflow.',

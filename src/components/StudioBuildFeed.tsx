@@ -53,7 +53,7 @@ export function createBuildSteps(
       ];
     }
     return [
-      { id: 'analyze', label: 'Routing intent to Unstoppable 60 FPS Game Engine...', fileTag: 'Unified Brain', status: 'pending' },
+      { id: 'analyze', label: 'Planning architecture in Endlock Studio Engine...', fileTag: 'Unified Brain', status: 'pending' },
       { id: 'engine', label: 'Writing game/physics.ts, particles.ts & audioSynth.ts...', fileTag: 'Game Core', status: 'pending' },
       { id: 'stage', label: 'Building GameStage.tsx, GameHud.tsx & GameStatsDashboard.tsx...', fileTag: 'TSX · HUD', status: 'pending' },
       { id: 'guard', label: 'Running Pre-Render Cross-File Integrity Guard...', fileTag: 'Guard', status: 'pending' },

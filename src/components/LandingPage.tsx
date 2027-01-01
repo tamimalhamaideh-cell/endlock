@@ -976,12 +976,12 @@ export function LandingPage({
                 ))}
               </div>
 
-              {/* DiscoverAndRemixHub — Compact Play & Remix Showcase */}
+              {/* DiscoverAndRemixHub — Compact Play & Remix Studio Hub */}
               <div className="mt-5 rounded-2xl border border-slate-200/90 bg-white/85 p-4 text-start shadow-xs backdrop-blur-sm">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
-                      🎮 Play &amp; Remix Showcase
+                      🎮 Play &amp; Remix Studio Hub
                     </h3>
                     <p className="text-[11px] text-slate-500">
                       Play instant pre-seeded 3D games &amp; Saudi business apps or remix any prompt in 1 click
@@ -1086,7 +1086,7 @@ export function LandingPage({
                                   onLaunchFullScreenPlayer?.({
                                     id: card.id,
                                     title: card.title,
-                                    creator: channelProfile.name || 'Showcase',
+                                    creator: channelProfile.name || 'Endlock Studio',
                                     desc: card.prompt,
                                     code: html,
                                     creationType: card.creationType,

@@ -5,8 +5,8 @@
  *          threads sidebar, folder tags, prompt templates, 5 modes, 11-language RTL/LTR (CSS Logical
  *          Properties only), SSE streaming with Markdown/KaTeX/code blocks + live artifact preview,
  *          Web Speech API mic + TTS, zero-storage PDF/DOCX/TXT/CSV/code BM25 RAG + Canvas image compressor.
- * Layer 2: Instant Guest Mode + Pure 1-Click "Connect OpenRouter (Free AI)" PKCE OAuth (no OpenRouter
- *          API key input box) streaming directly through /api/chat with optional Groq/Google BYOK vault.
+ * Layer 2: Instant Guest Mode + Pure 1-Click "Connect OpenRouter (Free AI)" PKCE OAuth (no manual
+ *          API key input box anywhere) streaming directly through /api/chat.
  * Layer 3: Single-call Endlock Nexus Research Worker (/api/chat) with collapsible status pills.
  * Layer 4: Instant localStorage persistence + rolling 10-message memory compression.
  */
@@ -59,8 +59,10 @@ import {
   clearLastOpenRouterError,
   disconnectOpenRouter,
   exchangeOpenRouterCodeFromUrl,
+  formatOpenRouterResetCountdown,
   getOpenRouterSessionKey,
   isOpenRouterConnected,
+  isOpenRouterRateLimitSignal,
   openOpenRouterAuthInNewTab,
   startOpenRouterPkceLogin,
 } from '@/services/openRouterAuth';
@@ -83,18 +85,14 @@ import {
 } from '@/services/nexusFileRag';
 import {
   NEXUS_FOLDER_TAGS,
-  clearOptionalByokVault,
   createNexusThread,
   loadNexusPrefs,
   loadNexusThreads,
-  loadOptionalByokVault,
   saveNexusPrefs,
   saveNexusThreads,
-  saveOptionalByokVault,
   type NexusFolderTag,
   type NexusThread,
   type NexusUiMessage,
-  type OptionalByokVault,
 } from '@/services/nexusChatStorage';
 import { NexusMarkdownRenderer } from '@/components/NexusMarkdownRenderer';
 
@@ -219,16 +217,12 @@ export function EndlockChatWorkspace({
   const [pendingImage, setPendingImage] = useState<NexusAttachedImage | null>(null);
   const [fileBusy, setFileBusy] = useState<boolean>(false);
 
-  // Layer 2: Pure 1-Click OpenRouter PKCE OAuth (no OpenRouter API key input box!)
+  // Layer 2: Pure 1-Click OpenRouter PKCE OAuth (no manual API key input box!)
   const [openRouterLinked, setOpenRouterLinked] = useState<boolean>(() => isOpenRouterConnected());
   const [openRouterConnecting, setOpenRouterConnecting] = useState<boolean>(false);
   const [openRouterFallbackUrl, setOpenRouterFallbackUrl] = useState<string | null>(null);
   const [openRouterNotice, setOpenRouterNotice] = useState<string | null>(null);
   const fallbackTimerRef = useRef<number | null>(null);
-
-  // Optional BYOK Vault (Groq / Google AI Studio only — strictly separate from OpenRouter PKCE)
-  const [showByokModal, setShowByokModal] = useState<boolean>(false);
-  const [byokVault, setByokVault] = useState<OptionalByokVault>(() => loadOptionalByokVault());
 
   // Live HTML/React artifact preview drawer
   const [artifactPreview, setArtifactPreview] = useState<{ code: string; lang: string } | null>(null);
@@ -560,17 +554,11 @@ export function EndlockChatWorkspace({
     const controller = new AbortController();
     abortRef.current = controller;
 
-    // Select active Authorization Bearer header (OpenRouter PKCE first, optional BYOK secondary)
+    // Attach OpenRouter PKCE OAuth Bearer token when signed in (no manual keys)
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     const openRouterToken = getOpenRouterSessionKey();
     if (openRouterToken) {
       headers.Authorization = 'Bearer ' + openRouterToken;
-    } else if (byokVault.provider === 'groq' && byokVault.groqKey.trim()) {
-      headers.Authorization = 'Bearer ' + byokVault.groqKey.trim();
-      headers['X-Byok-Provider'] = 'groq';
-    } else if (byokVault.provider === 'google' && byokVault.googleKey.trim()) {
-      headers.Authorization = 'Bearer ' + byokVault.googleKey.trim();
-      headers['X-Byok-Provider'] = 'google';
     }
 
     const patchAssistant = (patch: Partial<NexusUiMessage> | ((m: NexusUiMessage) => NexusUiMessage)) => {
@@ -602,6 +590,12 @@ export function EndlockChatWorkspace({
       });
 
       if (!response.ok || !response.body) {
+        const errBody = await response.text().catch(() => '');
+        if (isOpenRouterRateLimitSignal(response.status, errBody)) {
+          const resetMsg = formatOpenRouterResetCountdown();
+          setStatusLabel(resetMsg);
+          throw new Error(resetMsg);
+        }
         throw new Error(`HTTP ${response.status}`);
       }
 
@@ -826,19 +820,6 @@ export function EndlockChatWorkspace({
                 </div>
               );
             })}
-          </div>
-
-          <div className={`border-t p-3 text-[11px] ${isDark ? 'border-slate-800' : 'border-[#E2E8F0]'}`}>
-            <button
-              type="button"
-              onClick={() => setShowByokModal(true)}
-              className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 font-semibold transition hover:border-[#7C3AED]/50 ${bgMuted}`}
-            >
-              <span>Optional BYOK Vault</span>
-              <span className="text-[10px] text-[#7C3AED]">
-                {byokVault.provider !== 'none' ? byokVault.provider.toUpperCase() : 'Groq / Google'}
-              </span>
-            </button>
           </div>
         </aside>
       )}
@@ -1410,89 +1391,6 @@ export function EndlockChatWorkspace({
         </div>
       )}
 
-      {/* Optional BYOK Vault Modal (Groq / Google AI Studio only — OpenRouter uses 1-click PKCE) */}
-      {showByokModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-          <div className={`w-full max-w-md space-y-4 rounded-2xl border p-5 shadow-2xl ${bgPanel}`}>
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-extrabold">Optional BYOK Vault (Groq / Google)</h3>
-              <button
-                type="button"
-                onClick={() => setShowByokModal(false)}
-                className={`rounded-full border p-1 ${bgMuted}`}
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <p className={`text-xs leading-relaxed ${textMuted}`}>
-              Completely optional and saved only in your browser. OpenRouter uses 1-click OAuth above—no key needed here.
-            </p>
-            <div className="space-y-3 text-xs">
-              <label className="block space-y-1">
-                <span className="font-semibold">Active BYOK Provider</span>
-                <select
-                  value={byokVault.provider}
-                  onChange={(e) =>
-                    setByokVault((v) => ({
-                      ...v,
-                      provider: e.target.value as OptionalByokVault['provider'],
-                    }))
-                  }
-                  className={`w-full rounded-xl border px-3 py-2 outline-none ${bgMuted}`}
-                >
-                  <option value="none">None (Use OpenRouter PKCE / Guest Mode)</option>
-                  <option value="groq">Groq (Llama 3.3 70B)</option>
-                  <option value="google">Google AI Studio (Gemini 2.0 Flash)</option>
-                </select>
-              </label>
-              <label className="block space-y-1">
-                <span className="font-semibold">Groq Token (Optional)</span>
-                <input
-                  type="password"
-                  value={byokVault.groqKey}
-                  onChange={(e) => setByokVault((v) => ({ ...v, groqKey: e.target.value }))}
-                  placeholder="gsk_..."
-                  autoComplete="off"
-                  className={`w-full rounded-xl border px-3 py-2 outline-none ${bgMuted}`}
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="font-semibold">Google AI Studio Token (Optional)</span>
-                <input
-                  type="password"
-                  value={byokVault.googleKey}
-                  onChange={(e) => setByokVault((v) => ({ ...v, googleKey: e.target.value }))}
-                  placeholder="AIza..."
-                  autoComplete="off"
-                  className={`w-full rounded-xl border px-3 py-2 outline-none ${bgMuted}`}
-                />
-              </label>
-            </div>
-            <div className="flex items-center justify-between pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  clearOptionalByokVault();
-                  setByokVault({ provider: 'none', groqKey: '', googleKey: '' });
-                }}
-                className="text-xs font-semibold text-rose-500 hover:underline"
-              >
-                Clear Vault
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  saveOptionalByokVault(byokVault);
-                  setShowByokModal(false);
-                }}
-                className="rounded-full bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-5 py-2 text-xs font-semibold text-white"
-              >
-                Save Vault
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

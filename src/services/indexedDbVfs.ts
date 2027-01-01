@@ -9,8 +9,13 @@
 import type { StudioVfsMap } from './inBrowserCompiler';
 
 export const ENDLOCK_VFS_DB_NAME = 'endlock-vfs-db';
-export const ENDLOCK_VFS_DB_VERSION = 1;
+export const ENDLOCK_VFS_DB_VERSION = 3;
 export const ENDLOCK_VFS_STORE_NAME = 'files';
+export const ENDLOCK_ASSETS_STORE_NAME = 'binary_assets';
+export const ENDLOCK_SESSION_STORE_NAME = 'session_state';
+export const ENDLOCK_SESSION_KEY = 'active_workspace';
+export const ENDLOCK_SESSION_STORAGE_KEY = 'endlock_active_session_v1';
+const ENDLOCK_ASSET_CACHE_NAME = 'endlock-virtual-cloud-20tb-v1';
 
 export interface IndexedDbVfsRecord {
   projectId: string;
@@ -19,7 +24,19 @@ export interface IndexedDbVfsRecord {
   updatedAt: number;
 }
 
+export interface StoredBinaryAsset {
+  projectId: string;
+  assetPath: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  data: ArrayBuffer;
+  updatedAt: number;
+}
+
 const memoryFallbackProjects = new Map<string, Map<string, IndexedDbVfsRecord>>();
+const memoryFallbackAssets = new Map<string, Map<string, StoredBinaryAsset>>();
+const assetBlobUrlCache = new Map<string, string>();
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
 function sanitizeProjectId(raw: string): string {
@@ -33,6 +50,16 @@ function getMemoryProjectMap(projectId: string): Map<string, IndexedDbVfsRecord>
   if (!map) {
     map = new Map<string, IndexedDbVfsRecord>();
     memoryFallbackProjects.set(id, map);
+  }
+  return map;
+}
+
+function getMemoryAssetMap(projectId: string): Map<string, StoredBinaryAsset> {
+  const id = sanitizeProjectId(projectId);
+  let map = memoryFallbackAssets.get(id);
+  if (!map) {
+    map = new Map<string, StoredBinaryAsset>();
+    memoryFallbackAssets.set(id, map);
   }
   return map;
 }
@@ -55,6 +82,17 @@ function openVfsDatabase(): Promise<IDBDatabase | null> {
             keyPath: ['projectId', 'filePath'],
           });
           store.createIndex('by_project', 'projectId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(ENDLOCK_ASSETS_STORE_NAME)) {
+          const assetStore = db.createObjectStore(ENDLOCK_ASSETS_STORE_NAME, {
+            keyPath: ['projectId', 'assetPath'],
+          });
+          assetStore.createIndex('by_project', 'projectId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(ENDLOCK_SESSION_STORE_NAME)) {
+          db.createObjectStore(ENDLOCK_SESSION_STORE_NAME, {
+            keyPath: 'sessionKey',
+          });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -253,3 +291,581 @@ export async function migrateLegacyVfsIfNeeded(
   }
   return { migrated: false, files: {} };
 }
+
+function buildAssetCacheRequestUrl(projectId: string, assetPath: string): string {
+  const id = sanitizeProjectId(projectId);
+  const cleanPath = String(assetPath || '').replace(/^\/+/, '');
+  return `https://endlock.local/__asset__/${encodeURIComponent(id)}/${cleanPath}`;
+}
+
+async function mirrorAssetsToVirtualCloudCache(
+  projectId: string,
+  assets: StoredBinaryAsset[]
+): Promise<void> {
+  if (typeof caches === 'undefined' || assets.length === 0) return;
+  try {
+    const totalBytes = assets.reduce((sum, a) => sum + (a.size || 0), 0);
+    if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+      const est = await navigator.storage.estimate();
+      const free = Math.max(0, Number(est.quota || 0) - Number(est.usage || 0));
+      if (free <= 0 || totalBytes > free * 0.15) return;
+    }
+    const cache = await caches.open(ENDLOCK_ASSET_CACHE_NAME);
+    for (const asset of assets) {
+      const url = buildAssetCacheRequestUrl(projectId, asset.assetPath);
+      const res = new Response(asset.data.slice(0), {
+        status: 200,
+        headers: {
+          'Content-Type': asset.mimeType || 'application/octet-stream',
+          'Content-Length': String(asset.size || asset.data.byteLength),
+          'X-Endlock-Bytes': String(asset.size || asset.data.byteLength),
+          'X-Endlock-Asset-Path': asset.assetPath,
+        },
+      });
+      await cache.put(url, res);
+    }
+  } catch {
+    // Non-fatal if CacheStorage quota is tight or unavailable
+  }
+}
+
+export async function saveProjectAssets(
+  projectId: string,
+  assets: Array<Omit<StoredBinaryAsset, 'projectId' | 'updatedAt'> & { updatedAt?: number }>,
+  options: { replaceExisting?: boolean } = {}
+): Promise<void> {
+  const id = sanitizeProjectId(projectId);
+  const now = Date.now();
+  const normalized: StoredBinaryAsset[] = [];
+
+  const mem = getMemoryAssetMap(id);
+  if (options.replaceExisting) {
+    mem.clear();
+  }
+
+  for (const raw of assets) {
+    const cleanPath = String(raw.assetPath || '').replace(/^\/+/, '').trim();
+    if (!cleanPath) continue;
+    const rec: StoredBinaryAsset = {
+      projectId: id,
+      assetPath: cleanPath,
+      fileName: raw.fileName || cleanPath.split('/').pop() || 'asset.bin',
+      mimeType: raw.mimeType || 'application/octet-stream',
+      size: Number(raw.size || raw.data.byteLength || 0),
+      data: raw.data,
+      updatedAt: raw.updatedAt || now,
+    };
+    mem.set(cleanPath, rec);
+    normalized.push(rec);
+  }
+
+  const db = await openVfsDatabase();
+  if (db && db.objectStoreNames.contains(ENDLOCK_ASSETS_STORE_NAME)) {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(ENDLOCK_ASSETS_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(ENDLOCK_ASSETS_STORE_NAME);
+        if (options.replaceExisting) {
+          const keyReq = store.index('by_project').getAllKeys(IDBKeyRange.only(id));
+          keyReq.onsuccess = () => {
+            for (const k of keyReq.result || []) {
+              store.delete(k);
+            }
+            for (const rec of normalized) {
+              store.put(rec);
+            }
+          };
+        } else {
+          for (const rec of normalized) {
+            store.put(rec);
+          }
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  void mirrorAssetsToVirtualCloudCache(id, normalized);
+}
+
+export async function saveProjectAsset(
+  projectId: string,
+  asset: Omit<StoredBinaryAsset, 'projectId' | 'updatedAt'>
+): Promise<void> {
+  await saveProjectAssets(projectId, [asset], { replaceExisting: false });
+}
+
+export async function loadProjectAssets(projectId: string): Promise<StoredBinaryAsset[]> {
+  const id = sanitizeProjectId(projectId);
+  const db = await openVfsDatabase();
+
+  if (db && db.objectStoreNames.contains(ENDLOCK_ASSETS_STORE_NAME)) {
+    const records = await new Promise<StoredBinaryAsset[]>((resolve) => {
+      try {
+        const tx = db.transaction(ENDLOCK_ASSETS_STORE_NAME, 'readonly');
+        const index = tx.objectStore(ENDLOCK_ASSETS_STORE_NAME).index('by_project');
+        const req = index.getAll(IDBKeyRange.only(id));
+        req.onsuccess = () => resolve((req.result as StoredBinaryAsset[]) || []);
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+
+    if (records.length > 0) {
+      const mem = getMemoryAssetMap(id);
+      mem.clear();
+      for (const rec of records) {
+        mem.set(rec.assetPath, rec);
+      }
+      return records.sort((a, b) => a.assetPath.localeCompare(b.assetPath));
+    }
+  }
+
+  const mem = memoryFallbackAssets.get(id);
+  if (!mem || mem.size === 0) return [];
+  return Array.from(mem.values()).sort((a, b) => a.assetPath.localeCompare(b.assetPath));
+}
+
+export async function deleteProjectAssets(projectId: string): Promise<void> {
+  const id = sanitizeProjectId(projectId);
+  memoryFallbackAssets.delete(id);
+
+  const db = await openVfsDatabase();
+  if (!db || !db.objectStoreNames.contains(ENDLOCK_ASSETS_STORE_NAME)) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(ENDLOCK_ASSETS_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(ENDLOCK_ASSETS_STORE_NAME);
+      const req = store.index('by_project').getAllKeys(IDBKeyRange.only(id));
+      req.onsuccess = () => {
+        for (const k of req.result || []) {
+          store.delete(k);
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export function arrayBufferToDataUri(buffer: ArrayBuffer, mimeType: string): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode.apply(null, Array.from(slice));
+  }
+  const base64 =
+    typeof btoa === 'function'
+      ? btoa(binary)
+      : Buffer.from(bytes).toString('base64');
+  return `data:${mimeType || 'application/octet-stream'};base64,${base64}`;
+}
+
+export function buildAssetPreviewUrlMapFromList(assets: StoredBinaryAsset[]): Record<string, string> {
+  const urlMap: Record<string, string> = {};
+  const MAX_INLINE_DATA_URI_BYTES = 12 * 1024 * 1024;
+
+  for (const asset of assets) {
+    let resolvedUrl = '';
+    const cacheKey = `${asset.projectId}:${asset.assetPath}:${asset.updatedAt}:${asset.size}`;
+    if (asset.size <= MAX_INLINE_DATA_URI_BYTES) {
+      resolvedUrl = arrayBufferToDataUri(asset.data, asset.mimeType);
+    } else if (typeof URL !== 'undefined' && typeof Blob !== 'undefined') {
+      const existing = assetBlobUrlCache.get(cacheKey);
+      if (existing) {
+        resolvedUrl = existing;
+      } else {
+        const blobUrl = URL.createObjectURL(
+          new Blob([asset.data], { type: asset.mimeType || 'application/octet-stream' })
+        );
+        assetBlobUrlCache.set(cacheKey, blobUrl);
+        resolvedUrl = blobUrl;
+      }
+    }
+
+    if (!resolvedUrl) continue;
+
+    const clean = asset.assetPath.replace(/^\/+/, '');
+    const strippedPublic = clean.replace(/^public\//, '');
+    const strippedAssets = strippedPublic.replace(/^assets\//, '');
+    const candidates = [
+      clean,
+      `/${clean}`,
+      strippedPublic,
+      `/${strippedPublic}`,
+      `./${strippedPublic}`,
+      `assets/${strippedAssets}`,
+      `/assets/${strippedAssets}`,
+      `./assets/${strippedAssets}`,
+    ];
+    for (const cand of candidates) {
+      if (cand && !urlMap[cand]) {
+        urlMap[cand] = resolvedUrl;
+      }
+    }
+    if (asset.fileName && !urlMap[asset.fileName]) {
+      urlMap[asset.fileName] = resolvedUrl;
+      urlMap[`/${asset.fileName}`] = resolvedUrl;
+      urlMap[`./${asset.fileName}`] = resolvedUrl;
+    }
+  }
+
+  return urlMap;
+}
+
+export async function getProjectAssetPreviewUrlMap(
+  projectId: string
+): Promise<Record<string, string>> {
+  const assets = await loadProjectAssets(projectId);
+  return buildAssetPreviewUrlMapFromList(assets);
+}
+
+export interface PersistedStudioSessionSnapshot {
+  version: 1;
+  savedAt: number;
+  lang: string;
+  themeId: string;
+  viewMode: string;
+  voiceMode: string;
+  composerMode: 'instant' | 'architect';
+  activePrompt: string;
+  promptInput: string;
+  hasBuiltPreview: boolean;
+  activeFilePath: string;
+  previewHtml: string;
+  tokensRemaining: number;
+  graph: Record<string, unknown> | null;
+  files: StudioVfsMap;
+  messages: Array<Record<string, unknown>>;
+  architectHistory: Array<Record<string, unknown>>;
+  savedApps: Array<Record<string, unknown>>;
+  autonomousStage: string | null;
+  autonomousRunTitle: string | null;
+  autonomousQaSummary: string | null;
+  controlMode: 'plan-together' | 'full-privilege' | null;
+  activePlan: Record<string, unknown> | null;
+  handoffChecklist: Array<Record<string, unknown>>;
+}
+
+let memorySessionSnapshot: PersistedStudioSessionSnapshot | null = null;
+
+function writeCompactSessionFallback(snapshot: PersistedStudioSessionSnapshot): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    // Strip large generated preview HTML from localStorage mirror only if payload is oversized
+    const compact: PersistedStudioSessionSnapshot = {
+      ...snapshot,
+      messages: snapshot.messages.slice(-80),
+      architectHistory: snapshot.architectHistory.slice(-80),
+      previewHtml: snapshot.previewHtml.length <= 120_000 ? snapshot.previewHtml : '',
+    };
+    let serialized = JSON.stringify(compact);
+    if (serialized.length > 2_000_000) {
+      const lighter: PersistedStudioSessionSnapshot = {
+        ...compact,
+        previewHtml: '',
+        files: {},
+      };
+      serialized = JSON.stringify(lighter);
+    }
+    localStorage.setItem(ENDLOCK_SESSION_STORAGE_KEY, serialized);
+  } catch {
+    // ignore storage quota errors; IndexedDB holds the full snapshot
+  }
+}
+
+function readLocalStorageSessionFallback(): PersistedStudioSessionSnapshot | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(ENDLOCK_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistedStudioSessionSnapshot;
+    if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSessionSnapshot(
+  snapshot: PersistedStudioSessionSnapshot
+): Promise<void> {
+  const stamped: PersistedStudioSessionSnapshot = {
+    ...snapshot,
+    version: 1,
+    savedAt: Date.now(),
+  };
+  memorySessionSnapshot = stamped;
+  writeCompactSessionFallback(stamped);
+
+  const db = await openVfsDatabase();
+  if (!db || !db.objectStoreNames.contains(ENDLOCK_SESSION_STORE_NAME)) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(ENDLOCK_SESSION_STORE_NAME, 'readwrite');
+      tx.objectStore(ENDLOCK_SESSION_STORE_NAME).put({
+        sessionKey: ENDLOCK_SESSION_KEY,
+        payload: stamped,
+        updatedAt: stamped.savedAt,
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function loadSessionSnapshot(): Promise<PersistedStudioSessionSnapshot | null> {
+  const db = await openVfsDatabase();
+  if (db && db.objectStoreNames.contains(ENDLOCK_SESSION_STORE_NAME)) {
+    const record = await new Promise<{ payload?: PersistedStudioSessionSnapshot } | null>((resolve) => {
+      try {
+        const tx = db.transaction(ENDLOCK_SESSION_STORE_NAME, 'readonly');
+        const req = tx.objectStore(ENDLOCK_SESSION_STORE_NAME).get(ENDLOCK_SESSION_KEY);
+        req.onsuccess = () => resolve((req.result as { payload?: PersistedStudioSessionSnapshot }) || null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (record?.payload && record.payload.version === 1) {
+      memorySessionSnapshot = record.payload;
+      return record.payload;
+    }
+  }
+
+  if (memorySessionSnapshot) return memorySessionSnapshot;
+  const fallback = readLocalStorageSessionFallback();
+  if (fallback) {
+    memorySessionSnapshot = fallback;
+    return fallback;
+  }
+  return null;
+}
+
+export async function clearSessionSnapshot(): Promise<void> {
+  memorySessionSnapshot = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(ENDLOCK_SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  const db = await openVfsDatabase();
+  if (!db || !db.objectStoreNames.contains(ENDLOCK_SESSION_STORE_NAME)) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(ENDLOCK_SESSION_STORE_NAME, 'readwrite');
+      tx.objectStore(ENDLOCK_SESSION_STORE_NAME).delete(ENDLOCK_SESSION_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export interface StoredProjectSummary {
+  projectId: string;
+  name: string;
+  prompt: string;
+  updatedAt: number;
+  fileCount: number;
+  hasBuiltPreview: boolean;
+  lang: string;
+  isActiveSession?: boolean;
+}
+
+export async function listSavedProjectSummaries(): Promise<StoredProjectSummary[]> {
+  const byId = new Map<string, StoredProjectSummary>();
+
+  // 1) Active session snapshot (highest fidelity)
+  try {
+    const active = await loadSessionSnapshot();
+    if (active && active.version === 1) {
+      const graphObj = active.graph as { blueprintId?: string; brandEn?: string; brandAr?: string; prompt?: string } | null;
+      const projId = sanitizeProjectId(graphObj?.blueprintId || 'active-workspace');
+      const fileCount = active.files ? Object.keys(active.files).length : 0;
+      const hasWork =
+        active.hasBuiltPreview ||
+        active.messages.length > 0 ||
+        active.architectHistory.length > 0 ||
+        Boolean(active.activePrompt);
+      if (hasWork && (fileCount > 0 || active.activePrompt)) {
+        const displayName =
+          (active.lang === 'ar' || active.lang === 'ur' ? graphObj?.brandAr : graphObj?.brandEn) ||
+          graphObj?.brandEn ||
+          active.activePrompt.slice(0, 48) ||
+          'Active Studio Project';
+        byId.set(projId, {
+          projectId: projId,
+          name: displayName,
+          prompt: active.activePrompt || graphObj?.prompt || '',
+          updatedAt: active.savedAt || Date.now(),
+          fileCount,
+          hasBuiltPreview: Boolean(active.hasBuiltPreview),
+          lang: active.lang || 'en',
+          isActiveSession: true,
+        });
+      }
+    }
+  } catch {
+    // ignore active session read errors
+  }
+
+  // 2) Saved apps stored in localStorage account profile (if present)
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const rawAccount = localStorage.getItem('endlock_studio_account_v1');
+      if (rawAccount) {
+        const parsed = JSON.parse(rawAccount) as {
+          accountId?: string;
+        };
+        const rawMap = localStorage.getItem('endlock_local_accounts_map_v1');
+        if (parsed?.accountId && rawMap) {
+          const map = JSON.parse(rawMap) as Record<
+            string,
+            {
+              snapshot?: {
+                savedApps?: Array<{
+                  id?: string;
+                  name?: string;
+                  prompt?: string;
+                  updatedAt?: number;
+                  graph?: { blueprintId?: string; lang?: string };
+                }>;
+                files?: Record<string, string>;
+              };
+            }
+          >;
+          const savedList = map[parsed.accountId]?.snapshot?.savedApps;
+          if (Array.isArray(savedList)) {
+            for (const app of savedList) {
+              const id = sanitizeProjectId(app?.graph?.blueprintId || app?.id || app?.name || 'saved-app');
+              if (!id || byId.has(id)) continue;
+              byId.set(id, {
+                projectId: id,
+                name: app?.name || 'Saved Project',
+                prompt: app?.prompt || '',
+                updatedAt: typeof app?.updatedAt === 'number' ? app.updatedAt : Date.now(),
+                fileCount: 0,
+                hasBuiltPreview: true,
+                lang: app?.graph?.lang || 'en',
+              });
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore localStorage read errors
+  }
+
+  // 3) All isolated per-project VFS records in IndexedDB (plus in-memory fallback)
+  const counts = new Map<string, { fileCount: number; updatedAt: number }>();
+  for (const [projId, recMap] of memoryFallbackProjects.entries()) {
+    let latest = 0;
+    for (const r of recMap.values()) {
+      if (r.updatedAt > latest) latest = r.updatedAt;
+    }
+    counts.set(projId, { fileCount: recMap.size, updatedAt: latest });
+  }
+
+  for (const [projId, recMap] of memoryFallbackAssets.entries()) {
+    const prev = counts.get(projId) || { fileCount: 0, updatedAt: 0 };
+    let latest = prev.updatedAt;
+    for (const r of recMap.values()) {
+      if (r.updatedAt > latest) latest = r.updatedAt;
+    }
+    counts.set(projId, {
+      fileCount: prev.fileCount + recMap.size,
+      updatedAt: latest,
+    });
+  }
+
+  const db = await openVfsDatabase();
+  if (db && db.objectStoreNames.contains(ENDLOCK_VFS_STORE_NAME)) {
+    const allRecords = await new Promise<IndexedDbVfsRecord[]>((resolve) => {
+      try {
+        const tx = db.transaction(ENDLOCK_VFS_STORE_NAME, 'readonly');
+        const req = tx.objectStore(ENDLOCK_VFS_STORE_NAME).getAll();
+        req.onsuccess = () => resolve((req.result as IndexedDbVfsRecord[]) || []);
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+    for (const rec of allRecords) {
+      const prev = counts.get(rec.projectId) || { fileCount: 0, updatedAt: 0 };
+      counts.set(rec.projectId, {
+        fileCount: prev.fileCount + 1,
+        updatedAt: Math.max(prev.updatedAt, rec.updatedAt || 0),
+      });
+    }
+  }
+
+  if (db && db.objectStoreNames.contains(ENDLOCK_ASSETS_STORE_NAME)) {
+    const allAssets = await new Promise<StoredBinaryAsset[]>((resolve) => {
+      try {
+        const tx = db.transaction(ENDLOCK_ASSETS_STORE_NAME, 'readonly');
+        const req = tx.objectStore(ENDLOCK_ASSETS_STORE_NAME).getAll();
+        req.onsuccess = () => resolve((req.result as StoredBinaryAsset[]) || []);
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+    for (const asset of allAssets) {
+      const prev = counts.get(asset.projectId) || { fileCount: 0, updatedAt: 0 };
+      counts.set(asset.projectId, {
+        fileCount: prev.fileCount + 1,
+        updatedAt: Math.max(prev.updatedAt, asset.updatedAt || 0),
+      });
+    }
+  }
+
+  for (const [projId, meta] of counts.entries()) {
+    if (meta.fileCount <= 0) continue;
+    const existing = byId.get(projId);
+    if (existing) {
+      existing.fileCount = Math.max(existing.fileCount, meta.fileCount);
+      existing.updatedAt = Math.max(existing.updatedAt, meta.updatedAt);
+    } else {
+      const readableName = projId
+        .replace(/^imp[_-]+/i, '')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+      byId.set(projId, {
+        projectId: projId,
+        name: readableName || 'Imported Project',
+        prompt: '',
+        updatedAt: meta.updatedAt || Date.now(),
+        fileCount: meta.fileCount,
+        hasBuiltPreview: true,
+        lang: 'en',
+      });
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+

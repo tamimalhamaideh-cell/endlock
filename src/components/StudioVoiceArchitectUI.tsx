@@ -6,12 +6,14 @@ import {
   Mic,
   MicOff,
   Sparkles,
+  Square,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import type { StudioLangCode } from '@/services/i18nEngine';
 import {
   getMicStatusLabels,
+  getStopTalkingLabel,
   getVoiceLocalePack,
   type BuildTimelineStageId,
   type PromptRationaleItem,
@@ -184,22 +186,27 @@ export const VoiceModeSwitcherBar: React.FC<VoiceModeSwitcherBarProps> = ({
         <span className="hidden sm:inline">{pack.muteLabel}</span>
       </button>
 
-      {voiceMode !== 'mute' && (
+      {(isSpeaking || micHearEnabled) && (
         <button
           type="button"
-          onClick={isSpeaking ? onStopSpeaking : undefined}
-          title={isSpeaking ? pack.stopLabel : activeVoiceName || pack.voiceReadyLabel}
-          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 font-semibold transition ${
-            isSpeaking
-              ? 'border border-[#7C3AED]/30 bg-white text-[#6D28D9] shadow-sm cursor-pointer hover:bg-violet-50'
-              : 'bg-white/70 text-[#2563EB] cursor-default'
+          onClick={onStopSpeaking}
+          title={getStopTalkingLabel(lang)}
+          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-400 bg-rose-600 px-2.5 py-1 font-extrabold text-white shadow-sm transition hover:bg-rose-700 ${
+            phoneMode ? 'min-h-[36px] px-3' : ''
           }`}
         >
-          <SoundwaveEqualizer active={isSpeaking} compact />
-          <span className="hidden md:inline">
-            {isSpeaking ? pack.speakingLabel : pack.voiceReadyLabel}
-          </span>
+          <Square size={10} className="fill-white" />
+          <span>{getStopTalkingLabel(lang)}</span>
         </button>
+      )}
+      {!isSpeaking && !micHearEnabled && voiceMode !== 'mute' && (
+        <span
+          title={activeVoiceName || pack.voiceReadyLabel}
+          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-white/70 px-2 py-1 font-semibold text-[#2563EB]"
+        >
+          <SoundwaveEqualizer active={false} compact />
+          <span className="hidden md:inline">{pack.voiceReadyLabel}</span>
+        </span>
       )}
     </div>
   );
@@ -210,6 +217,7 @@ export interface LiveHearingTranscriptBarProps {
   interimText: string;
   pausedForSpeech: boolean;
   onMute: () => void;
+  onStopTalking?: () => void;
 }
 
 export const LiveHearingTranscriptBar: React.FC<LiveHearingTranscriptBarProps> = ({
@@ -217,11 +225,13 @@ export const LiveHearingTranscriptBar: React.FC<LiveHearingTranscriptBarProps> =
   interimText,
   pausedForSpeech,
   onMute,
+  onStopTalking,
 }) => {
   const labels = getMicStatusLabels(lang);
+  const stopLabel = getStopTalkingLabel(lang);
   return (
     <div
-      className={`mx-3 mb-2 flex items-center gap-2.5 rounded-xl border px-3 py-2 text-start text-[11.5px] transition ${
+      className={`mx-3 mb-2 flex items-center gap-2 rounded-xl border px-3 py-2 text-start text-[11.5px] transition ${
         pausedForSpeech
           ? 'border-[#2563EB]/25 bg-blue-50/70 text-[#1D4ED8]'
           : 'border-emerald-300 bg-emerald-50/90 text-emerald-950 shadow-[0_2px_10px_rgba(16,185,129,0.12)]'
@@ -238,8 +248,20 @@ export const LiveHearingTranscriptBar: React.FC<LiveHearingTranscriptBarProps> =
       <span className="min-w-0 flex-1 truncate font-medium">
         {pausedForSpeech
           ? labels.pausedSpeaking
-          : interimText || labels.livePlaceholder}
+          : interimText
+            ? `🎙️ ${labels.hearingYou}: ${interimText}`
+            : labels.livePlaceholder}
       </span>
+      {onStopTalking && (
+        <button
+          type="button"
+          onClick={onStopTalking}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-sm hover:bg-rose-700"
+        >
+          <Square size={9} className="fill-white" />
+          <span>{stopLabel}</span>
+        </button>
+      )}
       <button
         type="button"
         onClick={onMute}

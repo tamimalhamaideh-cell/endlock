@@ -1,45 +1,60 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Award,
+  Bot,
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
   Cloud,
   Code2,
+  Copy,
   Cpu,
   Dices,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
+  FileBox,
   FileCode2,
   FlaskConical,
+  FolderUp,
   GitBranch,
   Globe,
   Hash,
+  Home,
+  Image as ImageIcon,
   Layers,
   Loader2,
   Lock,
+  Maximize2,
   MessageSquare,
   Mic,
   MicOff,
   Monitor,
   MousePointerClick,
+  Package,
   Palette,
   Play,
   Redo2,
   RotateCcw,
   Send,
+  Settings,
   Share2,
   ShieldCheck,
   Shuffle,
   Smartphone,
   Sparkles,
+  Square,
   Tablet,
   Terminal,
   Undo2,
   Unlock,
   Unplug,
+  Upload,
   Users,
   Volume2,
   X,
@@ -75,6 +90,7 @@ import {
 import {
   OPENROUTER_AUTH_CHANGE_EVENT,
   OPENROUTER_AUTH_ERROR_EVENT,
+  OPENROUTER_QUOTA_EXHAUSTED_EVENT,
   OPENROUTER_FREE_MODELS,
   clearLastOpenRouterError,
   disconnectOpenRouter,
@@ -92,7 +108,6 @@ import {
 import {
   buildStudioVfsFiles,
   compileVfsToSrcDoc,
-  exportStudioVfsZip,
   registerEndlockPreviewServiceWorker,
   registerEsmImportPackages,
   upsertPackageJsonDeps,
@@ -101,9 +116,26 @@ import {
   type StudioViewMode,
 } from '@/services/inBrowserCompiler';
 import {
+  buildAssetPreviewUrlMapFromList,
+  clearSessionSnapshot,
+  loadProjectAssets,
+  loadProjectVfs,
+  loadSessionSnapshot,
   migrateLegacyVfsIfNeeded,
   saveProjectVfs,
+  saveSessionSnapshot,
+  type PersistedStudioSessionSnapshot,
+  type StoredBinaryAsset,
 } from '@/services/indexedDbVfs';
+import {
+  extractDroppedEntries,
+  importUniversalFiles,
+  type UniversalInputEntry,
+} from '@/services/universalFileImporter';
+import {
+  exportAppInFormat,
+  type AppExportFormat,
+} from '@/services/appExportDownloads';
 import {
   applySurgicalPatches,
   buildDeterministicErrorRepairPatch,
@@ -157,8 +189,11 @@ import {
   type BuildSummaryData,
 } from './StudioBuildFeed';
 import {
+  getStopTalkingLabel,
   getVoiceLocalePack,
   getVoiceStateSnapshot,
+  isVoiceStopCommand,
+  requestMicrophonePermission,
   setVoiceMode,
   speakWithArchitectVoice,
   startContinuousMicHearing,
@@ -178,9 +213,27 @@ import {
   VoiceModeSwitcherBar,
 } from './StudioVoiceArchitectUI';
 import {
+  buildAutonomousExecutionPrompt,
+  buildCoFounderPlan,
+  getAutonomousLabels,
+  inventRandomCommercialIdea,
+  localizeIdea,
+  type AutonomousBuildPlan,
+  type AutonomousControlMode,
+  type AutonomousStageId,
+  type UserActionChecklistItem,
+} from '@/services/autonomousBuildOrchestrator';
+import {
+  AutonomousExecutionProgressCard,
+  CoFounderPlanCard,
+  ControlModeSelectorModal,
+  UserActionHandoffCard,
+} from './AutonomousCoFounderUI';
+import {
+  INITIAL_FREE_TOKENS,
   LOW_TOKEN_PROMPT_THRESHOLD,
-  PHONE_BUILD_TOKEN_COST,
   REWARDED_AD_TOKEN_BONUS,
+  calculatePromptTokenCost,
   getAccountLocaleLabels,
   getOrCreateAccountForEmail,
   getOrCreateAccountForOpenRouter,
@@ -209,10 +262,20 @@ import {
   type GitHubLinkedRepoState,
   type GitHubUserProfile,
 } from '@/services/githubSync';
-import { getCloudLocaleLabels } from '@/services/endlockCloudEngine';
+import {
+  getCloudLocaleLabels,
+  loadCloudProjectConfig,
+  persistCloudProjectConfig,
+  publishAppToCloud,
+  type CloudFrameworkPreset,
+} from '@/services/endlockCloudEngine';
 import { getTerminalLocaleLabels } from '@/services/sandboxRuntimeEngine';
 import { EndlockCloudHub } from './EndlockCloudHub';
 import { SandboxTerminalDrawer } from './SandboxTerminalDrawer';
+import { StudioBadgesModal } from './StudioBadgesModal';
+import { StudioSettingsModal } from './StudioSettingsModal';
+import { getStudioPreferences } from '@/services/studioPreferences';
+import { unlockStudioBadge, useStudioBadges } from '@/services/studioBadgesEngine';
 
 type StudioTabMode = 'preview' | 'code' | 'graph';
 type ViewportSize = '1440px' | '768px' | '375px';
@@ -307,21 +370,41 @@ function renderBoldLines(text: string) {
   });
 }
 
+export interface LobbyAutoAction {
+  id: number;
+  kind: 'build' | 'random' | 'autonomous';
+  prompt?: string;
+}
+
 export interface EndlockStudioWorkspaceProps {
   initialHandoffPrompt?: string | null;
   onConsumeHandoff?: () => void;
+  initialAutoAction?: LobbyAutoAction | null;
+  onConsumeAutoAction?: () => void;
+  initialProjectIdToLoad?: string | null;
+  onConsumeProjectLoad?: () => void;
+  onNavigateHomeLobby?: () => void;
+  onOpenCloudTab?: () => void;
 }
 
 export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   initialHandoffPrompt,
   onConsumeHandoff,
+  initialAutoAction,
+  onConsumeAutoAction,
+  initialProjectIdToLoad,
+  onConsumeProjectLoad,
+  onNavigateHomeLobby,
+  onOpenCloudTab,
 }) => {
   const [lang, setLang] = useState<StudioLangCode>('en');
   const [themeId, setThemeId] = useState<ExecutiveThemeId>('royal_emerald_gold');
   const [viewMode, setViewMode] = useState<StudioViewMode>('customer');
-  const [viewport, setViewport] = useState<ViewportSize>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 768 ? '375px' : '1440px'
-  );
+  const [viewport, setViewport] = useState<ViewportSize>(() => {
+    const pref = getStudioPreferences().defaultViewport;
+    if (pref === 'phone') return '375px';
+    return typeof window !== 'undefined' && window.innerWidth < 768 ? '375px' : '1440px';
+  });
   const [activeTab, setActiveTab] = useState<StudioTabMode>('preview');
   const [activeFile, setActiveFile] = useState<StudioVfsPath>('src/App.tsx');
   const [promptInput, setPromptInput] = useState<string>('');
@@ -330,7 +413,16 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     'Aurora Specialty Roastery & QR Table Menu'
   );
   const [runtimeIframeError, setRuntimeIframeError] = useState<string | null>(null);
-  const [exportingZip, setExportingZip] = useState<boolean>(false);
+  const [downloadingFormat, setDownloadingFormat] = useState<AppExportFormat | null>(null);
+  const [showStudioDownloadMenu, setShowStudioDownloadMenu] = useState<boolean>(false);
+  const studioDownloadMenuRef = useRef<HTMLDivElement | null>(null);
+  const [importingFiles, setImportingFiles] = useState<boolean>(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState<boolean>(false);
+  const [projectBinaryAssets, setProjectBinaryAssets] = useState<StoredBinaryAsset[]>([]);
+  const [selectedBinaryAssetPath, setSelectedBinaryAssetPath] = useState<string | null>(null);
+  const studioDragDepthRef = useRef<number>(0);
+  const studioFilePickerRef = useRef<HTMLInputElement | null>(null);
+  const studioFolderPickerRef = useRef<HTMLInputElement | null>(null);
   const [showBlueprintsShelf, setShowBlueprintsShelf] = useState<boolean>(false);
 
   // Feature 5: One-Tap "Working on Phone" Touch Mode (auto-detect small screens)
@@ -385,6 +477,20 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const [lockedSections, setLockedSections] = useState<StudioSectionId[]>([]);
   const [showSeedModal, setShowSeedModal] = useState<boolean>(false);
 
+  // Autonomous AI Co-Founder & Full-Control App Builder
+  const autonomousLabels = useMemo(() => getAutonomousLabels(lang), [lang]);
+  const [pendingControlPlan, setPendingControlPlan] = useState<AutonomousBuildPlan | null>(null);
+  const [activePlanTogetherCard, setActivePlanTogetherCard] = useState<AutonomousBuildPlan | null>(null);
+  const [autonomousRun, setAutonomousRun] = useState<{
+    title: string;
+    stage: AutonomousStageId | 'done';
+    qaSummary: string | null;
+  } | null>(null);
+  const [handoffChecklist, setHandoffChecklist] = useState<UserActionChecklistItem[]>([]);
+  const [lastControlMode, setLastControlMode] = useState<AutonomousControlMode | null>(null);
+  const sessionHydratedRef = useRef<boolean>(false);
+  const latestSessionBuilderRef = useRef<() => PersistedStudioSessionSnapshot | null>(() => null);
+
   // Click-to-Edit Visual Inspector, GitHub Sync, Share URL & Standalone Share Mode
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
@@ -400,9 +506,17 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     return new URLSearchParams(window.location.search).get('cloud') === '1';
   });
   const cloudLabels = useMemo(() => getCloudLocaleLabels(lang), [lang]);
+  const [showMoveToCloudConfirm, setShowMoveToCloudConfirm] = useState<boolean>(false);
+  const [showStudioSettings, setShowStudioSettings] = useState<boolean>(false);
   const [showTerminalDrawer, setShowTerminalDrawer] = useState<boolean>(false);
   const terminalLabels = useMemo(() => getTerminalLocaleLabels(lang), [lang]);
   const [standaloneSharedMode, setStandaloneSharedMode] = useState<boolean>(false);
+  const [fullPagePreviewMode, setFullPagePreviewMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(new URLSearchParams(window.location.search).get('previewFull'));
+  });
+  const [showBadgesModal, setShowBadgesModal] = useState<boolean>(false);
+  const { unlockedCount: badgeUnlockedCount, totalCount: badgeTotalCount } = useStudioBadges();
   const [hasBuiltPreview, setHasBuiltPreview] = useState<boolean>(false);
 
   // Onboarding Gate, 5-Digit Cross-Device Account ID Sync & Rewarded Ad-Token Economy
@@ -411,6 +525,22 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   useEffect(() => {
     accountRef.current = account;
   }, [account]);
+  const [guestTokens, setGuestTokens] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem('endlock_guest_tokens_v1');
+      if (raw !== null) {
+        const parsed = Math.round(Number(raw));
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 9999) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return INITIAL_FREE_TOKENS;
+  });
+  const guestTokensRef = useRef<number>(guestTokens);
+  useEffect(() => {
+    guestTokensRef.current = guestTokens;
+  }, [guestTokens]);
   const [guestMode, setGuestMode] = useState<boolean>(
     () => !loadLocalAccount()?.accountId && isGuestModeActive()
   );
@@ -559,6 +689,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
 
   // Layer 1: Debounced persistence of active project VFS to IndexedDB
   useEffect(() => {
+    if (!sessionHydratedRef.current) return;
     const projectId = graph.blueprintId || 'endlock-project';
     if (Object.keys(vfs).length === 0) return;
     const timer = window.setTimeout(() => {
@@ -568,6 +699,104 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       window.clearTimeout(timer);
     };
   }, [graph.blueprintId, vfs]);
+
+  // Automatic Zero-Loss Session Resume: restore full workspace, chat, voice memory & files on load
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (typeof window !== 'undefined' && window.location.hash.startsWith('#endlock-app=')) {
+          sessionHydratedRef.current = true;
+          return;
+        }
+        const saved = await loadSessionSnapshot();
+        if (cancelled) return;
+        if (saved && saved.version === 1) {
+          const validLang = (STUDIO_LOCALE_META[saved.lang as StudioLangCode]
+            ? saved.lang
+            : 'en') as StudioLangCode;
+          setLang(validLang);
+          if (saved.themeId) setThemeId(saved.themeId as ExecutiveThemeId);
+          if (saved.viewMode === 'customer' || saved.viewMode === 'owner') {
+            setViewMode(saved.viewMode);
+          }
+          if (saved.voiceMode === 'male' || saved.voiceMode === 'female' || saved.voiceMode === 'mute') {
+            setVoiceMode(saved.voiceMode);
+          }
+          if (saved.composerMode === 'instant' || saved.composerMode === 'architect') {
+            setComposerMode(saved.composerMode);
+          }
+          if (typeof saved.activePrompt === 'string') setActivePrompt(saved.activePrompt);
+          if (typeof saved.promptInput === 'string') setPromptInput(saved.promptInput);
+          if (typeof saved.hasBuiltPreview === 'boolean') setHasBuiltPreview(saved.hasBuiltPreview);
+          if (saved.activeFilePath) setActiveFile(saved.activeFilePath as StudioVfsPath);
+          if (Array.isArray(saved.savedApps) && saved.savedApps.length > 0) {
+            setSavedApps(saved.savedApps as unknown as SavedStudioAppRecord[]);
+          }
+          if (Array.isArray(saved.messages) && saved.messages.length > 0) {
+            setFeed(saved.messages as unknown as FeedEntry[]);
+          }
+          if (Array.isArray(saved.architectHistory) && saved.architectHistory.length > 0) {
+            setArchitectHistory(saved.architectHistory as unknown as ArchitectTurn[]);
+          }
+          if (saved.graph && typeof saved.graph === 'object') {
+            const restoredGraph = saved.graph as unknown as AppBlueprintGraph;
+            graphRef.current = restoredGraph;
+            lastGoodGraphRef.current = restoredGraph;
+            setGraph(restoredGraph);
+          }
+          if (saved.files && Object.keys(saved.files).length > 0) {
+            vfsRef.current = saved.files;
+            lastGoodVfsRef.current = saved.files;
+            setVfs(saved.files);
+          }
+          if (!accountRef.current && typeof saved.tokensRemaining === 'number' && Number.isFinite(saved.tokensRemaining)) {
+            const safeTokens = Math.max(0, Math.round(saved.tokensRemaining));
+            guestTokensRef.current = safeTokens;
+            setGuestTokens(safeTokens);
+          }
+          if (saved.controlMode === 'plan-together' || saved.controlMode === 'full-privilege') {
+            setLastControlMode(saved.controlMode);
+          }
+          if (saved.activePlan && typeof saved.activePlan === 'object') {
+            setActivePlanTogetherCard(saved.activePlan as unknown as AutonomousBuildPlan);
+          }
+          if (saved.autonomousStage && saved.autonomousRunTitle) {
+            setAutonomousRun({
+              title: saved.autonomousRunTitle,
+              stage: saved.autonomousStage as AutonomousStageId | 'done',
+              qaSummary: saved.autonomousQaSummary || null,
+            });
+          }
+          if (Array.isArray(saved.handoffChecklist) && saved.handoffChecklist.length > 0) {
+            setHandoffChecklist(saved.handoffChecklist as unknown as UserActionChecklistItem[]);
+          }
+
+          const hasMeaningfulProgress =
+            (Array.isArray(saved.messages) && saved.messages.length > 0) ||
+            (Array.isArray(saved.architectHistory) && saved.architectHistory.length > 0) ||
+            Boolean(saved.hasBuiltPreview) ||
+            Boolean(saved.activePlan);
+          if (hasMeaningfulProgress) {
+            setShowOnboardingGate(false);
+            setOnboardingOptional(false);
+            setAiNoticeTone('info');
+            setAiNotice(getAutonomousLabels(validLang).sessionResumedNotice);
+          }
+        }
+      } catch {
+        // non-blocking recovery fallback
+      } finally {
+        if (!cancelled) {
+          sessionHydratedRef.current = true;
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     themeIdRef.current = themeId;
   }, [themeId]);
@@ -583,9 +812,14 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const layout = useMemo(() => getScriptLayoutStyle(lang), [lang]);
   const isArUi = lang === 'ar' || lang === 'ur';
 
+  const assetUrlMap = useMemo(
+    () => buildAssetPreviewUrlMapFromList(projectBinaryAssets),
+    [projectBinaryAssets]
+  );
+
   const compileResult = useMemo(
-    () => compileVfsToSrcDoc(vfs, lang, themeId),
-    [vfs, lang, themeId]
+    () => compileVfsToSrcDoc(vfs, lang, themeId, assetUrlMap),
+    [vfs, lang, themeId, assetUrlMap]
   );
 
   useEffect(() => {
@@ -593,6 +827,107 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       lastGoodVfsRef.current = vfs;
     }
   }, [compileResult.errorMessage, compileResult.usedRollback, vfs]);
+
+  // Keep latest session builder ref updated for instant save on tab close / visibility change
+  useEffect(() => {
+    latestSessionBuilderRef.current = () => ({
+      version: 1,
+      savedAt: Date.now(),
+      lang,
+      themeId,
+      viewMode,
+      voiceMode: voiceState.mode,
+      composerMode,
+      activePrompt,
+      promptInput,
+      hasBuiltPreview,
+      activeFilePath: activeFile,
+      previewHtml: compileResult.srcDoc,
+      tokensRemaining: account ? account.tokens : guestTokens,
+      graph: graph as unknown as Record<string, unknown>,
+      files: vfs,
+      messages: feed as unknown as Array<Record<string, unknown>>,
+      architectHistory: architectHistory as unknown as Array<Record<string, unknown>>,
+      savedApps: savedApps as unknown as Array<Record<string, unknown>>,
+      autonomousStage: autonomousRun ? autonomousRun.stage : null,
+      autonomousRunTitle: autonomousRun ? autonomousRun.title : null,
+      autonomousQaSummary: autonomousRun ? autonomousRun.qaSummary : null,
+      controlMode: lastControlMode,
+      activePlan: activePlanTogetherCard ? (activePlanTogetherCard as unknown as Record<string, unknown>) : null,
+      handoffChecklist: handoffChecklist as unknown as Array<Record<string, unknown>>,
+    });
+  }, [
+    lang,
+    themeId,
+    viewMode,
+    voiceState.mode,
+    composerMode,
+    activePrompt,
+    promptInput,
+    hasBuiltPreview,
+    activeFile,
+    compileResult.srcDoc,
+    account,
+    guestTokens,
+    graph,
+    vfs,
+    feed,
+    architectHistory,
+    savedApps,
+    autonomousRun,
+    lastControlMode,
+    activePlanTogetherCard,
+    handoffChecklist,
+  ]);
+
+  // Debounced auto-save after every message, voice turn, file edit, stage, or token update
+  useEffect(() => {
+    if (!sessionHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      const snap = latestSessionBuilderRef.current();
+      if (snap) void saveSessionSnapshot(snap).catch(() => {});
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [
+    lang,
+    themeId,
+    viewMode,
+    voiceState.mode,
+    composerMode,
+    activePrompt,
+    promptInput,
+    hasBuiltPreview,
+    activeFile,
+    account?.tokens,
+    guestTokens,
+    graph,
+    vfs,
+    feed,
+    architectHistory,
+    savedApps,
+    autonomousRun,
+    lastControlMode,
+    activePlanTogetherCard,
+    handoffChecklist,
+  ]);
+
+  // Flush snapshot immediately before close, refresh, or switching away
+  useEffect(() => {
+    const flushNow = () => {
+      if (!sessionHydratedRef.current) return;
+      const snap = latestSessionBuilderRef.current();
+      if (snap) void saveSessionSnapshot(snap).catch(() => {});
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    window.addEventListener('beforeunload', flushNow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushNow);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -611,6 +946,188 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     );
     onConsumeHandoff?.();
   }, [initialHandoffPrompt, onConsumeHandoff, isArUi]);
+
+  // Receive direct actions from the Welcome Lobby (Start Building, Random Idea, Make AI Build It)
+  const consumedAutoActionIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!initialAutoAction || consumedAutoActionIdRef.current === initialAutoAction.id) return;
+    consumedAutoActionIdRef.current = initialAutoAction.id;
+    setShowOnboardingGate(false);
+    setOnboardingOptional(false);
+    unlockStudioBadge('first_spark');
+    const kind = initialAutoAction.kind;
+    const rawPrompt = (initialAutoAction.prompt || '').trim();
+    onConsumeAutoAction?.();
+
+    window.setTimeout(() => {
+      if (kind === 'random') {
+        const template = inventRandomCommercialIdea(langRef.current);
+        const localized = localizeIdea(template, langRef.current);
+        const plan = buildCoFounderPlan({
+          ideaTitle: localized.title,
+          prompt: localized.prompt,
+          source: 'random',
+          lang: langRef.current,
+          ideaCategory: template.category,
+          isOpenRouterConnected: isOpenRouterConnected(),
+        });
+        const defaultMode = getStudioPreferences().defaultControlMode;
+        if (defaultMode === 'full-privilege') {
+          setLastControlMode('full-privilege');
+          void executeAutonomousBuild(plan);
+        } else if (defaultMode === 'plan-together') {
+          setLastControlMode('plan-together');
+          setActivePlanTogetherCard(plan);
+          speakWithArchitectVoice({
+            text: `${plan.spokenAnnouncement} ${plan.confirmationQuestion}`,
+            lang: langRef.current,
+            modeOverride: architectVoiceModeRef.current,
+            interrupt: true,
+          });
+        } else {
+          setPendingControlPlan(plan);
+          speakWithArchitectVoice({
+            text: plan.spokenAnnouncement,
+            lang: langRef.current,
+            modeOverride: architectVoiceModeRef.current,
+            interrupt: true,
+          });
+        }
+      } else if (kind === 'autonomous' && rawPrompt) {
+        setPromptInput(rawPrompt);
+        const shortTitle = rawPrompt.length > 56 ? `${rawPrompt.slice(0, 56).trim()}…` : rawPrompt;
+        const plan = buildCoFounderPlan({
+          ideaTitle: shortTitle,
+          prompt: rawPrompt,
+          source: 'user',
+          lang: langRef.current,
+          isOpenRouterConnected: isOpenRouterConnected(),
+        });
+        setActivePlanTogetherCard(null);
+        setHandoffChecklist([]);
+        const defaultMode = getStudioPreferences().defaultControlMode;
+        if (defaultMode === 'full-privilege') {
+          setLastControlMode('full-privilege');
+          void executeAutonomousBuild(plan);
+        } else if (defaultMode === 'plan-together') {
+          setLastControlMode('plan-together');
+          setActivePlanTogetherCard(plan);
+          speakWithArchitectVoice({
+            text: `${plan.spokenAnnouncement} ${plan.confirmationQuestion}`,
+            lang: langRef.current,
+            modeOverride: architectVoiceModeRef.current,
+            interrupt: true,
+          });
+        } else {
+          setPendingControlPlan(plan);
+          speakWithArchitectVoice({
+            text: plan.spokenAnnouncement,
+            lang: langRef.current,
+            modeOverride: architectVoiceModeRef.current,
+            interrupt: true,
+          });
+        }
+      } else if (rawPrompt) {
+        setPromptInput('');
+        setComposerMode('instant');
+        setActiveTab('preview');
+        enqueueOrRunBuild({
+          userText: rawPrompt,
+          mode: 'full',
+          targetLang: langRef.current,
+          allowOpenRouter: true,
+        });
+      }
+    }, 120);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialAutoAction]);
+
+  // Open a specific saved or newly imported project selected in the Welcome Lobby
+  useEffect(() => {
+    if (!initialProjectIdToLoad) return;
+    const targetId = initialProjectIdToLoad;
+    onConsumeProjectLoad?.();
+    let cancelled = false;
+    void (async () => {
+      try {
+        const activeSnap = await loadSessionSnapshot();
+        const activeBpId = (activeSnap?.graph as { blueprintId?: string } | null)?.blueprintId;
+        if (activeSnap && activeBpId === targetId) {
+          const assets = await loadProjectAssets(targetId);
+          if (!cancelled) {
+            setProjectBinaryAssets(assets);
+            setShowOnboardingGate(false);
+            setActiveTab('preview');
+            setAiNoticeTone('info');
+            setAiNotice(getAutonomousLabels(langRef.current).sessionResumedNotice);
+          }
+          return;
+        }
+        const [files, assets] = await Promise.all([
+          loadProjectVfs(targetId),
+          loadProjectAssets(targetId),
+        ]);
+        if (!cancelled && (Object.keys(files).length > 0 || assets.length > 0)) {
+          let pkgName = '';
+          if (files['package.json']) {
+            try {
+              const parsed = JSON.parse(files['package.json']) as { name?: string };
+              if (parsed?.name) pkgName = String(parsed.name);
+            } catch {
+              // ignore
+            }
+          }
+          const cleanName =
+            pkgName ||
+            targetId
+              .replace(/^imp[_-]+/i, '')
+              .replace(/[_-]+/g, ' ')
+              .replace(/\b\w/g, (c) => c.toUpperCase())
+              .trim() ||
+            'Imported Project';
+
+          if (Object.keys(files).length > 0) {
+            vfsRef.current = files;
+            lastGoodVfsRef.current = files;
+            setVfs(files);
+          }
+          setProjectBinaryAssets(assets);
+          setSelectedBinaryAssetPath(null);
+          setGraph((prev) => ({
+            ...prev,
+            blueprintId: targetId,
+            brandEn: cleanName,
+            brandAr: cleanName,
+            prompt: cleanName,
+          }));
+          setActivePrompt(cleanName);
+          setHasBuiltPreview(true);
+          setActiveTab('preview');
+          setShowOnboardingGate(false);
+          const keys = Object.keys(files);
+          const firstFile = (
+            files['src/App.tsx']
+              ? 'src/App.tsx'
+              : files['src/App.jsx']
+                ? 'src/App.jsx'
+                : files['index.html']
+                  ? 'index.html'
+                  : keys.find((k) => /\.html?$/i.test(k)) || keys[0] || 'index.html'
+          ) as StudioVfsPath;
+          setActiveFile(firstFile);
+          setAiNoticeTone('success');
+          setAiNotice(
+            `Opened "${cleanName}" (${keys.length} files${assets.length > 0 ? `, ${assets.length} media/3D assets` : ''}).`
+          );
+        }
+      } catch {
+        // non-blocking fallback keeps active workspace open
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialProjectIdToLoad, onConsumeProjectLoad]);
 
   const syncInspectorToIframe = useCallback(
     (enabled: boolean, overrides?: Record<string, VisualElementOverride>) => {
@@ -705,6 +1222,56 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         label: opts?.snapshotLabel || nextGraph.prompt,
       });
 
+      // Optional Auto-Redeploy to Endlock Cloud when enabled for this project
+      const projectIdForCloud = nextGraph.blueprintId || nextGraph.seed || 'endlock-project';
+      try {
+        const cloudCfg = loadCloudProjectConfig(
+          projectIdForCloud,
+          nextGraph.brandEn || projectIdForCloud
+        );
+        if (cloudCfg.autoRedeployOnSave && cloudCfg.customSlug && !cloudCfg.paused) {
+          const freshCompiled = compileVfsToSrcDoc(targetVfs, nextGraph.lang, nextGraph.themeId);
+          if (!freshCompiled.usedRollback && !freshCompiled.errorMessage && freshCompiled.srcDoc) {
+            const ownerAcctId = accountRef.current?.accountId || 'guest';
+            void publishAppToCloud({
+              appId: projectIdForCloud,
+              slug: cloudCfg.customSlug,
+              title: cloudCfg.projectTitle || nextGraph.brandEn || projectIdForCloud,
+              description: nextGraph.prompt || '',
+              lang: nextGraph.lang,
+              ownerAccountId: ownerAcctId,
+              compiledHtml: freshCompiled.srcDoc,
+              allowOverwriteSameApp: true,
+            }).then((pubRes) => {
+              if (pubRes.ok && pubRes.app) {
+                const nextVer = (cloudCfg.deployments?.length || 0) + 1;
+                persistCloudProjectConfig(projectIdForCloud, {
+                  ...cloudCfg,
+                  deployments: [
+                    {
+                      id: `dep_${Date.now().toString(36)}`,
+                      versionLabel: `v${nextVer}`,
+                      slug: pubRes.app.slug,
+                      createdAt: Date.now(),
+                      buildCommand: cloudCfg.buildCommand,
+                      outputDir: cloudCfg.outputDir,
+                      rootDir: cloudCfg.rootDir,
+                      frameworkPreset: cloudCfg.frameworkPreset,
+                      status: 'Success' as const,
+                      compiledHtml: freshCompiled.srcDoc,
+                      note: 'Auto-redeployed from Studio save',
+                    },
+                    ...(cloudCfg.deployments || []),
+                  ].slice(0, 12),
+                });
+              }
+            });
+          }
+        }
+      } catch {
+        // ignore background cloud auto-redeploy errors
+      }
+
       return { compileMs: measuredCompileMs, ok: true, metrics: measuredMetrics };
     },
     [pushSnapshot, vfs, compileResult.compileMs, compileResult.metrics]
@@ -788,25 +1355,36 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         }
       }
 
-      // Phone Mode Rewarded Ad-Token Economy: consume 1 token per phone build
-      if (phoneMode && !params.fromRemote && accountRef.current) {
-        const currentTokens = accountRef.current.tokens;
-        if (currentTokens < PHONE_BUILD_TOKEN_COST) {
+      // Dynamic Complexity-Based Token Economy (1-5 tokens per build, 10 starting, +3 per rewarded ad)
+      if (!params.fromRemote) {
+        const { cost: promptCost, reason: costReason } = calculatePromptTokenCost(params.userText);
+        const currentTokens = accountRef.current ? accountRef.current.tokens : guestTokensRef.current;
+        if (currentTokens < promptCost) {
           setAdModalPurpose('tokens');
           setShowAdModal(true);
           setAiNoticeTone('warn');
-          setAiNotice(accountLabels.lowTokensToast);
+          setAiNotice(`${accountLabels.lowTokensToast} (⚡ -${promptCost} · ${costReason})`);
           return;
         }
-        const remaining = Math.max(0, currentTokens - PHONE_BUILD_TOKEN_COST);
-        const updatedProfile: StudioAccountProfile = {
-          ...accountRef.current,
-          tokens: remaining,
-          updatedAt: Date.now(),
-        };
-        accountRef.current = updatedProfile;
-        setAccount(updatedProfile);
-        saveLocalAccount(updatedProfile);
+        const remaining = Math.max(0, currentTokens - promptCost);
+        if (accountRef.current) {
+          const updatedProfile: StudioAccountProfile = {
+            ...accountRef.current,
+            tokens: remaining,
+            updatedAt: Date.now(),
+          };
+          accountRef.current = updatedProfile;
+          setAccount(updatedProfile);
+          saveLocalAccount(updatedProfile);
+        } else {
+          guestTokensRef.current = remaining;
+          setGuestTokens(remaining);
+          try {
+            localStorage.setItem('endlock_guest_tokens_v1', String(remaining));
+          } catch {
+            // ignore storage errors
+          }
+        }
         if (remaining <= LOW_TOKEN_PROMPT_THRESHOLD) {
           pendingLowTokenPromptRef.current = true;
         }
@@ -1152,6 +1730,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           vfsOverride: surgicalVfsOverride,
         });
         setHasBuiltPreview(true);
+        unlockStudioBadge('first_spark');
         // Track saved app history for 5-digit cross-device sync
         setSavedApps((prev) => {
           const entry: SavedStudioAppRecord = {
@@ -1161,7 +1740,11 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             updatedAt: Date.now(),
             graph: nextGraph,
           };
-          return [entry, ...prev.filter((item) => item.id !== entry.id)].slice(0, 12);
+          const nextList = [entry, ...prev.filter((item) => item.id !== entry.id)].slice(0, 12);
+          if (nextList.length >= 5) {
+            unlockStudioBadge('master_builder');
+          }
+          return nextList;
         });
         if (phoneMode) {
           setViewport('375px');
@@ -1455,17 +2038,30 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       return;
     }
 
-    const baseAccount = accountRef.current || getOrCreateAccountForOpenRouter(langRef.current);
-    const updated: StudioAccountProfile = {
-      ...baseAccount,
-      tokens: baseAccount.tokens + REWARDED_AD_TOKEN_BONUS,
-      updatedAt: Date.now(),
-    };
-    accountRef.current = updated;
-    setAccount(updated);
-    saveLocalAccount(updated);
+    if (accountRef.current) {
+      const updated: StudioAccountProfile = {
+        ...accountRef.current,
+        tokens: accountRef.current.tokens + REWARDED_AD_TOKEN_BONUS,
+        updatedAt: Date.now(),
+      };
+      accountRef.current = updated;
+      setAccount(updated);
+      saveLocalAccount(updated);
+      setAiNoticeTone('success');
+      setAiNotice(`+${REWARDED_AD_TOKEN_BONUS} ${accountLabels.tokensLabel}! (${updated.tokens})`);
+      return;
+    }
+
+    const nextGuestTokens = guestTokensRef.current + REWARDED_AD_TOKEN_BONUS;
+    guestTokensRef.current = nextGuestTokens;
+    setGuestTokens(nextGuestTokens);
+    try {
+      localStorage.setItem('endlock_guest_tokens_v1', String(nextGuestTokens));
+    } catch {
+      // ignore storage errors
+    }
     setAiNoticeTone('success');
-    setAiNotice(`+${REWARDED_AD_TOKEN_BONUS} ${accountLabels.tokensLabel}! (${updated.tokens})`);
+    setAiNotice(`+${REWARDED_AD_TOKEN_BONUS} ${accountLabels.tokensLabel}! (${nextGuestTokens})`);
   }, [accountLabels.allPlayersReady, accountLabels.tokensLabel, adModalPurpose, isArUi]);
 
   const handleRestoreAccountById = useCallback(
@@ -1488,9 +2084,37 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       if (Array.isArray(res.snapshot.architectHistory)) {
         setArchitectHistory(res.snapshot.architectHistory);
       }
+      if (res.snapshot.voiceMode === 'male' || res.snapshot.voiceMode === 'female' || res.snapshot.voiceMode === 'mute') {
+        setVoiceMode(res.snapshot.voiceMode);
+      }
+      if (res.snapshot.composerMode === 'instant' || res.snapshot.composerMode === 'architect') {
+        setComposerMode(res.snapshot.composerMode);
+      }
+      if (res.snapshot.activeFilePath) {
+        setActiveFile(res.snapshot.activeFilePath as StudioVfsPath);
+      }
+      if (res.snapshot.controlMode === 'plan-together' || res.snapshot.controlMode === 'full-privilege') {
+        setLastControlMode(res.snapshot.controlMode);
+      }
+      if (res.snapshot.activePlan && typeof res.snapshot.activePlan === 'object') {
+        setActivePlanTogetherCard(res.snapshot.activePlan as unknown as AutonomousBuildPlan);
+      }
+      if (res.snapshot.autonomousStage && res.snapshot.autonomousRunTitle) {
+        setAutonomousRun({
+          title: res.snapshot.autonomousRunTitle,
+          stage: res.snapshot.autonomousStage as AutonomousStageId | 'done',
+          qaSummary: res.snapshot.autonomousQaSummary || null,
+        });
+      }
+      if (Array.isArray(res.snapshot.handoffChecklist)) {
+        setHandoffChecklist(res.snapshot.handoffChecklist as unknown as UserActionChecklistItem[]);
+      }
       if (res.snapshot.graph) {
         commitGraphAndVfs(res.snapshot.graph, { snapshotLabel: `ID #${res.account.accountId}` });
         setHasBuiltPreview(Boolean(res.snapshot.hasBuiltPreview));
+      }
+      if (res.snapshot.files && Object.keys(res.snapshot.files).length > 0) {
+        setVfs(res.snapshot.files);
       }
       const restoredCount = restoredSavedApps.length;
       const latestName =
@@ -1572,6 +2196,11 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       onInterim: (text) => setMicInterimText(text),
       onFinalSentence: (sentence) => {
         setMicInterimText('');
+        if (isVoiceStopCommand(sentence)) {
+          handleStopTalkingRef.current();
+          return;
+        }
+        unlockStudioBadge('voice_architect');
         void handleArchitectSubmitRef.current(sentence);
       },
       onError: (message) => {
@@ -1678,8 +2307,17 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       setAiNotice(msg);
       clearLastOpenRouterError();
     };
+    const onQuotaExhausted = (ev: Event) => {
+      if (!active) return;
+      const detail = (ev as CustomEvent<{ message?: string }>).detail;
+      const msg = detail?.message?.trim();
+      if (!msg) return;
+      setAiNoticeTone('warn');
+      setAiNotice(msg);
+    };
     window.addEventListener(OPENROUTER_AUTH_CHANGE_EVENT, syncLinked);
     window.addEventListener(OPENROUTER_AUTH_ERROR_EVENT, onAuthError);
+    window.addEventListener(OPENROUTER_QUOTA_EXHAUSTED_EVENT, onQuotaExhausted);
     window.addEventListener('storage', syncLinked);
 
     void exchangeOpenRouterCodeFromUrl()
@@ -1780,6 +2418,17 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         feed: feed as unknown as Array<Record<string, unknown>>,
         architectHistory,
         savedApps,
+        voiceMode: voiceState.mode,
+        composerMode,
+        activeFilePath: activeFile,
+        files: vfs,
+        tokensRemaining: account.tokens,
+        autonomousStage: autonomousRun ? autonomousRun.stage : null,
+        autonomousRunTitle: autonomousRun ? autonomousRun.title : null,
+        autonomousQaSummary: autonomousRun ? autonomousRun.qaSummary : null,
+        controlMode: lastControlMode,
+        activePlan: activePlanTogetherCard ? (activePlanTogetherCard as unknown as Record<string, unknown>) : null,
+        handoffChecklist: handoffChecklist as unknown as Array<Record<string, unknown>>,
       };
       void syncAccountToCloud({ ...account, lang, openRouterConnected: openRouterLinked }, snapshot).then(
         (res) => {
@@ -1795,7 +2444,28 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     }, 900);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [account?.accountId, account?.tokens, lang, themeId, viewMode, activePrompt, hasBuiltPreview, graph, savedApps, feed, architectHistory, openRouterLinked]);
+  }, [
+    account?.accountId,
+    account?.tokens,
+    lang,
+    themeId,
+    viewMode,
+    voiceState.mode,
+    composerMode,
+    activePrompt,
+    activeFile,
+    hasBuiltPreview,
+    graph,
+    vfs,
+    savedApps,
+    feed,
+    architectHistory,
+    autonomousRun,
+    lastControlMode,
+    activePlanTogetherCard,
+    handoffChecklist,
+    openRouterLinked,
+  ]);
 
   // Listen to iframe runtime errors + Silent Auto-Heal (max 2 attempts) + Click-to-Edit element selection events
   useEffect(() => {
@@ -1901,6 +2571,9 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       if (ev.data.__endlockVoiceStop && ev.source === iframeRef.current?.contentWindow) {
         stopSpeaking();
       }
+      if (ev.data.__endlockDbWrite && ev.source === iframeRef.current?.contentWindow) {
+        unlockStudioBadge('master_builder');
+      }
       if (ev.data.__endlockVoiceSpeak && ev.source === iframeRef.current?.contentWindow) {
         const spokenText = typeof ev.data.text === 'string' ? ev.data.text.trim() : '';
         if (spokenText) {
@@ -1955,6 +2628,12 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const handleArchitectSubmit = async (rawText: string) => {
     const cleaned = rawText.trim();
     if (!cleaned || architectThinking || aiBusy) return;
+
+    // Auto-trigger Stop Talking if user says "stop", "quiet", "توقف", "اسكت", "dur", etc.
+    if (isVoiceStopCommand(cleaned)) {
+      handleStopTalkingRef.current();
+      return;
+    }
 
     // If user replies "yes" / "نعم" / "oui" / etc. after an architect turn, apply suggested edit or synthesize & build immediately!
     if ((architectHistory.length > 0 || pendingSuggestedEditRef.current) && isAffirmativeBuildReply(cleaned, lang)) {
@@ -2130,6 +2809,174 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     });
   };
 
+  // Autonomous AI Co-Founder handlers ("🎲 Random Idea" & "🤖 Make AI Build It")
+  const handleRandomIdeaAutonomous = () => {
+    const template = inventRandomCommercialIdea(lang);
+    const localized = localizeIdea(template, lang);
+    const plan = buildCoFounderPlan({
+      ideaTitle: localized.title,
+      prompt: localized.prompt,
+      source: 'random',
+      lang,
+      ideaCategory: template.category,
+      isOpenRouterConnected: openRouterLinked,
+    });
+    setActivePlanTogetherCard(null);
+    setHandoffChecklist([]);
+    const defaultMode = getStudioPreferences().defaultControlMode;
+    if (defaultMode === 'full-privilege') {
+      setLastControlMode('full-privilege');
+      void executeAutonomousBuild(plan);
+      return;
+    }
+    if (defaultMode === 'plan-together') {
+      setLastControlMode('plan-together');
+      setActivePlanTogetherCard(plan);
+      speakWithArchitectVoice({
+        text: `${plan.spokenAnnouncement} ${plan.confirmationQuestion}`,
+        lang,
+        modeOverride: voiceState.mode,
+        interrupt: true,
+      });
+      return;
+    }
+    setPendingControlPlan(plan);
+    speakWithArchitectVoice({
+      text: plan.spokenAnnouncement,
+      lang,
+      modeOverride: voiceState.mode,
+      interrupt: true,
+    });
+  };
+
+  const handleBuildMyIdeaAutonomous = () => {
+    const raw = promptInput.trim();
+    if (!raw) {
+      setAiNoticeTone('info');
+      setAiNotice(autonomousLabels.emptyIdeaHint);
+      return;
+    }
+    const shortTitle = raw.length > 56 ? `${raw.slice(0, 56).trim()}…` : raw;
+    const plan = buildCoFounderPlan({
+      ideaTitle: shortTitle,
+      prompt: raw,
+      source: 'user',
+      lang,
+      isOpenRouterConnected: openRouterLinked,
+    });
+    setActivePlanTogetherCard(null);
+    setHandoffChecklist([]);
+    const defaultMode = getStudioPreferences().defaultControlMode;
+    if (defaultMode === 'full-privilege') {
+      setLastControlMode('full-privilege');
+      void executeAutonomousBuild(plan);
+      return;
+    }
+    if (defaultMode === 'plan-together') {
+      setLastControlMode('plan-together');
+      setActivePlanTogetherCard(plan);
+      speakWithArchitectVoice({
+        text: `${plan.spokenAnnouncement} ${plan.confirmationQuestion}`,
+        lang,
+        modeOverride: voiceState.mode,
+        interrupt: true,
+      });
+      return;
+    }
+    setPendingControlPlan(plan);
+    speakWithArchitectVoice({
+      text: plan.spokenAnnouncement,
+      lang,
+      modeOverride: voiceState.mode,
+      interrupt: true,
+    });
+  };
+
+  const executeAutonomousBuild = async (plan: AutonomousBuildPlan) => {
+    setPendingControlPlan(null);
+    setActivePlanTogetherCard(null);
+    setHandoffChecklist([]);
+    unlockStudioBadge('ai_cofounder');
+
+    // Stage 1: Engine & Schema Architect
+    setAutonomousRun({ title: plan.ideaTitle, stage: 'architect', qaSummary: null });
+    await sleepMs(380);
+
+    // Stage 2: Full-Stack Multi-File Engineering (respecting token & collab ad gates)
+    setAutonomousRun({ title: plan.ideaTitle, stage: 'engineer', qaSummary: null });
+    enqueueOrRunBuild({
+      userText: buildAutonomousExecutionPrompt(plan),
+      mode: 'full',
+      targetLang: lang,
+      allowOpenRouter: true,
+      narrateStages: true,
+    });
+
+    await sleepMs(140);
+    if (!aiBusyRef.current) {
+      // Blocked by token gate or multiplayer ad gate — clear progress cleanly
+      setAutonomousRun(null);
+      return;
+    }
+
+    const waitStart = Date.now();
+    while (aiBusyRef.current && Date.now() - waitStart < 180000) {
+      await sleepMs(200);
+    }
+
+    // Switch preview into focus before Stage 3 click-testing
+    setActiveTab('preview');
+    if (phoneMode) setMobilePane('preview');
+
+    // Stage 3: Automated Virtual User Click-Test & Self-Heal
+    setAutonomousRun({ title: plan.ideaTitle, stage: 'qa-verify', qaSummary: null });
+    await sleepMs(750);
+
+    let report = await runIframeAutoQaTest(iframeRef.current);
+    let healed = false;
+    if (report.overallStatus !== 'pass') {
+      const { nextGraph } = autoFixGraphIssues(graphRef.current);
+      commitGraphAndVfs(nextGraph, { snapshotLabel: 'Autonomous QA Auto-Heal' });
+      healed = true;
+      await sleepMs(550);
+      report = await runIframeAutoQaTest(iframeRef.current);
+    }
+
+    const qaSummary = `QA ${report.passedCount}/${report.totalCount} checks passed · ${report.durationMs}ms${healed ? ' · auto-healed' : ''}`;
+    setAutonomousRun({ title: plan.ideaTitle, stage: 'done', qaSummary });
+    setHandoffChecklist(plan.userActionChecklist);
+
+    speakWithArchitectVoice({
+      text:
+        lang === 'ar' || lang === 'ur'
+          ? `تم بناء واختبار ${plan.ideaTitle} بنجاح. ${report.passedCount} من ${report.totalCount} اختبارات نجحت.`
+          : lang === 'tr'
+            ? `${plan.ideaTitle} başarıyla inşa edildi ve test edildi.`
+            : `${plan.ideaTitle} is built and tested! ${report.passedCount} of ${report.totalCount} automated checks passed.`,
+      lang,
+      modeOverride: voiceState.mode,
+      interrupt: false,
+    });
+  };
+
+  const handleSelectControlMode = (mode: AutonomousControlMode) => {
+    const plan = pendingControlPlan;
+    if (!plan) return;
+    setLastControlMode(mode);
+    if (mode === 'plan-together') {
+      setPendingControlPlan(null);
+      setActivePlanTogetherCard(plan);
+      speakWithArchitectVoice({
+        text: `${plan.spokenAnnouncement} ${plan.confirmationQuestion}`,
+        lang,
+        modeOverride: voiceState.mode,
+        interrupt: true,
+      });
+      return;
+    }
+    void executeAutonomousBuild(plan);
+  };
+
   // Instant (< 50ms, zero iframe reload) Click-to-Edit Visual Patch
   const applyVisualOverridePatch = (
     elementId: string,
@@ -2228,6 +3075,11 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const handleEnterArchitectMode = () => {
     setComposerMode('architect');
     ensureArchitectGreeting(lang);
+    if (getStudioPreferences().handsFreeAutoListen && !micHearEnabled) {
+      void requestMicrophonePermission().then((granted) => {
+        if (granted) setMicHearEnabled(true);
+      });
+    }
     const activeVoice: VoiceGenderMode =
       architectVoiceModeRef.current === 'mute' ? 'female' : architectVoiceModeRef.current;
     if (architectVoiceModeRef.current === 'mute') {
@@ -2248,6 +3100,79 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     });
   };
 
+  const handleStopTalking = useCallback(() => {
+    if (deferredGreetingTimerRef.current !== null) {
+      window.clearTimeout(deferredGreetingTimerRef.current);
+      deferredGreetingTimerRef.current = null;
+    }
+    stopSpeaking();
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+    }
+    setMicListening(false);
+    if (continuousMicRef.current) {
+      continuousMicRef.current.stop();
+      continuousMicRef.current = null;
+    }
+    setMicHearEnabled(false);
+    setMicInterimText('');
+    setAiNoticeTone('info');
+    setAiNotice(
+      lang === 'ar' || lang === 'ur'
+        ? 'تم إيقاف الصوت — محادثتك ومعاينة تطبيقك محفوظتان بالكامل.'
+        : lang === 'tr'
+          ? 'Ses durduruldu — sohbetin ve canlı önizlemen tamamen korundu.'
+          : 'Stopped talking — your conversation and live app preview are intact.'
+    );
+  }, [lang]);
+
+  const handleStopTalkingRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    handleStopTalkingRef.current = handleStopTalking;
+  }, [handleStopTalking]);
+
+  const handleNewProject = useCallback(() => {
+    handleStopTalking();
+    void clearSessionSnapshot().catch(() => {});
+    const freshGraph = synthesizeAppGraph({
+      prompt: 'Aurora Specialty Roastery & QR Table Menu',
+      lang,
+      themeId,
+      viewMode: 'customer',
+      goldenBlueprintId: 'specialty_cafe_qr',
+    });
+    const freshVfs = buildStudioVfsFiles({
+      prompt: freshGraph.prompt,
+      lang,
+      themeId,
+      viewMode: 'customer',
+      graph: freshGraph,
+    });
+    graphRef.current = freshGraph;
+    lastGoodGraphRef.current = freshGraph;
+    vfsRef.current = freshVfs;
+    lastGoodVfsRef.current = freshVfs;
+    setGraph(freshGraph);
+    setVfs(freshVfs);
+    setActiveFile('src/App.tsx');
+    setFeed([]);
+    setArchitectHistory([]);
+    setActivePrompt('');
+    setPromptInput('');
+    setHasBuiltPreview(false);
+    setPendingControlPlan(null);
+    setActivePlanTogetherCard(null);
+    setAutonomousRun(null);
+    setHandoffChecklist([]);
+    setLastControlMode(null);
+    setLockedSections([]);
+    setInspectedEl(null);
+    firstPromptSeenRef.current = false;
+    setAiNoticeTone('success');
+    setAiNotice(getAutonomousLabels(lang).freshProjectNotice);
+  }, [handleStopTalking, lang, themeId]);
+
   const handleToggleMicHearing = () => {
     if (micHearEnabled) {
       setMicHearEnabled(false);
@@ -2262,7 +3187,15 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       recognitionRef.current = null;
       setMicListening(false);
     }
-    setMicHearEnabled(true);
+    const vPack = getVoiceLocalePack(lang);
+    void requestMicrophonePermission().then((granted) => {
+      if (!granted) {
+        setAiNoticeTone('warn');
+        setAiNotice(vPack.micDenied);
+        return;
+      }
+      setMicHearEnabled(true);
+    });
   };
 
   const handleVoiceModeChange = (nextMode: VoiceGenderMode) => {
@@ -2296,36 +3229,53 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       continuousMicRef.current = null;
     }
     const vPack = getVoiceLocalePack(lang);
-    setMicListening(true);
-    let capturedFinal = '';
-    const session = startSpeechRecognitionSession({
-      lang,
-      onTranscript: (text, isFinal) => {
-        setPromptInput(text);
-        if (isFinal) capturedFinal = text;
-      },
-      onError: (message) => {
-        setMicListening(false);
-        recognitionRef.current = null;
+    void requestMicrophonePermission().then((granted) => {
+      if (!granted) {
         setAiNoticeTone('warn');
-        setAiNotice(message || vPack.micUnsupported);
-      },
-      onEnd: () => {
+        setAiNotice(vPack.micDenied);
+        return;
+      }
+      setMicListening(true);
+      let capturedFinal = '';
+      const session = startSpeechRecognitionSession({
+        lang,
+        onTranscript: (text, isFinal) => {
+          setPromptInput(text);
+          if (isFinal) capturedFinal = text;
+        },
+        onError: (message) => {
+          setMicListening(false);
+          recognitionRef.current = null;
+          setAiNoticeTone('warn');
+          setAiNotice(message || vPack.micUnsupported);
+        },
+        onEnd: () => {
+          setMicListening(false);
+          recognitionRef.current = null;
+          const finalText = capturedFinal.trim();
+          if (!finalText) return;
+          if (isVoiceStopCommand(finalText)) {
+            setPromptInput('');
+            handleStopTalkingRef.current();
+            return;
+          }
+          if (composerMode === 'architect') {
+            unlockStudioBadge('voice_architect');
+            setPromptInput('');
+            void handleArchitectSubmit(finalText);
+          } else {
+            unlockStudioBadge('voice_architect');
+          }
+        },
+      });
+      if (!session) {
         setMicListening(false);
-        recognitionRef.current = null;
-        const finalText = capturedFinal.trim();
-        if (!finalText) return;
-        if (composerMode === 'architect') {
-          setPromptInput('');
-          void handleArchitectSubmit(finalText);
-        }
-      },
+        setAiNoticeTone('info');
+        setAiNotice(vPack.micUnsupported);
+        return;
+      }
+      recognitionRef.current = session;
     });
-    if (!session) {
-      setMicListening(false);
-      return;
-    }
-    recognitionRef.current = session;
   };
 
   useEffect(() => {
@@ -2412,34 +3362,164 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     });
   };
 
+  // Keep IndexedDB binary/media/3D assets synced whenever active blueprint changes
+  useEffect(() => {
+    let cancelled = false;
+    void loadProjectAssets(graph.blueprintId)
+      .then((list) => {
+        if (!cancelled) setProjectBinaryAssets(list);
+      })
+      .catch(() => {
+        if (!cancelled) setProjectBinaryAssets([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [graph.blueprintId]);
+
   const handleCodeEdit = (filePath: StudioVfsPath, nextCode: string) => {
     setRuntimeIframeError(null);
     setHasBuiltPreview(true);
     setVfs({ ...vfs, [filePath]: nextCode });
   };
 
-  const handleExportZip = async () => {
-    if (exportingZip) return;
-    setExportingZip(true);
+  const handleStudioUniversalImport = async (inputEntries: Array<File | UniversalInputEntry>) => {
+    if (importingFiles || inputEntries.length === 0) return;
+    setImportingFiles(true);
     try {
-      const syncedVfs = buildStudioVfsFiles({
-        prompt: graph.prompt,
-        lang: graph.lang,
-        themeId: graph.themeId,
-        viewMode: graph.roles.activeRole,
-        graph,
+      const hasZip = inputEntries.some((item) => {
+        const fileObj = item instanceof File ? item : item.file;
+        return /\.zip$/i.test(fileObj.name);
       });
-      const blob = await exportStudioVfsZip(syncedVfs, graph);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `endlock-pwa-${graph.blueprintId}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      const onlyHtmlSelected = inputEntries.every((item) => {
+        const fileObj = item instanceof File ? item : item.file;
+        return /\.html?$/i.test(fileObj.name);
+      });
+      const replaceProject = hasZip || onlyHtmlSelected || !hasBuiltPreview;
+
+      const res = await importUniversalFiles({
+        inputFiles: inputEntries,
+        targetProjectId: graph.blueprintId,
+        existingVfs: replaceProject ? undefined : vfsRef.current,
+        projectNameHint: replaceProject ? undefined : graph.brandEn,
+      });
+
+      const updatedAssets = await loadProjectAssets(res.projectId);
+      setProjectBinaryAssets(updatedAssets);
+
+      if (Object.keys(res.textFiles).length > 0) {
+        vfsRef.current = res.textFiles;
+        lastGoodVfsRef.current = res.textFiles;
+        setVfs(res.textFiles);
+      }
+
+      if (replaceProject) {
+        setGraph((prev) => ({
+          ...prev,
+          blueprintId: res.projectId,
+          brandEn: res.projectName,
+          brandAr: res.projectName,
+          prompt: res.projectName,
+        }));
+        setActivePrompt(res.projectName);
+      }
+
+      if (res.primaryEntryFile) {
+        setActiveFile(res.primaryEntryFile);
+        setSelectedBinaryAssetPath(null);
+      } else if (res.binaryAssets.length > 0) {
+        setSelectedBinaryAssetPath(res.binaryAssets[0].assetPath);
+        setActiveTab('code');
+      }
+
+      setRuntimeIframeError(null);
+      setHasBuiltPreview(true);
+      if (res.kind === 'zip-project' || res.kind === 'standalone-html') {
+        setActiveTab('preview');
+      }
+      setAiNoticeTone('success');
+      setAiNotice(res.summaryText);
+    } catch (err) {
+      setAiNoticeTone('warn');
+      setAiNotice(err instanceof Error ? err.message : 'Import fallback triggered; please retry.');
     } finally {
-      setExportingZip(false);
+      setImportingFiles(false);
+    }
+  };
+
+  const handleStudioDragEnter = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    studioDragDepthRef.current += 1;
+    setIsDraggingFiles(true);
+  };
+
+  const handleStudioDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleStudioDragLeave = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    studioDragDepthRef.current = Math.max(0, studioDragDepthRef.current - 1);
+    if (studioDragDepthRef.current === 0) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleStudioDrop = async (e: React.DragEvent) => {
+    if (!e.dataTransfer) return;
+    e.preventDefault();
+    e.stopPropagation();
+    studioDragDepthRef.current = 0;
+    setIsDraggingFiles(false);
+    const entries = await extractDroppedEntries(e.dataTransfer);
+    if (entries.length > 0) {
+      await handleStudioUniversalImport(entries);
+    }
+  };
+
+  useEffect(() => {
+    if (!showStudioDownloadMenu) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        studioDownloadMenuRef.current &&
+        !studioDownloadMenuRef.current.contains(event.target as Node)
+      ) {
+        setShowStudioDownloadMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [showStudioDownloadMenu]);
+
+  const handleDownloadFormat = async (format: AppExportFormat) => {
+    if (downloadingFormat) return;
+    setDownloadingFormat(format);
+    setShowStudioDownloadMenu(false);
+    try {
+      const title =
+        (isArUi ? graph.brandAr : graph.brandEn) ||
+        graph.brandEn ||
+        activePrompt ||
+        'endlock-project';
+      const result = await exportAppInFormat({
+        format,
+        projectId: graph.blueprintId || graph.seed || 'endlock-project',
+        projectTitle: title,
+        slug: graph.seed || graph.blueprintId,
+        vfs,
+        compiledHtml: compileResult.srcDoc,
+      });
+      setAiNoticeTone('success');
+      setAiNotice(`Downloaded "${result.filename}" (${result.detail}).`);
+    } finally {
+      setDownloadingFormat(null);
     }
   };
 
@@ -2450,6 +3530,73 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
 
   const viewportWidthClass =
     viewport === '375px' ? 'w-full max-w-[375px]' : viewport === '768px' ? 'w-full max-w-[768px]' : 'w-full';
+
+  const handleOpenFullPagePreview = useCallback(() => {
+    const targetProjectId = graphRef.current?.blueprintId || graphRef.current?.seed || 'app';
+    setFullPagePreviewMode(true);
+    unlockStudioBadge('universal_creator');
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('previewFull', targetProjectId);
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      } catch {
+        // ignore URL update error
+      }
+    }
+  }, []);
+
+  const handleExitFullPagePreview = useCallback(() => {
+    setFullPagePreviewMode(false);
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('previewFull')) {
+          url.searchParams.delete('previewFull');
+          window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        }
+      } catch {
+        // ignore URL update error
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!fullPagePreviewMode) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') handleExitFullPagePreview();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fullPagePreviewMode, handleExitFullPagePreview]);
+
+  // 1-Click Full-Page Live Preview View (/?previewFull=<projectId>, zero allow-same-origin)
+  if (fullPagePreviewMode) {
+    return (
+      <section
+        dir={layout.dir}
+        aria-label={isArUi ? 'معاينة ملء الصفحة' : lang === 'tr' ? 'Tam Sayfa Önizleme' : 'Full-Page App Preview'}
+        className="fixed inset-0 z-[98] flex flex-col bg-white text-[#0F172A]"
+      >
+        <button
+          type="button"
+          onClick={handleExitFullPagePreview}
+          className="fixed start-3 top-3 z-20 inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-900/20 bg-white/95 px-3.5 py-2 text-xs font-bold text-slate-900 shadow-lg backdrop-blur-md transition hover:border-[#7C3AED] hover:text-[#7C3AED]"
+        >
+          {isArUi ? <ArrowRight size={13} /> : <ArrowLeft size={13} />}
+          <span>
+            {isArUi ? 'العودة إلى المحرر' : lang === 'tr' ? 'Editöre Dön' : 'Back to Editor'}
+          </span>
+        </button>
+        <iframe
+          title="Endlock Studio Full-Page Preview"
+          sandbox="allow-scripts allow-forms allow-modals"
+          srcDoc={compileResult.srcDoc}
+          className="h-full w-full flex-1 border-0 bg-white"
+        />
+      </section>
+    );
+  }
 
   // Standalone full-screen player when opened via a #endlock-app=... shared URL
   if (standaloneSharedMode) {
@@ -2489,8 +3636,59 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         lineHeight: layout.lineHeight,
         wordBreak: layout.wordBreak,
       }}
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC] text-[#0F172A]"
+      onDragEnter={handleStudioDragEnter}
+      onDragOver={handleStudioDragOver}
+      onDragLeave={handleStudioDragLeave}
+      onDrop={(e) => void handleStudioDrop(e)}
+      className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC] text-[#0F172A]"
     >
+      {/* Hidden Zero-Rejection File & Folder Inputs (NO accept attribute) */}
+      <input
+        ref={studioFilePickerRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const picked = Array.from(e.target.files || []);
+          e.target.value = '';
+          if (picked.length > 0) void handleStudioUniversalImport(picked);
+        }}
+      />
+      <input
+        ref={studioFolderPickerRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+        className="hidden"
+        onChange={(e) => {
+          const picked = Array.from(e.target.files || []);
+          e.target.value = '';
+          if (picked.length > 0) void handleStudioUniversalImport(picked);
+        }}
+      />
+
+      {isDraggingFiles && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-slate-900/20 backdrop-blur-[2px]">
+          <div className="mx-4 max-w-md rounded-2xl border-2 border-dashed border-[#7C3AED] bg-white px-8 py-7 text-center shadow-xl">
+            <Upload size={28} className="mx-auto mb-2.5 text-[#7C3AED]" />
+            <p className="text-sm font-bold text-slate-900">
+              {isArUi
+                ? 'استيراد أي ملفات أو مجلدات أو .ZIP'
+                : lang === 'tr'
+                  ? 'Herhangi Bir Dosya, Klasör veya .ZIP Bırakın'
+                  : 'Drop Literally Any Files, Folders, .ZIP, .HTML or 3D/Media'}
+            </p>
+            <p className="mt-1 text-xs text-slate-600">
+              {isArUi
+                ? 'يتم قبول جميع الصيغ والصور والفيديو والملفات ثلاثية الأبعاد فوراً بدون أي رفض.'
+                : lang === 'tr'
+                  ? 'Tüm kodlar, HTML, medya ve 3D .glb dosyaları anında yüklenir — sıfır ret.'
+                  : 'Zero rejection policy — .zip archives, .html, code, images, audio, video & .glb mount instantly.'}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Signature Blue-to-Purple Top Gradient Line */}
       <div className="h-[2px] w-full shrink-0 bg-gradient-to-r from-[#2563EB] via-[#4F46E5] to-[#7C3AED]" />
 
@@ -2513,23 +3711,48 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               <Hash size={10} />
               <span>{graph.seed}</span>
             </button>
+            {onNavigateHomeLobby && (
+              <button
+                type="button"
+                onClick={onNavigateHomeLobby}
+                title="Back to Welcome Lobby"
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 transition hover:border-[#2563EB]/50 hover:text-[#1D4ED8] ${
+                  phoneMode ? 'min-h-[36px]' : ''
+                }`}
+              >
+                {isArUi ? <ArrowRight size={11} /> : <ArrowLeft size={11} />}
+                <Home size={11} />
+                <span>{isArUi ? 'الرئيسية' : 'Lobby'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleNewProject}
+              title={autonomousLabels.newProjectBtn}
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[#2563EB]/25 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1D4ED8] transition hover:border-[#2563EB]/60 hover:bg-blue-50/60 ${
+                phoneMode ? 'min-h-[36px]' : ''
+              }`}
+            >
+              <Sparkles size={11} />
+              <span>{autonomousLabels.newProjectBtn}</span>
+            </button>
           </div>
         </div>
 
         {/* Right Controls */}
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-          {/* Endlock AI Top-Bar Mic Listen/Mute + Male / Female Voice Switcher + Voice Mute */}
-          {(composerMode === 'architect' || voiceState.isSpeaking) && (
+          {/* Endlock AI Top-Bar Mic Listen/Mute + Male / Female Voice Switcher + Stop Talking */}
+          {(composerMode === 'architect' || voiceState.isSpeaking || micHearEnabled || micListening) && (
             <VoiceModeSwitcherBar
               lang={lang}
               voiceMode={voiceState.mode}
               isSpeaking={voiceState.isSpeaking}
               activeVoiceName={voiceState.activeVoiceName}
-              micHearEnabled={micHearEnabled && composerMode === 'architect'}
+              micHearEnabled={(micHearEnabled && composerMode === 'architect') || micListening}
               micPausedForSpeech={voiceState.isSpeaking || architectThinking}
               onChangeMode={handleVoiceModeChange}
               onToggleMicHearing={handleToggleMicHearing}
-              onStopSpeaking={stopSpeaking}
+              onStopSpeaking={handleStopTalking}
               phoneMode={phoneMode}
             />
           )}
@@ -2682,17 +3905,41 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             <span>{roomCode ? `Room ${roomCode}` : dict.collabBtn}</span>
           </button>
 
-          {/* Endlock Cloud (Hosting, Endlock DB Inspector, QR Share & Health Telemetry) */}
+          {/* Prominent 1-Click "☁️ Move to Endlock Cloud" CTA (opens Step 1 Confirmation Modal) */}
           <button
             type="button"
-            onClick={() => setShowCloudHub(true)}
+            onClick={() => setShowMoveToCloudConfirm(true)}
             title={cloudLabels.consoleTitle}
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#2563EB]/35 bg-gradient-to-r from-[#2563EB]/10 to-[#7C3AED]/10 px-2.5 py-1.5 text-xs font-bold text-[#1D4ED8] transition hover:border-[#7C3AED]/60 hover:brightness-95 ${
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#7C3AED] px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#6D28D9] ${
               phoneMode ? 'min-h-[44px]' : ''
             }`}
           >
-            <Cloud size={12} className="text-[#2563EB]" />
-            <span>{cloudLabels.headerCloudBtn}</span>
+            <Cloud size={13} />
+            <span>
+              {isArUi
+                ? 'نقل إلى Endlock Cloud'
+                : lang === 'tr'
+                  ? "Endlock Cloud'a Taşı"
+                  : 'Move to Endlock Cloud'}
+            </span>
+          </button>
+
+          {/* Badges Progress Button */}
+          <button
+            type="button"
+            onClick={() => setShowBadgesModal(true)}
+            title="Endlock Studio & Endlock Cloud Badge Challenges"
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-900/15 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 transition hover:border-[#7C3AED] hover:text-[#7C3AED] tabular-nums ${
+              phoneMode ? 'min-h-[44px]' : ''
+            }`}
+          >
+            <Award size={13} className="text-[#7C3AED]" />
+            <span className="hidden xl:inline">
+              {isArUi ? 'الشارات' : lang === 'tr' ? 'Rozetler' : 'Badges'}
+            </span>
+            <span className="font-mono text-[11px] text-[#2563EB]">
+              ({badgeUnlockedCount}/{badgeTotalCount})
+            </span>
           </button>
 
           {/* Optional Endlock Sandbox Terminal (Python Pyodide WASM + Node / Shell) */}
@@ -2710,30 +3957,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             <span>{terminalLabels.headerTerminalBtn}</span>
           </button>
 
-          {/* Feature 5: I Am Working on Phone One-Tap Mode */}
-          <button
-            type="button"
-            onClick={() => {
-              const next = !phoneMode;
-              setPhoneMode(next);
-              if (next) {
-                setViewport('375px');
-                setMobilePane('chat');
-              } else {
-                setViewport('1440px');
-              }
-            }}
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-              phoneMode
-                ? 'border-[#7C3AED] bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white shadow-sm min-h-[44px]'
-                : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:border-[#7C3AED]/50'
-            }`}
-          >
-            <Smartphone size={12} />
-            <span className="hidden sm:inline">{dict.phoneModeBtn}</span>
-          </button>
-
-          {/* 11-Language Selector */}
+          {/* 20-Language Selector */}
           <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs hover:border-[#2563EB]/40">
             <Globe size={12} className="text-[#2563EB]" />
             <span className="sr-only">{dict.languageLabel}</span>
@@ -2828,24 +4052,116 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
 
               <button
                 type="button"
+                disabled={importingFiles}
+                onClick={() => studioFilePickerRef.current?.click()}
+                title="Import any files, .zip archive, standalone .html, or media/3D assets"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-900/15 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 transition hover:border-[#7C3AED] hover:text-[#7C3AED] disabled:opacity-60"
+              >
+                {importingFiles ? (
+                  <Loader2 size={12} className="animate-spin text-[#7C3AED]" />
+                ) : (
+                  <Upload size={12} className="text-[#7C3AED]" />
+                )}
+                <span className="hidden xl:inline">
+                  {isArUi
+                    ? 'استيراد ملفات / .ZIP'
+                    : lang === 'tr'
+                      ? 'Dosya / .ZIP İçe Aktar'
+                      : 'Import Any Files / .ZIP'}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowShareModal(true)}
                 className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[#7C3AED]/30 bg-[#7C3AED]/8 px-2.5 py-1.5 text-xs font-semibold text-[#6D28D9] hover:border-[#7C3AED]/60"
               >
                 <Share2 size={12} />
                 <span className="hidden xl:inline">Share</span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => void handleExportZip()}
-                disabled={exportingZip}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:brightness-105 disabled:opacity-60"
-              >
-                <Download size={12} />
-                <span>{dict.exportZip}</span>
-              </button>
             </>
           )}
+
+          <div ref={studioDownloadMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setShowStudioDownloadMenu((prev) => !prev)}
+              disabled={Boolean(downloadingFormat)}
+              aria-expanded={showStudioDownloadMenu}
+              aria-haspopup="menu"
+              title="Download your app (.ZIP, .HTML, or .JSON)"
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-105 disabled:opacity-60 ${
+                phoneMode ? 'min-h-[44px]' : ''
+              }`}
+            >
+              {downloadingFormat ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <Download size={12} />
+              )}
+              <span>
+                {isArUi
+                  ? 'تنزيل'
+                  : lang === 'tr'
+                    ? 'İndir'
+                    : 'Download'}
+              </span>
+              <ChevronDown size={11} />
+            </button>
+            {showStudioDownloadMenu && (
+              <div
+                role="menu"
+                className="absolute end-0 top-full z-50 mt-1.5 w-64 overflow-hidden rounded-xl border border-slate-900/15 bg-white p-1.5 shadow-xl"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={Boolean(downloadingFormat)}
+                  onClick={() => void handleDownloadFormat('zip')}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-start text-xs font-bold text-slate-900 transition hover:bg-[#F8FAFC] hover:text-[#7C3AED]"
+                >
+                  <Package size={14} className="shrink-0 text-[#7C3AED]" />
+                  <span>Full Project (.ZIP)</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={Boolean(downloadingFormat)}
+                  onClick={() => void handleDownloadFormat('html')}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-start text-xs font-bold text-slate-900 transition hover:bg-[#F8FAFC] hover:text-[#2563EB]"
+                >
+                  <Globe size={14} className="shrink-0 text-[#2563EB]" />
+                  <span>Standalone Single-File (.HTML)</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={Boolean(downloadingFormat)}
+                  onClick={() => void handleDownloadFormat('json')}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-start text-xs font-bold text-slate-900 transition hover:bg-[#F8FAFC] hover:text-slate-900"
+                >
+                  <FileCode2 size={14} className="shrink-0 text-slate-700" />
+                  <span>Source Bundle (.JSON)</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Top-Right Corner Studio Settings Button (mirrored top-left in RTL) */}
+          <button
+            type="button"
+            onClick={() => setShowStudioSettings(true)}
+            aria-label={isArUi ? 'الإعدادات' : lang === 'tr' ? 'Ayarlar' : 'Settings'}
+            title={isArUi ? 'إعدادات الاستوديو' : lang === 'tr' ? 'Stüdyo Ayarları' : 'Studio Settings'}
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-900/15 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 transition hover:border-[#7C3AED] hover:text-[#7C3AED] ${
+              phoneMode ? 'min-h-[44px]' : ''
+            }`}
+          >
+            <Settings size={13} />
+            <span className="hidden sm:inline">
+              {isArUi ? 'الإعدادات' : lang === 'tr' ? 'Ayarlar' : 'Settings'}
+            </span>
+          </button>
         </div>
       </header>
 
@@ -2906,6 +4222,32 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               >
                 <Dices size={12} />
                 <span>{dict.surpriseMeBtn}</span>
+              </button>
+            </div>
+
+            {/* Autonomous AI Co-Founder Action Bar */}
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={aiBusy}
+                onClick={handleRandomIdeaAutonomous}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#2563EB]/30 bg-gradient-to-r from-[#2563EB]/10 to-[#4F46E5]/10 px-2.5 py-1.5 text-[11px] font-extrabold text-[#1D4ED8] transition hover:border-[#2563EB] hover:shadow-sm disabled:opacity-50 ${
+                  phoneMode ? 'min-h-[44px]' : ''
+                }`}
+              >
+                <Dices size={13} />
+                <span className="truncate">{autonomousLabels.randomIdeaBtn}</span>
+              </button>
+              <button
+                type="button"
+                disabled={aiBusy}
+                onClick={handleBuildMyIdeaAutonomous}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-2.5 py-1.5 text-[11px] font-extrabold text-white shadow-sm transition hover:brightness-105 disabled:opacity-50 ${
+                  phoneMode ? 'min-h-[44px]' : ''
+                }`}
+              >
+                <Bot size={13} />
+                <span className="truncate">{autonomousLabels.buildMyIdeaBtn}</span>
               </button>
             </div>
 
@@ -3266,6 +4608,62 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               interimText={micInterimText}
               pausedForSpeech={voiceState.isSpeaking || architectThinking}
               onMute={handleToggleMicHearing}
+              onStopTalking={handleStopTalking}
+            />
+          )}
+
+          {/* Always-Reachable Instant "⏹️ Stop Talking" Bar Whenever AI Is Speaking or Listening */}
+          {(voiceState.isSpeaking || micListening) && !(composerMode === 'architect' && micHearEnabled) && (
+            <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 shadow-sm">
+              <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-rose-900">
+                <SoundwaveEqualizer active tone="blue" compact />
+                <span className="truncate">
+                  {voiceState.isSpeaking
+                    ? getVoiceLocalePack(lang).speakingLabel
+                    : getVoiceLocalePack(lang).micListeningLabel}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleStopTalking}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1 text-[11px] font-extrabold text-white shadow-sm transition hover:bg-rose-700"
+              >
+                <Square size={10} className="fill-white" />
+                <span>{getStopTalkingLabel(lang)}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Autonomous Co-Founder Plan / Live Progress / 2-Min Handoff Checklist */}
+          {activePlanTogetherCard && (
+            <CoFounderPlanCard
+              plan={activePlanTogetherCard}
+              lang={lang}
+              busy={aiBusy}
+              onApprove={() => void executeAutonomousBuild(activePlanTogetherCard)}
+              onEdit={() => {
+                setPromptInput(activePlanTogetherCard.prompt);
+                setActivePlanTogetherCard(null);
+                setComposerMode('architect');
+              }}
+            />
+          )}
+
+          {autonomousRun && (
+            <AutonomousExecutionProgressCard
+              lang={lang}
+              activeStage={autonomousRun.stage}
+              ideaTitle={autonomousRun.title}
+              qaSummary={autonomousRun.qaSummary}
+              onDismiss={() => setAutonomousRun(null)}
+            />
+          )}
+
+          {handoffChecklist.length > 0 && (
+            <UserActionHandoffCard
+              lang={lang}
+              items={handoffChecklist}
+              onDismiss={() => setHandoffChecklist([])}
             />
           )}
 
@@ -3342,6 +4740,18 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                           : getVoiceLocalePack(lang).micSpeakLabel}
                       </span>
                     </button>
+                    {composerMode !== 'architect' && promptInput.trim().length > 0 && (() => {
+                      const est = calculatePromptTokenCost(promptInput);
+                      return (
+                        <span
+                          title={est.reason}
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-amber-300/80 bg-amber-50 px-2 py-1 font-mono text-[10.5px] font-bold text-amber-800"
+                        >
+                          <Zap size={10} />
+                          {`-${est.cost}`}
+                        </span>
+                      );
+                    })()}
                     <button
                       type="submit"
                       disabled={architectThinking || !promptInput.trim()}
@@ -3442,6 +4852,28 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                   </button>
                 ))}
               </div>
+
+              <button
+                type="button"
+                onClick={handleOpenFullPagePreview}
+                title={
+                  isArUi
+                    ? 'فتح المعاينة في صفحة كاملة'
+                    : lang === 'tr'
+                      ? 'Tam Sayfa Önizleme Aç'
+                      : 'Open Full Page'
+                }
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-900/15 bg-white px-2.5 py-1 text-xs font-bold text-[#7C3AED] transition hover:border-[#7C3AED] hover:bg-[#FAF5FF]"
+              >
+                <Maximize2 size={12} />
+                <span>
+                  {isArUi
+                    ? 'فتح بملء الصفحة'
+                    : lang === 'tr'
+                      ? 'Tam Sayfa Aç'
+                      : 'Open Full Page'}
+                </span>
+              </button>
 
               <button
                 type="button"
@@ -3719,27 +5151,54 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
 
             {activeTab === 'code' && (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] lg:flex-row">
-                <div className="w-full shrink-0 border-b border-[#E2E8F0] bg-[#F8FAFC] p-3 lg:w-60 lg:border-b-0 lg:border-e">
+                <div className="w-full shrink-0 border-b border-[#E2E8F0] bg-[#F8FAFC] p-3 lg:w-64 lg:border-b-0 lg:border-e">
                   <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-500">
                     <span>{dict.filesLabel}</span>
                     <span className="font-mono text-[10px] text-[#7C3AED] tabular-nums">
-                      {compileResult.metrics.fileCount} files · {compileResult.metrics.totalLines.toLocaleString()} lines
+                      {compileResult.metrics.fileCount} files · {projectBinaryAssets.length} assets
                     </span>
+                  </div>
+                  <div className="mb-2 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={importingFiles}
+                      onClick={() => studioFilePickerRef.current?.click()}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-slate-900/15 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-800 hover:border-[#7C3AED] hover:text-[#7C3AED]"
+                    >
+                      <Upload size={11} />
+                      <span>Import Files / .ZIP</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={importingFiles}
+                      onClick={() => studioFolderPickerRef.current?.click()}
+                      title="Import Folder"
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:border-[#2563EB]/50"
+                    >
+                      <FolderUp size={11} />
+                    </button>
                   </div>
                   <div className="max-h-[420px] space-y-1 overflow-y-auto pe-1">
                     {Object.keys(vfs)
                       .sort((a, b) => {
                         if (a === 'src/App.tsx') return -1;
                         if (b === 'src/App.tsx') return 1;
+                        if (a === 'index.html') return -1;
+                        if (b === 'index.html') return 1;
                         return a.localeCompare(b);
                       })
                       .map((filePath) => (
                         <button
                           key={filePath}
                           type="button"
-                          onClick={() => setActiveFile(filePath)}
+                          onClick={() => {
+                            setSelectedBinaryAssetPath(null);
+                            setActiveFile(filePath);
+                          }}
                           className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-start font-mono text-[11px] ${
-                            activeFile === filePath ? 'bg-[#2563EB]/12 font-bold text-[#1D4ED8]' : 'text-slate-600 hover:bg-white'
+                            !selectedBinaryAssetPath && activeFile === filePath
+                              ? 'bg-[#2563EB]/12 font-bold text-[#1D4ED8]'
+                              : 'text-slate-600 hover:bg-white'
                           }`}
                         >
                           <span className="flex min-w-0 items-center gap-1.5">
@@ -3751,21 +5210,115 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                           </span>
                         </button>
                       ))}
+
+                    {projectBinaryAssets.length > 0 && (
+                      <div className="mt-2 border-t border-slate-200 pt-2">
+                        <div className="mb-1 px-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Media & 3D Assets ({projectBinaryAssets.length})
+                        </div>
+                        {projectBinaryAssets.map((asset) => (
+                          <button
+                            key={asset.assetPath}
+                            type="button"
+                            onClick={() => setSelectedBinaryAssetPath(asset.assetPath)}
+                            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-start font-mono text-[11px] ${
+                              selectedBinaryAssetPath === asset.assetPath
+                                ? 'bg-[#7C3AED]/12 font-bold text-[#6D28D9]'
+                                : 'text-slate-600 hover:bg-white'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {asset.mimeType.startsWith('image/') ? (
+                                <ImageIcon size={12} className="shrink-0 text-[#2563EB]" />
+                              ) : (
+                                <FileBox size={12} className="shrink-0 text-[#7C3AED]" />
+                              )}
+                              <span className="truncate">{asset.fileName}</span>
+                            </span>
+                            <span className="shrink-0 text-[9.5px] opacity-60 tabular-nums">
+                              {Math.max(1, Math.round(asset.size / 1024))}KB
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="flex min-h-0 flex-1 flex-col">
-                  <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-white px-4 py-2 text-xs">
-                    <span className="font-mono font-semibold text-[#0F172A]">{activeFile}</span>
-                    <span className="font-mono text-[11px] font-semibold text-[#7C3AED] tabular-nums">
-                      {compileResult.metrics.tierLabel} · {dict.compiledIn} {compileResult.compileMs}ms
-                    </span>
-                  </div>
-                  <textarea
-                    spellCheck={false}
-                    value={vfs[activeFile] || ''}
-                    onChange={(e) => handleCodeEdit(activeFile, e.target.value)}
-                    className="h-full min-h-[380px] w-full flex-1 resize-none bg-[#F8FAFC] p-4 font-mono text-xs leading-relaxed text-[#0F172A] focus:outline-none"
-                  />
+                  {(() => {
+                    const activeBinary = selectedBinaryAssetPath
+                      ? projectBinaryAssets.find((a) => a.assetPath === selectedBinaryAssetPath) || null
+                      : null;
+                    if (activeBinary) {
+                      const publicPath = `/${activeBinary.assetPath.replace(/^public\//, '')}`;
+                      const previewUri = assetUrlMap[publicPath] || assetUrlMap[activeBinary.assetPath] || '';
+                      return (
+                        <>
+                          <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-white px-4 py-2 text-xs">
+                            <span className="font-mono font-semibold text-[#0F172A]">
+                              {activeBinary.assetPath}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(publicPath);
+                                setAiNoticeTone('info');
+                                setAiNotice(`Copied "${publicPath}" to clipboard.`);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#7C3AED] hover:text-[#7C3AED]"
+                            >
+                              <Copy size={11} />
+                              <span>Copy {publicPath}</span>
+                            </button>
+                          </div>
+                          <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-[#F8FAFC] p-6 text-center">
+                            {activeBinary.mimeType.startsWith('image/') && previewUri && (
+                              <img
+                                src={previewUri}
+                                alt={activeBinary.fileName}
+                                className="max-h-72 rounded-xl border border-slate-200 bg-white object-contain shadow-sm"
+                              />
+                            )}
+                            {activeBinary.mimeType.startsWith('video/') && previewUri && (
+                              <video
+                                controls
+                                src={previewUri}
+                                className="max-h-72 rounded-xl border border-slate-200 bg-black shadow-sm"
+                              />
+                            )}
+                            {activeBinary.mimeType.startsWith('audio/') && previewUri && (
+                              <audio controls src={previewUri} className="w-full max-w-md" />
+                            )}
+                            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
+                              <p className="font-bold text-slate-900">{activeBinary.fileName}</p>
+                              <p className="mt-1 font-mono text-[11px]">
+                                {activeBinary.mimeType} · {(activeBinary.size / 1024).toFixed(1)} KB
+                              </p>
+                              <p className="mt-1 text-[11px] text-slate-500">
+                                Use <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[#6D28D9]">{publicPath}</code> anywhere in your HTML, CSS, or TSX.
+                              </p>
+                            </div>
+                          </div>
+                        </>
+                      );
+                    }
+                    return (
+                      <>
+                        <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-white px-4 py-2 text-xs">
+                          <span className="font-mono font-semibold text-[#0F172A]">{activeFile}</span>
+                          <span className="font-mono text-[11px] font-semibold text-[#7C3AED] tabular-nums">
+                            {compileResult.metrics.tierLabel} · {dict.compiledIn} {compileResult.compileMs}ms
+                          </span>
+                        </div>
+                        <textarea
+                          spellCheck={false}
+                          value={vfs[activeFile] || ''}
+                          onChange={(e) => handleCodeEdit(activeFile, e.target.value)}
+                          className="h-full min-h-[380px] w-full flex-1 resize-none bg-[#F8FAFC] p-4 font-mono text-xs leading-relaxed text-[#0F172A] focus:outline-none"
+                        />
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             )}
@@ -3905,7 +5458,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         open={showAdModal}
         purpose={adModalPurpose}
         lang={lang}
-        currentTokens={account?.tokens ?? 0}
+        currentTokens={account?.tokens ?? guestTokens}
         onClose={() => setShowAdModal(false)}
         onComplete={handleAdModalComplete}
       />
@@ -3996,6 +5549,152 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         activeAppDescription={graph.prompt}
         activeCompiledHtml={compileResult.srcDoc}
       />
+
+      <ControlModeSelectorModal
+        open={Boolean(pendingControlPlan)}
+        lang={lang}
+        plan={pendingControlPlan}
+        onSelectMode={handleSelectControlMode}
+        onClose={() => setPendingControlPlan(null)}
+      />
+
+      <StudioSettingsModal
+        open={showStudioSettings}
+        onClose={() => {
+          setShowStudioSettings(false);
+          setOpenRouterLinked(isOpenRouterConnected());
+        }}
+        lang={lang}
+        onChangeLang={handleLanguageChange}
+        tokensRemaining={account?.tokens ?? guestTokens}
+        accountProfile={account}
+        onApplyViewport={(nextVp) => {
+          if (nextVp === 'phone') {
+            setViewport('375px');
+            setPhoneMode(true);
+          } else {
+            setViewport('1440px');
+            setPhoneMode(false);
+          }
+        }}
+        onOpenRewardModal={() => {
+          setAdModalPurpose('tokens');
+          setShowAdModal(true);
+        }}
+        onOpenAccountGate={() => {
+          setOnboardingInitialStep(2);
+          setOnboardingInitialTab('connect');
+          setOnboardingOptional(true);
+          setShowOnboardingGate(true);
+        }}
+        onResetSession={handleNewProject}
+      />
+
+      <StudioBadgesModal
+        open={showBadgesModal}
+        onClose={() => setShowBadgesModal(false)}
+        lang={lang}
+      />
+
+      {/* Step 1: Move to Endlock Cloud Confirmation Modal */}
+      {showMoveToCloudConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="move-to-cloud-confirm-title"
+          className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-900/15 bg-white p-6 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#7C3AED]/25 bg-[#7C3AED]/10 text-[#7C3AED]">
+                <Cloud size={19} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2
+                  id="move-to-cloud-confirm-title"
+                  className="text-base font-extrabold text-slate-900"
+                >
+                  {isArUi
+                    ? 'نقل المشروع إلى Endlock Cloud'
+                    : lang === 'tr'
+                      ? "Endlock Cloud'a Taşı"
+                      : 'Move to Endlock Cloud'}
+                </h2>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                  {isArUi
+                    ? 'هل أنت متأكد أنك تريد نقل هذا المشروع إلى Endlock Cloud؟'
+                    : lang === 'tr'
+                      ? "Bu yapıyı Endlock Cloud'a taşımak istediğinizden emin misiniz?"
+                      : 'Are you sure you want to move this build to Endlock Cloud?'}
+                </p>
+                <div className="mt-3 rounded-lg border border-slate-900/15 bg-[#F8FAFC] px-3 py-2 text-xs font-semibold text-slate-800">
+                  {isArUi ? graph.brandAr : graph.brandEn}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowMoveToCloudConfirm(false)}
+                className="inline-flex min-h-[38px] items-center justify-center whitespace-nowrap rounded-lg border border-slate-900/15 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+              >
+                {isArUi ? 'إلغاء' : lang === 'tr' ? 'İptal' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const snap = latestSessionBuilderRef.current();
+                  if (snap) {
+                    void saveSessionSnapshot(snap).catch(() => {});
+                  }
+                  const projectId = graph.blueprintId || graph.seed || 'endlock-project';
+                  if (Object.keys(vfs).length > 0) {
+                    void saveProjectVfs(projectId, vfs).catch(() => {});
+                  }
+                  const vfsText = Object.entries(vfs)
+                    .map(([p, c]) => `${p}\n${c.slice(0, 600)}`)
+                    .join('\n')
+                    .toLowerCase();
+                  let frameworkHint: CloudFrameworkPreset = 'React + Vite';
+                  if (vfsText.includes('three') || vfsText.includes('phaser')) {
+                    frameworkHint = 'Three.js / Phaser WebGL';
+                  } else if (vfsText.includes('endlockdb')) {
+                    frameworkHint = 'Full-Stack + Endlock DB';
+                  } else if (!vfs['src/App.tsx'] && !vfs['src/main.tsx']) {
+                    frameworkHint = 'Static HTML';
+                  }
+                  try {
+                    localStorage.setItem(
+                      'endlock_cloud_handoff_v1',
+                      JSON.stringify({
+                        appId: projectId,
+                        title: isArUi ? graph.brandAr : graph.brandEn,
+                        description: graph.prompt,
+                        compiledHtml: compileResult.srcDoc,
+                        savedAt: Date.now(),
+                        openSetupWizard: true,
+                        frameworkHint,
+                      })
+                    );
+                  } catch {
+                    // ignore storage errors
+                  }
+                  setShowMoveToCloudConfirm(false);
+                  if (onOpenCloudTab) onOpenCloudTab();
+                  else setShowCloudHub(true);
+                }}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[#7C3AED] px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-[#6D28D9]"
+              >
+                <Check size={14} />
+                <span>
+                  {isArUi ? 'نعم، متابعة' : lang === 'tr' ? 'Evet, Devam Et' : 'Yes, Continue'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

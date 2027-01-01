@@ -16026,7 +16026,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       var fallbackTitle = (document.title && document.title.trim()) ? document.title.trim().slice(0, 46) : (rtl ? 'عالم الألعاب ثلاثي الأبعاد' : 'APEX STUDIO 3D');
       return {
         title: fallbackTitle,
-        tagline: rtl ? 'جاري تشغيل المحرك عالي السرعة 120 إطار' : 'Booting 120 FPS WebGPU & Physics Showcase',
+        tagline: rtl ? 'جاري تشغيل المحرك عالي السرعة 120 إطار' : 'Booting 120 FPS WebGPU & Physics Engine',
         monogram: fallbackTitle.slice(0, 2).toUpperCase(),
         accent: '#38bdf8'
       };

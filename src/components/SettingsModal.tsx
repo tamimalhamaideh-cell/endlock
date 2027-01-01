@@ -34,7 +34,6 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   const isAr = language === 'ar';
   const [buildCredits, setBuildCredits] = useState(() => getStoredBuildCredits());
   const [titanMode, setTitanMode] = useState<TitanModeState>(() => getTitanModeState());
-  const [titanKeyInput, setTitanKeyInput] = useState<string>(() => getTitanModeState().key || '');
   const [titanFeedback, setTitanFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [brainStatus, setBrainStatus] = useState<{ tier: string; opfsSupported: boolean }>(() => {
     const cached = NeuralHardwareGovernor.getCachedProfile();
@@ -46,7 +45,6 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
     setBuildCredits(getStoredBuildCredits());
     const current = getTitanModeState();
     setTitanMode(current);
-    setTitanKeyInput(current.tier === 'free' ? '' : current.key);
     setTitanFeedback(null);
     const cached = NeuralHardwareGovernor.getCachedProfile();
     setBrainStatus({ tier: cached.tier, opfsSupported: cached.opfsSupported });
@@ -62,18 +60,10 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
 
   const isWebGpuActive = brainStatus.tier === 'webgpu-neural';
 
-  const handleActivateTitanKey = (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = activateTitanLicenseKey(titanKeyInput);
-    setTitanMode(res.state);
-    setTitanFeedback({ ok: res.valid, text: res.message });
-  };
-
   const handleQuickSwitchTier = (tier: 'free' | 'pro' | 'agency') => {
     if (tier === 'free') {
       const next = resetTitanModeToFree();
       setTitanMode(next);
-      setTitanKeyInput('');
       setTitanFeedback({
         ok: true,
         text: isAr
@@ -83,7 +73,6 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
       return;
     }
     const generatedKey = issueTitanLicenseKey(tier, 'workstation');
-    setTitanKeyInput(generatedKey);
     const res = activateTitanLicenseKey(generatedKey);
     setTitanMode(res.state);
     setTitanFeedback({ ok: res.valid, text: res.message });
@@ -131,7 +120,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
           )}
         </div>
 
-        {/* TitanEngine Mode Gate (Dual-Mode SDK & Credit Switcher) */}
+        {/* TitanEngine Mode Gate (Zero-Key Quick Mode Switcher) */}
         <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -154,8 +143,8 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
 
           <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
             {isAr
-              ? 'اختر الوضع المجاني (10 بناءات يومية + إعلانات المكافآت) أو فعّل مفتاح Pro / Agency غير محدود لإزالة الحدود والإعلانات والعلامات المائية.'
-              : 'Use Zero-Key Free Mode (10 daily builds + +3/ad) or verify a Pro / Agency license key for unlimited builds with zero ads or watermarks.'}
+              ? 'تعمل جميع الأوضاع فوراً بدون إدخال أي مفاتيح API يدوية.'
+              : 'Switch engine modes seamlessly with zero manual API key entry.'}
           </p>
 
           <div className="mt-3 grid grid-cols-3 gap-2">
@@ -164,19 +153,16 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
                 id: 'free' as const,
                 title: isAr ? 'مجاني' : 'Zero-Key Free',
                 sub: isAr ? '10 يومياً · +3/إعلان' : '10 daily · +3/ad',
-                prefix: 'sk-titan-free-...',
               },
               {
                 id: 'pro' as const,
                 title: 'Pro Unlimited',
-                sub: '$79 / 295 SAR/mo',
-                prefix: 'sk-titan-pro-...',
+                sub: '$0 Free-Only Active',
               },
               {
                 id: 'agency' as const,
-                title: 'Agency Key',
-                sub: '$199 / 750 SAR/mo',
-                prefix: 'sk-titan-agency-...',
+                title: 'Agency Studio',
+                sub: 'Team Mode',
               },
             ].map(card => {
               const active = titanMode.tier === card.id;
@@ -193,30 +179,10 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
                 >
                   <span className="text-[11px] font-bold text-slate-900">{card.title}</span>
                   <span className="mt-0.5 text-[10px] font-semibold tabular-nums text-indigo-700">{card.sub}</span>
-                  <span className="mt-0.5 font-mono text-[9.5px] text-slate-400">{card.prefix}</span>
                 </button>
               );
             })}
           </div>
-
-          <form onSubmit={handleActivateTitanKey} className="mt-3 flex items-center gap-2">
-            <input
-              type="text"
-              value={titanKeyInput}
-              onChange={e => {
-                setTitanKeyInput(e.target.value);
-                if (titanFeedback) setTitanFeedback(null);
-              }}
-              placeholder="sk-titan-free-... | sk-titan-pro-... | sk-titan-agency-..."
-              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-[11px] text-slate-800 placeholder-slate-400 focus:border-indigo-400 focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="shrink-0 rounded-lg bg-slate-900 px-3 py-2 text-[11px] font-bold text-white transition-colors hover:bg-indigo-700"
-            >
-              {isAr ? 'تفعيل' : 'Activate'}
-            </button>
-          </form>
 
           {titanFeedback && (
             <p

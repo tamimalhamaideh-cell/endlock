@@ -5,6 +5,7 @@
  */
 
 import type { StudioLangCode } from './i18nEngine';
+import { getStudioPreferences } from './studioPreferences';
 
 export type VoiceGenderMode = 'male' | 'female' | 'mute';
 
@@ -1211,6 +1212,23 @@ export function isSpeechRecognitionSupported(): boolean {
   return typeof win.SpeechRecognition === 'function' || typeof win.webkitSpeechRecognition === 'function';
 }
 
+export async function requestMicrophonePermission(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    return true;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    try {
+      stream.getTracks().forEach((track) => track.stop());
+    } catch {
+      // ignore track cleanup error
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function loadSavedVoiceMode(): VoiceGenderMode {
   if (typeof window === 'undefined') return 'female';
   try {
@@ -1459,12 +1477,14 @@ async function fetchEdgeNeuralAudioUrl(
   activeAbortController = controller;
   const timeoutId = window.setTimeout(() => controller.abort(), 9500);
 
+  const speechSpeed = getStudioPreferences().speechSpeed || 1.0;
+
   try {
     const res = await fetch(EDGE_TTS_ENDPOINT, {
       method: 'POST',
       signal: controller.signal,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, gender, lang, rate: 1.02 }),
+      body: JSON.stringify({ text, gender, lang, rate: speechSpeed }),
     });
     if (sessionId !== speakSessionId) return null;
     const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -1495,6 +1515,7 @@ function playAudioUrl(url: string, sessionId: number): Promise<boolean> {
     }
     try {
       const audio = new Audio(url);
+      audio.playbackRate = getStudioPreferences().speechSpeed || 1.0;
       activeAudioEl = audio;
       let done = false;
       const finish = (ok: boolean) => {
@@ -1534,7 +1555,7 @@ function playBrowserFallbackAsync(
       }
       const pack = getVoiceLocalePack(lang);
       const { voice, exactGenderMatch } = pickBestVoiceForLanguage(lang, mode);
-      const calibratedRate = 1.02;
+      const calibratedRate = getStudioPreferences().speechSpeed || 1.0;
       const calibratedPitch =
         mode === 'male'
           ? exactGenderMatch ? 0.94 : 0.78
@@ -2070,3 +2091,78 @@ export function startContinuousMicHearing(params: {
     },
   };
 }
+
+const STOP_PHRASES_EXACT = new Set([
+  'stop',
+  'stop talking',
+  'stop speaking',
+  'quiet',
+  'be quiet',
+  'hush',
+  'silence',
+  'mute',
+  'pause',
+  'توقف',
+  'توقف عن الكلام',
+  'اسكت',
+  'اصمت',
+  'هدوء',
+  'كفى',
+  'وقف',
+  'dur',
+  'sus',
+  'sessiz',
+  'sessiz ol',
+  'konusma',
+  'konuşma',
+  'رک جاؤ',
+  'چپ',
+  'خاموش',
+]);
+
+/**
+ * Detects if a spoken or typed voice command is asking Endlock AI to stop talking immediately.
+ * Strict matching prevents false triggers inside normal build prompts like "add a stopwatch".
+ */
+export function isVoiceStopCommand(rawText: string): boolean {
+  const cleaned = String(rawText || '')
+    .toLowerCase()
+    .replace(/[.,!?؟،؛:"'()[\]{}]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return false;
+  if (STOP_PHRASES_EXACT.has(cleaned)) return true;
+  if (cleaned.length <= 24) {
+    if (/\b(stop talking|stop speaking|be quiet|quiet please|shut up)\b/.test(cleaned)) {
+      return true;
+    }
+    if (/(?:^|\s)(توقف|اسكت|اصمت|dur|sus)(?:\s|$)/.test(cleaned) && cleaned.split(' ').length <= 3) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getStopTalkingLabel(lang: StudioLangCode): string {
+  if (lang === 'ar') return 'إيقاف الكلام';
+  if (lang === 'ur') return 'بولنا بند کریں';
+  if (lang === 'tr') return 'Konuşmayı Durdur';
+  if (lang === 'fr') return 'Arrêter de parler';
+  if (lang === 'es') return 'Dejar de hablar';
+  if (lang === 'de') return 'Sprechen stoppen';
+  if (lang === 'ru') return 'Остановить речь';
+  if (lang === 'zh') return '停止播报';
+  if (lang === 'ja') return '発話を停止';
+  if (lang === 'hi') return 'बोलना बंद करें';
+  if (lang === 'ko') return '말하기 중지';
+  if (lang === 'fi') return 'Lopeta puhuminen';
+  if (lang === 'pl') return 'Zatrzymaj mowę';
+  if (lang === 'id') return 'Berhenti bicara';
+  if (lang === 'bn') return 'কথা থামান';
+  if (lang === 'nl') return 'Stop met praten';
+  if (lang === 'ka') return 'საუბრის შეწყვეტა';
+  if (lang === 'cs') return 'Zastavit řeč';
+  if (lang === 'hr') return 'Zaustavi govor';
+  return 'Stop Talking';
+}
+

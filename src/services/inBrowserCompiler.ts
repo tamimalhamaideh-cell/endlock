@@ -29,6 +29,7 @@ import {
   expandAppVfsByScale,
   type StudioArchitectureMetrics,
 } from './studioScalingEngine';
+import { resolvePreviewAssetUrls } from './universalFileImporter';
 
 export type StudioVfsPath = string;
 
@@ -955,7 +956,7 @@ export default function App() {
 function normalizeModulePath(rawImport: string, importer: StudioVfsPath): string {
   if (rawImport.startsWith('@/')) {
     const aliasBase = `src/${rawImport.slice(2)}`.replace(/\/+/g, '/');
-    return /\.(tsx?|json|sql)$/.test(aliasBase) ? aliasBase : aliasBase;
+    return /\.(tsx?|jsx?|css|json|sql)$/.test(aliasBase) ? aliasBase : aliasBase;
   }
   if (!rawImport.startsWith('.')) return rawImport;
   const dirParts = importer.split('/').slice(0, -1);
@@ -965,16 +966,18 @@ function normalizeModulePath(rawImport: string, importer: StudioVfsPath): string
     else dirParts.push(seg);
   }
   const base = dirParts.join('/');
-  if (/\.(tsx?|json|sql)$/.test(base)) return base;
+  if (/\.(tsx?|jsx?|css|json|sql)$/.test(base)) return base;
   return base;
 }
 
 function getCompilablePaths(files: StudioVfsMap): StudioVfsPath[] {
-  const keys = Object.keys(files).filter((p) => /\.(tsx?|ts)$/.test(p));
-  // Ensure entry src/App.tsx is always compiled last after helper/data/component modules
+  const keys = Object.keys(files).filter((p) => /\.(tsx?|jsx?)$/.test(p));
+  // Ensure entry App module is compiled last after helper/data/component modules
   return keys.sort((a, b) => {
-    if (a === 'src/App.tsx') return 1;
-    if (b === 'src/App.tsx') return -1;
+    const aEntry = a === 'src/App.tsx' || a === 'src/App.jsx' || a === 'App.tsx' || a === 'App.jsx';
+    const bEntry = b === 'src/App.tsx' || b === 'src/App.jsx' || b === 'App.tsx' || b === 'App.jsx';
+    if (aEntry && !bEntry) return 1;
+    if (bEntry && !aEntry) return -1;
     return a.localeCompare(b);
   });
 }
@@ -1063,27 +1066,34 @@ export function runCrossFileIntegrityCheck(files: StudioVfsMap): CrossFileIntegr
         cand === resolvedBase ||
         cand === `${resolvedBase}.ts` ||
         cand === `${resolvedBase}.tsx` ||
+        cand === `${resolvedBase}.js` ||
+        cand === `${resolvedBase}.jsx` ||
         cand === `${resolvedBase}/index.ts` ||
         cand === `${resolvedBase}/index.tsx` ||
-        cand.replace(/\.(tsx?|ts)$/, '') === resolvedBase
+        cand === `${resolvedBase}/index.js` ||
+        cand === `${resolvedBase}/index.jsx` ||
+        cand.replace(/\.(tsx?|jsx?)$/, '') === resolvedBase
     );
   };
 
   const anyImportRe = /(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]/g;
   for (const [filePath, src] of Object.entries(files)) {
-    if (!/\.(tsx?|ts)$/.test(filePath)) continue;
+    if (!/\.(tsx?|jsx?)$/.test(filePath)) continue;
     let match: RegExpExecArray | null;
     anyImportRe.lastIndex = 0;
     while ((match = anyImportRe.exec(src || '')) !== null) {
       const spec = match[1];
       if (!spec) continue;
+      if (/\.(css|scss|sass|less)$/i.test(spec)) {
+        continue;
+      }
       if (spec.startsWith('.') || spec.startsWith('@/')) {
         const resolved = normalizeModulePath(spec, filePath);
         if (findModuleHit(resolved)) {
           verifiedImports += 1;
         } else {
           missingImports.push(`${filePath} -> ${spec}`);
-          const stubPath = /\.(tsx?|ts)$/.test(resolved) ? resolved : `${resolved}.ts`;
+          const stubPath = /\.(tsx?|jsx?)$/.test(resolved) ? resolved : `${resolved}.ts`;
           healedFiles[stubPath] = `// Auto-healed stub by Endlock Cross-File Integrity Guard\nexport default {};\n`;
           autoHealedCount += 1;
         }
@@ -1134,12 +1144,82 @@ function extractDependencies(files: StudioVfsMap): Array<{ id: StudioVfsPath; de
 let lastHealthySrcDoc: string | null = null;
 const MODULE_TRANSFORM_CACHE = new Map<string, string>();
 
+const DANGEROUS_PREVIEW_PATTERNS: Array<{ label: string; regex: RegExp; replacement: string }> = [
+  {
+    label: 'window.parent.localStorage',
+    regex: /\bwindow\s*\.\s*parent\s*\.\s*localStorage\b/g,
+    replacement: 'undefined',
+  },
+  {
+    label: 'parent.localStorage',
+    regex: /(?<!\.)\bparent\s*\.\s*localStorage\b/g,
+    replacement: 'undefined',
+  },
+  {
+    label: 'window.top.localStorage',
+    regex: /\bwindow\s*\.\s*top\s*\.\s*localStorage\b/g,
+    replacement: 'undefined',
+  },
+  {
+    label: 'document.cookie',
+    regex: /\bdocument\s*\.\s*cookie\b/g,
+    replacement: '""',
+  },
+  {
+    label: 'window.top.location',
+    regex: /\bwindow\s*\.\s*top\s*\.\s*location\b/g,
+    replacement: '({})',
+  },
+  {
+    label: 'top.location',
+    regex: /(?<!\.)\btop\s*\.\s*location\b/g,
+    replacement: '({})',
+  },
+  {
+    label: '__proto__',
+    regex: /__proto__/g,
+    replacement: '__blocked_proto__',
+  },
+  {
+    label: 'constructor.prototype',
+    regex: /\bconstructor\s*\.\s*prototype\b/g,
+    replacement: 'Object.create(null)',
+  },
+];
+
+export function escapeUntrustedHtml(raw: string): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function sanitizeGeneratedPreviewCode(code: string): {
+  code: string;
+  blockedPatterns: string[];
+} {
+  let sanitized = String(code ?? '');
+  const blockedPatterns: string[] = [];
+  for (const rule of DANGEROUS_PREVIEW_PATTERNS) {
+    rule.regex.lastIndex = 0;
+    if (rule.regex.test(sanitized)) {
+      blockedPatterns.push(rule.label);
+      rule.regex.lastIndex = 0;
+      sanitized = sanitized.replace(rule.regex, rule.replacement);
+    }
+  }
+  return { code: sanitized, blockedPatterns };
+}
+
 function compileSingleModule(filePath: StudioVfsPath, source: string): string {
-  const cacheKey = `${filePath}::${source}`;
+  const safeSource = sanitizeGeneratedPreviewCode(source).code;
+  const cacheKey = `${filePath}::${safeSource}`;
   const cached = MODULE_TRANSFORM_CACHE.get(cacheKey);
   if (cached !== undefined) return cached;
 
-  const out = Babel.transform(source, {
+  const out = Babel.transform(safeSource, {
     filename: filePath,
     presets: [['react', { runtime: 'classic' }], 'typescript'],
     plugins: ['transform-modules-commonjs'],
@@ -1288,16 +1368,93 @@ function extractPackageJsonImportMapEntries(files: StudioVfsMap): Record<string,
   return out;
 }
 
+function buildMergedAssetUrlMap(
+  files: StudioVfsMap,
+  assetUrlMap?: Record<string, string>
+): Record<string, string> {
+  const merged: Record<string, string> = { ...(assetUrlMap || {}) };
+  for (const [filePath, content] of Object.entries(files)) {
+    if (!/\.svg$/i.test(filePath)) continue;
+    const dataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(content || '')}`;
+    const clean = filePath.replace(/^\/+/, '');
+    const strippedPublic = clean.replace(/^public\//, '');
+    const fileName = clean.split('/').pop() || clean;
+    for (const cand of [clean, `/${clean}`, strippedPublic, `/${strippedPublic}`, `./${strippedPublic}`, `/assets/${fileName}`, `./assets/${fileName}`, fileName]) {
+      if (cand && !merged[cand]) merged[cand] = dataUri;
+    }
+  }
+  return merged;
+}
+
+function buildStandaloneHtmlPreview(
+  rawHtml: string,
+  files: StudioVfsMap,
+  assetUrlMap: Record<string, string>
+): string {
+  let doc = String(rawHtml || '');
+
+  // Inline local CSS <link rel="stylesheet" href="..."> if the referenced file exists in VFS
+  doc = doc.replace(
+    /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*\/?>/gi,
+    (full, href) => {
+      const clean = String(href || '').replace(/^\.?\/+/, '').split('?')[0];
+      const css = files[clean] || files[`public/${clean}`];
+      if (!css) return full;
+      return `<style data-endlock-inlined="${clean}">\n${css}\n</style>`;
+    }
+  );
+
+  // Inline local non-module or module <script src="..."> if the referenced file exists in VFS
+  doc = doc.replace(
+    /<script\b([^>]*)src=["']([^"']+)["']([^>]*)><\/script>/gi,
+    (full, beforeAttrs, srcPath, afterAttrs) => {
+      const clean = String(srcPath || '').replace(/^\.?\/+/, '').split('?')[0];
+      const js = files[clean] || files[`public/${clean}`];
+      if (!js) return full;
+      const safeJs = js.replace(/<\/script/gi, '<\\/script');
+      return `<script${beforeAttrs}${afterAttrs} data-endlock-inlined="${clean}">\n${safeJs}\n</script>`;
+    }
+  );
+
+  doc = resolvePreviewAssetUrls(doc, assetUrlMap);
+  doc = sanitizeGeneratedPreviewCode(doc).code;
+
+  const errorShim = `<script data-endlock-standalone-shim="true">
+    (function(){
+      window.__endlockRuntimeErrorCount = 0;
+      window.onerror = function(msg, _s, ln) {
+        window.__endlockRuntimeErrorCount++;
+        try {
+          window.parent.postMessage({ type: 'ENDLOCK_PREVIEW_ERROR', error: String(msg || 'Runtime error') + (ln ? ' (line ' + ln + ')' : '') }, '*');
+        } catch (_e) {}
+        return true;
+      };
+    })();
+  </script>`;
+
+  if (/<head[^>]*>/i.test(doc)) {
+    doc = doc.replace(/<head[^>]*>/i, (m) => `${m}\n  ${errorShim}`);
+  } else if (/<html[^>]*>/i.test(doc)) {
+    doc = doc.replace(/<html[^>]*>/i, (m) => `${m}\n<head>${errorShim}</head>`);
+  } else {
+    doc = `<!doctype html><html><head><meta charset="UTF-8" />${errorShim}</head><body>${doc}</body></html>`;
+  }
+
+  return doc;
+}
+
 export function compileVfsToSrcDoc(
   files: StudioVfsMap,
   lang: StudioLangCode,
-  themeId: ExecutiveThemeId
+  themeId: ExecutiveThemeId,
+  assetUrlMap?: Record<string, string>
 ): CompileVfsResult {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const layout = getScriptLayoutStyle(lang);
   const theme = getExecutiveTheme(themeId);
   const integrity = runCrossFileIntegrityCheck(files);
   const safeFiles = integrity.healedFiles;
+  const effectiveAssetUrlMap = buildMergedAssetUrlMap(safeFiles, assetUrlMap);
   const moduleGraph = extractDependencies(safeFiles);
   const promptHint =
     (safeFiles['src/game/config.ts'] ? 'game ' : '') +
@@ -1311,18 +1468,53 @@ export function compileVfsToSrcDoc(
       ...detectedIntent,
       kind: safeFiles['src/game/config.ts'] ? 'game' : 'app',
       enginePipeline: safeFiles['src/game/config.ts']
-        ? 'Unstoppable WebGL/Canvas Game Engine'
+        ? 'Endlock Studio WebGL/Canvas Engine'
         : 'Commercial App Architecture',
     },
     verifiedImports: integrity.verifiedImports,
     autoHealedCount: integrity.autoHealedCount,
   });
 
+  // Standalone HTML / HTML+CSS+JS project fast-path when no React root entry exists
+  const hasReactEntry = Boolean(
+    safeFiles['src/App.tsx'] ||
+    safeFiles['src/App.jsx'] ||
+    safeFiles['App.tsx'] ||
+    safeFiles['App.jsx']
+  );
+  const standaloneHtmlKey =
+    !hasReactEntry
+      ? safeFiles['index.html']
+        ? 'index.html'
+        : Object.keys(safeFiles).find((k) => /\.html?$/i.test(k))
+      : undefined;
+
+  if (standaloneHtmlKey && safeFiles[standaloneHtmlKey]) {
+    const standaloneDoc = buildStandaloneHtmlPreview(
+      safeFiles[standaloneHtmlKey],
+      safeFiles,
+      effectiveAssetUrlMap
+    );
+    lastHealthySrcDoc = standaloneDoc;
+    const compileMs = Number(
+      ((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(2)
+    );
+    return {
+      srcDoc: standaloneDoc,
+      compileMs,
+      usedRollback: false,
+      errorMessage: null,
+      moduleGraph,
+      metrics,
+      integrity,
+    };
+  }
+
   try {
     const compiledModules: Record<string, string> = {};
     for (const filePath of getCompilablePaths(safeFiles)) {
       const source = safeFiles[filePath] || '';
-      compiledModules[filePath.replace(/\.(tsx?|ts)$/, '')] = compileSingleModule(filePath, source);
+      compiledModules[filePath.replace(/\.(tsx?|jsx?)$/, '')] = compileSingleModule(filePath, source);
     }
 
     const serializedModules = JSON.stringify(compiledModules).replace(/<\/script/gi, '<\\/script');
@@ -1672,7 +1864,10 @@ ${serializedImportMap}
         },
         insert: function(collection, data) {
           return callCloudDb('insert', { collection: collection, data: data }).then(function(res) {
-            if (res && res.ok) notifyAll({ type: 'CLOUD_MUTATION', action: 'insert', collection: collection, record: res.record });
+            if (res && res.ok) {
+              notifyAll({ type: 'CLOUD_MUTATION', action: 'insert', collection: collection, record: res.record });
+              try { if (window.parent && window.parent !== window) window.parent.postMessage({ __endlockDbWrite: true }, '*'); } catch (_e) {}
+            }
             return res;
           });
         },
@@ -1703,6 +1898,7 @@ ${serializedImportMap}
         },
         saveSnapshot: function(next) {
           safeWriteStorage(DB_KEY, JSON.stringify(next));
+          try { if (window.parent && window.parent !== window) window.parent.postMessage({ __endlockDbWrite: true }, '*'); } catch (_e) {}
           if (bc) {
             try { bc.postMessage({ type: 'SYNC', payload: next }); } catch (_e) {}
           }
@@ -2118,7 +2314,10 @@ ${serializedImportMap}
       };
       function req(id, callerHint) {
         if (__CACHE__[id]) return __CACHE__[id];
-        var src = __MODULES__[id] || __MODULES__['src/' + id];
+        if (/\.(css|scss|sass|less)$/i.test(String(id || ''))) {
+          return {};
+        }
+        var src = __MODULES__[id] || __MODULES__['src/' + id] || __MODULES__[id + '/index'] || __MODULES__['src/' + id + '/index'];
         if (!src) {
           if (callerHint && typeof window.__endlockReportPreviewError === 'function') {
             window.__endlockReportPreviewError('Missing module import: ' + id, callerHint || id);
@@ -2142,7 +2341,8 @@ ${serializedImportMap}
       }
       var rootEl = document.getElementById('root');
       try {
-        var appMod = req('src/App', 'src/App');
+        var entryId = __MODULES__['src/App'] ? 'src/App' : (__MODULES__['App'] ? 'App' : 'src/App');
+        var appMod = req(entryId, entryId);
         var RootComp = appMod && (appMod.default || appMod.App);
         if (RootComp && window.ReactDOM && rootEl) {
           if (typeof window.ReactDOM.createRoot === 'function') {
@@ -2334,10 +2534,11 @@ ${serializedImportMap}
 </body>
 </html>`;
 
-    lastHealthySrcDoc = html;
+    const resolvedHtml = resolvePreviewAssetUrls(html, effectiveAssetUrlMap);
+    lastHealthySrcDoc = resolvedHtml;
     const compileMs = Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(2));
     return {
-      srcDoc: html,
+      srcDoc: resolvedHtml,
       compileMs,
       usedRollback: false,
       errorMessage: null,
@@ -2397,13 +2598,31 @@ export async function exportStudioVfsZip(
 export function injectCloudLiveBridge(
   compiledHtml: string,
   appId: string,
-  bridgeToken: string
+  bridgeToken: string,
+  publicEnvVars?: Record<string, string>
 ): string {
   const safeAppId = (appId || 'app').replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 64) || 'app';
   const serializedBridge = JSON.stringify({
     appId: safeAppId,
     token: bridgeToken,
   }).replace(/</g, '\\u003c');
+
+  const safeEnv: Record<string, string> = {};
+  if (publicEnvVars && typeof publicEnvVars === 'object') {
+    for (const [k, v] of Object.entries(publicEnvVars)) {
+      const cleanKey = String(k || '').trim();
+      if (
+        !cleanKey ||
+        cleanKey === '__proto__' ||
+        cleanKey === 'constructor' ||
+        cleanKey === 'prototype'
+      ) {
+        continue;
+      }
+      safeEnv[cleanKey.slice(0, 128)] = String(v ?? '').slice(0, 2048);
+    }
+  }
+  const serializedEnv = JSON.stringify(safeEnv).replace(/</g, '\\u003c');
 
   const importMapTag = `<script type="importmap">
   {
@@ -2421,7 +2640,7 @@ export function injectCloudLiveBridge(
   </script>`;
 
   const storageShimTag = buildLocalStorageNamespaceShim(safeAppId);
-  const bridgeScript = `<script>window.__ENDLOCK_CLOUD_BRIDGE__=${serializedBridge};</script>`;
+  const bridgeScript = `<script>window.__ENDLOCK_CLOUD_BRIDGE__=${serializedBridge};window.__ENDLOCK_ENV__=${serializedEnv};</script>`;
   let out = String(compiledHtml || '');
 
   if (!out.includes('data-endlock-storage-shim=')) {

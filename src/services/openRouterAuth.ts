@@ -55,7 +55,48 @@ const OPENROUTER_ORIGIN = 'https://openrouter.ai';
 
 export const OPENROUTER_AUTH_CHANGE_EVENT = 'endlock:openrouter-changed';
 export const OPENROUTER_AUTH_ERROR_EVENT = 'endlock:openrouter-error';
+export const OPENROUTER_QUOTA_EXHAUSTED_EVENT = 'endlock:openrouter-quota';
 const OPENROUTER_EXCHANGE_ENDPOINT = '/api/openrouter-exchange';
+
+export function formatOpenRouterResetCountdown(nowMs: number = Date.now()): string {
+  const now = new Date(nowMs);
+  const nextUtcMidnight = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate() + 1,
+    0,
+    0,
+    0,
+    0
+  );
+  const remainingMs = Math.max(60_000, nextUtcMidnight - nowMs);
+  const totalMinutes = Math.floor(remainingMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `⏳ Your tokens finished — resets in ${hours}h ${minutes}m`;
+}
+
+export function isOpenRouterRateLimitSignal(status: number, bodyText: string = ''): boolean {
+  if (status === 429 || status === 402) return true;
+  if (!bodyText) return false;
+  return /rate[_\s-]?limit|insufficient[_\s-]?credits|too many requests|quota|credit limit|exceeded.*limit/i.test(
+    bodyText
+  );
+}
+
+function notifyOpenRouterQuotaExhausted(): string {
+  const message = formatOpenRouterResetCountdown();
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(
+        new CustomEvent(OPENROUTER_QUOTA_EXHAUSTED_EVENT, { detail: { message } })
+      );
+    } catch {
+      // ignore
+    }
+  }
+  return message;
+}
 
 let inMemoryUserOpenRouterKey: string | null = null;
 let lastOpenRouterExchangeError: string | null = null;
@@ -242,7 +283,7 @@ function consumePkceVerifier(): string {
 
 export function getOpenRouterCallbackUrl(): string {
   if (typeof window === 'undefined') return '';
-  return `${window.location.origin}${window.location.pathname}`;
+  return `${window.location.origin}/`;
 }
 
 export function getSelectedFreeModel(): OpenRouterFreeModelId {
@@ -423,6 +464,7 @@ export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: bool
         body: JSON.stringify({
           code,
           code_verifier: verifier,
+          redirect_uri: getOpenRouterCallbackUrl(),
         }),
       });
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -442,10 +484,10 @@ export async function exchangeOpenRouterCodeFromUrl(): Promise<{ connected: bool
         if (isOpenRouterConnected()) {
           return { connected: true, error: null };
         }
-        const msg =
-          typeof data.error === 'string' && data.error.trim()
-            ? data.error.trim()
-            : `OpenRouter sign-in failed (${res.status}).`;
+        const rawErr = typeof data.error === 'string' ? data.error.trim() : '';
+        const msg = isOpenRouterRateLimitSignal(res.status, rawErr)
+          ? notifyOpenRouterQuotaExhausted()
+          : rawErr || `OpenRouter sign-in failed (${res.status}).`;
         notifyOpenRouterAuthError(msg);
         return { connected: false, error: msg };
       }
@@ -521,6 +563,7 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
     `Top 2 Golden Reference Builds (compact): ${compactGoldenContext}`,
   ].join('\n');
 
+  let quotaNotice: string | null = null;
   for (const modelId of orderedModels) {
     try {
       const controller = new AbortController();
@@ -547,7 +590,13 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
       });
       globalThis.clearTimeout(timer);
 
-      if (!response.ok) continue;
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        if (isOpenRouterRateLimitSignal(response.status, errBody)) {
+          quotaNotice = notifyOpenRouterQuotaExhausted();
+        }
+        continue;
+      }
       const data = (await response.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
@@ -571,7 +620,7 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
     delta: null,
     usedModel: 'local-12-layer-brain',
     usedRemoteAi: false,
-    fallbackReason: 'Remote :free model unavailable — used <5ms zero-login local brain',
+    fallbackReason: quotaNotice || 'Remote :free model unavailable — used <5ms zero-login local brain',
   };
 }
 
@@ -580,10 +629,10 @@ export async function chatWithOpenRouterFree(params: {
   preferredModel?: OpenRouterFreeModelId;
   maxTokens?: number;
   temperature?: number;
-}): Promise<{ text: string | null; usedModel: string; usedRemoteAi: boolean }> {
+}): Promise<{ text: string | null; usedModel: string; usedRemoteAi: boolean; rateLimitNotice?: string | null }> {
   const apiKey = getStoredOpenRouterKey();
   if (!apiKey) {
-    return { text: null, usedModel: 'local-co-architect', usedRemoteAi: false };
+    return { text: null, usedModel: 'local-co-architect', usedRemoteAi: false, rateLimitNotice: null };
   }
 
   const preferred = params.preferredModel || getSelectedFreeModel();
@@ -592,6 +641,7 @@ export async function chatWithOpenRouterFree(params: {
     ...OPENROUTER_FREE_MODELS.map((m) => m.id).filter((id) => id !== preferred),
   ];
 
+  let quotaNotice: string | null = null;
   for (const modelId of orderedModels) {
     try {
       const controller = new AbortController();
@@ -611,20 +661,31 @@ export async function chatWithOpenRouterFree(params: {
         }),
       });
       globalThis.clearTimeout(timer);
-      if (!response.ok) continue;
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        if (isOpenRouterRateLimitSignal(response.status, errBody)) {
+          quotaNotice = notifyOpenRouterQuotaExhausted();
+        }
+        continue;
+      }
       const data = (await response.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
       const text = String(data.choices?.[0]?.message?.content || '').trim();
       if (text.length > 20) {
-        return { text, usedModel: modelId, usedRemoteAi: true };
+        return { text, usedModel: modelId, usedRemoteAi: true, rateLimitNotice: null };
       }
     } catch {
       // fall through to next free model
     }
   }
 
-  return { text: null, usedModel: 'local-co-architect', usedRemoteAi: false };
+  return {
+    text: null,
+    usedModel: 'local-co-architect',
+    usedRemoteAi: false,
+    rateLimitNotice: quotaNotice,
+  };
 }
 
 export async function generateSurgicalPatchWithOpenRouterFree(params: {
@@ -704,7 +765,13 @@ export async function generateSurgicalPatchWithOpenRouterFree(params: {
       });
       globalThis.clearTimeout(timer);
 
-      if (!response.ok) continue;
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        if (isOpenRouterRateLimitSignal(response.status, errBody)) {
+          notifyOpenRouterQuotaExhausted();
+        }
+        continue;
+      }
       const data = (await response.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
@@ -770,7 +837,13 @@ async function executeSingleXmlStreamPass(params: {
       });
       globalThis.clearTimeout(timer);
 
-      if (!response.ok || !response.body) continue;
+      if (!response.ok || !response.body) {
+        const errBody = await response.text().catch(() => '');
+        if (isOpenRouterRateLimitSignal(response.status, errBody)) {
+          notifyOpenRouterQuotaExhausted();
+        }
+        continue;
+      }
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();

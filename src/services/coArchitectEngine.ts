@@ -594,7 +594,43 @@ export async function generateCoArchitectReply(params: {
     }
   }
 
-  // Rich 11-language local CTO Co-Architect fallback (< 5ms) with full live-screen awareness
+  // Instant <5ms conversational greeting reply (works before OpenRouter login too!)
+  const normalizedGreeting = params.userText
+    .trim()
+    .toLowerCase()
+    .replace(/[!.,?؟،¡¿]+/g, '')
+    .trim();
+  const isPureGreeting =
+    normalizedGreeting.length > 0 &&
+    normalizedGreeting.length <= 36 &&
+    /^(hi|hello|hey|yo|good\s+(morning|afternoon|evening)|مرحبا|مرحباً|أهلا|أهلاً|هلا|سلام|السلام عليكم|merhaba|selam|bonjour|salut|hola|buenas|hallo|guten tag|privet|привет|здравствуйте|你好|您好|こんにちは|おはよう|नमस्ते|안녕|안녕하세요|hei|moi|cześć|hej|halo|hai|হ্যালো|გამარჯობა|ahoj|pozdrav|bok)$/i.test(
+      normalizedGreeting
+    );
+
+  if (isPureGreeting) {
+    const greetingMap: Partial<Record<StudioLangCode, string>> = {
+      en: `Hey! I'm Endlock AI, your live Co-Architect. I can hear you clearly and see your workspace right now. Tell me what app, website, or game you want to build — or say a change you'd like to make!`,
+      ar: `أهلاً بك! أنا Endlock AI، مساعدك المعماري المباشر. أسمعك بوضوح وأرى مشروعك الآن على الشاشة. أخبرني ما التطبيق أو الموقع أو اللعبة التي تريد بناءها أو تعديلها!`,
+      tr: `Merhaba! Ben Endlock AI, canlı yardımcı mimarınım. Seni net duyuyorum ve ekranındaki projeyi görüyorum. Hangi uygulama, web sitesi veya oyunu inşa etmek istersin?`,
+      fr: `Salut ! Je suis Endlock AI, ton co-architecte en direct. Je t'entends parfaitement et je vois ton aperçu. Quelle app, site ou jeu veux-tu créer ?`,
+      es: `¡Hola! Soy Endlock AI, tu co-arquitecto en vivo. Te escucho claramente y veo tu proyecto. ¿Qué app, web o juego quieres construir?`,
+      de: `Hallo! Ich bin Endlock AI, dein Live-Co-Architekt. Ich höre dich klar und sehe deine Vorschau. Welche App, Website oder welches Spiel sollen wir bauen?`,
+      ur: `خوش آمدید! میں Endlock AI ہوں۔ میں آپ کی آواز صاف سن رہا ہوں اور آپ کا پروجیکٹ دیکھ رہا ہوں۔ بتائیں آج کون سی ایپ، ویب سائٹ یا گیم بنائیں؟`,
+      ru: `Привет! Я Endlock AI, твой голосовой архитектор. Я отлично тебя слышу и вижу проект. Какое приложение или игру создадим?`,
+      zh: `你好！我是 Endlock AI 实时架构师。我能清楚地听到你并看到你的预览界面。你想创建什么应用、网站或游戏？`,
+      ja: `こんにちは！Endlock AI です。声もしっかり聞こえていますし、プレビューも見えています。どんなアプリやゲームを作りますか？`,
+      hi: `नमस्ते! मैं Endlock AI हूँ। मैं आपकी आवाज़ साफ़ सुन सकता हूँ और आपका प्रोजेक्ट देख सकता हूँ। बताइए कौन-सा ऐप या गेम बनाएं?`,
+      ko: `안녕하세요! Endlock AI입니다. 목소리가 잘 들리고 현재 프로젝트도 보입니다. 어떤 앱이나 게임을 만들어 볼까요?`,
+    };
+    const reply = greetingMap[params.lang] || greetingMap.en!;
+    return {
+      reply,
+      usedModel: 'local-co-architect',
+      usedRemoteAi: false,
+    };
+  }
+
+  // Rich 20-language local CTO Co-Architect fallback (< 5ms) with full live-screen awareness
   if (wantsLiveEdit && ctx) {
     const sightLine = buildContextSummaryLine(ctx, isAr);
     const editAdvice = isAr

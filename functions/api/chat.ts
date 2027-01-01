@@ -6,6 +6,16 @@
 // ---------------------------------------------------------------------------
 
 import { handleNexusChatRequest } from '../../server/nexusChatHandler.ts';
+import { handleOpenRouterExchangeRequest } from './openrouter-exchange.ts';
+import {
+  handleGitHubCallbackRequest,
+  handleGitHubExchangeRequest,
+} from './github-exchange.ts';
+import { handleAppDbRequest } from './app-db.ts';
+import { handlePublishAppRequest } from './publish-app.ts';
+import { handleCloudFnRequest } from './cloud-fn.ts';
+import { handleEdgeTtsRequest } from './tts.ts';
+import { handleSyncAccountRequest } from './sync-account.ts';
 
 export interface KVNamespaceLike {
   get: (key: string, type?: 'text') => Promise<string | null>;
@@ -1880,10 +1890,113 @@ export async function handleReferenceSearchRequest(
 
 const SWR_CACHE_HEADER = 'public, s-maxage=60, stale-while-revalidate=300';
 
+const STATIC_ASSET_EXT_RE =
+  /\.(?:mjs|js|css|wasm|svg|png|jpe?g|webp|gif|ico|json|webmanifest|txt|woff2?|ttf|map)$/i;
+
+function resolveStaticMimeType(pathname: string): string | null {
+  if (/\.(?:mjs|js)$/i.test(pathname)) return 'application/javascript; charset=utf-8';
+  if (/\.css$/i.test(pathname)) return 'text/css; charset=utf-8';
+  if (/\.wasm$/i.test(pathname)) return 'application/wasm';
+  if (/\.json$/i.test(pathname)) return 'application/json; charset=utf-8';
+  if (/\.webmanifest$/i.test(pathname)) return 'application/manifest+json; charset=utf-8';
+  if (/\.svg$/i.test(pathname)) return 'image/svg+xml';
+  if (/\.png$/i.test(pathname)) return 'image/png';
+  if (/\.jpe?g$/i.test(pathname)) return 'image/jpeg';
+  if (/\.webp$/i.test(pathname)) return 'image/webp';
+  if (/\.ico$/i.test(pathname)) return 'image/x-icon';
+  if (/\.woff2$/i.test(pathname)) return 'font/woff2';
+  if (/\.woff$/i.test(pathname)) return 'font/woff';
+  if (/\.ttf$/i.test(pathname)) return 'font/ttf';
+  return null;
+}
+
+function isStaticAssetPathname(pathname: string): boolean {
+  return (
+    pathname.startsWith('/assets/') ||
+    pathname.startsWith('/vendor/') ||
+    pathname === '/endlock-sw.js' ||
+    pathname === '/sw.js' ||
+    pathname === '/manifest.webmanifest' ||
+    pathname === '/favicon.ico' ||
+    pathname === '/ads.txt' ||
+    STATIC_ASSET_EXT_RE.test(pathname)
+  );
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx?: { waitUntil?: (p: Promise<unknown>) => void }): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === '/api/reference-search' || url.pathname === '/api/reference-search/') {
+    const pathname = url.pathname;
+
+    // 1. STRICT STATIC ASSET FAST-PATH (BEFORE any API handler, cache lookup, or SPA fallback)
+    if (isStaticAssetPathname(pathname)) {
+      if (!env.ASSETS || typeof env.ASSETS.fetch !== 'function') {
+        return new Response('Not Found', {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+            ...SECURITY_HEADERS,
+          },
+        });
+      }
+      const rawAssetRes = await env.ASSETS.fetch(request);
+      const rawContentType = (rawAssetRes.headers.get('content-type') || '').toLowerCase();
+
+      // Never return SPA index.html (text/html) for missing /assets/* or static files
+      if (rawAssetRes.status === 404 || rawContentType.includes('text/html')) {
+        return new Response('Not Found', {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+            ...SECURITY_HEADERS,
+          },
+        });
+      }
+
+      const assetRes = withSecurityHeaders(rawAssetRes);
+      const expectedMime = resolveStaticMimeType(pathname);
+      if (expectedMime && (!rawContentType || rawContentType.includes('octet-stream'))) {
+        assetRes.headers.set('Content-Type', expectedMime);
+      }
+      if (pathname === '/endlock-sw.js' || pathname === '/sw.js') {
+        assetRes.headers.set('Cache-Control', 'no-cache');
+        if (pathname === '/endlock-sw.js') {
+          assetRes.headers.set('Service-Worker-Allowed', '/__preview__/');
+        }
+      } else if (pathname.startsWith('/assets/') && assetRes.ok) {
+        assetRes.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+      }
+      return assetRes;
+    }
+
+    // 2. API & OAuth Callback Routes
+    if (pathname === '/auth/callback' || pathname === '/auth/callback/') {
+      return handleGitHubCallbackRequest(request, env);
+    }
+    if (pathname === '/api/openrouter-exchange' || pathname === '/api/openrouter-exchange/') {
+      return handleOpenRouterExchangeRequest(request, env);
+    }
+    if (pathname === '/api/github-exchange' || pathname === '/api/github-exchange/') {
+      return handleGitHubExchangeRequest(request, env);
+    }
+    if (pathname === '/api/app-db' || pathname === '/api/app-db/') {
+      return handleAppDbRequest(request, env);
+    }
+    if (pathname === '/api/publish-app' || pathname === '/api/publish-app/') {
+      return handlePublishAppRequest(request, env);
+    }
+    if (pathname === '/api/cloud-fn' || pathname === '/api/cloud-fn/') {
+      return handleCloudFnRequest(request, env);
+    }
+    if (pathname === '/api/tts' || pathname === '/api/tts/') {
+      return handleEdgeTtsRequest(request, env);
+    }
+    if (pathname === '/api/sync-account' || pathname === '/api/sync-account/') {
+      return handleSyncAccountRequest(request, env);
+    }
+    if (pathname === '/api/reference-search' || pathname === '/api/reference-search/') {
       return handleReferenceSearchRequest(request, env, url);
     }
     if (request.method.toUpperCase() === 'OPTIONS') {
@@ -1895,28 +2008,29 @@ export default {
         },
       });
     }
-    if (url.pathname === '/api/multiplayer' || url.pathname === '/api/multiplayer/') {
+    if (pathname === '/api/multiplayer' || pathname === '/api/multiplayer/') {
       return handleMultiplayerRequest(request, env, url);
     }
-    if (url.pathname === '/api/webhooks/payment' || url.pathname === '/api/webhooks/payment/') {
+    if (pathname === '/api/webhooks/payment' || pathname === '/api/webhooks/payment/') {
       return handlePaymentWebhookRequest(request, env);
     }
-    if (url.pathname === '/api/db/query' || url.pathname === '/api/db/query/') {
+    if (pathname === '/api/db/query' || pathname === '/api/db/query/') {
       return handleDbQueryRequest(request, env);
     }
-    if (url.pathname === '/api/notify' || url.pathname === '/api/notify/') {
+    if (pathname === '/api/notify' || pathname === '/api/notify/') {
       return handleNotifyRequest(request, env);
     }
-    if (url.pathname === '/api/db' || url.pathname === '/api/db/') {
+    if (pathname === '/api/db' || pathname === '/api/db/') {
       return handleDbRequest(request, env, url);
     }
-    if (url.pathname === '/api/feedback' || url.pathname === '/api/feedback/') {
+    if (pathname === '/api/feedback' || pathname === '/api/feedback/') {
       return handleFeedbackRequest(request, env, url);
     }
-    if (url.pathname.startsWith('/api/')) {
+    if (pathname.startsWith('/api/')) {
       return handleApiRequest(request, url, env);
     }
 
+    // 3. SPA HTML Fallback (only reached for non-asset, non-API routes)
     const isOAuthCallbackUrl =
       url.searchParams.has('code') ||
       url.searchParams.has('state') ||
@@ -1939,66 +2053,24 @@ export default {
       }
     }
 
-    const isStaticAssetRequest =
-      url.pathname.startsWith('/assets/') ||
-      /\.(?:mjs|js|css|wasm|json|webmanifest|svg|png|jpe?g|webp|ico|woff2?)$/i.test(url.pathname);
-
-    const resolveStaticMimeType = (pathname: string): string | null => {
-      if (/\.(?:mjs|js)$/i.test(pathname)) return 'application/javascript; charset=utf-8';
-      if (/\.css$/i.test(pathname)) return 'text/css; charset=utf-8';
-      if (/\.wasm$/i.test(pathname)) return 'application/wasm';
-      if (/\.json$/i.test(pathname)) return 'application/json; charset=utf-8';
-      if (/\.webmanifest$/i.test(pathname)) return 'application/manifest+json; charset=utf-8';
-      if (/\.svg$/i.test(pathname)) return 'image/svg+xml';
-      return null;
-    };
-
-    const rawAssetRes = await env.ASSETS.fetch(request);
-    const rawContentType = (rawAssetRes.headers.get('content-type') || '').toLowerCase();
-
-    // Never return or cache SPA text/html fallback for missing JS/CSS/WASM/asset files
-    if (isStaticAssetRequest && rawContentType.includes('text/html')) {
-      return new Response('Asset not found', {
-        status: 404,
-        headers: {
-          'Content-Type': 'text/plain; charset=utf-8',
-          'Cache-Control': 'no-store',
-          ...SECURITY_HEADERS,
-        },
-      });
-    }
-
-    const assetRes = withSecurityHeaders(rawAssetRes);
-    if (isStaticAssetRequest) {
-      const expectedMime = resolveStaticMimeType(url.pathname);
-      if (expectedMime && (!rawContentType || rawContentType.includes('octet-stream'))) {
-        assetRes.headers.set('Content-Type', expectedMime);
-      }
-      if (url.pathname === '/endlock-sw.js' || url.pathname === '/sw.js') {
-        assetRes.headers.set('Cache-Control', 'no-cache');
-      } else if (url.pathname.startsWith('/assets/') && assetRes.ok) {
-        assetRes.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-      }
-      return assetRes;
-    }
-
+    const spaRes = withSecurityHeaders(await env.ASSETS.fetch(request));
     if (isOAuthCallbackUrl) {
-      const noStoreRes = new Response(assetRes.body, assetRes);
+      const noStoreRes = new Response(spaRes.body, spaRes);
       noStoreRes.headers.set('Cache-Control', 'no-store');
       return noStoreRes;
     }
-    if (edgeCache && request.method.toUpperCase() === 'GET' && assetRes.ok) {
+    if (edgeCache && request.method.toUpperCase() === 'GET' && spaRes.ok) {
       try {
-        const cachedCopy = new Response(assetRes.clone().body, assetRes);
+        const cachedCopy = new Response(spaRes.clone().body, spaRes);
         cachedCopy.headers.set('Cache-Control', SWR_CACHE_HEADER);
         const putP = edgeCache.put(request, cachedCopy.clone());
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(putP);
         return cachedCopy;
       } catch {
-        return assetRes;
+        return spaRes;
       }
     }
-    return assetRes;
+    return spaRes;
   },
 
   async scheduled(_event: { cron?: string; scheduledTime?: number }, env: Env): Promise<void> {

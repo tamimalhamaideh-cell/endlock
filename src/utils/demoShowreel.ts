@@ -35,7 +35,7 @@ export const DEMO_SHOWREEL_FILES: VirtualFiles = {
         </div>
         <div>
           <h1 id="hud-title" class="text-sm font-bold tracking-tight text-white">
-            Orbital Pulse Showcase
+            Orbital Pulse Studio
           </h1>
           <p id="hud-subtitle" class="text-xs text-slate-400">
             Test Tweak Physics, Vibe Themes &amp; Visual Click-to-Edit

@@ -8,9 +8,20 @@
  * storage in local preview so offline/sandbox sync still works cleanly.
  */
 
+import {
+  checkSlidingWindowRateLimit,
+  forbiddenOriginResponse,
+  getClientIp,
+  isSameOrTrustedOrigin,
+  rateLimitErrorResponse,
+  stripPrototypePollutionKeys,
+} from './_security.ts';
+
 const ACCOUNT_ID_REGEX = /^[1-9]\d{4}$/;
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_MEMORY_ACCOUNTS = 500;
+const SYNC_LOOKUP_LIMIT_PER_MIN = 20;
+const SYNC_WRITE_LIMIT_PER_MIN = 40;
 
 interface KVLike {
   get: (key: string, type?: 'text') => Promise<string | null>;
@@ -247,10 +258,26 @@ export async function handleSyncAccountRequest(
   }
 
   if (method === 'GET') {
+    const ipRl = checkSlidingWindowRateLimit(
+      `sync:get:ip:${getClientIp(request)}`,
+      SYNC_LOOKUP_LIMIT_PER_MIN,
+      60_000
+    );
+    if (!ipRl.allowed) {
+      return rateLimitErrorResponse(ipRl.retryAfterSec, corsHeaders);
+    }
     const url = new URL(request.url);
     const id = String(url.searchParams.get('id') || '').trim();
     if (!ACCOUNT_ID_REGEX.test(id)) {
       return jsonResponse({ error: 'Account ID must be a 5-digit number (10000-99999).' }, 400, corsHeaders);
+    }
+    const idRl = checkSlidingWindowRateLimit(
+      `sync:get:id:${id}`,
+      SYNC_LOOKUP_LIMIT_PER_MIN,
+      60_000
+    );
+    if (!idRl.allowed) {
+      return rateLimitErrorResponse(idRl.retryAfterSec, corsHeaders);
     }
     const { record, storage } = await loadAccountRecord(id, env);
     if (!record) {
@@ -261,6 +288,19 @@ export async function handleSyncAccountRequest(
 
   if (method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed. Use GET or POST.' }, 405, corsHeaders);
+  }
+
+  if (!isSameOrTrustedOrigin(request)) {
+    return forbiddenOriginResponse();
+  }
+
+  const postIpRl = checkSlidingWindowRateLimit(
+    `sync:post:ip:${getClientIp(request)}`,
+    SYNC_WRITE_LIMIT_PER_MIN,
+    60_000
+  );
+  if (!postIpRl.allowed) {
+    return rateLimitErrorResponse(postIpRl.retryAfterSec, corsHeaders);
   }
 
   let rawBody = '';
@@ -280,7 +320,7 @@ export async function handleSyncAccountRequest(
     if (!json || typeof json !== 'object' || Array.isArray(json)) {
       return jsonResponse({ error: 'Request body must be a JSON object.' }, 400, corsHeaders);
     }
-    parsed = json as Record<string, unknown>;
+    parsed = stripPrototypePollutionKeys(json as Record<string, unknown>);
   } catch {
     return jsonResponse({ error: 'Invalid JSON request body.' }, 400, corsHeaders);
   }
@@ -288,6 +328,15 @@ export async function handleSyncAccountRequest(
   const accountId = String(parsed.accountId || '').trim();
   if (!ACCOUNT_ID_REGEX.test(accountId)) {
     return jsonResponse({ error: 'Account ID must be a 5-digit number (10000-99999).' }, 400, corsHeaders);
+  }
+
+  const idRl = checkSlidingWindowRateLimit(
+    `sync:post:id:${accountId}`,
+    SYNC_WRITE_LIMIT_PER_MIN,
+    60_000
+  );
+  if (!idRl.allowed) {
+    return rateLimitErrorResponse(idRl.retryAfterSec, corsHeaders);
   }
 
   const action = String(parsed.action || 'upsert').toLowerCase();

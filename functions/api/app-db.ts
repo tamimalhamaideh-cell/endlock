@@ -4,15 +4,25 @@
  * parameterized SQL queries, 50 KB per-record JSON cap, and 500-record per-app limit.
  */
 
+import {
+  checkSlidingWindowRateLimit,
+  forbiddenOriginResponse,
+  getClientIp,
+  isSameOrTrustedOrigin,
+  rateLimitErrorResponse,
+  stripPrototypePollutionKeys,
+} from './_security.ts';
+
 const APP_ID_REGEX = /^[a-zA-Z0-9._-]{3,64}$/;
 const RECORD_ID_REGEX = /^[a-zA-Z0-9._-]{2,80}$/;
 const ALLOWED_COLLECTIONS = ['orders', 'bookings', 'users', 'items'] as const;
 export type CloudDbCollection = (typeof ALLOWED_COLLECTIONS)[number];
 
 const MAX_RECORD_JSON_BYTES = 50 * 1024; // 50 KB max payload per record
-const MAX_REQUEST_BYTES = 64 * 1024;
+const MAX_REQUEST_BYTES = 50 * 1024; // 50 KB max mutation payload
 const MAX_RECORDS_PER_APP = 500;
 const MAX_MEMORY_TENANTS = 300;
+const DB_RATE_LIMIT_PER_MIN = 120;
 
 interface KVLike {
   get: (key: string, type?: 'text') => Promise<string | null>;
@@ -296,6 +306,15 @@ export async function handleAppDbRequest(
     return jsonResponse({ error: 'Method not allowed. Use GET or POST.' }, 405, corsHeaders);
   }
 
+  if (!isSameOrTrustedOrigin(request)) {
+    return forbiddenOriginResponse();
+  }
+
+  const ipRl = checkSlidingWindowRateLimit(`appdb:ip:${getClientIp(request)}`, DB_RATE_LIMIT_PER_MIN, 60_000);
+  if (!ipRl.allowed) {
+    return rateLimitErrorResponse(ipRl.retryAfterSec, corsHeaders);
+  }
+
   let rawBody = '';
   try {
     rawBody = await request.text();
@@ -305,8 +324,8 @@ export async function handleAppDbRequest(
 
   if (!rawBody || rawBody.length > MAX_REQUEST_BYTES) {
     return jsonResponse(
-      { error: 'Invalid or oversized database request payload.' },
-      400,
+      { error: 'Invalid or oversized database request payload (max 50 KB).' },
+      rawBody && rawBody.length > MAX_REQUEST_BYTES ? 413 : 400,
       corsHeaders
     );
   }
@@ -317,7 +336,7 @@ export async function handleAppDbRequest(
     if (!json || typeof json !== 'object' || Array.isArray(json)) {
       return jsonResponse({ error: 'Request body must be a JSON object.' }, 400, corsHeaders);
     }
-    parsed = json as Record<string, unknown>;
+    parsed = stripPrototypePollutionKeys(json as Record<string, unknown>);
   } catch {
     return jsonResponse({ error: 'Invalid JSON request body.' }, 400, corsHeaders);
   }
@@ -325,6 +344,11 @@ export async function handleAppDbRequest(
   const appId = String(parsed.appId || '').trim();
   if (!APP_ID_REGEX.test(appId)) {
     return jsonResponse({ error: 'Valid appId is required.' }, 400, corsHeaders);
+  }
+
+  const appRl = checkSlidingWindowRateLimit(`appdb:app:${appId}`, DB_RATE_LIMIT_PER_MIN, 60_000);
+  if (!appRl.allowed) {
+    return rateLimitErrorResponse(appRl.retryAfterSec, corsHeaders);
   }
 
   const action = String(parsed.action || 'insert').trim();

@@ -1,4 +1,5 @@
 import type { StudioLangCode } from './i18nEngine';
+import { unlockStudioBadge } from './studioBadgesEngine';
 
 export type CloudCollectionName = 'orders' | 'bookings' | 'users' | 'items';
 export const CLOUD_COLLECTIONS: CloudCollectionName[] = ['orders', 'bookings', 'users', 'items'];
@@ -539,8 +540,68 @@ export function getCloudLocaleLabels(lang: StudioLangCode): CloudLocaleLabels {
   return CLOUD_TRANSLATIONS[lang] || CLOUD_TRANSLATIONS.en;
 }
 
+export type CloudFrameworkPreset =
+  | 'React + Vite'
+  | 'Static HTML'
+  | 'Three.js / Phaser WebGL'
+  | 'Full-Stack + Endlock DB';
+
+export interface CloudEnvVarItem {
+  id: string;
+  key: string;
+  value: string;
+}
+
+export interface CloudDeploymentEntry {
+  id: string;
+  versionLabel: string;
+  slug: string;
+  createdAt: number;
+  buildCommand: string;
+  outputDir: string;
+  rootDir: string;
+  frameworkPreset: CloudFrameworkPreset;
+  status: 'Success' | 'Failed';
+  compiledHtml: string;
+  note?: string;
+}
+
+export interface CloudProjectConfig {
+  projectTitle: string;
+  frameworkPreset: CloudFrameworkPreset;
+  buildCommand: string;
+  outputDir: string;
+  rootDir: string;
+  customDomain: string;
+  runtimeEngine: string;
+  autoRedeployOnSave: boolean;
+  autoHealOnDeploy: boolean;
+  zeroTrustShield: boolean;
+  corsOriginLock: boolean;
+  paused: boolean;
+  visibility: 'public' | 'unlisted';
+  customSlug: string;
+  envVars: CloudEnvVarItem[];
+  deployments: CloudDeploymentEntry[];
+}
+
+export interface CloudHandoffPayload {
+  appId: string;
+  title: string;
+  description: string;
+  compiledHtml: string;
+  savedAt: number;
+  openSetupWizard?: boolean;
+  frameworkHint?: CloudFrameworkPreset;
+}
+
+export const CLOUD_PROJECT_CFG_PREFIX = 'endlock_cloud_project_cfg_v1:';
+export const CLOUD_APP_VARS_PREFIX = 'endlock_cloud_vars_v1:';
+export const CLOUD_HANDOFF_KEY = 'endlock_cloud_handoff_v1';
+
 const LOCAL_CLOUD_APPS_KEY = 'endlock_cloud_local_apps_v1';
 const LOCAL_CLOUD_DB_PREFIX = 'endlock_cloud_local_db_v1:';
+const MAX_DEPLOYMENTS_HISTORY = 12;
 
 export function sanitizeCloudSlug(raw: string): string {
   const cleaned = String(raw || '')
@@ -558,6 +619,200 @@ export function buildLiveAppUrl(slug: string): string {
   const cleanSlug = sanitizeCloudSlug(slug);
   if (typeof window === 'undefined') return `/?live=${encodeURIComponent(cleanSlug)}`;
   return `${window.location.origin}/?live=${encodeURIComponent(cleanSlug)}`;
+}
+
+export function createDefaultCloudProjectConfig(
+  appId: string,
+  fallbackTitle: string
+): CloudProjectConfig {
+  return {
+    projectTitle: (fallbackTitle || appId || 'Endlock App').trim().slice(0, 120),
+    frameworkPreset: 'React + Vite',
+    buildCommand: 'npm run build',
+    outputDir: 'dist',
+    rootDir: '/',
+    customDomain: '',
+    runtimeEngine: 'Browser Virtual OS + Cloudflare Edge',
+    autoRedeployOnSave: false,
+    autoHealOnDeploy: true,
+    zeroTrustShield: true,
+    corsOriginLock: true,
+    paused: false,
+    visibility: 'public',
+    customSlug: sanitizeCloudSlug(fallbackTitle || appId),
+    envVars: [],
+    deployments: [],
+  };
+}
+
+export function loadCloudProjectConfig(
+  appId: string,
+  fallbackTitle: string
+): CloudProjectConfig {
+  const base = createDefaultCloudProjectConfig(appId, fallbackTitle);
+  if (typeof window === 'undefined') return base;
+  try {
+    const raw = window.localStorage.getItem(`${CLOUD_PROJECT_CFG_PREFIX}${appId}`);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<CloudProjectConfig>;
+    const preset: CloudFrameworkPreset =
+      parsed.frameworkPreset === 'Static HTML' ||
+      parsed.frameworkPreset === 'Three.js / Phaser WebGL' ||
+      parsed.frameworkPreset === 'Full-Stack + Endlock DB' ||
+      parsed.frameworkPreset === 'React + Vite'
+        ? parsed.frameworkPreset
+        : base.frameworkPreset;
+    return {
+      projectTitle:
+        typeof parsed.projectTitle === 'string' && parsed.projectTitle.trim()
+          ? parsed.projectTitle.trim().slice(0, 120)
+          : base.projectTitle,
+      frameworkPreset: preset,
+      buildCommand:
+        typeof parsed.buildCommand === 'string' && parsed.buildCommand.trim()
+          ? parsed.buildCommand
+          : base.buildCommand,
+      outputDir:
+        typeof parsed.outputDir === 'string' && parsed.outputDir.trim()
+          ? parsed.outputDir
+          : base.outputDir,
+      rootDir:
+        typeof parsed.rootDir === 'string' && parsed.rootDir.trim()
+          ? parsed.rootDir
+          : base.rootDir,
+      customDomain:
+        typeof parsed.customDomain === 'string' ? parsed.customDomain.trim().slice(0, 160) : '',
+      runtimeEngine:
+        typeof parsed.runtimeEngine === 'string' && parsed.runtimeEngine.trim()
+          ? parsed.runtimeEngine
+          : base.runtimeEngine,
+      autoRedeployOnSave:
+        typeof parsed.autoRedeployOnSave === 'boolean'
+          ? parsed.autoRedeployOnSave
+          : base.autoRedeployOnSave,
+      autoHealOnDeploy:
+        typeof parsed.autoHealOnDeploy === 'boolean'
+          ? parsed.autoHealOnDeploy
+          : base.autoHealOnDeploy,
+      zeroTrustShield:
+        typeof parsed.zeroTrustShield === 'boolean'
+          ? parsed.zeroTrustShield
+          : base.zeroTrustShield,
+      corsOriginLock:
+        typeof parsed.corsOriginLock === 'boolean'
+          ? parsed.corsOriginLock
+          : base.corsOriginLock,
+      paused: Boolean(parsed.paused),
+      visibility: parsed.visibility === 'unlisted' ? 'unlisted' : 'public',
+      customSlug:
+        typeof parsed.customSlug === 'string' && parsed.customSlug.trim()
+          ? sanitizeCloudSlug(parsed.customSlug)
+          : base.customSlug,
+      envVars: Array.isArray(parsed.envVars)
+        ? parsed.envVars
+            .filter(
+              (v): v is CloudEnvVarItem =>
+                Boolean(v) &&
+                typeof v === 'object' &&
+                typeof v.key === 'string' &&
+                typeof v.value === 'string'
+            )
+            .slice(0, 64)
+        : [],
+      deployments: Array.isArray(parsed.deployments)
+        ? parsed.deployments
+            .filter(
+              (d): d is CloudDeploymentEntry =>
+                Boolean(d) && typeof d === 'object' && typeof d.id === 'string'
+            )
+            .slice(0, MAX_DEPLOYMENTS_HISTORY)
+        : [],
+    };
+  } catch {
+    return base;
+  }
+}
+
+export function persistCloudProjectConfig(appId: string, cfg: CloudProjectConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const trimmedCfg: CloudProjectConfig = {
+      ...cfg,
+      deployments: (cfg.deployments || []).slice(0, MAX_DEPLOYMENTS_HISTORY),
+    };
+    window.localStorage.setItem(`${CLOUD_PROJECT_CFG_PREFIX}${appId}`, JSON.stringify(trimmedCfg));
+    const varsMap: Record<string, string> = {};
+    for (const item of trimmedCfg.envVars) {
+      const cleanKey = item.key.trim();
+      if (cleanKey) varsMap[cleanKey] = item.value;
+    }
+    window.localStorage.setItem(`${CLOUD_APP_VARS_PREFIX}${appId}`, JSON.stringify(varsMap));
+  } catch {
+    // Fallback without cached HTML blobs in older deployments if localStorage quota is tight
+    try {
+      const compactDeployments = (cfg.deployments || [])
+        .slice(0, 4)
+        .map((d, idx) => ({ ...d, compiledHtml: idx === 0 ? d.compiledHtml : '' }));
+      window.localStorage.setItem(
+        `${CLOUD_PROJECT_CFG_PREFIX}${appId}`,
+        JSON.stringify({ ...cfg, deployments: compactDeployments })
+      );
+    } catch {
+      // ignore storage quota error
+    }
+  }
+}
+
+export function readCloudEnvVarsMap(appId: string): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(`${CLOUD_APP_VARS_PREFIX}${appId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k.trim()) out[k.trim()] = String(v ?? '');
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function readLatestCloudHandoff(): CloudHandoffPayload | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CLOUD_HANDOFF_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CloudHandoffPayload>;
+    if (!parsed || typeof parsed.appId !== 'string') return null;
+    return {
+      appId: parsed.appId,
+      title: typeof parsed.title === 'string' ? parsed.title : parsed.appId,
+      description: typeof parsed.description === 'string' ? parsed.description : '',
+      compiledHtml: typeof parsed.compiledHtml === 'string' ? parsed.compiledHtml : '',
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+      openSetupWizard: Boolean(parsed.openSetupWizard),
+      frameworkHint: parsed.frameworkHint,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function consumeCloudHandoffWizardFlag(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cur = readLatestCloudHandoff();
+    if (!cur || !cur.openSetupWizard) return;
+    window.localStorage.setItem(
+      CLOUD_HANDOFF_KEY,
+      JSON.stringify({ ...cur, openSetupWizard: false })
+    );
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function readLocalCloudApps(): Record<string, CloudPublishedApp> {
@@ -601,6 +856,52 @@ function writeLocalTenantRecords(appId: string, rows: CloudDbRecord[]): void {
   }
 }
 
+export async function checkCloudSlugAvailability(
+  rawSlug: string,
+  currentAppId?: string,
+  ownerAccountId?: string
+): Promise<{ available: boolean; normalizedSlug: string; reason?: string }> {
+  const cleanSlug = sanitizeCloudSlug(rawSlug);
+  const localApps = readLocalCloudApps();
+  const existingLocal = localApps[cleanSlug];
+  if (existingLocal && (!currentAppId || existingLocal.appId !== currentAppId)) {
+    return {
+      available: false,
+      normalizedSlug: cleanSlug,
+      reason: 'This name is already taken — choose another unique name',
+    };
+  }
+
+  try {
+    const res = await fetch(
+      `/api/publish-app?slug=${encodeURIComponent(cleanSlug)}&preview=1`,
+      { method: 'GET', cache: 'no-store' }
+    );
+    const data = (await res.json().catch(() => null)) as {
+      found?: boolean;
+      app?: CloudPublishedApp;
+    } | null;
+    if (res.ok && data?.found && data.app) {
+      const sameApp = currentAppId && data.app.appId === currentAppId;
+      const ownedByDifferentId =
+        data.app.ownerAccountId !== 'guest' &&
+        ownerAccountId &&
+        data.app.ownerAccountId !== ownerAccountId;
+      if (!sameApp || ownedByDifferentId) {
+        return {
+          available: false,
+          normalizedSlug: cleanSlug,
+          reason: 'This name is already taken — choose another unique name',
+        };
+      }
+    }
+  } catch {
+    // Offline fallback uses local availability check above
+  }
+
+  return { available: true, normalizedSlug: cleanSlug };
+}
+
 export async function publishAppToCloud(params: {
   appId: string;
   slug: string;
@@ -609,14 +910,23 @@ export async function publishAppToCloud(params: {
   lang: string;
   ownerAccountId: string;
   compiledHtml: string;
+  allowOverwriteSameApp?: boolean;
 }): Promise<{ ok: boolean; app?: CloudPublishedApp; storage: string; error?: string }> {
   const cleanSlug = sanitizeCloudSlug(params.slug);
   const now = Date.now();
   const localApps = readLocalCloudApps();
   const prevLocal = localApps[cleanSlug];
 
+  if (prevLocal && prevLocal.appId !== params.appId && !params.allowOverwriteSameApp) {
+    return {
+      ok: false,
+      storage: 'local',
+      error: 'This name is already taken — choose another unique name',
+    };
+  }
+
   const optimisticApp: CloudPublishedApp = {
-    appId: prevLocal?.appId || params.appId,
+    appId: params.appId || prevLocal?.appId || `app_${cleanSlug}`,
     slug: cleanSlug,
     title: params.title.trim().slice(0, 140) || cleanSlug,
     description: params.description.trim().slice(0, 320),
@@ -653,6 +963,7 @@ export async function publishAppToCloud(params: {
     if (res.ok && data?.ok && data.app) {
       const merged: CloudPublishedApp = {
         ...data.app,
+        appId: optimisticApp.appId,
         compiledHtml: optimisticApp.compiledHtml,
       };
       localApps[cleanSlug] = merged;
@@ -715,7 +1026,7 @@ export async function listPublishedCloudApps(
 export async function fetchLiveCloudAppBySlug(
   slug: string,
   options?: { previewOnly?: boolean }
-): Promise<{ app: CloudPublishedApp | null; storage: string }> {
+): Promise<{ app: CloudPublishedApp | null; storage: string; paused?: boolean }> {
   const cleanSlug = sanitizeCloudSlug(slug);
   const localApps = readLocalCloudApps();
   const localApp = localApps[cleanSlug] || null;
@@ -731,20 +1042,30 @@ export async function fetchLiveCloudAppBySlug(
       storage?: string;
     } | null;
     if (res.ok && data?.found && data.app) {
-      localApps[cleanSlug] = data.app;
+      const hydrated: CloudPublishedApp = {
+        ...data.app,
+        compiledHtml: data.app.compiledHtml || localApp?.compiledHtml || '',
+      };
+      const cfg = loadCloudProjectConfig(hydrated.appId, hydrated.title);
+      localApps[cleanSlug] = hydrated;
       writeLocalCloudApps(localApps);
-      return { app: data.app, storage: data.storage || 'edge' };
+      return { app: hydrated, storage: data.storage || 'edge', paused: cfg.paused };
     }
   } catch {
     // fallback below
   }
 
-  if (localApp && !options?.previewOnly) {
-    localApp.requestCount = Number(localApp.requestCount || 0) + 1;
-    localApps[cleanSlug] = localApp;
-    writeLocalCloudApps(localApps);
+  if (localApp) {
+    if (!options?.previewOnly) {
+      localApp.requestCount = Number(localApp.requestCount || 0) + 1;
+      localApps[cleanSlug] = localApp;
+      writeLocalCloudApps(localApps);
+    }
+    const cfg = loadCloudProjectConfig(localApp.appId, localApp.title);
+    return { app: localApp, storage: 'local', paused: cfg.paused };
   }
-  return { app: localApp, storage: 'local' };
+
+  return { app: null, storage: 'local' };
 }
 
 export async function unpublishCloudApp(
@@ -772,6 +1093,45 @@ export async function unpublishCloudApp(
   const localApps = readLocalCloudApps();
   delete localApps[cleanSlug];
   writeLocalCloudApps(localApps);
+  return { ok: true };
+}
+
+export async function deleteCloudProjectPermanently(
+  slug: string,
+  appId: string,
+  ownerAccountId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await unpublishCloudApp(slug, ownerAccountId);
+  if (!res.ok) return res;
+
+  try {
+    const localApps = readLocalCloudApps();
+    for (const [k, v] of Object.entries(localApps)) {
+      if (v.appId === appId || k === sanitizeCloudSlug(slug)) {
+        delete localApps[k];
+      }
+    }
+    writeLocalCloudApps(localApps);
+  } catch {
+    // ignore cleanup error
+  }
+
+  try {
+    await clearAppDbCollection(appId, 'all');
+  } catch {
+    // ignore db clear error
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(`${CLOUD_PROJECT_CFG_PREFIX}${appId}`);
+      window.localStorage.removeItem(`${CLOUD_APP_VARS_PREFIX}${appId}`);
+      window.localStorage.removeItem(`${LOCAL_CLOUD_CRON_PREFIX}${appId}`);
+    } catch {
+      // ignore storage cleanup errors
+    }
+  }
+
   return { ok: true };
 }
 
@@ -852,6 +1212,7 @@ export async function insertAppDbRecord(
     if (res.ok && out?.ok && out.record) {
       const existing = readLocalTenantRecords(appId);
       writeLocalTenantRecords(appId, [out.record, ...existing.filter((r) => r.id !== out.record!.id)]);
+      unlockStudioBadge('master_builder');
       return { ok: true, record: out.record };
     }
     if (res.status === 400 || res.status === 403 || res.status === 413) {
@@ -875,6 +1236,7 @@ export async function insertAppDbRecord(
     updatedAt: now,
   };
   writeLocalTenantRecords(appId, [rec, ...existing]);
+  unlockStudioBadge('master_builder');
   return { ok: true, record: rec };
 }
 

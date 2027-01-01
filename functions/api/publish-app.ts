@@ -7,12 +7,31 @@
  * so local/AI Studio preview works with zero environment prompts.
  */
 
+import {
+  checkSlidingWindowRateLimit,
+  forbiddenOriginResponse,
+  getClientIp,
+  isSameOrTrustedOrigin,
+  rateLimitErrorResponse,
+  stripPrototypePollutionKeys,
+} from './_security.ts';
+
 const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
 const APP_ID_REGEX = /^[a-zA-Z0-9._-]{3,64}$/;
 const OWNER_ID_REGEX = /^([1-9]\d{4}|guest)$/;
 const MAX_BODY_BYTES = 768 * 1024;
 const MAX_HTML_BYTES = 512 * 1024;
 const MAX_MEMORY_APPS = 200;
+const PUBLISH_RATE_LIMIT_PER_MIN = 30;
+
+function sanitizePublishedHtml(html: string): string {
+  return String(html || '')
+    .replace(/\bwindow\s*\.\s*parent\s*\.\s*localStorage\b/g, 'undefined')
+    .replace(/\bwindow\s*\.\s*top\s*\.\s*localStorage\b/g, 'undefined')
+    .replace(/\bdocument\s*\.\s*cookie\b/g, '""')
+    .replace(/\bwindow\s*\.\s*top\s*\.\s*location\b/g, '({})')
+    .replace(/__proto__/g, '__blocked_proto__');
+}
 
 interface KVLike {
   get: (key: string, type?: 'text') => Promise<string | null>;
@@ -468,6 +487,19 @@ export async function handlePublishAppRequest(
     return jsonResponse({ error: 'Method not allowed. Use GET or POST.' }, 405, corsHeaders);
   }
 
+  if (!isSameOrTrustedOrigin(request)) {
+    return forbiddenOriginResponse();
+  }
+
+  const ipRl = checkSlidingWindowRateLimit(
+    `publish:ip:${getClientIp(request)}`,
+    PUBLISH_RATE_LIMIT_PER_MIN,
+    60_000
+  );
+  if (!ipRl.allowed) {
+    return rateLimitErrorResponse(ipRl.retryAfterSec, corsHeaders);
+  }
+
   let rawBody = '';
   try {
     rawBody = await request.text();
@@ -485,7 +517,7 @@ export async function handlePublishAppRequest(
     if (!json || typeof json !== 'object' || Array.isArray(json)) {
       return jsonResponse({ error: 'Request body must be a JSON object.' }, 400, corsHeaders);
     }
-    parsed = json as Record<string, unknown>;
+    parsed = stripPrototypePollutionKeys(json as Record<string, unknown>);
   } catch {
     return jsonResponse({ error: 'Invalid JSON request body.' }, 400, corsHeaders);
   }
@@ -501,6 +533,15 @@ export async function handlePublishAppRequest(
   }
   const ownerAccountId = normalizeOwnerId(parsed.ownerAccountId);
 
+  const ownerRl = checkSlidingWindowRateLimit(
+    `publish:owner:${ownerAccountId}`,
+    PUBLISH_RATE_LIMIT_PER_MIN,
+    60_000
+  );
+  if (!ownerRl.allowed) {
+    return rateLimitErrorResponse(ownerRl.retryAfterSec, corsHeaders);
+  }
+
   if (action === 'unpublish' || action === 'delete') {
     const res = await deletePublishedApp(slug, ownerAccountId, env);
     if (!res.ok) {
@@ -509,14 +550,15 @@ export async function handlePublishAppRequest(
     return jsonResponse({ ok: true, deleted: true, slug, storage: res.storage }, 200, corsHeaders);
   }
 
-  const compiledHtml = typeof parsed.compiledHtml === 'string' ? parsed.compiledHtml : '';
-  if (!compiledHtml || compiledHtml.length > MAX_HTML_BYTES) {
+  const rawCompiledHtml = typeof parsed.compiledHtml === 'string' ? parsed.compiledHtml : '';
+  if (!rawCompiledHtml || rawCompiledHtml.length > MAX_HTML_BYTES) {
     return jsonResponse(
       { error: 'Compiled HTML is required and must be under 512 KB.' },
       400,
       corsHeaders
     );
   }
+  const compiledHtml = sanitizePublishedHtml(rawCompiledHtml);
 
   const now = Date.now();
   const appId = normalizeAppId(parsed.appId, slug);

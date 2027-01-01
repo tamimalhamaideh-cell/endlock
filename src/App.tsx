@@ -35,8 +35,13 @@ import { BuildHealthModal } from '@/components/BuildHealthModal';
 import { FounderRadarModal } from '@/components/FounderRadarModal';
 import { TitanOSUnifiedShell } from '@/components/TitanOSUnifiedShell';
 import { EndlockChatWorkspace } from '@/components/EndlockChatWorkspace';
-import { EndlockStudioWorkspace } from '@/components/EndlockStudioWorkspace';
+import { EndlockStudioWorkspace, type LobbyAutoAction } from '@/components/EndlockStudioWorkspace';
+import { WelcomeLobby } from '@/components/WelcomeLobby';
+import { EndlockCloudHub } from '@/components/EndlockCloudHub';
 import { StandaloneLiveAppHost } from '@/components/StandaloneLiveAppHost';
+import { STUDIO_LOCALE_META, type StudioLangCode } from '@/services/i18nEngine';
+import { StudioBadgesGrid } from '@/components/StudioBadgesModal';
+import { loadLocalAccount } from '@/services/studioAccountEngine';
 import { exchangeOpenRouterCodeFromUrl } from '@/services/openRouterAuth';
 import { FounderRadarPrivate } from '@/services/FounderRadarPrivate';
 import { OPFSDiskVault } from '@/services/hybridNeuralBrain';
@@ -817,12 +822,12 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     verifiedBalanced: 'Verified & Balanced',
     tourLabel: 'Tour', tourNext: 'Next', tourBack: 'Back', tourSkip: 'Skip', tourFinish: 'Finish Tour', tourWhatToDo: 'What to do here',
     tourSteps: {
-      'app-builder': { title: 'App Builder & Creation Lobby', sectionLabel: '💻 App Builder', description: 'Your starting studio for websites, dashboards, shops, and 2D games — no coding needed.', whatToDo: ['Type what you want to build in plain everyday words.', 'Pick a style and features you like, then click Start Building.', 'Send follow-up edits anytime while your live preview stays open.'] },
-      unstoppable: { title: 'Unstoppable Engine (Game Builder)', sectionLabel: '🔥 Unstoppable Engine', description: 'Build full 3D games with realistic lighting, smooth movement, physics, and smart AI players.', whatToDo: ['Pick a game starter preset or write your own 3D game idea.', 'Click Enhance to sharpen your idea, then press Launch Build.', 'Use Tweak Physics, Evolve Game, or AI Test to refine your game.'] },
+      'app-builder': { title: 'Endlock Studio Workspace', sectionLabel: '💻 Endlock Studio', description: 'Your starting studio for websites, dashboards, shops, and 2D/3D games — no coding needed.', whatToDo: ['Type what you want to build in plain everyday words.', 'Pick a style and features you like, then click Start Building.', 'Send follow-up edits anytime while your live preview stays open.'] },
+      unstoppable: { title: 'Endlock Studio 3D Engine', sectionLabel: '🔥 Endlock 3D', description: 'Build full 3D games with realistic lighting, smooth movement, physics, and smart AI players.', whatToDo: ['Pick a starter preset or write your own 3D idea.', 'Click Enhance to sharpen your idea, then press Launch Build.', 'Use Tweak Physics, Evolve, or AI Test to refine your build.'] },
       challenge: { title: 'Daily Challenge & Vote Arena', sectionLabel: '🏆 Challenge & Vote', description: 'A brand-new creative challenge starts automatically every midnight (12:00 AM).', whatToDo: ["Open Today's Challenge & Build and click Start Challenge.", 'Play community entries and vote for your favorites in Tab 2.', 'Check the Leaderboard in Tab 3 to claim rank rewards (+6 / +4 / +2 / +1).'] },
-      credits: { title: 'Shared Credit Wallet', sectionLabel: '⚡ Shared Wallet', description: 'One shared balance powers both App Builder and Game Builder.', whatToDo: ['Small edits cost fewer credits (1–2); bigger new builds cost 3–6.', 'Everything runs automatically in the background with no setup or model picking required.', 'If your credits ever reach 0, watch a quick ad for +3 extra credits.'] },
+      credits: { title: 'Shared Credit Wallet', sectionLabel: '⚡ Shared Wallet', description: 'One shared balance powers every mode in Endlock Studio.', whatToDo: ['Small edits cost fewer credits (1–2); bigger new builds cost 3–6.', 'Everything runs automatically in the background with no setup or model picking required.', 'If your credits ever reach 0, watch a quick ad for +3 extra credits.'] },
       'ai-test': { title: 'Automatic AI Test', sectionLabel: '🤖 AI Test', description: 'Let the studio inspect your buttons, screens, game controls, and layout before you share.', whatToDo: ['Build any app or 3D game, then click AI Test above the preview.', 'Watch it check every screen, button, and canvas interaction.', 'If it spots a bug, click Auto-Fix to repair it in one step.'] },
-      export: { title: 'Save, Share & Export', sectionLabel: '🚀 Export & Share', description: 'Your work is safely auto-saved as you create. Share or download whenever you are ready.', whatToDo: ['Copy a safe live play link or push your code to GitHub.', 'Download a ZIP copy to keep or host anywhere you like.', 'Click Publish to showcase your project in the community arena.'] },
+      export: { title: 'Save, Share & Export', sectionLabel: '🚀 Export & Share', description: 'Your work is safely auto-saved as you create. Share or download whenever you are ready.', whatToDo: ['Copy a safe live play link or push your code to GitHub.', 'Download a ZIP copy to keep or host anywhere you like.', 'Click Publish to share your project on Endlock Cloud.'] },
     },
   },
   ar: {
@@ -842,12 +847,12 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     verifiedBalanced: 'تم التحقق والتوازن',
     tourLabel: 'الجولة', tourNext: 'التالي', tourBack: 'السابق', tourSkip: 'تخطي', tourFinish: 'إنهاء الجولة', tourWhatToDo: 'ماذا تفعل هنا',
     tourSteps: {
-      'app-builder': { title: 'منشئ التطبيقات', sectionLabel: '💻 منشئ التطبيقات', description: 'الاستوديو الأساسي للمواقع ولوحات التحكم والمتاجر وألعاب 2D بدون برمجة.', whatToDo: ['اكتب ما تريد بناءه بكلمات بسيطة.', 'اختر التصميم والميزات ثم اضغط ابدأ البناء.', 'أرسل تعديلات فورية بينما المعاينة مفتوحة.'] },
-      unstoppable: { title: 'المحرك الذي لا يُقهر (ألعاب 3D)', sectionLabel: '🔥 المحرك الذي لا يُقهر', description: 'ابنِ ألعاب 3D كاملة بإضاءة واقعية وحركة سلسة وفيزياء وذكاء اصطناعي.', whatToDo: ['اختر قالبًا جاهزًا أو اكتب فكرة لعبتك.', 'اضغط تحسين ثم إطلاق البناء.', 'استخدم تعديل الفيزياء أو اختبار AI لتطوير اللعبة.'] },
+      'app-builder': { title: 'مساحة عمل Endlock Studio', sectionLabel: '💻 Endlock Studio', description: 'الاستوديو الأساسي للمواقع ولوحات التحكم والمتاجر والألعاب بدون برمجة.', whatToDo: ['اكتب ما تريد بناءه بكلمات بسيطة.', 'اختر التصميم والميزات ثم اضغط ابدأ البناء.', 'أرسل تعديلات فورية بينما المعاينة مفتوحة.'] },
+      unstoppable: { title: 'محرك Endlock 3D', sectionLabel: '🔥 Endlock 3D', description: 'ابنِ مشاريع 3D كاملة بإضاءة واقعية وحركة سلسة وفيزياء وذكاء اصطناعي.', whatToDo: ['اختر قالبًا جاهزًا أو اكتب فكرتك.', 'اضغط تحسين ثم إطلاق البناء.', 'استخدم تعديل الفيزياء أو اختبار AI لتطوير المشروع.'] },
       challenge: { title: 'التحدي اليومي والتصويت', sectionLabel: '🏆 التحدي والتصويت', description: 'تحدٍ إبداعي جديد يبدأ يوميًا عند منتصف الليل.', whatToDo: ['افتح تحدي اليوم واضغط ابدأ التحدي.', 'العب مشاركات المجتمع وصوّت للمفضلة.', 'تابع لوحة المتصدرين لاستلام المكافآت (+6/+4/+2/+1).'] },
-      credits: { title: 'محفظة الرصيد الموحدة', sectionLabel: '⚡ المحفظة الموحدة', description: 'رصيد واحد مشترك لمنشئ التطبيقات ومحرك الألعاب.', whatToDo: ['التعديلات الصغيرة تكلف 1–2 والمشاريع الجديدة 3–6.', 'كل شيء يعمل محليًا وتلقائيًا بدون تسجيل دخول.', 'عند وصول الرصيد إلى 0 شاهد إعلانًا سريعًا للحصول على +3 رصيد.'] },
+      credits: { title: 'محفظة الرصيد الموحدة', sectionLabel: '⚡ المحفظة الموحدة', description: 'رصيد واحد مشترك لجميع أدوات Endlock Studio.', whatToDo: ['التعديلات الصغيرة تكلف 1–2 والمشاريع الجديدة 3–6.', 'كل شيء يعمل محليًا وتلقائيًا بدون تسجيل دخول.', 'عند وصول الرصيد إلى 0 شاهد إعلانًا سريعًا للحصول على +3 رصيد.'] },
       'ai-test': { title: 'اختبار AI التلقائي', sectionLabel: '🤖 اختبار AI', description: 'يفحص الأزرار والشاشات وتحكم اللعبة والتصميم قبل المشاركة.', whatToDo: ['ابنِ أي تطبيق أو لعبة ثم اضغط اختبار AI.', 'شاهد فحص كل شاشة وزر وتفاعل.', 'عند وجود خطأ اضغط إصلاح تلقائي في خطوة واحدة.'] },
-      export: { title: 'الحفظ والمشاركة والتصدير', sectionLabel: '🚀 التصدير والمشاركة', description: 'يتم حفظ عملك تلقائيًا بأمان. شاركه أو نزّله في أي وقت.', whatToDo: ['انسخ رابط لعب آمن أو ارفع الكود إلى GitHub.', 'نزّل نسخة ZIP للاستضافة أينما شئت.', 'اضغط نشر لعرض مشروعك في ساحة المجتمع.'] },
+      export: { title: 'الحفظ والمشاركة والتصدير', sectionLabel: '🚀 التصدير والمشاركة', description: 'يتم حفظ عملك تلقائيًا بأمان. شاركه أو نزّله في أي وقت.', whatToDo: ['انسخ رابط لعب آمن أو ارفع الكود إلى GitHub.', 'نزّل نسخة ZIP للاستضافة أينما شئت.', 'اضغط نشر لعرض مشروعك في Endlock Cloud.'] },
     },
   },
   es: {
@@ -867,8 +872,8 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     verifiedBalanced: 'Verificado y Equilibrado',
     tourLabel: 'Tour', tourNext: 'Siguiente', tourBack: 'Atrás', tourSkip: 'Omitir', tourFinish: 'Finalizar Tour', tourWhatToDo: 'Qué hacer aquí',
     tourSteps: {
-      'app-builder': { title: 'Constructor de Apps', sectionLabel: '💻 App Builder', description: 'Tu estudio para webs, paneles, tiendas y juegos 2D sin programar.', whatToDo: ['Describe lo que quieres crear con tus propias palabras.', 'Elige un estilo y haz clic en Empezar a Construir.', 'Envía cambios en vivo mientras la vista previa sigue abierta.'] },
-      unstoppable: { title: 'Motor Imparable (Juegos 3D)', sectionLabel: '🔥 Motor Imparable', description: 'Crea juegos 3D completos con física, iluminación realista e IA.', whatToDo: ['Elige una plantilla o escribe tu idea 3D.', 'Pulsa Mejorar y luego Lanzar Build.', 'Refina con Ajustar Física, Evolucionar o Test IA.'] },
+      'app-builder': { title: 'Endlock Studio', sectionLabel: '💻 Endlock Studio', description: 'Tu estudio para webs, paneles, tiendas y juegos 2D/3D sin programar.', whatToDo: ['Describe lo que quieres crear con tus propias palabras.', 'Elige un estilo y haz clic en Empezar a Construir.', 'Envía cambios en vivo mientras la vista previa sigue abierta.'] },
+      unstoppable: { title: 'Motor 3D Endlock Studio', sectionLabel: '🔥 Endlock 3D', description: 'Crea juegos 3D completos con física, iluminación realista e IA.', whatToDo: ['Elige una plantilla o escribe tu idea 3D.', 'Pulsa Mejorar y luego Lanzar Build.', 'Refina con Ajustar Física, Evolucionar o Test IA.'] },
       challenge: { title: 'Desafío Diario y Votación', sectionLabel: '🏆 Desafío y Votos', description: 'Un nuevo desafío creativo comienza cada medianoche.', whatToDo: ['Abre el desafío de hoy y empieza.', 'Juega y vota por tus favoritos en la comunidad.', 'Reclama recompensas en la clasificación (+6/+4/+2/+1).'] },
       credits: { title: 'Billetera Compartida', sectionLabel: '⚡ Billetera', description: 'Un único saldo compartido para ambos constructores.', whatToDo: ['Cambios pequeños cuestan 1–2; builds nuevos 3–6.', 'Todo funciona automáticamente sin iniciar sesión.', 'Si llegas a 0, mira un anuncio rápido para +3 créditos.'] },
       'ai-test': { title: 'Test IA Automático', sectionLabel: '🤖 Test IA', description: 'Inspecciona botones, pantallas, controles y diseño antes de compartir.', whatToDo: ['Crea una app o juego y pulsa Test IA.', 'Observa la revisión automática de cada interacción.', 'Usa Auto-Corregir si aparece algún problema.'] },
@@ -892,10 +897,10 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     verifiedBalanced: 'Vérifié et Équilibré',
     tourLabel: 'Visite', tourNext: 'Suivant', tourBack: 'Retour', tourSkip: 'Passer', tourFinish: 'Terminer', tourWhatToDo: 'À faire ici',
     tourSteps: {
-      'app-builder': { title: 'Créateur d’Apps', sectionLabel: '💻 App Builder', description: 'Votre studio pour sites, tableaux de bord, boutiques et jeux 2D sans code.', whatToDo: ['Décrivez votre projet en mots simples.', 'Choisissez un style et lancez la création.', 'Modifiez en direct dans l’aperçu.'] },
-      unstoppable: { title: 'Moteur Inarrêtable (Jeux 3D)', sectionLabel: '🔥 Moteur Inarrêtable', description: 'Créez des jeux 3D complets avec éclairage réaliste, physique et IA.', whatToDo: ['Choisissez un modèle ou écrivez votre idée.', 'Cliquez sur Améliorer puis Lancer.', 'Utilisez Test IA et Physique pour peaufiner.'] },
+      'app-builder': { title: 'Endlock Studio', sectionLabel: '💻 Endlock Studio', description: 'Votre studio pour sites, tableaux de bord, boutiques et jeux 2D/3D sans code.', whatToDo: ['Décrivez votre projet en mots simples.', 'Choisissez un style et lancez la création.', 'Modifiez en direct dans l’aperçu.'] },
+      unstoppable: { title: 'Moteur 3D Endlock Studio', sectionLabel: '🔥 Endlock 3D', description: 'Créez des jeux 3D complets avec éclairage réaliste, physique et IA.', whatToDo: ['Choisissez un modèle ou écrivez votre idée.', 'Cliquez sur Améliorer puis Lancer.', 'Utilisez Test IA et Physique pour peaufiner.'] },
       challenge: { title: 'Défi Quotidien & Vote', sectionLabel: '🏆 Défi & Vote', description: 'Un nouveau défi créatif démarre chaque minuit.', whatToDo: ['Lancez le défi du jour.', 'Jouez et votez pour les créations de la communauté.', 'Réclamez vos récompenses au classement (+6/+4/+2/+1).'] },
-      credits: { title: 'Portefeuille Partagé', sectionLabel: '⚡ Portefeuille', description: 'Un seul solde pour App Builder et le moteur 3D.', whatToDo: ['Petits changements : 1–2 crédits ; nouveaux builds : 3–6.', 'Tout fonctionne automatiquement sans connexion.', 'À 0 crédit, regardez une pub rapide pour +3 crédits.'] },
+      credits: { title: 'Portefeuille Partagé', sectionLabel: '⚡ Portefeuille', description: 'Un seul solde pour tout Endlock Studio.', whatToDo: ['Petits changements : 1–2 crédits ; nouveaux builds : 3–6.', 'Tout fonctionne automatiquement sans connexion.', 'À 0 crédit, regardez une pub rapide pour +3 crédits.'] },
       'ai-test': { title: 'Test IA Automatique', sectionLabel: '🤖 Test IA', description: 'Vérifie boutons, écrans, contrôles et mise en page avant le partage.', whatToDo: ['Créez un projet puis cliquez sur Test IA.', 'Suivez l’inspection automatique.', 'Corrigez en un clic avec Auto-Fix.'] },
       export: { title: 'Sauvegarder & Exporter', sectionLabel: '🚀 Exporter', description: 'Sauvegarde automatique continue. Partagez à tout moment.', whatToDo: ['Copiez un lien live ou poussez vers GitHub.', 'Téléchargez le ZIP.', 'Publiez dans l’arène communautaire.'] },
     },
@@ -917,8 +922,8 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     verifiedBalanced: 'Verificato e Bilanciato',
     tourLabel: 'Tour', tourNext: 'Avanti', tourBack: 'Indietro', tourSkip: 'Salta', tourFinish: 'Fine Tour', tourWhatToDo: 'Cosa fare qui',
     tourSteps: {
-      'app-builder': { title: 'Costruttore di App', sectionLabel: '💻 App Builder', description: 'Il tuo studio per siti, dashboard, negozi e giochi 2D senza codice.', whatToDo: ['Descrivi cosa vuoi creare con parole semplici.', 'Scegli lo stile e avvia la creazione.', 'Invia modifiche live con anteprima attiva.'] },
-      unstoppable: { title: 'Motore Inarrestabile (3D)', sectionLabel: '🔥 Motore 3D', description: 'Crea giochi 3D completi con fisica, luci realistiche e IA.', whatToDo: ['Scegli un preset o scrivi la tua idea 3D.', 'Clicca Migliora e poi Avvia Build.', 'Affina con Fisica, Evolvi o Test IA.'] },
+      'app-builder': { title: 'Endlock Studio', sectionLabel: '💻 Endlock Studio', description: 'Il tuo studio per siti, dashboard, negozi e giochi 2D/3D senza codice.', whatToDo: ['Descrivi cosa vuoi creare con parole semplici.', 'Scegli lo stile e avvia la creazione.', 'Invia modifiche live con anteprima attiva.'] },
+      unstoppable: { title: 'Motore 3D Endlock Studio', sectionLabel: '🔥 Endlock 3D', description: 'Crea giochi 3D completi con fisica, luci realistiche e IA.', whatToDo: ['Scegli un preset o scrivi la tua idea 3D.', 'Clicca Migliora e poi Avvia Build.', 'Affina con Fisica, Evolvi o Test IA.'] },
       challenge: { title: 'Sfida Giornaliera e Voto', sectionLabel: '🏆 Sfida e Voto', description: 'Una nuova sfida creativa inizia ogni mezzanotte.', whatToDo: ['Apri la sfida di oggi e inizia.', 'Gioca e vota i progetti della community.', 'Riscuoti i premi in classifica (+6/+4/+2/+1).'] },
       credits: { title: 'Portafoglio Condiviso', sectionLabel: '⚡ Portafoglio', description: 'Un unico saldo per entrambi gli editor.', whatToDo: ['Modifiche rapide: 1–2; nuovi progetti: 3–6.', 'Tutto funziona automaticamente senza login.', 'A 0 crediti guarda un annuncio per +3 crediti.'] },
       'ai-test': { title: 'Test IA Automatico', sectionLabel: '🤖 Test IA', description: 'Controlla pulsanti, schermate, comandi e layout.', whatToDo: ['Crea un progetto e premi Test IA.', 'Segui la verifica automatica.', 'Correggi eventuali bug con Auto-Fix.'] },
@@ -942,8 +947,8 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     verifiedBalanced: 'Проверено и Сбалансировано',
     tourLabel: 'Тур', tourNext: 'Далее', tourBack: 'Назад', tourSkip: 'Пропустить', tourFinish: 'Завершить', tourWhatToDo: 'Что здесь делать',
     tourSteps: {
-      'app-builder': { title: 'Конструктор приложений', sectionLabel: '💻 App Builder', description: 'Студия для сайтов, дашбордов, магазинов и 2D-игр без кода.', whatToDo: ['Опишите идею обычными словами.', 'Выберите стиль и нажмите Начать.', 'Вносите правки в реальном времени.'] },
-      unstoppable: { title: 'Неудержимый движок (3D)', sectionLabel: '🔥 Движок 3D', description: 'Создавайте 3D-игры с реалистичным светом, физикой и ИИ.', whatToDo: ['Выберите пресет или опишите свою 3D-игру.', 'Нажмите Улучшить, затем Запустить.', 'Дорабатывайте через Физику и ИИ-Тест.'] },
+      'app-builder': { title: 'Endlock Studio', sectionLabel: '💻 Endlock Studio', description: 'Студия для сайтов, дашбордов, магазинов и 2D/3D-игр без кода.', whatToDo: ['Опишите идею обычными словами.', 'Выберите стиль и нажмите Начать.', 'Вносите правки в реальном времени.'] },
+      unstoppable: { title: '3D-движок Endlock Studio', sectionLabel: '🔥 Endlock 3D', description: 'Создавайте 3D-игры с реалистичным светом, физикой и ИИ.', whatToDo: ['Выберите пресет или опишите свою 3D-игру.', 'Нажмите Улучшить, затем Запустить.', 'Дорабатывайте через Физику и ИИ-Тест.'] },
       challenge: { title: 'Челлендж и голосование', sectionLabel: '🏆 Челлендж', description: 'Новый творческий челлендж стартует каждый день в полночь.', whatToDo: ['Откройте задание дня и начните.', 'Играйте и голосуйте за работы сообщества.', 'Забирайте награды рейтинга (+6/+4/+2/+1).'] },
       credits: { title: 'Общий кошелек кредитов', sectionLabel: '⚡ Кошелек', description: 'Единый баланс для конструктора приложений и 3D-движка.', whatToDo: ['Мелкие правки: 1–2; новые проекты: 3–6.', 'Всё работает автоматически без входа.', 'При 0 кредитов посмотрите рекламу за +3 кредита.'] },
       'ai-test': { title: 'Автоматический ИИ-Тест', sectionLabel: '🤖 ИИ-Тест', description: 'Проверяет кнопки, экраны, управление и верстку перед публикацией.', whatToDo: ['Создайте проект и нажмите ИИ-Тест.', 'Дождитесь проверки всех взаимодействий.', 'Исправьте ошибки в один клик.'] },
@@ -967,8 +972,8 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     verifiedBalanced: 'Verificado e Balanceado',
     tourLabel: 'Tour', tourNext: 'Próximo', tourBack: 'Voltar', tourSkip: 'Pular', tourFinish: 'Concluir', tourWhatToDo: 'O que fazer aqui',
     tourSteps: {
-      'app-builder': { title: 'Construtor de Apps', sectionLabel: '💻 App Builder', description: 'Seu estúdio para sites, painéis, lojas e jogos 2D sem código.', whatToDo: ['Descreva o que deseja criar.', 'Escolha o estilo e clique em Começar.', 'Envie edições com prévia ao vivo.'] },
-      unstoppable: { title: 'Motor Imparável (3D)', sectionLabel: '🔥 Motor 3D', description: 'Crie jogos 3D com iluminação realista, física e IA.', whatToDo: ['Escolha um modelo ou escreva sua ideia.', 'Clique em Melhorar e depois Lançar.', 'Refine com Física e Teste IA.'] },
+      'app-builder': { title: 'Endlock Studio', sectionLabel: '💻 Endlock Studio', description: 'Seu estúdio para sites, painéis, lojas e jogos 2D/3D sem código.', whatToDo: ['Descreva o que deseja criar.', 'Escolha o estilo e clique em Começar.', 'Envie edições com prévia ao vivo.'] },
+      unstoppable: { title: 'Motor 3D Endlock Studio', sectionLabel: '🔥 Endlock 3D', description: 'Crie jogos 3D com iluminação realista, física e IA.', whatToDo: ['Escolha um modelo ou escreva sua ideia.', 'Clique em Melhorar e depois Lançar.', 'Refine com Física e Teste IA.'] },
       challenge: { title: 'Desafio Diário e Votação', sectionLabel: '🏆 Desafio', description: 'Um novo desafio criativo começa toda meia-noite.', whatToDo: ['Inicie o desafio de hoje.', 'Jogue e vote nas criações da comunidade.', 'Resgate prêmios no ranking (+6/+4/+2/+1).'] },
       credits: { title: 'Carteira Compartilhada', sectionLabel: '⚡ Carteira', description: 'Um saldo único para os dois construtores.', whatToDo: ['Ajustes pequenos: 1–2; novos builds: 3–6.', 'Tudo funciona automaticamente sem login.', 'Com 0 créditos, veja um anúncio para +3.'] },
       'ai-test': { title: 'Teste IA Automático', sectionLabel: '🤖 Teste IA', description: 'Inspeciona botões, telas, controles e layout.', whatToDo: ['Crie algo e clique em Teste IA.', 'Acompanhe a checagem automática.', 'Corrija erros com Auto-Fix.'] },
@@ -992,8 +997,8 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     verifiedBalanced: '検証済み・バランス調整済',
     tourLabel: 'ツアー', tourNext: '次へ', tourBack: '戻る', tourSkip: 'スキップ', tourFinish: '完了', tourWhatToDo: 'ここでできること',
     tourSteps: {
-      'app-builder': { title: 'アプリビルダー', sectionLabel: '💻 アプリビルダー', description: 'Webサイト、ダッシュボード、ショップ、2Dゲームをノーコードで作成。', whatToDo: ['作りたいものを普段の言葉で入力。', 'スタイルを選んで作成開始。', 'ライブプレビューを見ながら修正を送信。'] },
-      unstoppable: { title: 'アンストッパブルエンジン (3D)', sectionLabel: '🔥 3Dエンジン', description: 'リアルなライティング、物理演算、AIを備えた3Dゲームを作成。', whatToDo: ['プリセットを選ぶか3Dのアイデアを入力。', '強化を押してからビルド開始。', '物理調整やAIテストで仕上げ。'] },
+      'app-builder': { title: 'Endlock Studio', sectionLabel: '💻 Endlock Studio', description: 'Webサイト、ダッシュボード、ショップ、2D/3Dゲームをノーコードで作成。', whatToDo: ['作りたいものを普段の言葉で入力。', 'スタイルを選んで作成開始。', 'ライブプレビューを見ながら修正を送信。'] },
+      unstoppable: { title: 'Endlock 3Dエンジン', sectionLabel: '🔥 Endlock 3D', description: 'リアルなライティング、物理演算、AIを備えた3Dゲームを作成。', whatToDo: ['プリセットを選ぶか3Dのアイデアを入力。', '強化を押してからビルド開始。', '物理調整やAIテストで仕上げ。'] },
       challenge: { title: 'デイリーチャレンジ & 投票', sectionLabel: '🏆 チャレンジ', description: '毎日0時に新しいクリエイティブチャレンジが開始されます。', whatToDo: ['今日のチャレンジを開始。', 'コミュニティ作品を遊んで投票。', 'ランキング報酬 (+6/+4/+2/+1) を獲得。'] },
       credits: { title: '共通クレジットウォレット', sectionLabel: '⚡ ウォレット', description: 'アプリビルダーと3Dエンジンで共有される残高です。', whatToDo: ['小さな修正は1–2、新規作成は3–6消費。', 'ログイン不要で自動的に動作します。', '0になったら短い広告で+3獲得。'] },
       'ai-test': { title: '自動AIテスト', sectionLabel: '🤖 AIテスト', description: '共有前にボタン、画面、操作性、レイアウトを自動点検します。', whatToDo: ['作成後にAIテストをクリック。', '各画面と操作の検査を確認。', '不具合があればワンクリックで自動修正。'] },
@@ -1017,8 +1022,8 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     verifiedBalanced: '已验证且已平衡',
     tourLabel: '导览', tourNext: '下一步', tourBack: '上一步', tourSkip: '跳过', tourFinish: '完成导览', tourWhatToDo: '这里可以做什么',
     tourSteps: {
-      'app-builder': { title: '应用构建器', sectionLabel: '💻 应用构建器', description: '无需编码即可创建网站、仪表盘、商店和 2D 游戏。', whatToDo: ['用日常语言描述你想做的项目。', '选择风格并点击开始构建。', '实时预览同时随时发送修改。'] },
-      unstoppable: { title: '势不可挡引擎 (3D)', sectionLabel: '🔥 3D 引擎', description: '打造具有逼真光影、物理与智能 AI 的完整 3D 游戏。', whatToDo: ['选择预设或输入你的 3D 创意。', '点击优化后启动构建。', '使用物理调优或 AI 测试完善游戏。'] },
+      'app-builder': { title: 'Endlock Studio', sectionLabel: '💻 Endlock Studio', description: '无需编码即可创建网站、仪表盘、商店和 2D/3D 游戏。', whatToDo: ['用日常语言描述你想做的项目。', '选择风格并点击开始构建。', '实时预览同时随时发送修改。'] },
+      unstoppable: { title: 'Endlock 3D 引擎', sectionLabel: '🔥 Endlock 3D', description: '打造具有逼真光影、物理与智能 AI 的完整 3D 游戏。', whatToDo: ['选择预设或输入你的 3D 创意。', '点击优化后启动构建。', '使用物理调优或 AI 测试完善游戏。'] },
       challenge: { title: '每日挑战与投票', sectionLabel: '🏆 挑战与投票', description: '每天午夜自动开启全新创意挑战。', whatToDo: ['打开今日挑战并开始构建。', '试玩社区作品并为喜欢的投票。', '在排行榜领取奖励 (+6/+4/+2/+1)。'] },
       credits: { title: '共享积分钱包', sectionLabel: '⚡ 共享钱包', description: '应用构建器与 3D 引擎共用同一余额。', whatToDo: ['小修改消耗 1–2，新建项目消耗 3–6。', '无需登录即可在后台自动运行。', '积分归零时看个短广告即可 +3。'] },
       'ai-test': { title: '自动 AI 测试', sectionLabel: '🤖 AI 测试', description: '在分享前自动检查按钮、页面、操作与布局。', whatToDo: ['构建完成后点击 AI 测试。', '查看各项交互自动检测结果。', '发现问题时一键自动修复。'] },
@@ -1042,8 +1047,8 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     verifiedBalanced: 'Geprüft & Ausbalanciert',
     tourLabel: 'Tour', tourNext: 'Weiter', tourBack: 'Zurück', tourSkip: 'Überspringen', tourFinish: 'Fertig', tourWhatToDo: 'Was du hier tun kannst',
     tourSteps: {
-      'app-builder': { title: 'App-Builder', sectionLabel: '💻 App-Builder', description: 'Dein Studio für Websites, Dashboards, Shops und 2D-Spiele ohne Code.', whatToDo: ['Beschreibe deine Idee in einfachen Worten.', 'Wähle einen Stil und starte den Build.', 'Sende Live-Änderungen bei offener Vorschau.'] },
-      unstoppable: { title: 'Unstoppable Engine (3D)', sectionLabel: '🔥 3D-Engine', description: 'Erstelle komplette 3D-Spiele mit Licht, Physik und smarter KI.', whatToDo: ['Wähle ein Preset oder beschreibe dein 3D-Spiel.', 'Klicke Verbessern und starte den Build.', 'Verfeinere mit Physik-Feintuning oder KI-Test.'] },
+      'app-builder': { title: 'Endlock Studio', sectionLabel: '💻 Endlock Studio', description: 'Dein Studio für Websites, Dashboards, Shops und 2D/3D-Spiele ohne Code.', whatToDo: ['Beschreibe deine Idee in einfachen Worten.', 'Wähle einen Stil und starte den Build.', 'Sende Live-Änderungen bei offener Vorschau.'] },
+      unstoppable: { title: 'Endlock 3D-Engine', sectionLabel: '🔥 Endlock 3D', description: 'Erstelle komplette 3D-Spiele mit Licht, Physik und smarter KI.', whatToDo: ['Wähle ein Preset oder beschreibe dein 3D-Spiel.', 'Klicke Verbessern und starte den Build.', 'Verfeinere mit Physik-Feintuning oder KI-Test.'] },
       challenge: { title: 'Tägliche Challenge & Voting', sectionLabel: '🏆 Challenge', description: 'Jede Nacht um 0:00 Uhr startet eine neue kreative Aufgabe.', whatToDo: ['Starte die heutige Challenge.', 'Spiele und stimme für Community-Einträge.', 'Sichere dir Belohnungen (+6/+4/+2/+1).'] },
       credits: { title: 'Gemeinsame Credit-Wallet', sectionLabel: '⚡ Wallet', description: 'Ein gemeinsames Guthaben für beide Builder.', whatToDo: ['Kleine Änderungen: 1–2; neue Builds: 3–6.', 'Alles läuft automatisch ohne Anmeldung.', 'Bei 0 Credits bringt eine kurze Werbung +3.'] },
       'ai-test': { title: 'Automatischer KI-Test', sectionLabel: '🤖 KI-Test', description: 'Prüft Buttons, Screens, Steuerung und Layout vor dem Teilen.', whatToDo: ['Erstelle ein Projekt und starte den KI-Test.', 'Verfolge die automatische Prüfung.', 'Behebe Fehler per Auto-Fix.'] },
@@ -1067,8 +1072,8 @@ const STUDIO_UI_PARITY_TRANSLATIONS: Record<LanguageCode, StudioParityBundle> = 
     verifiedBalanced: 'Geverifieerd & Gebalanceerd',
     tourLabel: 'Tour', tourNext: 'Volgende', tourBack: 'Terug', tourSkip: 'Overslaan', tourFinish: 'Voltooien', tourWhatToDo: 'Wat je hier kunt doen',
     tourSteps: {
-      'app-builder': { title: 'App Builder', sectionLabel: '💻 App Builder', description: 'Jouw studio voor websites, dashboards, winkels en 2D-games zonder code.', whatToDo: ['Beschrijf wat je wilt bouwen in gewone taal.', 'Kies een stijl en klik op Starten.', 'Stuur live aanpassingen terwijl de preview open blijft.'] },
-      unstoppable: { title: 'Unstoppable Engine (3D)', sectionLabel: '🔥 3D Engine', description: 'Bouw complete 3D-games met realistisch licht, fysica en slimme AI.', whatToDo: ['Kies een preset of schrijf je 3D-idee.', 'Klik Verbeteren en start de build.', 'Verfijn met Fysica of AI-test.'] },
+      'app-builder': { title: 'Endlock Studio', sectionLabel: '💻 Endlock Studio', description: 'Jouw studio voor websites, dashboards, winkels en 2D/3D-games zonder code.', whatToDo: ['Beschrijf wat je wilt bouwen in gewone taal.', 'Kies een stijl en klik op Starten.', 'Stuur live aanpassingen terwijl de preview open blijft.'] },
+      unstoppable: { title: 'Endlock 3D Engine', sectionLabel: '🔥 Endlock 3D', description: 'Bouw complete 3D-games met realistisch licht, fysica en slimme AI.', whatToDo: ['Kies een preset of schrijf je 3D-idee.', 'Klik Verbeteren en start de build.', 'Verfijn met Fysica of AI-test.'] },
       challenge: { title: 'Dagelijkse Uitdaging & Stemmen', sectionLabel: '🏆 Uitdaging', description: 'Elke nacht om 00:00 uur start een nieuwe uitdaging.', whatToDo: ['Open de uitdaging van vandaag.', 'Speel en stem op community-inzendingen.', 'Claim rangbeloningen (+6/+4/+2/+1).'] },
       credits: { title: 'Gedeelde Credit Wallet', sectionLabel: '⚡ Wallet', description: 'Eén gedeeld saldo voor beide bouwers.', whatToDo: ['Kleine edits: 1–2; nieuwe builds: 3–6.', 'Alles werkt automatisch zonder inloggen.', 'Bij 0 credits levert een korte advertentie +3 op.'] },
       'ai-test': { title: 'Automatische AI-test', sectionLabel: '🤖 AI-test', description: 'Controleert knoppen, schermen, besturing en lay-out.', whatToDo: ['Bouw iets en klik op AI-test.', 'Bekijk de automatische inspectie.', 'Los fouten op met Auto-Fix.'] },
@@ -1305,10 +1310,10 @@ const STUDIO_TOUR_STEPS: StudioTourStep[] = [
   {
     id: 'app-builder',
     target: 'nav-app-builder',
-    title: 'App Builder & Creation Lobby',
-    sectionLabel: '💻 App Builder',
+    title: 'Endlock Studio Workspace',
+    sectionLabel: '💻 Endlock Studio',
     description:
-      'Your starting studio for websites, dashboards, shops, and 2D games — no coding needed.',
+      'Your starting studio for websites, dashboards, shops, and 2D/3D games — no coding needed.',
     whatToDo: [
       'Type what you want to build in plain everyday words.',
       'Pick a style and features you like, then click Start Building.',
@@ -1321,14 +1326,14 @@ const STUDIO_TOUR_STEPS: StudioTourStep[] = [
   {
     id: 'unstoppable',
     target: 'nav-unstoppable',
-    title: 'Unstoppable Engine (Game Builder)',
-    sectionLabel: '🔥 Unstoppable Engine',
+    title: 'Endlock Studio 3D Engine',
+    sectionLabel: '🔥 Endlock 3D',
     description:
       'Build full 3D games with realistic lighting, smooth movement, physics, and smart AI players.',
     whatToDo: [
-      'Pick a game starter preset or write your own 3D game idea.',
+      'Pick a starter preset or write your own 3D game idea.',
       'Click Enhance to sharpen your idea, then press Launch Build.',
-      'Use Tweak Physics, Evolve Game, or AI Test to refine your game.',
+      'Use Tweak Physics, Evolve, or AI Test to refine your build.',
     ],
     section: 'unstoppable',
     accent: 'text-orange-300 border-orange-400/35 bg-orange-500/15',
@@ -1356,10 +1361,10 @@ const STUDIO_TOUR_STEPS: StudioTourStep[] = [
     title: 'Shared Credit Wallet',
     sectionLabel: '⚡ Shared Wallet',
     description:
-      'One shared balance powers both App Builder and Unstoppable Engine. Long multi-step builds still cost just one prompt.',
+      'One shared balance powers every mode in Endlock Studio. Long multi-step builds still cost just one prompt.',
     whatToDo: [
       'Small edits cost fewer credits (1–2); bigger new builds cost 3–6.',
-      'NexusHyperBrain runs 100% locally and login-free with no token cap.',
+      'Everything runs locally and login-free with no token cap.',
       'If your credits ever reach 0, watch a quick ad for +3 extra credits.',
     ],
     accent: 'text-cyan-300 border-cyan-400/35 bg-cyan-500/15',
@@ -1377,7 +1382,7 @@ const STUDIO_TOUR_STEPS: StudioTourStep[] = [
       'Watch it check every screen, button, and canvas interaction.',
       'If it spots a bug, click Auto-Fix to repair it in one step.',
     ],
-    fallbackHint: 'Visible inside App Builder and Unstoppable Engine right after your first build.',
+    fallbackHint: 'Visible inside Endlock Studio right after your first build.',
     accent: 'text-cyan-300 border-cyan-400/35 bg-cyan-500/15',
     Icon: Bot,
   },
@@ -1391,9 +1396,9 @@ const STUDIO_TOUR_STEPS: StudioTourStep[] = [
     whatToDo: [
       'Copy a safe live play link or push your code to GitHub.',
       'Download a ZIP copy to keep or host anywhere you like.',
-      'Click Publish to showcase your project in the community arena.',
+      'Click Publish to deploy your project on Endlock Cloud.',
     ],
-    fallbackHint: 'Available in both App Builder and Unstoppable Engine toolbars.',
+    fallbackHint: 'Available in the Endlock Studio toolbar.',
     accent: 'text-violet-300 border-violet-400/35 bg-violet-500/15',
     Icon: Download,
   },
@@ -1410,8 +1415,8 @@ function StudioGuidedTour({
   active: boolean;
   language: LanguageCode;
   replayNonce: number;
-  studioSection: 'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio';
-  onSwitchSection: (next: 'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio') => void;
+  studioSection: 'lobby' | 'cloud' | 'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio';
+  onSwitchSection: (next: 'lobby' | 'cloud' | 'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio') => void;
   onComplete: () => void;
 }) {
   const [stepIndex, setStepIndex] = useState(0);
@@ -1839,8 +1844,29 @@ export default function App() {
 
   const [creationType, setCreationType] = useState<CreationType | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('build');
-  const [studioSection, setStudioSection] = useState<'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio'>('studio');
+  const [studioSection, setStudioSection] = useState<
+    'lobby' | 'cloud' | 'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio'
+  >(() => {
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('cloud') === '1') return 'cloud';
+      if (
+        sp.get('code') ||
+        sp.get('room') ||
+        sp.get('previewFull') ||
+        window.location.hash.startsWith('#endlock-app=')
+      ) {
+        return 'studio';
+      }
+    }
+    return 'lobby';
+  });
   const [studioHandoffPrompt, setStudioHandoffPrompt] = useState<string | null>(null);
+  const [lobbyAutoAction, setLobbyAutoAction] = useState<LobbyAutoAction | null>(null);
+  const [lobbyLoadProjectId, setLobbyLoadProjectId] = useState<string | null>(null);
+  const studioLangCode: StudioLangCode = STUDIO_LOCALE_META[language as StudioLangCode]
+    ? (language as StudioLangCode)
+    : 'en';
   const [cloudLiveSlug, setCloudLiveSlug] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     const raw = new URLSearchParams(window.location.search).get('live');
@@ -4822,7 +4848,7 @@ export default function App() {
       });
       return {
         source: 'showcase' as const,
-        title: activeShowcaseProject.title || 'Endlock Showcase App',
+        title: activeShowcaseProject.title || 'Endlock Studio App',
         creationType: activeShowcaseProject.creationType,
         prompt: activeShowcaseProject.desc || activeShowcaseProject.title,
         code: preparedCode,
@@ -5303,7 +5329,7 @@ export default function App() {
           result.modular12Files
         );
       } catch (err) {
-        const rawMsg = err instanceof Error ? err.message : 'Unstoppable Engine build failed.';
+        const rawMsg = err instanceof Error ? err.message : 'Endlock Studio build failed.';
         const isAbort = (err as Error)?.name === 'AbortError';
         const isBusy = !hasExtByok && (isTransientRateLimitError(rawMsg) || isCreditOrQuotaError(rawMsg));
         const friendly = isAbort
@@ -5476,20 +5502,21 @@ export default function App() {
     return () => window.removeEventListener('keydown', onGlobalEscape);
   }, [showAdRewardModal, dismissRewardModalSafe, showCreditsMenu]);
 
-  const handleSwitchStudioSection = useCallback((next: 'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio') => {
-    setStudioSection(next);
-    setShowCreditsMenu(false);
-    if (next === 'unstoppable') {
-      if (!creationType) {
-        setCreationType('game');
-        localStorage.setItem(CREATION_KEY, 'game');
-      }
-    } else if (next === 'chat' || next === 'studio') {
-      if (!creationType) {
-        setCreationType('app');
-        localStorage.setItem(CREATION_KEY, 'app');
-      }
-    } else if (next === 'challenge') {
+  const handleSwitchStudioSection = useCallback(
+    (next: 'lobby' | 'cloud' | 'fast' | 'unstoppable' | 'chat' | 'challenge' | 'studio') => {
+      setStudioSection(next);
+      setShowCreditsMenu(false);
+      if (next === 'unstoppable') {
+        if (!creationType) {
+          setCreationType('game');
+          localStorage.setItem(CREATION_KEY, 'game');
+        }
+      } else if (next === 'chat' || next === 'studio' || next === 'lobby' || next === 'cloud') {
+        if (!creationType) {
+          setCreationType('app');
+          localStorage.setItem(CREATION_KEY, 'app');
+        }
+      } else if (next === 'challenge') {
       if (!creationType) {
         setCreationType('app');
         localStorage.setItem(CREATION_KEY, 'app');
@@ -5559,7 +5586,7 @@ export default function App() {
     );
   }
 
-  // Clean Distraction-Free Full-Screen Player Mode (Community Showcase Play & #code= / ?share= / ?app= links)
+  // Clean Distraction-Free Full-Screen Player Mode (Endlock Cloud & #code= / ?share= / ?app= links)
   if (fullScreenPlayerApp) {
     return (
       <div className="fixed inset-0 z-[100] h-screen w-screen overflow-hidden bg-slate-950">
@@ -5788,7 +5815,7 @@ export default function App() {
       >
         <button
           type="button"
-          onClick={() => handleSwitchStudioSection('studio')}
+          onClick={() => handleSwitchStudioSection('lobby')}
           className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm font-extrabold tracking-tight"
         >
           <span
@@ -5815,14 +5842,16 @@ export default function App() {
         >
           {(
             [
-              { id: 'studio', label: '✨ Endlock Studio', subtitle: '(Apps · 2D/3D Games)', tour: 'nav-endlock-studio' },
+              { id: 'lobby', label: '🏠 Lobby', subtitle: '', tour: 'nav-lobby' },
+              { id: 'studio', label: '🛠️ Endlock Studio', subtitle: '', tour: 'nav-endlock-studio' },
+              { id: 'cloud', label: '☁️ Endlock Cloud', subtitle: '', tour: 'nav-endlock-cloud' },
               { id: 'challenge', label: `🏆 ${parity.dailyChallengeTitle}`, subtitle: '', tour: 'nav-challenge' },
               { id: 'chat', label: 'Endlock Chat', subtitle: '', tour: 'nav-endlock-chat' },
             ] as const
           ).map(tab => {
             const isActive = studioSection === tab.id;
             const activeCls =
-              tab.id === 'studio'
+              tab.id === 'studio' || tab.id === 'cloud'
                 ? 'bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white shadow-[0_4px_14px_rgba(37,99,235,0.28)]'
                 : isDarkNav
                   ? 'bg-slate-800 text-white'
@@ -6378,12 +6407,45 @@ export default function App() {
     return true;
   });
 
+  if (studioSection === 'lobby') {
+    return (
+      <div className="min-h-screen w-screen overflow-y-auto bg-[#F8FAFC] text-[#0F172A]">
+        <WelcomeLobby
+          lang={studioLangCode}
+          onChangeLang={(next) => setLanguage(next as LanguageCode)}
+          onStartIdea={(ideaPrompt) => {
+            setLobbyAutoAction({ id: Date.now(), kind: 'build', prompt: ideaPrompt });
+            handleSwitchStudioSection('studio');
+          }}
+          onRandomIdea={() => {
+            setLobbyAutoAction({ id: Date.now(), kind: 'random' });
+            handleSwitchStudioSection('studio');
+          }}
+          onAutonomousBuild={(ideaPrompt) => {
+            setLobbyAutoAction({
+              id: Date.now(),
+              kind: ideaPrompt ? 'autonomous' : 'random',
+              prompt: ideaPrompt || undefined,
+            });
+            handleSwitchStudioSection('studio');
+          }}
+          onOpenProject={(projectId) => {
+            setLobbyLoadProjectId(projectId);
+            handleSwitchStudioSection('studio');
+          }}
+          onOpenStudio={() => handleSwitchStudioSection('studio')}
+          onOpenCloud={() => handleSwitchStudioSection('cloud')}
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       className={`flex h-screen w-screen flex-col overflow-hidden transition-opacity duration-300 ${
         studioSection === 'unstoppable'
           ? 'bg-slate-950 text-slate-100'
-          : studioSection === 'studio'
+          : studioSection === 'studio' || studioSection === 'cloud'
             ? 'bg-[#F8FAFC] text-[#0F172A]'
             : 'bg-[var(--studio-bg)] text-[var(--studio-text)]'
       } ${transitioning ? 'opacity-0' : 'opacity-100'}`}
@@ -6405,14 +6467,32 @@ export default function App() {
       </div>
 
       <div className={studioSection === 'chat' ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-      {studioSection === 'studio' ? (
+      {studioSection === 'cloud' ? (
+        <EndlockCloudHub
+          embedded
+          open
+          onClose={() => handleSwitchStudioSection('studio')}
+          lang={studioLangCode}
+          accountId={loadLocalAccount()?.accountId || null}
+          activeAppId={currentProjectId || 'endlock-app'}
+          activeAppTitle={lastPrompt ? lastPrompt.slice(0, 48) : 'Endlock App'}
+          activeAppDescription={lastPrompt || 'Hosted via Endlock Cloud'}
+          activeCompiledHtml={gameCode || ''}
+        />
+      ) : studioSection === 'studio' ? (
         <EndlockStudioWorkspace
           initialHandoffPrompt={studioHandoffPrompt}
           onConsumeHandoff={() => setStudioHandoffPrompt(null)}
+          initialAutoAction={lobbyAutoAction}
+          onConsumeAutoAction={() => setLobbyAutoAction(null)}
+          initialProjectIdToLoad={lobbyLoadProjectId}
+          onConsumeProjectLoad={() => setLobbyLoadProjectId(null)}
+          onNavigateHomeLobby={() => handleSwitchStudioSection('lobby')}
+          onOpenCloudTab={() => handleSwitchStudioSection('cloud')}
         />
       ) : studioSection === 'unstoppable' ? (
         <section
-          aria-label="The Unstoppable Engine AAA 3D Game Studio"
+          aria-label="Endlock Studio 3D Workspace"
           className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-950 text-slate-100 lg:flex-row"
         >
           {/* Left Director & Pipeline Rail */}
@@ -6422,9 +6502,9 @@ export default function App() {
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-rose-500/40 bg-gradient-to-br from-rose-500/25 via-amber-500/20 to-emerald-500/20 text-amber-300">
                   <Flame size={17} />
                 </span>
-                <span>The Unstoppable Engine</span>
+                <span>Endlock Studio 3D</span>
               </h1>
-              <p className="mt-1 text-xs font-semibold text-orange-300">(Game Builder)</p>
+              <p className="mt-1 text-xs font-semibold text-orange-300">Interactive 3D Builder</p>
               <p className="mt-1 text-xs text-slate-400">
                 Babylon.js WebGPU · Havok WASM · 7 AAA Engines · 12-file autonomous build
               </p>
@@ -7496,6 +7576,9 @@ export default function App() {
               })}
             </div>
 
+            {/* 6 Endlock Studio & Endlock Cloud Badge Challenges */}
+            <StudioBadgesGrid lang={studioLangCode} />
+
             {/* Tab 1: Today's Challenge & Build */}
             {challengeTab === 'today' && (
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -7535,7 +7618,7 @@ export default function App() {
                     </div>
                     <div className="p-3.5">
                       <div className="text-[11px] font-medium text-slate-500">Builder Engine</div>
-                      <div className="mt-0.5 text-sm font-bold text-amber-700">Unstoppable 3D</div>
+                      <div className="mt-0.5 text-sm font-bold text-amber-700">Endlock Studio</div>
                     </div>
                     <div className="p-3.5">
                       <div className="text-[11px] font-medium text-slate-500">Rule Enforcer</div>
@@ -7554,7 +7637,7 @@ export default function App() {
                         {todayChallengePromptsUsed >= 1
                           ? 'Open Challenge Build (Locked)'
                           : isUnstoppableChallenge
-                            ? 'Resume Challenge in Unstoppable Engine'
+                            ? 'Resume Challenge in Endlock Studio'
                             : 'Start Challenge'}
                       </span>
                       <ArrowRight size={15} />
@@ -7577,7 +7660,7 @@ export default function App() {
                       <span>Automatic Daily Rewards</span>
                     </div>
                     <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                      Publish your entry to the showcase. Credits are added straight into your shared wallet as your rank updates.
+                      Publish your entry to Endlock Cloud. Credits are added straight into your shared wallet as your rank updates.
                     </p>
                     <ul className="mt-4 divide-y divide-slate-100 text-xs">
                       <li className="flex items-center justify-between py-2.5">
@@ -8449,7 +8532,7 @@ export default function App() {
                 type="button"
                 onClick={() => setShowPublish(true)}
                 disabled={!gameCode}
-                title="Publish project to the Endlock Showcase"
+                title="Publish project to Endlock Cloud"
                 className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-40"
               >
                 <Rocket size={12} />
@@ -8666,11 +8749,11 @@ export default function App() {
                                   </label>
                                   <button
                                     type="button"
-                                    onClick={() => handleSwitchStudioSection('unstoppable')}
+                                    onClick={() => handleSwitchStudioSection('studio')}
                                     className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 transition-colors hover:text-rose-700"
                                   >
                                     <Flame size={12} />
-                                    <span>Building a game? Open Unstoppable Engine →</span>
+                                    <span>Building a game? Open Endlock Studio →</span>
                                   </button>
                                 </div>
                                 <textarea

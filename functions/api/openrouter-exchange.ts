@@ -7,11 +7,21 @@
  * and Vite dev server middleware (`vite.config.ts`).
  */
 
+import {
+  checkSlidingWindowRateLimit,
+  forbiddenOriginResponse,
+  getClientIp,
+  isSameOrTrustedOrigin,
+  isValidCsrfStateToken,
+  rateLimitErrorResponse,
+} from './_security.ts';
+
 const OPENROUTER_KEYS_ENDPOINT = 'https://openrouter.ai/api/v1/auth/keys';
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_CODE_LENGTH = 2048;
 const PKCE_VERIFIER_REGEX = /^[A-Za-z0-9._~-]{43,128}$/;
 const UPSTREAM_TIMEOUT_MS = 12_000;
+const RATE_LIMIT_MAX_PER_MIN = 20;
 
 export interface CloudflareExchangeEnv {
   OPENROUTER_API_KEY?: string;
@@ -26,6 +36,8 @@ interface PagesFunctionContext {
 interface ExchangeRequestBody {
   code?: unknown;
   code_verifier?: unknown;
+  redirect_uri?: unknown;
+  state?: unknown;
 }
 
 interface OpenRouterKeyPayload {
@@ -102,6 +114,19 @@ export async function handleOpenRouterExchangeRequest(
     return buildJsonResponse({ error: 'Method not allowed. Use POST.' }, 405, corsHeaders);
   }
 
+  if (!isSameOrTrustedOrigin(request)) {
+    return forbiddenOriginResponse();
+  }
+
+  const rl = checkSlidingWindowRateLimit(
+    `openrouter:${getClientIp(request)}`,
+    RATE_LIMIT_MAX_PER_MIN,
+    60_000
+  );
+  if (!rl.allowed) {
+    return rateLimitErrorResponse(rl.retryAfterSec, corsHeaders);
+  }
+
   let rawBody = '';
   try {
     rawBody = await request.text();
@@ -126,6 +151,20 @@ export async function handleOpenRouterExchangeRequest(
 
   const code = typeof parsed.code === 'string' ? parsed.code.trim() : '';
   const codeVerifier = typeof parsed.code_verifier === 'string' ? parsed.code_verifier.trim() : '';
+  let redirectUri: string | undefined;
+  if (typeof parsed.redirect_uri === 'string' && parsed.redirect_uri.trim()) {
+    try {
+      const candidate = new URL(parsed.redirect_uri.trim());
+      const isLocalHttp =
+        candidate.protocol === 'http:' &&
+        (candidate.hostname === 'localhost' || candidate.hostname === '127.0.0.1');
+      if (candidate.protocol === 'https:' || isLocalHttp) {
+        redirectUri = candidate.toString();
+      }
+    } catch {
+      // ignore invalid redirect_uri
+    }
+  }
 
   if (!code || code.length > MAX_CODE_LENGTH) {
     return buildJsonResponse({ error: 'Missing or invalid authorization code.' }, 400, corsHeaders);
@@ -135,10 +174,23 @@ export async function handleOpenRouterExchangeRequest(
     return buildJsonResponse({ error: 'Missing or invalid PKCE code_verifier.' }, 400, corsHeaders);
   }
 
+  if (parsed.state !== undefined && !isValidCsrfStateToken(parsed.state)) {
+    return buildJsonResponse({ error: 'Invalid OAuth state parameter.' }, 400, corsHeaders);
+  }
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
   try {
+    const upstreamBody: Record<string, string> = {
+      code,
+      code_verifier: codeVerifier,
+      code_challenge_method: 'S256',
+    };
+    if (redirectUri) {
+      upstreamBody.redirect_uri = redirectUri;
+    }
+
     const upstream = await fetch(OPENROUTER_KEYS_ENDPOINT, {
       method: 'POST',
       signal: controller.signal,
@@ -146,11 +198,7 @@ export async function handleOpenRouterExchangeRequest(
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify({
-        code,
-        code_verifier: codeVerifier,
-        code_challenge_method: 'S256',
-      }),
+      body: JSON.stringify(upstreamBody),
     });
 
     const data = (await upstream.json().catch(() => null)) as OpenRouterKeyPayload | null;
