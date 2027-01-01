@@ -1939,7 +1939,49 @@ export default {
       }
     }
 
-    const assetRes = withSecurityHeaders(await env.ASSETS.fetch(request));
+    const isStaticAssetRequest =
+      url.pathname.startsWith('/assets/') ||
+      /\.(?:mjs|js|css|wasm|json|webmanifest|svg|png|jpe?g|webp|ico|woff2?)$/i.test(url.pathname);
+
+    const resolveStaticMimeType = (pathname: string): string | null => {
+      if (/\.(?:mjs|js)$/i.test(pathname)) return 'application/javascript; charset=utf-8';
+      if (/\.css$/i.test(pathname)) return 'text/css; charset=utf-8';
+      if (/\.wasm$/i.test(pathname)) return 'application/wasm';
+      if (/\.json$/i.test(pathname)) return 'application/json; charset=utf-8';
+      if (/\.webmanifest$/i.test(pathname)) return 'application/manifest+json; charset=utf-8';
+      if (/\.svg$/i.test(pathname)) return 'image/svg+xml';
+      return null;
+    };
+
+    const rawAssetRes = await env.ASSETS.fetch(request);
+    const rawContentType = (rawAssetRes.headers.get('content-type') || '').toLowerCase();
+
+    // Never return or cache SPA text/html fallback for missing JS/CSS/WASM/asset files
+    if (isStaticAssetRequest && rawContentType.includes('text/html')) {
+      return new Response('Asset not found', {
+        status: 404,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    const assetRes = withSecurityHeaders(rawAssetRes);
+    if (isStaticAssetRequest) {
+      const expectedMime = resolveStaticMimeType(url.pathname);
+      if (expectedMime && (!rawContentType || rawContentType.includes('octet-stream'))) {
+        assetRes.headers.set('Content-Type', expectedMime);
+      }
+      if (url.pathname === '/endlock-sw.js' || url.pathname === '/sw.js') {
+        assetRes.headers.set('Cache-Control', 'no-cache');
+      } else if (url.pathname.startsWith('/assets/') && assetRes.ok) {
+        assetRes.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+      }
+      return assetRes;
+    }
+
     if (isOAuthCallbackUrl) {
       const noStoreRes = new Response(assetRes.body, assetRes);
       noStoreRes.headers.set('Cache-Control', 'no-store');
