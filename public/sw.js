@@ -1,5 +1,5 @@
-const CACHE_NAME = 'endlock-studio-offline-v2';
-const RUNTIME_CACHE = 'endlock-studio-runtime-v2';
+const CACHE_NAME = 'endlock-studio-offline-v3';
+const RUNTIME_CACHE = 'endlock-studio-runtime-v3';
 
 const APP_SHELL_ASSETS = [
   '/',
@@ -76,33 +76,36 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // HTML page navigations: stale-while-revalidate + instant offline /index.html fallback
+  // HTML page navigations: network-first so deploys never serve stale index.html referencing deleted /assets/*.js hashes
   if (request.mode === 'navigate') {
     event.respondWith(
       caches.open(CACHE_NAME).then(cache =>
-        cache.match('/index.html').then(cached => {
-          const networkFetch = fetch(request)
-            .then(response => {
-              if (response && response.ok) {
-                cache.put('/index.html', response.clone()).catch(() => {});
-              }
-              return response;
-            })
-            .catch(() => cached || Response.error());
-          return cached || networkFetch;
-        })
+        fetch(request)
+          .then(response => {
+            if (response && response.ok) {
+              cache.put('/index.html', response.clone()).catch(() => {});
+            }
+            return response;
+          })
+          .catch(() => cache.match('/index.html').then(cached => cached || Response.error()))
       )
     );
     return;
   }
 
-  // Stale-while-revalidate for all Vite bundles, WASM modules, styles, and icons
+  // Static Vite bundles, WASM modules, styles, and icons: never cache a text/html fallback response
+  const isAssetFile =
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.startsWith('/favicon') ||
+    /\.(?:mjs|js|css|wasm|svg|png|jpe?g|webp|gif|ico|json|webmanifest|woff2?|ttf)$/i.test(url.pathname);
+
   event.respondWith(
     caches.open(CACHE_NAME).then(cache =>
       cache.match(request).then(cached => {
         const fetchPromise = fetch(request)
           .then(response => {
-            if (response && response.ok) {
+            const ct = (response.headers.get('content-type') || '').toLowerCase();
+            if (response && response.ok && !(isAssetFile && ct.includes('text/html'))) {
               cache.put(request, response.clone()).catch(() => {});
             }
             return response;

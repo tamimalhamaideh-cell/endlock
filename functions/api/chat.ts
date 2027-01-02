@@ -1910,14 +1910,19 @@ function resolveStaticMimeType(pathname: string): string | null {
   return null;
 }
 
+function hasAssetFileExtension(pathname: string): boolean {
+  const lastSegment = pathname.split('/').pop() || '';
+  return /\.[a-zA-Z0-9]{1,12}$/.test(lastSegment);
+}
+
 function isStaticAssetPathname(pathname: string): boolean {
   return (
     pathname.startsWith('/assets/') ||
     pathname.startsWith('/vendor/') ||
+    pathname.startsWith('/favicon') ||
     pathname === '/endlock-sw.js' ||
     pathname === '/sw.js' ||
     pathname === '/manifest.webmanifest' ||
-    pathname === '/favicon.ico' ||
     pathname === '/ads.txt' ||
     STATIC_ASSET_EXT_RE.test(pathname)
   );
@@ -1957,7 +1962,7 @@ export default {
 
       const assetRes = withSecurityHeaders(rawAssetRes);
       const expectedMime = resolveStaticMimeType(pathname);
-      if (expectedMime && (!rawContentType || rawContentType.includes('octet-stream'))) {
+      if (expectedMime) {
         assetRes.headers.set('Content-Type', expectedMime);
       }
       if (pathname === '/endlock-sw.js' || pathname === '/sw.js') {
@@ -2030,7 +2035,28 @@ export default {
       return handleApiRequest(request, url, env);
     }
 
-    // 3. SPA HTML Fallback (only reached for non-asset, non-API routes)
+    // 3. SPA HTML Fallback (ONLY for non-asset, non-API navigation routes without file extensions)
+    if (hasAssetFileExtension(pathname)) {
+      if (env.ASSETS && typeof env.ASSETS.fetch === 'function') {
+        const directRes = await env.ASSETS.fetch(request);
+        const directCt = (directRes.headers.get('content-type') || '').toLowerCase();
+        if (directRes.ok && !directCt.includes('text/html')) {
+          const out = withSecurityHeaders(directRes);
+          const expectedMime = resolveStaticMimeType(pathname);
+          if (expectedMime) out.headers.set('Content-Type', expectedMime);
+          return out;
+        }
+      }
+      return new Response('Not Found', {
+        status: 404,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
     const isOAuthCallbackUrl =
       url.searchParams.has('code') ||
       url.searchParams.has('state') ||
@@ -2038,39 +2064,12 @@ export default {
       url.searchParams.has('access_token') ||
       url.searchParams.has('token');
 
-    const edgeCache =
-      !isOAuthCallbackUrl &&
-      typeof caches !== 'undefined' &&
-      (caches as unknown as { default?: Cache }).default
-        ? (caches as unknown as { default: Cache }).default
-        : null;
-    if (edgeCache && request.method.toUpperCase() === 'GET') {
-      try {
-        const hit = await edgeCache.match(request);
-        if (hit) return withSecurityHeaders(hit);
-      } catch {
-        // ignore cache read errors
-      }
-    }
-
-    const spaRes = withSecurityHeaders(await env.ASSETS.fetch(request));
-    if (isOAuthCallbackUrl) {
-      const noStoreRes = new Response(spaRes.body, spaRes);
-      noStoreRes.headers.set('Cache-Control', 'no-store');
-      return noStoreRes;
-    }
-    if (edgeCache && request.method.toUpperCase() === 'GET' && spaRes.ok) {
-      try {
-        const cachedCopy = new Response(spaRes.clone().body, spaRes);
-        cachedCopy.headers.set('Cache-Control', SWR_CACHE_HEADER);
-        const putP = edgeCache.put(request, cachedCopy.clone());
-        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(putP);
-        return cachedCopy;
-      } catch {
-        return spaRes;
-      }
-    }
-    return spaRes;
+    const indexUrl = new URL('/index.html', url.origin);
+    const spaRes = withSecurityHeaders(await env.ASSETS.fetch(new Request(indexUrl.toString(), { method: 'GET' })));
+    const freshHtmlRes = new Response(spaRes.body, spaRes);
+    freshHtmlRes.headers.set('Content-Type', 'text/html; charset=utf-8');
+    freshHtmlRes.headers.set('Cache-Control', isOAuthCallbackUrl ? 'no-store' : 'no-cache');
+    return freshHtmlRes;
   },
 
   async scheduled(_event: { cron?: string; scheduledTime?: number }, env: Env): Promise<void> {
