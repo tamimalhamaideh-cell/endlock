@@ -2176,10 +2176,10 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
         {/* ==================== VIEW 4: 6-TAB CLOUD PROJECT DASHBOARD ==================== */}
         {cloudView === 'dashboard' && (
           <div className="space-y-5">
-            {/* 6-Tab Navigation Strip */}
+            {/* Cloud Project Sections Strip */}
             <nav
               aria-label="Cloud project sections"
-              className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-slate-900/15 bg-white p-1.5"
+              className="flex items-center gap-2 overflow-x-auto rounded-xl border border-slate-900/15 bg-white p-2 shadow-xs"
             >
               {(
                 [
@@ -2244,6 +2244,7 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
                   );
                   if (found) handleRollbackDeployment(found);
                 }}
+                onDeleteProject={() => void handleDeleteProjectPermanently()}
               />
             )}
 

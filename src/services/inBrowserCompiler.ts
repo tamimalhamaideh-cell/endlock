@@ -1452,7 +1452,17 @@ export function compileVfsToSrcDoc(
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const layout = getScriptLayoutStyle(lang);
   const theme = getExecutiveTheme(themeId);
-  const integrity = runCrossFileIntegrityCheck(files);
+  const sanitizedFiles: StudioVfsMap = {};
+  for (const [k, rawContent] of Object.entries(files)) {
+    if (typeof rawContent === 'string' && /^\s*```[a-zA-Z0-9_-]*\s*\r?\n/.test(rawContent)) {
+      sanitizedFiles[k] = rawContent
+        .replace(/^\s*```[a-zA-Z0-9_-]*\s*\r?\n/, '')
+        .replace(/\r?\n```\s*$/, '');
+    } else {
+      sanitizedFiles[k] = rawContent;
+    }
+  }
+  const integrity = runCrossFileIntegrityCheck(sanitizedFiles);
   const safeFiles = integrity.healedFiles;
   const effectiveAssetUrlMap = buildMergedAssetUrlMap(safeFiles, assetUrlMap);
   const moduleGraph = extractDependencies(safeFiles);
@@ -2557,7 +2567,7 @@ ${serializedImportMap}
 </body>
 </html>`;
 
-    const bgGuardCss = '<style data-endlock-bg-guard="1">html,body{background-color:#FFFFFF;color:#0F172A;min-height:100vh;}</style>';
+    const bgGuardCss = '<style data-endlock-bg-guard="1">html,body,#root{background-color:#ffffff;color:#0f172a;min-height:100vh;margin:0;}</style>';
     const guardedHtml = /<head[^>]*>/i.test(html) && !html.includes('data-endlock-bg-guard=')
       ? html.replace(/<head[^>]*>/i, (m) => `${m}\n  ${bgGuardCss}`)
       : html;

@@ -105,14 +105,22 @@ interface EndlockChatWorkspaceProps {
 export function isChatImageRequest(text: string): boolean {
   const clean = (text || '').trim();
   if (!clean) return false;
-  if (/(صورة|صوره|ارسم|شعار|بوستر)/.test(clean)) return true;
-  return /\b(?:draw|generate|create|make)\s+(?:me\s+)?(?:a|an)?\s*(?:image|picture|photo|logo|illustration)\b/i.test(
+  if (/(صورة|صوره|ارسم|شعار|بوستر|لوجو|رسمة|تصميم صورة)/.test(clean)) return true;
+  return /\b(?:draw|generate|create|make|show|render|design)\s+(?:me\s+)?(?:a|an|the)?\s*(?:hd\s+|realistic\s+|cool\s+|cute\s+|epic\s+|modern\s+|3d\s+)?(?:image|picture|photo|photograph|logo|illustration|artwork|icon|poster|banner|wallpaper)\b/i.test(
     clean
   );
 }
 
 export function resolveImageGenerationPrompt(rawPrompt: string): string {
-  return (rawPrompt || '').trim();
+  const cleaned = (rawPrompt || '')
+    .trim()
+    .replace(
+      /^(?:please\s+)?(?:can you\s+)?(?:draw|generate|create|make|show|render|design)\s+(?:me\s+)?(?:a|an|the)?\s*(?:image|picture|photo|photograph|illustration|artwork)\s+(?:of|showing|depicting|for)\s+/i,
+      ''
+    )
+    .replace(/^(?:ارسم\s+لي|اعمل\s+لي|اصنع\s+لي|صمم\s+لي|سوي\s+لي)\s+(?:صورة|صوره)\s*(?:عن|لـ|ل)?\s*/i, '')
+    .trim();
+  return cleaned || (rawPrompt || '').trim();
 }
 
 const PROMPT_TEMPLATES: Array<{
@@ -1153,15 +1161,27 @@ export function EndlockChatWorkspace({
 
                           {msg.imagePreviewDataUrl && (
                             <div className="mb-3 overflow-hidden rounded-xl border border-slate-900/15 bg-white">
-                              <img
-                                src={msg.imagePreviewDataUrl}
-                                alt={msg.content || 'Generated image'}
-                                className="max-h-80 w-full object-cover"
-                              />
+                              <div className="relative min-h-[180px] bg-gradient-to-r from-slate-100 via-blue-50/40 to-slate-100">
+                                <img
+                                  src={msg.imagePreviewDataUrl}
+                                  alt={msg.content || 'Generated image'}
+                                  loading="lazy"
+                                  onLoad={(e) => {
+                                    e.currentTarget.classList.remove('opacity-0');
+                                    e.currentTarget.classList.add('opacity-100');
+                                  }}
+                                  className="max-h-80 w-full object-cover opacity-0 transition-opacity duration-300"
+                                />
+                              </div>
                               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-900/10 bg-[#F8FAFC] px-3 py-2">
-                                <span className="truncate text-[11px] font-semibold text-slate-600">
-                                  HD Generated Image ($0)
-                                </span>
+                                <a
+                                  href={msg.imagePreviewDataUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="truncate text-[11px] font-semibold text-blue-600 underline underline-offset-2 hover:text-blue-800"
+                                >
+                                  Open Full Size Image ↗
+                                </a>
                                 <button
                                   type="button"
                                   onClick={() =>

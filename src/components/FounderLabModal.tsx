@@ -416,9 +416,9 @@ export const FounderLabModal: React.FC<FounderLabModalProps> = ({
     <div className="fixed inset-0 z-[185] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]">
       <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-900/15 bg-white shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-slate-900/15 bg-[#F8FAFC] px-5 py-4">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#7C3AED] text-white shadow-sm">
+        <div className="flex items-center justify-between gap-4 border-b border-slate-900/15 bg-[#F8FAFC] px-6 py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7C3AED] text-white shadow-sm">
               <GraduationCap size={18} />
             </div>
             <div className="min-w-0">
@@ -435,14 +435,14 @@ export const FounderLabModal: React.FC<FounderLabModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Founder Lab"
-            className="rounded-lg border border-slate-900/15 bg-white p-1.5 text-slate-600 transition hover:border-[#7C3AED] hover:text-[#7C3AED]"
+            className="rounded-lg border border-slate-900/15 bg-white p-2 text-slate-600 transition hover:border-[#7C3AED] hover:text-[#7C3AED]"
           >
             <X size={16} />
           </button>
         </div>
 
         {/* Tab Strip */}
-        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-slate-900/15 bg-white px-5 py-2.5">
+        <div className="flex shrink-0 items-center gap-2.5 overflow-x-auto border-b border-slate-900/15 bg-white px-6 py-3">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -450,7 +450,7 @@ export const FounderLabModal: React.FC<FounderLabModalProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border px-3.5 py-2 text-xs font-bold transition ${
                   active
                     ? 'border-[#7C3AED] bg-[#7C3AED] text-white shadow-xs'
                     : 'border-slate-900/15 bg-[#F8FAFC] text-slate-700 hover:border-[#7C3AED]/50 hover:text-[#7C3AED]'
@@ -464,7 +464,7 @@ export const FounderLabModal: React.FC<FounderLabModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="flex-1 overflow-y-auto p-6">
           {/* 1. 🔥 TEST ME */}
           {activeTab === 'test' && (
             <div className="space-y-4">

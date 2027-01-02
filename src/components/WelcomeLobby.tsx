@@ -14,6 +14,7 @@ import {
   Layers,
   Loader2,
   Settings,
+  Trash2,
   Upload,
   Wrench,
 } from 'lucide-react';
@@ -26,6 +27,8 @@ import {
   type StudioLangCode,
 } from '@/services/i18nEngine';
 import {
+  deleteProjectAssets,
+  deleteProjectVfs,
   listSavedProjectSummaries,
   type StoredProjectSummary,
 } from '@/services/indexedDbVfs';
@@ -171,6 +174,27 @@ export const WelcomeLobby: React.FC<WelcomeLobbyProps> = ({
   const dragDepthRef = React.useRef<number>(0);
   const filePickerRef = React.useRef<HTMLInputElement | null>(null);
   const folderPickerRef = React.useRef<HTMLInputElement | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
+
+  const handleConfirmDeleteProject = async (projectId: string) => {
+    setDeletingProjectId(projectId);
+    try {
+      await deleteProjectVfs(projectId);
+      await deleteProjectAssets(projectId).catch(() => {});
+      try {
+        if (localStorage.getItem('endlock_active_project_id') === projectId) {
+          localStorage.removeItem('endlock_active_project_id');
+        }
+      } catch {
+        // ignore storage errors
+      }
+      setProjects((prev) => prev.filter((p) => p.projectId !== projectId));
+      setConfirmDeleteId(null);
+    } finally {
+      setDeletingProjectId(null);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -848,14 +872,46 @@ export const WelcomeLobby: React.FC<WelcomeLobbyProps> = ({
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onOpenProject(proj.projectId)}
-                      className="mt-4 inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-900 transition-colors hover:border-[#2563EB]/40 hover:bg-[#2563EB] hover:text-white"
-                    >
-                      <span>{copy.continueBtn}</span>
-                      <ForwardIcon size={13} />
-                    </button>
+                    <div className="mt-4 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenProject(proj.projectId)}
+                        className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-900 transition-colors hover:border-[#2563EB]/40 hover:bg-[#2563EB] hover:text-white"
+                      >
+                        <span>{copy.continueBtn}</span>
+                        <ForwardIcon size={13} />
+                      </button>
+
+                      {confirmDeleteId === proj.projectId ? (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={deletingProjectId === proj.projectId}
+                            onClick={() => void handleConfirmDeleteProject(proj.projectId)}
+                            className="inline-flex min-h-[38px] items-center justify-center whitespace-nowrap rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                          >
+                            {deletingProjectId === proj.projectId ? '…' : 'Confirm'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(proj.projectId)}
+                          title="Delete Project"
+                          aria-label={`Delete ${proj.name}`}
+                          className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white px-3 py-2 text-rose-600 transition-colors hover:border-rose-300 hover:bg-rose-50"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
                   </article>
                 ))}
               </div>

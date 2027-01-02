@@ -22,7 +22,7 @@ const CACHE_CONTROL_HEADER = 'public, max-age=86400';
 
 export type EdgeTtsLang =
   | 'en' | 'ar' | 'tr' | 'fr' | 'es' | 'de' | 'ur' | 'ru' | 'zh' | 'ja' | 'hi'
-  | 'ko' | 'fi' | 'pl' | 'id' | 'bn' | 'nl' | 'ka' | 'cs' | 'hr';
+  | 'ko' | 'fi' | 'pl' | 'id' | 'bn' | 'nl' | 'ka' | 'cs' | 'hr' | 'pt' | 'it';
 export type EdgeTtsGender = 'male' | 'female';
 
 export interface EdgeNeuralVoicePair {
@@ -48,10 +48,12 @@ export const EDGE_NEURAL_VOICES: Record<EdgeTtsLang, EdgeNeuralVoicePair> = {
   pl: { male: 'pl-PL-MarekNeural', female: 'pl-PL-ZofiaNeural', bcp47: 'pl-PL' },
   id: { male: 'id-ID-ArdiNeural', female: 'id-ID-GadisNeural', bcp47: 'id-ID' },
   bn: { male: 'bn-BD-PradeepNeural', female: 'bn-BD-NabanitaNeural', bcp47: 'bn-BD' },
-  nl: { male: 'nl-BE-ArnaudNeural', female: 'nl-BE-DenaNeural', bcp47: 'nl-BE' },
+  nl: { male: 'nl-NL-MaartenNeural', female: 'nl-NL-ColetteNeural', bcp47: 'nl-NL' },
   ka: { male: 'ka-GE-GiorgiNeural', female: 'ka-GE-EkaNeural', bcp47: 'ka-GE' },
   cs: { male: 'cs-CZ-AntoninNeural', female: 'cs-CZ-VlastaNeural', bcp47: 'cs-CZ' },
   hr: { male: 'hr-HR-SreckoNeural', female: 'hr-HR-GabrijelaNeural', bcp47: 'hr-HR' },
+  pt: { male: 'pt-BR-AntonioNeural', female: 'pt-BR-FranciscaNeural', bcp47: 'pt-BR' },
+  it: { male: 'it-IT-DiegoNeural', female: 'it-IT-ElsaNeural', bcp47: 'it-IT' },
 };
 
 export interface CloudflareTtsEnv {

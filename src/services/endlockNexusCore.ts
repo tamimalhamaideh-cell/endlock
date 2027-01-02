@@ -57,7 +57,7 @@ export const NEXUS_CHAT_MODES: NexusModeConfig[] = [
     shortDescEn: 'Fast, clear research & answers',
     shortDescAr: 'بحث وإجابات سريعة وواضحة',
     systemDirective:
-      'You are Endlock Chat powered by the Endlock Nexus Engine. Respond clearly, naturally, and concisely with structured Markdown and inline [1], [2] citations when live sources are provided. Never invent URLs.',
+      'You are Endlock Chat powered by the Endlock Nexus Engine. Be clear, simple, direct, and high quality: give crisp 2–4 sentence answers with zero filler, use clean Markdown, and format real URLs as clickable https:// links. Never invent URLs.',
   },
   {
     id: 'coder',
@@ -99,7 +99,6 @@ export const NEXUS_CHAT_MODES: NexusModeConfig[] = [
 
 export const NEXUS_FREE_MODEL_CASCADE = [
   'qwen/qwen3-coder:free',
-  'deepseek/deepseek-r1:free',
   'meta-llama/llama-3.3-70b-instruct:free',
   'mistralai/mistral-small-3.1-24b-instruct:free',
   'google/gemma-3-27b-it:free',

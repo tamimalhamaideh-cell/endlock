@@ -94,6 +94,7 @@ interface CloudProConsoleTabsProps {
   onRollbackDeployment: (deploymentId: string) => void;
   onInspectBuildLogs?: (deployment: CloudProDeploymentSummary) => void;
   onEnvVarsChanged?: (env: CloudProEnvironment, vars: CloudProEnvVar[]) => void;
+  onDeleteProject?: () => void;
 }
 
 const STORAGE_PREFIX = 'endlock_cloud_pro_env_v1:';
@@ -233,11 +234,13 @@ export const CloudProConsoleTabs: React.FC<CloudProConsoleTabsProps> = ({
   onRollbackDeployment,
   onInspectBuildLogs,
   onEnvVarsChanged,
+  onDeleteProject,
 }) => {
   const [env, setEnv] = useState<CloudProEnvironment>('production');
   const [activeTab, setActiveTab] = useState<CloudProTabId>('builds');
   const [store, setStore] = useState<StoredProEnvironments>(() => loadProEnvironments(appId));
   const [savedPing, setSavedPing] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   // Variables & Secrets form
   const [varScopeFilter, setVarScopeFilter] = useState<'build' | 'runtime'>('runtime');
@@ -427,7 +430,7 @@ export const CloudProConsoleTabs: React.FC<CloudProConsoleTabsProps> = ({
             { id: 'variables', label: 'Variables & Secrets', icon: KeyRound },
             { id: 'bindings', label: 'Bindings', icon: Blocks },
             { id: 'observability', label: 'Observability', icon: Activity },
-            { id: 'runtime', label: 'Runtime', icon: Cpu },
+            { id: 'runtime', label: 'Runtime & Danger Zone', icon: Cpu },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -1050,6 +1053,50 @@ export const CloudProConsoleTabs: React.FC<CloudProConsoleTabsProps> = ({
               })}
             </div>
           </div>
+
+          {onDeleteProject && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-xs font-extrabold text-rose-900">Danger Zone</h4>
+                  <p className="mt-0.5 text-[11px] text-rose-700">
+                    Permanently delete <strong>{projectTitle}</strong> and its live cloud deployment.
+                  </p>
+                </div>
+                {confirmDeleteOpen ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteOpen(false);
+                        onDeleteProject();
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700"
+                    >
+                      <Trash2 size={13} />
+                      <span>Confirm Permanent Delete</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteOpen(false)}
+                      className="inline-flex shrink-0 items-center whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteOpen(true)}
+                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-300 bg-white px-3.5 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-600 hover:text-white"
+                  >
+                    <Trash2 size={13} />
+                    <span>Delete Project</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

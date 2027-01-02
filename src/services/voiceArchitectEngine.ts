@@ -81,7 +81,7 @@ export const STUDIO_BCP47: Record<StudioLangCode, string> = {
   pl: 'pl-PL',
   id: 'id-ID',
   bn: 'bn-BD',
-  nl: 'nl-BE',
+  nl: 'nl-NL',
   ka: 'ka-GE',
   cs: 'cs-CZ',
   hr: 'hr-HR',
@@ -921,7 +921,7 @@ const VOICE_PACKS: Record<StudioLangCode, VoiceLocalePack> = {
     ],
   },
   nl: {
-    bcp47: 'nl-BE',
+    bcp47: 'nl-NL',
     langPrefix: 'nl',
     maleLabel: 'Man',
     femaleLabel: 'Vrouw',
@@ -1173,11 +1173,25 @@ export const EDGE_NEURAL_VOICE_MAP: Record<StudioLangCode, { male: string; femal
   pl: { male: 'pl-PL-MarekNeural', female: 'pl-PL-ZofiaNeural' },
   id: { male: 'id-ID-ArdiNeural', female: 'id-ID-GadisNeural' },
   bn: { male: 'bn-BD-PradeepNeural', female: 'bn-BD-NabanitaNeural' },
-  nl: { male: 'nl-BE-ArnaudNeural', female: 'nl-BE-DenaNeural' },
+  nl: { male: 'nl-NL-MaartenNeural', female: 'nl-NL-ColetteNeural' },
   ka: { male: 'ka-GE-GiorgiNeural', female: 'ka-GE-EkaNeural' },
   cs: { male: 'cs-CZ-AntoninNeural', female: 'cs-CZ-VlastaNeural' },
   hr: { male: 'hr-HR-SreckoNeural', female: 'hr-HR-GabrijelaNeural' },
 };
+
+export const ELEVEN_LANG_NEURAL_VOICES = {
+  en: { bcp47: 'en-US', male: 'en-US-AndrewMultilingualNeural', female: 'en-US-AriaNeural' },
+  ar: { bcp47: 'ar-SA', male: 'ar-SA-HamedNeural', female: 'ar-SA-ZariyahNeural' },
+  es: { bcp47: 'es-ES', male: 'es-ES-AlvaroNeural', female: 'es-ES-ElviraNeural' },
+  fr: { bcp47: 'fr-FR', male: 'fr-FR-HenriNeural', female: 'fr-FR-DeniseNeural' },
+  de: { bcp47: 'de-DE', male: 'de-DE-ConradNeural', female: 'de-DE-KatjaNeural' },
+  ru: { bcp47: 'ru-RU', male: 'ru-RU-DmitryNeural', female: 'ru-RU-SvetlanaNeural' },
+  nl: { bcp47: 'nl-NL', male: 'nl-NL-MaartenNeural', female: 'nl-NL-ColetteNeural' },
+  zh: { bcp47: 'zh-CN', male: 'zh-CN-YunxiNeural', female: 'zh-CN-XiaoxiaoNeural' },
+  ja: { bcp47: 'ja-JP', male: 'ja-JP-KeitaNeural', female: 'ja-JP-NanamiNeural' },
+  pt: { bcp47: 'pt-BR', male: 'pt-BR-AntonioNeural', female: 'pt-BR-FranciscaNeural' },
+  it: { bcp47: 'it-IT', male: 'it-IT-DiegoNeural', female: 'it-IT-ElsaNeural' },
+} as const;
 
 const EDGE_TTS_ENDPOINT = '/api/tts';
 const clientMp3Cache = new Map<string, string>();
@@ -1825,6 +1839,7 @@ interface MinimalSpeechRecognition {
   lang: string;
   interimResults: boolean;
   continuous: boolean;
+  maxAlternatives?: number;
   onresult: ((ev: MinimalSpeechRecognitionEvent) => void) | null;
   onerror: ((ev: MinimalSpeechRecognitionError) => void) | null;
   onend: (() => void) | null;
@@ -1855,17 +1870,30 @@ export function startSpeechRecognitionSession(params: {
     return null;
   }
 
-  let levelMonitor: MicAudioLevelMonitorHandle | null = null;
+  let pulseTimer: number | null = null;
+  const stopPulse = () => {
+    if (pulseTimer !== null) {
+      window.clearInterval(pulseTimer);
+      pulseTimer = null;
+    }
+    params.onAudioLevel?.(0);
+  };
   try {
     // Pause TTS while user speaks so microphone doesn't capture the AI voice
     stopSpeaking();
     const recognition = new Ctor();
-    recognition.lang = pack.bcp47;
+    recognition.lang = params.lang === 'ar' ? 'ar-SA' : pack.bcp47;
     recognition.interimResults = true;
     recognition.continuous = false;
+    recognition.maxAlternatives = 1;
 
+    // Do NOT hold a separate getUserMedia stream open alongside SpeechRecognition
+    // (that locks the hardware microphone on Chrome/Edge/Safari/Android).
     if (params.onAudioLevel) {
-      levelMonitor = startMicAudioLevelMonitor(params.onAudioLevel);
+      params.onAudioLevel(0.28);
+      pulseTimer = window.setInterval(() => {
+        params.onAudioLevel?.(0.22 + Math.random() * 0.25);
+      }, 280);
     }
 
     recognition.onresult = (event) => {
@@ -1879,6 +1907,7 @@ export function startSpeechRecognitionSession(params: {
         if (res?.isFinal) isFinal = true;
       }
       if (combined.trim()) {
+        params.onAudioLevel?.(0.85);
         params.onTranscript(combined.trim(), isFinal);
       }
     };
@@ -1886,27 +1915,23 @@ export function startSpeechRecognitionSession(params: {
     recognition.onerror = (ev) => {
       const code = ev?.error || '';
       if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
-        levelMonitor?.stop();
-        levelMonitor = null;
+        stopPulse();
         params.onError(code === 'audio-capture' ? pack.micUnsupported : pack.micDenied);
       } else if (code !== 'aborted' && code !== 'no-speech') {
-        levelMonitor?.stop();
-        levelMonitor = null;
+        stopPulse();
         params.onError(pack.micUnsupported);
       }
     };
 
     recognition.onend = () => {
-      levelMonitor?.stop();
-      levelMonitor = null;
+      stopPulse();
       params.onEnd();
     };
 
     recognition.start();
     return {
       stop: () => {
-        levelMonitor?.stop();
-        levelMonitor = null;
+        stopPulse();
         try {
           recognition.stop();
         } catch {
@@ -1915,8 +1940,7 @@ export function startSpeechRecognitionSession(params: {
       },
     };
   } catch {
-    levelMonitor?.stop();
-    levelMonitor = null;
+    stopPulse();
     params.onError(pack.micUnsupported);
     return null;
   }
@@ -2094,16 +2118,23 @@ export function startContinuousMicHearing(params: {
   let pendingFinalBuffer = '';
   let consecutiveStartErrors = 0;
 
+  let pulseTimer: number | null = null;
+
   const stopLevelMonitor = () => {
-    if (levelMonitor) {
-      levelMonitor.stop();
-      levelMonitor = null;
+    if (pulseTimer !== null) {
+      window.clearInterval(pulseTimer);
+      pulseTimer = null;
     }
+    params.onAudioLevel?.(0);
   };
 
   const ensureLevelMonitor = () => {
-    if (!params.onAudioLevel || stopped || paused || levelMonitor) return;
-    levelMonitor = startMicAudioLevelMonitor(params.onAudioLevel);
+    if (!params.onAudioLevel || stopped || paused || pulseTimer !== null) return;
+    params.onAudioLevel(0.25);
+    pulseTimer = window.setInterval(() => {
+      if (stopped || paused) return;
+      params.onAudioLevel?.(0.2 + Math.random() * 0.25);
+    }, 320);
   };
 
   const clearTimers = () => {
@@ -2149,9 +2180,10 @@ export function startContinuousMicHearing(params: {
     if (stopped || paused || recognition) return;
     try {
       const inst = new Ctor();
-      inst.lang = pack.bcp47;
+      inst.lang = params.lang === 'ar' ? 'ar-SA' : pack.bcp47;
       inst.continuous = true;
       inst.interimResults = true;
+      inst.maxAlternatives = 1;
 
       inst.onresult = (event) => {
         if (stopped || paused) return;

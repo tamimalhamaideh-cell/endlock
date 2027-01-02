@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Cloud,
   Code2,
+  Compass,
   Copy,
   Cpu,
   Dices,
@@ -138,6 +139,7 @@ import {
 } from '@/services/storeBoostersInjector';
 import { FounderLabModal } from './FounderLabModal';
 import { StoreBoostersModal } from './StoreBoostersModal';
+import { GuidedTourModal } from './GuidedTourModal';
 import {
   extractDroppedEntries,
   importUniversalFiles,
@@ -517,6 +519,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
   const [showFounderLab, setShowFounderLab] = useState<boolean>(false);
   const [showStoreBoosters, setShowStoreBoosters] = useState<boolean>(false);
+  const [showGuidedTour, setShowGuidedTour] = useState<boolean>(false);
   const [boosterTick, setBoosterTick] = useState<number>(0);
   const [undoStackDepth, setUndoStackDepth] = useState<number>(0);
   const [showCloudHub, setShowCloudHub] = useState<boolean>(() => {
@@ -1064,20 +1067,8 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         } else if (defaultMode === 'plan-together') {
           setLastControlMode('plan-together');
           setActivePlanTogetherCard(plan);
-          speakWithArchitectVoice({
-            text: `${plan.spokenAnnouncement} ${plan.confirmationQuestion}`,
-            lang: langRef.current,
-            modeOverride: architectVoiceModeRef.current,
-            interrupt: true,
-          });
         } else {
           setPendingControlPlan(plan);
-          speakWithArchitectVoice({
-            text: plan.spokenAnnouncement,
-            lang: langRef.current,
-            modeOverride: architectVoiceModeRef.current,
-            interrupt: true,
-          });
         }
       } else if (rawPrompt) {
         setPromptInput('');
@@ -1787,13 +1778,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               isGame: isGameBuild,
             }));
           }
-          if (params.narrateStages && st.stageId !== 'ready') {
-            speakWithArchitectVoice({
-              text: st.spoken,
-              lang: effectiveLang,
-              interrupt: false,
-            });
-          }
+          // Strict voice rule: do not auto-narrate build stages on typed builds.
           if (st.delayMs > 0) await sleepMs(st.delayMs);
         }
 
@@ -1847,13 +1832,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             isGame: isGameBuild,
           }));
         }
-        if (params.narrateStages) {
-          speakWithArchitectVoice({
-            text: isGameBuild ? vPack.narrationStages.gameReady : vPack.narrationStages.ready,
-            lang: effectiveLang,
-            interrupt: false,
-          });
-        }
+        // Strict voice rule: remain silent on build completion unless user triggered Talk with AI / Random Build / Replay.
 
         const targetIsAr = nextGraph.lang === 'ar' || nextGraph.lang === 'ur';
         const summary = buildSummaryForGraph(nextGraph, {
@@ -2346,21 +2325,8 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       }
       if (deferredGreetingTimerRef.current !== null) {
         window.clearTimeout(deferredGreetingTimerRef.current);
+        deferredGreetingTimerRef.current = null;
       }
-      deferredGreetingTimerRef.current = window.setTimeout(() => {
-        if (!active || architectVoiceModeRef.current === 'mute') return;
-        try {
-          const greeting = getStudioDictionary(langRef.current).architectWelcomeGreeting;
-          lastArchitectSpokenTextRef.current = greeting;
-          speakWithArchitectVoice({
-            text: greeting,
-            lang: langRef.current,
-            interrupt: true,
-          });
-        } catch {
-          // ignore autoplay rejections cleanly
-        }
-      }, 250);
     };
 
     const syncLinked = () => {
@@ -2651,18 +2617,8 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         unlockStudioBadge('master_builder');
       }
       if (ev.data.__endlockVoiceSpeak && ev.source === iframeRef.current?.contentWindow) {
-        const spokenText = typeof ev.data.text === 'string' ? ev.data.text.trim() : '';
-        if (spokenText) {
-          const requestedGender: VoiceGenderMode = ev.data.gender === 'male' ? 'male' : 'female';
-          const rawLang = typeof ev.data.lang === 'string' ? ev.data.lang.slice(0, 2) : lang;
-          const validLang = (STUDIO_LANG_CODES.includes(rawLang as StudioLangCode) ? rawLang : lang) as StudioLangCode;
-          speakWithArchitectVoice({
-            text: spokenText,
-            lang: validLang,
-            modeOverride: requestedGender,
-            interrupt: true,
-          });
-        }
+        // Strict voice rule: ignore background iframe auto-TTS triggers.
+        return;
       }
     };
     window.addEventListener('message', onMessage);
@@ -2752,11 +2708,14 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       },
     ]);
     setArchitectThinking(false);
-    speakWithArchitectVoice({
-      text: res.reply,
-      lang,
-      interrupt: true,
-    });
+    // Speak ONLY when active voice conversation ("Talk with AI" mic) is running
+    if (micHearEnabled || micListening) {
+      speakWithArchitectVoice({
+        text: res.reply,
+        lang,
+        interrupt: true,
+      });
+    }
   };
   handleArchitectSubmitRef.current = handleArchitectSubmit;
 
@@ -2790,11 +2749,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     ]);
 
     lastArchitectSpokenTextRef.current = vPack.narrationStages.promptCrafted;
-    speakWithArchitectVoice({
-      text: vPack.narrationStages.promptCrafted,
-      lang,
-      interrupt: true,
-    });
 
     if (roomHandleRef.current) {
       roomHandleRef.current.send({
@@ -2957,21 +2911,9 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     if (defaultMode === 'plan-together') {
       setLastControlMode('plan-together');
       setActivePlanTogetherCard(plan);
-      speakWithArchitectVoice({
-        text: `${plan.spokenAnnouncement} ${plan.confirmationQuestion}`,
-        lang,
-        modeOverride: voiceState.mode,
-        interrupt: true,
-      });
       return;
     }
     setPendingControlPlan(plan);
-    speakWithArchitectVoice({
-      text: plan.spokenAnnouncement,
-      lang,
-      modeOverride: voiceState.mode,
-      interrupt: true,
-    });
   };
 
   const executeAutonomousBuild = async (plan: AutonomousBuildPlan) => {
@@ -3032,18 +2974,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     const qaSummary = `QA ${report.passedCount}/${report.totalCount} checks passed · ${report.durationMs}ms${healed ? ' · auto-healed' : ''}`;
     setAutonomousRun({ title: plan.ideaTitle, stage: 'done', qaSummary });
     setHandoffChecklist(plan.userActionChecklist);
-
-    speakWithArchitectVoice({
-      text:
-        lang === 'ar' || lang === 'ur'
-          ? `تم بناء واختبار ${plan.ideaTitle} بنجاح. ${report.passedCount} من ${report.totalCount} اختبارات نجحت.`
-          : lang === 'tr'
-            ? `${plan.ideaTitle} başarıyla inşa edildi ve test edildi.`
-            : `${plan.ideaTitle} is built and tested! ${report.passedCount} of ${report.totalCount} automated checks passed.`,
-      lang,
-      modeOverride: voiceState.mode,
-      interrupt: false,
-    });
   };
 
   const handleSelectControlMode = (mode: AutonomousControlMode) => {
@@ -3053,12 +2983,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     if (mode === 'plan-together') {
       setPendingControlPlan(null);
       setActivePlanTogetherCard(plan);
-      speakWithArchitectVoice({
-        text: `${plan.spokenAnnouncement} ${plan.confirmationQuestion}`,
-        lang,
-        modeOverride: voiceState.mode,
-        interrupt: true,
-      });
       return;
     }
     void executeAutonomousBuild(plan);
@@ -3297,16 +3221,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     setVoiceMode(nextMode);
     if (nextMode === 'mute') {
       stopSpeaking();
-      return;
     }
-    const greeting = getStudioDictionary(lang).architectWelcomeGreeting;
-    lastArchitectSpokenTextRef.current = greeting;
-    speakWithArchitectVoice({
-      text: greeting,
-      lang,
-      modeOverride: nextMode,
-      interrupt: true,
-    });
   };
 
   const handleToggleMicInput = () => {
@@ -3338,12 +3253,14 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       setMicListening(true);
       setMicInterimText('');
       let capturedFinal = '';
+      let lastInterim = '';
       const session = startSpeechRecognitionSession({
         lang,
         onAudioLevel: (level) => setMicAudioLevel(level),
         onTranscript: (text, isFinal) => {
           setMicInterimText(text);
           setPromptInput(text);
+          lastInterim = text;
           if (isFinal) capturedFinal = text;
         },
         onError: (message) => {
@@ -3361,7 +3278,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           setMicInterimText('');
           setMicAudioLevel(0);
           recognitionRef.current = null;
-          const finalText = capturedFinal.trim();
+          const finalText = (capturedFinal || lastInterim).trim();
           if (!finalText) return;
           if (isVoiceStopCommand(finalText)) {
             setPromptInput('');
@@ -3408,19 +3325,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           )
         : []
     );
-    if (composerMode === 'architect' && architectVoiceModeRef.current !== 'mute') {
-      if (deferredGreetingTimerRef.current !== null) {
-        window.clearTimeout(deferredGreetingTimerRef.current);
-      }
-      deferredGreetingTimerRef.current = window.setTimeout(() => {
-        try {
-          lastArchitectSpokenTextRef.current = nextGreeting;
-          speakWithArchitectVoice({ text: nextGreeting, lang: safeNextLang, interrupt: true });
-        } catch {
-          // ignore audio autoplay restriction
-        }
-      }, 250);
-    }
+    // Strict voice rule: do not auto-speak greeting on language switch.
     commitGraphAndVfs(
       { ...graph, lang: safeNextLang, schemaSql: generateNeonSupabaseSql(graph) },
       { snapshotLabel: `Language -> ${safeNextLang.toUpperCase()}` }
@@ -3926,7 +3831,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           {openRouterLinked ? (
             <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-900">
               <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-              <span className="whitespace-nowrap font-semibold">Connected (Free AI)</span>
+              <span className="whitespace-nowrap font-semibold">Connected • Ready</span>
               <Cpu size={12} className="shrink-0 text-[#2563EB]" />
               <select
                 aria-label="OpenRouter Free Model"
@@ -4164,6 +4069,16 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                   <span>Undo Edit (v{undoStackDepth + 1}→v{undoStackDepth})</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => setShowGuidedTour(true)}
+                title="Interactive Guided Tour"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-900/15 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 transition hover:border-[#7C3AED] hover:text-[#7C3AED]"
+              >
+                <Compass size={13} className="text-[#2563EB]" />
+                <span className="hidden xl:inline">Tour</span>
+              </button>
 
               <button
                 type="button"
@@ -5793,6 +5708,12 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           setAiNoticeTone('success');
           setAiNotice('Live Store Boosters updated in preview and ready for Endlock Cloud!');
         }}
+      />
+
+      <GuidedTourModal
+        open={showGuidedTour}
+        lang={lang}
+        onClose={() => setShowGuidedTour(false)}
       />
 
       <ControlModeSelectorModal
