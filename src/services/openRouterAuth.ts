@@ -35,10 +35,6 @@ export const OPENROUTER_FREE_MODELS = [
     label: 'Qwen3 Coder (:free)',
   },
   {
-    id: 'deepseek/deepseek-r1:free',
-    label: 'DeepSeek R1 (:free)',
-  },
-  {
     id: 'meta-llama/llama-3.3-70b-instruct:free',
     label: 'Llama 3.3 70B (:free)',
   },
@@ -61,6 +57,7 @@ export type OpenRouterFreeModelId = (typeof OPENROUTER_FREE_MODELS)[number]['id'
 function stripReasoningThinkTags(raw: string): string {
   return String(raw || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
     .trim();
 }
 
@@ -583,7 +580,7 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
   for (const modelId of orderedModels) {
     try {
       const controller = new AbortController();
-      const timer = globalThis.setTimeout(() => controller.abort(), 12000);
+      const timer = globalThis.setTimeout(() => controller.abort(), 10000);
       const response = await fetch(`${OPENROUTER_ORIGIN}/api/v1/chat/completions`, {
         method: 'POST',
         signal: controller.signal,
@@ -658,7 +655,7 @@ export async function chatWithOpenRouterFree(params: {
   for (const modelId of orderedModels) {
     try {
       const controller = new AbortController();
-      const timer = globalThis.setTimeout(() => controller.abort(), 14000);
+      const timer = globalThis.setTimeout(() => controller.abort(), 10000);
       const response = await fetch(`${OPENROUTER_ORIGIN}/api/v1/chat/completions`, {
         method: 'POST',
         signal: controller.signal,
@@ -826,7 +823,7 @@ async function executeSingleXmlStreamPass(params: {
     let receivedAnyToken = false;
     try {
       const controller = new AbortController();
-      const timer = globalThis.setTimeout(() => controller.abort(), 16000);
+      const timer = globalThis.setTimeout(() => controller.abort(), 10000);
       const response = await fetch(`${OPENROUTER_ORIGIN}/api/v1/chat/completions`, {
         method: 'POST',
         signal: controller.signal,

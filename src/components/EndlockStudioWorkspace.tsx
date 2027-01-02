@@ -922,6 +922,11 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     const timer = window.setTimeout(() => {
       const snap = latestSessionBuilderRef.current();
       if (snap) void saveSessionSnapshot(snap).catch(() => {});
+      try {
+        localStorage.setItem('endlock_active_project_id', activeProjectKey);
+      } catch {
+        // ignore storage quota errors
+      }
     }, 220);
     return () => window.clearTimeout(timer);
   }, [
@@ -934,6 +939,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     promptInput,
     hasBuiltPreview,
     activeFile,
+    activeProjectKey,
     account?.tokens,
     guestTokens,
     graph,
@@ -947,12 +953,22 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     handoffChecklist,
   ]);
 
+  const activeProjectKeyRef = useRef(activeProjectKey);
+  useEffect(() => {
+    activeProjectKeyRef.current = activeProjectKey;
+  }, [activeProjectKey]);
+
   // Flush snapshot immediately before close, refresh, or switching away
   useEffect(() => {
     const flushNow = () => {
       if (!sessionHydratedRef.current) return;
       const snap = latestSessionBuilderRef.current();
       if (snap) void saveSessionSnapshot(snap).catch(() => {});
+      try {
+        localStorage.setItem('endlock_active_project_id', activeProjectKeyRef.current);
+      } catch {
+        // ignore storage quota errors
+      }
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') flushNow();
@@ -2818,6 +2834,12 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     const report = await runIframeAutoQaTest(iframeRef.current);
     setQaReport(report);
     setQaRunning(false);
+    const hasBlankScreen = report.checks.some((c) => c.id === 'visual-render-health' && !c.passed);
+    if (hasBlankScreen) {
+      setAiNoticeTone('warn');
+      setAiNotice('❌ Blank/Black Screen Detected — Auto-Fixing Now...');
+      await handleAutoFixQa();
+    }
   };
 
   const handleAutoFixQa = async () => {
@@ -2994,7 +3016,12 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
 
     let report = await runIframeAutoQaTest(iframeRef.current);
     let healed = false;
-    if (report.overallStatus !== 'pass') {
+    const hasBlankScreen = report.checks.some((c) => c.id === 'visual-render-health' && !c.passed);
+    if (hasBlankScreen) {
+      setAiNoticeTone('warn');
+      setAiNotice('❌ Blank/Black Screen Detected — Auto-Fixing Now...');
+    }
+    if (report.overallStatus !== 'pass' || hasBlankScreen) {
       const { nextGraph } = autoFixGraphIssues(graphRef.current);
       commitGraphAndVfs(nextGraph, { snapshotLabel: 'Autonomous QA Auto-Heal' });
       healed = true;
@@ -3195,6 +3222,11 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const handleNewProject = useCallback(() => {
     handleStopTalking();
     void clearSessionSnapshot().catch(() => {});
+    try {
+      localStorage.removeItem('endlock_active_project_id');
+    } catch {
+      // ignore storage errors
+    }
     const freshGraph = synthesizeAppGraph({
       prompt: 'Aurora Specialty Roastery & QR Table Menu',
       lang,

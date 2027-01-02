@@ -2518,6 +2518,29 @@ ${serializedImportMap}
             detail: hiddenNodes === 0 ? 'All key UI elements are visible.' : (hiddenNodes + ' element(s) currently hidden by Inspector overrides.')
           });
 
+          var renderedTextLen = ((document.body && document.body.innerText) || '').trim().length;
+          var bodyStyle = window.getComputedStyle(document.body || document.documentElement);
+          var bgRaw = (bodyStyle && bodyStyle.backgroundColor) || '';
+          var rgbMatch = bgRaw.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+          var isVeryDark = false;
+          if (rgbMatch) {
+            var r = parseInt(rgbMatch[1], 10);
+            var g = parseInt(rgbMatch[2], 10);
+            var b = parseInt(rgbMatch[3], 10);
+            isVeryDark = (r < 12 && g < 12 && b < 12 && renderedTextLen < 40);
+          }
+          var visibleEls = document.querySelectorAll('h1,h2,h3,p,button,section,main,article').length;
+          var isBlankOrBlack = renderedTextLen <= 25 || visibleEls === 0 || isVeryDark;
+          checks.push({
+            id: 'visual-render-health',
+            label: 'Visual Render & Anti-Blank Check',
+            passed: !isBlankOrBlack,
+            severity: isBlankOrBlack ? 'fail' : 'pass',
+            detail: isBlankOrBlack
+              ? '❌ Blank/Black Screen Detected — Auto-Fixing Now...'
+              : ('Healthy rendered DOM (' + renderedTextLen + ' chars, ' + visibleEls + ' visible elements).')
+          });
+
           try {
             window.parent.postMessage({
               __endlockAutoTestResult: true,
@@ -2534,7 +2557,11 @@ ${serializedImportMap}
 </body>
 </html>`;
 
-    const resolvedHtml = resolvePreviewAssetUrls(html, effectiveAssetUrlMap);
+    const bgGuardCss = '<style data-endlock-bg-guard="1">html,body{background-color:#FFFFFF;color:#0F172A;min-height:100vh;}</style>';
+    const guardedHtml = /<head[^>]*>/i.test(html) && !html.includes('data-endlock-bg-guard=')
+      ? html.replace(/<head[^>]*>/i, (m) => `${m}\n  ${bgGuardCss}`)
+      : html;
+    const resolvedHtml = resolvePreviewAssetUrls(guardedHtml, effectiveAssetUrlMap);
     lastHealthySrcDoc = resolvedHtml;
     const compileMs = Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(2));
     return {

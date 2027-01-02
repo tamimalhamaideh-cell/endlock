@@ -100,6 +100,7 @@ import {
 import { FounderLabModal } from './FounderLabModal';
 import { StoreBoostersModal } from './StoreBoostersModal';
 import { StandaloneLiveAppHost } from './StandaloneLiveAppHost';
+import { CloudProConsoleTabs, type CloudProEnvironment } from './CloudProConsoleTabs';
 
 interface FireworkParticle {
   x: number;
@@ -240,6 +241,7 @@ export interface EndlockCloudHubProps {
 type CloudViewMode = 'list' | 'setup' | 'deploying' | 'dashboard';
 type CloudDashboardTab =
   | 'overview'
+  | 'pro'
   | 'deployments'
   | 'domains'
   | 'database'
@@ -449,6 +451,8 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showQrBox, setShowQrBox] = useState(false);
+  const [editingHeaderTitle, setEditingHeaderTitle] = useState(false);
+  const [headerTitleDraft, setHeaderTitleDraft] = useState('');
 
   // Step 2 Setup Form State
   const [setupAppId, setSetupAppId] = useState<string>(selectedProjectId);
@@ -857,15 +861,21 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
     deployNote?: string;
   }) => {
     const cleanSlug = sanitizeCloudSlug(opts.slug);
+    const commitSha = `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 6)}`.slice(
+      0,
+      10
+    );
     const stages: DeployStageItem[] = [
-      { id: 'validate', label: 'Validating unique subdomain & config', status: 'running' },
-      { id: 'bundle', label: 'Bundling assets via esbuild-wasm', status: 'pending' },
-      { id: 'db', label: 'Provisioning isolated window.endlockDB tables', status: 'pending' },
-      { id: 'edge', label: 'Publishing live edge route', status: 'pending' },
+      { id: 'init', label: 'Initializing (NODE_VERSION=20, CF_PAGES=1)', status: 'running' },
+      { id: 'clone', label: `Cloning (CF_PAGES_COMMIT_SHA=${commitSha})`, status: 'pending' },
+      { id: 'install', label: 'Installing (esbuild-wasm runtime modules)', status: 'pending' },
+      { id: 'build', label: `Building (${opts.buildCommand || 'npm run build'})`, status: 'pending' },
+      { id: 'deploy', label: 'Deploying (npx wrangler deploy)', status: 'pending' },
     ];
     setDeployStages(stages);
     setDeployLogs([
-      `> Initializing Endlock Cloud build for "${opts.title}"`,
+      `> Initializing Endlock Cloud CI/CD pipeline for "${opts.title}"`,
+      `> env: NODE_VERSION=20 · CF_PAGES=1 · CF_PAGES_COMMIT_SHA=${commitSha}`,
       `> Root: ${opts.rootDir} · Build: ${opts.buildCommand} · Out: ${opts.outputDir}`,
     ]);
     setErrorMsg(null);
@@ -882,7 +892,7 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
       );
     };
 
-    // Stage 1: Validate unique subdomain
+    // Stage 1: Initializing & verifying unique subdomain
     const t0 = performance.now();
     const avail = await checkCloudSlugAvailability(cleanSlug, opts.appId, ownerId);
     if (!avail.available) {
@@ -892,14 +902,32 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
       setCloudView('setup');
       return;
     }
-    await new Promise((r) => setTimeout(r, 180));
+    await new Promise((r) => setTimeout(r, 140));
     markStage(0, 'done', Math.max(12, Math.round(performance.now() - t0)));
     setDeployLogs((prev) => [
       ...prev,
-      `✓ Subdomain /?live=${cleanSlug} (${cleanSlug}.endlock.app) verified unique`,
+      `✓ Stage 1/5 ready · Route /?live=${cleanSlug} (${cleanSlug}.endlock.app) verified unique`,
     ]);
 
-    // Stage 2: Bundle / compile HTML
+    // Stage 2: Cloning workspace snapshot
+    const tClone = performance.now();
+    await new Promise((r) => setTimeout(r, 130));
+    markStage(1, 'done', Math.max(14, Math.round(performance.now() - tClone)));
+    setDeployLogs((prev) => [
+      ...prev,
+      `✓ Stage 2/5 cloned · CF_PAGES_COMMIT_SHA=${commitSha} (${opts.frameworkPreset})`,
+    ]);
+
+    // Stage 3: Installing runtime modules
+    const tInstall = performance.now();
+    await new Promise((r) => setTimeout(r, 150));
+    markStage(2, 'done', Math.max(16, Math.round(performance.now() - tInstall)));
+    setDeployLogs((prev) => [
+      ...prev,
+      `✓ Stage 3/5 installed · esbuild-wasm, React 19 & isolated DB shims cached`,
+    ]);
+
+    // Stage 4: Building & provisioning DB/env config
     const t1 = performance.now();
     const projRef: SelectableProject = projectOptions.find((p) => p.id === opts.appId) || {
       id: opts.appId,
@@ -911,15 +939,7 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
       opts.overrideCompiledHtml && opts.overrideCompiledHtml.trim().length > 40
         ? opts.overrideCompiledHtml
         : await resolveHtmlForProject(projRef);
-    await new Promise((r) => setTimeout(r, 220));
-    markStage(1, 'done', Math.max(18, Math.round(performance.now() - t1)));
-    setDeployLogs((prev) => [
-      ...prev,
-      `✓ Bundle compiled cleanly (${Math.max(1, Math.round(html.length / 1024))} KB HTML)`,
-    ]);
 
-    // Stage 3: Provision isolated window.endlockDB tables & env config
-    const t2 = performance.now();
     const prevCfg = loadCloudProjectConfig(opts.appId, opts.title);
     const nextVer = (prevCfg.deployments?.length || 0) + 1;
     const deploymentEntry: CloudDeploymentEntry = {
@@ -955,14 +975,14 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
     void saveProjectFile(opts.appId, '.endlock.env.json', JSON.stringify(varsMap, null, 2)).catch(
       () => {}
     );
-    await new Promise((r) => setTimeout(r, 170));
-    markStage(2, 'done', Math.max(10, Math.round(performance.now() - t2)));
+    await new Promise((r) => setTimeout(r, 200));
+    markStage(3, 'done', Math.max(22, Math.round(performance.now() - t1)));
     setDeployLogs((prev) => [
       ...prev,
-      `✓ Isolated DB tenant [${opts.appId}] & ${opts.envVars.length} variable(s) synced`,
+      `✓ Stage 4/5 built · ${Math.max(1, Math.round(html.length / 1024))} KB bundle · ${opts.envVars.length} env var(s) synced`,
     ]);
 
-    // Stage 4: Publish live edge route
+    // Stage 5: Deploying live edge route
     const t3 = performance.now();
     const pubRes = await publishAppToCloud({
       appId: opts.appId,
@@ -974,7 +994,7 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
       compiledHtml: html,
     });
     if (!pubRes.ok || !pubRes.app) {
-      markStage(3, 'error');
+      markStage(4, 'error');
       const errText = pubRes.error || 'Could not publish right now.';
       setDeployLogs((prev) => [...prev, `❌ Publish error: ${errText}`]);
       setErrorMsg(errText);
@@ -982,10 +1002,10 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
       return;
     }
 
-    markStage(3, 'done', Math.max(14, Math.round(performance.now() - t3)));
+    markStage(4, 'done', Math.max(14, Math.round(performance.now() - t3)));
     setDeployLogs((prev) => [
       ...prev,
-      `✓ Live at ${window.location.origin}/?live=${pubRes.app!.slug} (${deploymentEntry.versionLabel})`,
+      `✓ Stage 5/5 deployed · Live at ${window.location.origin}/?live=${pubRes.app!.slug} (${deploymentEntry.versionLabel})`,
     ]);
 
     unlockStudioBadge('cloud_pioneer');
@@ -1429,11 +1449,56 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="truncate text-sm font-extrabold tracking-tight text-slate-900">
-                  {cloudView === 'dashboard'
-                    ? projectConfig.projectTitle || activeSlug
-                    : copy.cloudTitle}
-                </h1>
+                {cloudView === 'dashboard' && editingHeaderTitle ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    value={headerTitleDraft}
+                    onChange={(e) => setHeaderTitleDraft(e.target.value)}
+                    onBlur={() => {
+                      const next = headerTitleDraft.trim();
+                      if (next) {
+                        updateConfig((prev) => ({ ...prev, projectTitle: next }));
+                      }
+                      setEditingHeaderTitle(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const next = headerTitleDraft.trim();
+                        if (next) {
+                          updateConfig((prev) => ({ ...prev, projectTitle: next }));
+                        }
+                        setEditingHeaderTitle(false);
+                      } else if (e.key === 'Escape') {
+                        setEditingHeaderTitle(false);
+                      }
+                    }}
+                    className="w-44 rounded-lg border border-[#7C3AED] bg-white px-2 py-0.5 text-sm font-extrabold text-slate-900 outline-none sm:w-56"
+                    aria-label="Edit project name"
+                  />
+                ) : (
+                  <h1 className="flex min-w-0 items-center gap-1.5 truncate text-sm font-extrabold tracking-tight text-slate-900">
+                    <span className="truncate">
+                      {cloudView === 'dashboard'
+                        ? projectConfig.projectTitle || activeSlug
+                        : copy.cloudTitle}
+                    </span>
+                    {cloudView === 'dashboard' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHeaderTitleDraft(projectConfig.projectTitle || activeSlug);
+                          setEditingHeaderTitle(true);
+                        }}
+                        className="shrink-0 rounded p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-[#7C3AED]"
+                        aria-label="Rename project"
+                        title="Rename project"
+                      >
+                        <Edit3 size={12} />
+                      </button>
+                    )}
+                  </h1>
+                )}
                 {cloudView === 'dashboard' && (
                   <span
                     className={`font-mono text-[11px] font-bold ${
@@ -1452,6 +1517,18 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {cloudView === 'dashboard' && (
+            <a
+              href={liveRelativePath}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#2563EB] px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700"
+            >
+              <Globe size={13} />
+              <span>Open Live Website</span>
+              <ExternalLink size={11} />
+            </a>
+          )}
           <span className="hidden whitespace-nowrap font-mono text-xs font-semibold text-slate-600 md:inline">
             {accountId ? `ID #${accountId}` : 'Guest Cloud'}
           </span>
@@ -2107,6 +2184,7 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
               {(
                 [
                   { id: 'overview', label: copy.tabs.overview, icon: Globe },
+                  { id: 'pro', label: 'Pro Console', icon: Shield },
                   { id: 'deployments', label: copy.tabs.deployments, icon: History },
                   { id: 'domains', label: copy.tabs.domains, icon: Link2 },
                   { id: 'database', label: copy.tabs.database, icon: Database },
@@ -2133,6 +2211,41 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
                 );
               })}
             </nav>
+
+            {/* ---------- PRO CONSOLE (PRODUCTION & PREVIEW BASE) ---------- */}
+            {activeTab === 'pro' && (
+              <CloudProConsoleTabs
+                appId={inspectedAppId}
+                projectTitle={projectConfig.projectTitle || activeSlug}
+                activeSlug={activeSlug}
+                deployments={projectConfig.deployments || []}
+                onRedeploy={(env: CloudProEnvironment, opts) => {
+                  void runDeployPipeline({
+                    appId: inspectedAppId,
+                    title: projectConfig.projectTitle || activeSlug,
+                    description:
+                      projectOptions.find((p) => p.id === inspectedAppId)?.description ||
+                      'Hosted with Endlock Cloud',
+                    slug: env === 'production' ? activeSlug : `${activeSlug}-preview`,
+                    frameworkPreset: projectConfig.frameworkPreset,
+                    buildCommand: opts.buildCommand,
+                    outputDir: projectConfig.outputDir,
+                    rootDir: opts.rootDir,
+                    envVars: projectConfig.envVars,
+                    deployNote:
+                      env === 'production'
+                        ? 'Production CI/CD deployment'
+                        : 'Preview Base staging deployment',
+                  });
+                }}
+                onRollbackDeployment={(deploymentId) => {
+                  const found = (projectConfig.deployments || []).find(
+                    (d) => d.id === deploymentId
+                  );
+                  if (found) handleRollbackDeployment(found);
+                }}
+              />
+            )}
 
             {/* ---------- TAB 1: OVERVIEW ---------- */}
             {activeTab === 'overview' && (

@@ -572,6 +572,30 @@ export function EndlockChatWorkspace({
       }));
     };
 
+    if (isChatImageRequest(prompt)) {
+      const cleanImgPrompt = resolveImageGenerationPrompt(prompt);
+      const imageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+        cleanImgPrompt
+      )}?width=768&height=512&nologo=true`;
+      updateActiveThread((prev) => ({
+        ...prev,
+        messages: prev.messages.map((m) =>
+          m.id !== assistantMsgId
+            ? m
+            : {
+                ...m,
+                content: `Generated image for **${cleanImgPrompt}**:\n\n${imageUrl}`,
+                imagePreviewDataUrl: imageUrl,
+                modelUsed: 'pollinations-free-image',
+              }
+        ),
+        updatedAt: Date.now(),
+      }));
+      setStreaming(false);
+      setStatusLabel('');
+      return;
+    }
+
     try {
       const response = await fetch('/api/chat', {
         method: 'POST',
@@ -1124,6 +1148,33 @@ export function EndlockChatWorkspace({
                                   )}
                                 </div>
                               )}
+                            </div>
+                          )}
+
+                          {msg.imagePreviewDataUrl && (
+                            <div className="mb-3 overflow-hidden rounded-xl border border-slate-900/15 bg-white">
+                              <img
+                                src={msg.imagePreviewDataUrl}
+                                alt={msg.content || 'Generated image'}
+                                className="max-h-80 w-full object-cover"
+                              />
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-900/10 bg-[#F8FAFC] px-3 py-2">
+                                <span className="truncate text-[11px] font-semibold text-slate-600">
+                                  HD Generated Image ($0)
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSendToBuilder(
+                                      `Add this exact hero image into my app UI with crisp responsive framing: ${msg.imagePreviewDataUrl}`,
+                                      'app'
+                                    )
+                                  }
+                                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#7C3AED] px-3 py-1 text-[11px] font-bold text-white transition hover:bg-[#6D28D9]"
+                                >
+                                  <span>➕ Add Image to My App</span>
+                                </button>
+                              </div>
                             </div>
                           )}
 

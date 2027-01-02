@@ -156,7 +156,7 @@ function isSafeLinkUrl(raw: string): boolean {
 function renderInlineTokens(text: string, isDark: boolean, keyPrefix: string): ReactNode[] {
   const out: ReactNode[] = [];
   const tokenRe =
-    /(\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\$[^$\n]+\$)/g;
+    /(\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>"')\]]+|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\$[^$\n]+\$)/g;
   let lastIdx = 0;
   let m: RegExpExecArray | null;
   let n = 0;
@@ -177,12 +177,30 @@ function renderInlineTokens(text: string, isDark: boolean, keyPrefix: string): R
             href={linkMatch[2]}
             target="_blank"
             rel="noopener noreferrer"
-            className={`font-medium underline underline-offset-2 ${
-              isDark ? 'text-blue-300 hover:text-blue-200' : 'text-[#2563EB] hover:text-[#7C3AED]'
-            }`}
+            className="font-medium text-blue-600 underline underline-offset-2 hover:text-blue-800"
           >
             {linkMatch[1]}
           </a>
+        );
+      } else {
+        out.push(tok);
+      }
+    } else if (/^https?:\/\//i.test(tok)) {
+      const cleanUrl = tok.replace(/[.,;:!?]+$/, '');
+      const trailing = tok.slice(cleanUrl.length);
+      if (isSafeLinkUrl(cleanUrl)) {
+        out.push(
+          <React.Fragment key={key}>
+            <a
+              href={cleanUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="break-all font-medium text-blue-600 underline underline-offset-2 hover:text-blue-800"
+            >
+              {cleanUrl}
+            </a>
+            {trailing}
+          </React.Fragment>
         );
       } else {
         out.push(tok);
