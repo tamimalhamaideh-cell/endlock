@@ -1,5 +1,4 @@
-const CACHE_NAME = 'endlock-studio-offline-v3';
-const RUNTIME_CACHE = 'endlock-studio-runtime-v3';
+const CACHE_NAME = 'endlock-v4';
 
 const APP_SHELL_ASSETS = [
   '/',
@@ -11,108 +10,115 @@ const APP_SHELL_ASSETS = [
   '/apple-touch-icon.png',
 ];
 
-const TRUSTED_RUNTIME_HOSTS = new Set([
-  'cdn.babylonjs.com',
-  'cdn.jsdelivr.net',
-  'unpkg.com',
-  'cdnjs.cloudflare.com',
-  'cdn.tailwindcss.com',
-  'fonts.googleapis.com',
-  'fonts.gstatic.com',
-]);
+const STATIC_ASSET_RE =
+  /\.(?:mjs|js|css|wasm|json|webmanifest|svg|png|jpe?g|webp|gif|ico|woff2?|ttf|map)$/i;
 
-self.addEventListener('install', event => {
+function isStaticAssetPath(pathname) {
+  return (
+    pathname.startsWith('/assets/') ||
+    pathname.startsWith('/vendor/') ||
+    pathname.startsWith('/favicon') ||
+    STATIC_ASSET_RE.test(pathname)
+  );
+}
+
+self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then(cache => cache.addAll(APP_SHELL_ASSETS))
+      .then((cache) => cache.addAll(APP_SHELL_ASSETS))
       .catch(() => {})
       .then(() => self.skipWaiting())
   );
 });
 
-self.addEventListener('activate', event => {
+self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then(keys =>
-        Promise.all(
-          keys
-            .filter(key => key !== CACHE_NAME && key !== RUNTIME_CACHE)
-            .map(oldKey => caches.delete(oldKey))
-        )
+      .then((keys) =>
+        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((oldKey) => caches.delete(oldKey)))
       )
       .then(() => self.clients.claim())
   );
 });
 
-self.addEventListener('fetch', event => {
+self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
 
-  const url = new URL(request.url);
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
+
+  // Bypass ALL cross-origin requests (fonts.googleapis.com, fonts.gstatic.com, openrouter.ai, esm.sh, cdn.jsdelivr.net, image.pollinations.ai, etc.)
+  if (url.origin !== self.location.origin) {
+    return;
+  }
+
+  // Bypass API & internal DB endpoints
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/__endlock_db/')) {
     return;
   }
 
-  // Trusted CDN scripts & fonts: cache-first / stale-while-revalidate for zero-network boot
-  if (url.origin !== self.location.origin) {
-    if (!TRUSTED_RUNTIME_HOSTS.has(url.hostname)) return;
-    event.respondWith(
-      caches.open(RUNTIME_CACHE).then(cache =>
-        cache.match(request).then(cached => {
-          const networkFetch = fetch(request)
-            .then(res => {
-              if (res && (res.ok || res.type === 'opaque')) {
-                cache.put(request, res.clone()).catch(() => {});
-              }
-              return res;
-            })
-            .catch(() => cached);
-          return cached || networkFetch;
-        })
-      )
-    );
-    return;
-  }
-
-  // HTML page navigations: network-first so deploys never serve stale index.html referencing deleted /assets/*.js hashes
+  // HTML page navigations: network-first so deploys always pick up fresh /assets/*.js hashes
   if (request.mode === 'navigate') {
     event.respondWith(
-      caches.open(CACHE_NAME).then(cache =>
-        fetch(request)
-          .then(response => {
-            if (response && response.ok) {
-              cache.put('/index.html', response.clone()).catch(() => {});
-            }
-            return response;
-          })
-          .catch(() => cache.match('/index.html').then(cached => cached || Response.error()))
-      )
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put('/index.html', copy))
+              .catch(() => {});
+          }
+          return response;
+        })
+        .catch(() =>
+          caches
+            .open(CACHE_NAME)
+            .then((cache) => cache.match('/index.html'))
+            .then((cached) => cached || new Response('', { status: 504 }))
+            .catch(() => new Response('', { status: 504 }))
+        )
     );
     return;
   }
 
-  // Static Vite bundles, WASM modules, styles, and icons: never cache a text/html fallback response
-  const isAssetFile =
-    url.pathname.startsWith('/assets/') ||
-    url.pathname.startsWith('/favicon') ||
-    /\.(?:mjs|js|css|wasm|svg|png|jpe?g|webp|gif|ico|json|webmanifest|woff2?|ttf)$/i.test(url.pathname);
-
-  event.respondWith(
-    caches.open(CACHE_NAME).then(cache =>
-      cache.match(request).then(cached => {
-        const fetchPromise = fetch(request)
-          .then(response => {
+  // Static assets (/assets/*, .js, .css, .wasm, .json, .svg, .png, etc.):
+  // Never serve or cache text/html fallback responses, and always resolve to a valid Response
+  if (isStaticAssetPath(url.pathname)) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then((cache) =>
+        fetch(request)
+          .then((response) => {
             const ct = (response.headers.get('content-type') || '').toLowerCase();
-            if (response && response.ok && !(isAssetFile && ct.includes('text/html'))) {
+            if (response && response.ok && !ct.includes('text/html')) {
               cache.put(request, response.clone()).catch(() => {});
             }
             return response;
           })
-          .catch(() => cached);
-        return cached || fetchPromise;
-      })
-    )
-  );
+          .catch(() =>
+            cache
+              .match(request)
+              .then((cached) => {
+                if (cached) {
+                  const ct = (cached.headers.get('content-type') || '').toLowerCase();
+                  if (!ct.includes('text/html')) return cached;
+                }
+                return new Response('', { status: 504 });
+              })
+              .catch(() => new Response('', { status: 504 }))
+          )
+      )
+    );
+    return;
+  }
+
+  // All other same-origin GET requests: network-first with safe 504 fallback
+  event.respondWith(fetch(request).catch(() => new Response('', { status: 504 })));
 });
