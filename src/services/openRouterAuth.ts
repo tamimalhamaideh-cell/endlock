@@ -7,6 +7,7 @@
 import { buildCompactGoldenPromptContext } from './goldenBuildsCatalog';
 import {
   buildLeanCreativeSystemPrompt,
+  buildOpenRouterFreeCascade,
   buildTwoPassPrompts,
   shouldUseTwoPassBuild,
   type AppBlueprintGraph,
@@ -30,20 +31,38 @@ import {
 
 export const OPENROUTER_FREE_MODELS = [
   {
-    id: 'openrouter/free',
-    label: 'OpenRouter Auto Free',
+    id: 'qwen/qwen3-coder:free',
+    label: 'Qwen3 Coder (:free)',
+  },
+  {
+    id: 'deepseek/deepseek-r1:free',
+    label: 'DeepSeek R1 (:free)',
   },
   {
     id: 'meta-llama/llama-3.3-70b-instruct:free',
     label: 'Llama 3.3 70B (:free)',
   },
   {
-    id: 'google/gemini-2.0-flash-exp:free',
-    label: 'Gemini 2.0 Flash (:free)',
+    id: 'mistralai/mistral-small-3.1-24b-instruct:free',
+    label: 'Mistral Small 3.1 (:free)',
+  },
+  {
+    id: 'google/gemma-3-27b-it:free',
+    label: 'Gemma 3 27B (:free)',
+  },
+  {
+    id: 'openrouter/free',
+    label: 'OpenRouter Auto Free',
   },
 ] as const;
 
 export type OpenRouterFreeModelId = (typeof OPENROUTER_FREE_MODELS)[number]['id'];
+
+function stripReasoningThinkTags(raw: string): string {
+  return String(raw || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+}
 
 const PKCE_VERIFIER_KEY = 'openrouter_code_verifier';
 const LEGACY_PKCE_VERIFIER_KEY = 'endlock_openrouter_pkce_verifier';
@@ -549,14 +568,11 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
   const compactGoldenContext = buildCompactGoldenPromptContext(params.prompt, 2);
 
   const preferred = params.preferredModel || getSelectedFreeModel();
-  const orderedModels: OpenRouterFreeModelId[] = [
-    preferred,
-    ...OPENROUTER_FREE_MODELS.map((m) => m.id).filter((id) => id !== preferred),
-  ];
+  const orderedModels: OpenRouterFreeModelId[] = buildOpenRouterFreeCascade(preferred);
 
   const systemPrompt = [
     'You are Endlock Studio Architect Brain (4 Universal Primitives: Entities, Views, Workflows, Roles).',
-    'Output architecture targets globally neutral multi-file TSX (Customer View + Owner Dashboard + window.endlockDB).',
+    'Output architecture targets globally neutral multi-file TSX (Customer View + Owner Dashboard + window.endlockDB) with a custom color palette tailored to the user prompt.',
     'Default currency is USD unless the user requests another currency.',
     'Given the user prompt and the top 2 on-demand Golden Reference Builds below, return ONLY valid JSON matching PartialBrainDelta:',
     '{ "brandEn"?: string, "brandAr"?: string, "subtitleEn"?: string, "subtitleAr"?: string, "currency"?: "USD"|"EUR"|"GBP"|"SAR"|"AED"|"TRY"|"JPY"|"CNY"|"INR", "primaryView"?: "storefront"|"table"|"kanban"|"charts"|"calendar"|"wizard", "addViews"?: string[], "workflows"?: { "vat15"?: boolean, "zakat25"?: boolean, "zatcaQr"?: boolean, "stockDeduction"?: boolean }, "buttonAccentOverride"?: "#D97706"|"#047857"|"#0891B2"|null, "extraItem"?: { "titleEn": string, "titleAr": string, "price": number, "stock": number, "categoryEn": string } }',
@@ -567,7 +583,7 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
   for (const modelId of orderedModels) {
     try {
       const controller = new AbortController();
-      const timer = globalThis.setTimeout(() => controller.abort(), 9000);
+      const timer = globalThis.setTimeout(() => controller.abort(), 12000);
       const response = await fetch(`${OPENROUTER_ORIGIN}/api/v1/chat/completions`, {
         method: 'POST',
         signal: controller.signal,
@@ -578,7 +594,7 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
         body: JSON.stringify({
           model: modelId,
           temperature: 0.2,
-          max_tokens: 450,
+          max_tokens: 500,
           messages: [
             { role: 'system', content: systemPrompt },
             {
@@ -600,7 +616,7 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
       const data = (await response.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
-      const raw = String(data.choices?.[0]?.message?.content || '').trim();
+      const raw = stripReasoningThinkTags(String(data.choices?.[0]?.message?.content || ''));
       const jsonMatch = raw.match(/\{[\s\S]*\}/);
       if (!jsonMatch) continue;
 
@@ -612,7 +628,7 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
         fallbackReason: null,
       };
     } catch {
-      // Try next free model in waterfall before falling back to local 12-layer engine
+      // Try next free model in waterfall (ending with openrouter/free) before falling back to local 12-layer engine
     }
   }
 
@@ -620,7 +636,7 @@ export async function enhanceDeltaWithOpenRouterFree(params: {
     delta: null,
     usedModel: 'local-12-layer-brain',
     usedRemoteAi: false,
-    fallbackReason: quotaNotice || 'Remote :free model unavailable — used <5ms zero-login local brain',
+    fallbackReason: quotaNotice || 'Using instant local engine while cloud free quota resets',
   };
 }
 
@@ -636,10 +652,7 @@ export async function chatWithOpenRouterFree(params: {
   }
 
   const preferred = params.preferredModel || getSelectedFreeModel();
-  const orderedModels: OpenRouterFreeModelId[] = [
-    preferred,
-    ...OPENROUTER_FREE_MODELS.map((m) => m.id).filter((id) => id !== preferred),
-  ];
+  const orderedModels: OpenRouterFreeModelId[] = buildOpenRouterFreeCascade(preferred);
 
   let quotaNotice: string | null = null;
   for (const modelId of orderedModels) {
@@ -671,12 +684,12 @@ export async function chatWithOpenRouterFree(params: {
       const data = (await response.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
-      const text = String(data.choices?.[0]?.message?.content || '').trim();
-      if (text.length > 20) {
+      const text = stripReasoningThinkTags(String(data.choices?.[0]?.message?.content || ''));
+      if (text.length > 0) {
         return { text, usedModel: modelId, usedRemoteAi: true, rateLimitNotice: null };
       }
     } catch {
-      // fall through to next free model
+      // fall through to next free model (ending with openrouter/free)
     }
   }
 
@@ -711,10 +724,7 @@ export async function generateSurgicalPatchWithOpenRouterFree(params: {
   }
 
   const preferred = params.preferredModel || getSelectedFreeModel();
-  const orderedModels: OpenRouterFreeModelId[] = [
-    preferred,
-    ...OPENROUTER_FREE_MODELS.map((m) => m.id).filter((id) => id !== preferred),
-  ];
+  const orderedModels: OpenRouterFreeModelId[] = buildOpenRouterFreeCascade(preferred);
 
   const compactContext = buildSurgicalPromptContext(
     params.existingFiles,
@@ -775,7 +785,7 @@ export async function generateSurgicalPatchWithOpenRouterFree(params: {
       const data = (await response.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
-      const raw = String(data.choices?.[0]?.message?.content || '').trim();
+      const raw = stripReasoningThinkTags(String(data.choices?.[0]?.message?.content || ''));
       if (!raw) continue;
 
       const applied = applySurgicalPatches(params.existingFiles, raw);
@@ -931,10 +941,7 @@ export async function streamXmlArtifactWithOpenRouterFree(params: {
   }
 
   const preferred = params.preferredModel || getSelectedFreeModel();
-  const orderedModels: OpenRouterFreeModelId[] = [
-    preferred,
-    ...OPENROUTER_FREE_MODELS.map((m) => m.id).filter((id) => id !== preferred),
-  ];
+  const orderedModels: OpenRouterFreeModelId[] = buildOpenRouterFreeCascade(preferred);
 
   const isFollowUp = params.mode === 'followup' && Object.keys(params.existingFiles).length > 0;
 

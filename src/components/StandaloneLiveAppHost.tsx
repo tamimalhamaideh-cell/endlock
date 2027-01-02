@@ -12,6 +12,10 @@ import {
   readCloudEnvVarsMap,
   type CloudPublishedApp,
 } from '@/services/endlockCloudEngine';
+import {
+  injectStoreBoostersIntoHtml,
+  loadStoreBoostersConfig,
+} from '@/services/storeBoostersInjector';
 
 export interface StandaloneLiveAppHostProps {
   slug: string;
@@ -112,7 +116,13 @@ export const StandaloneLiveAppHost: React.FC<StandaloneLiveAppHostProps> = ({
     const sourceHtml = hydratedHtml || app.compiledHtml || '';
     if (!sourceHtml.trim()) return '';
     const envVars = readCloudEnvVarsMap(app.appId);
-    return injectCloudLiveBridge(sourceHtml, app.appId, bridgeToken, envVars);
+    const bridged = injectCloudLiveBridge(sourceHtml, app.appId, bridgeToken, envVars);
+    const boosters = loadStoreBoostersConfig(app.appId);
+    return injectStoreBoostersIntoHtml(bridged, boosters, {
+      brandTitle: app.title,
+      liveSlug: app.slug,
+      currencySymbol: '$',
+    });
   }, [app, isPaused, hydratedHtml, bridgeToken]);
 
   // Zero-trust parent DB & Server RPC bridge for opaque sandboxed iframe (no allow-same-origin)

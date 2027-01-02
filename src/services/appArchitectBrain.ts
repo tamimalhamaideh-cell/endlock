@@ -750,6 +750,47 @@ export function applyFollowUpDelta(
   };
 }
 
+/* ---------- Verified OpenRouter :free Priority Cascade ---------- */
+
+export const OPENROUTER_PRIORITY_FREE_MODELS = [
+  'qwen/qwen3-coder:free',
+  'deepseek/deepseek-r1:free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'mistralai/mistral-small-3.1-24b-instruct:free',
+  'google/gemma-3-27b-it:free',
+  'openrouter/free',
+] as const;
+
+export type OpenRouterPriorityFreeModelId = (typeof OPENROUTER_PRIORITY_FREE_MODELS)[number];
+
+/**
+ * Always builds a deduplicated waterfall trying the preferred model first,
+ * then verified active coding/reasoning :free models, and ALWAYS ends with
+ * OpenRouter's official dynamic auto-router (`openrouter/free`) as the
+ * guaranteed cloud fallback before ever touching the <5ms local brain.
+ */
+export function buildOpenRouterFreeCascade(preferred?: string): OpenRouterPriorityFreeModelId[] {
+  const cascade: OpenRouterPriorityFreeModelId[] = [];
+  if (
+    preferred &&
+    (OPENROUTER_PRIORITY_FREE_MODELS as readonly string[]).includes(preferred) &&
+    preferred !== 'openrouter/free'
+  ) {
+    cascade.push(preferred as OpenRouterPriorityFreeModelId);
+  }
+  for (const modelId of OPENROUTER_PRIORITY_FREE_MODELS) {
+    if (modelId === 'openrouter/free') continue;
+    if (!cascade.includes(modelId)) {
+      cascade.push(modelId);
+    }
+  }
+  // Always keep official dynamic free auto-router as the final guaranteed cloud tier
+  if (!cascade.includes('openrouter/free')) {
+    cascade.push('openrouter/free');
+  }
+  return cascade;
+}
+
 /* ---------- Lean High-Creativity Prompt & Smart 2-Pass Build Pipeline ---------- */
 
 export type BuildPassKind = 'pass1-types-state' | 'pass2-ui' | 'followup';
@@ -761,18 +802,19 @@ export function buildLeanCreativeSystemPrompt(options: {
   const { graph, pass } = options;
   const passInstruction =
     pass === 'pass1-types-state'
-      ? 'PASS 1 (Types & State Foundation): Emit `<endlockPlan>`, then ONLY `src/types.ts` (clean shared TypeScript interfaces) and `src/data/state.ts` (rich realistic seed data + `window.endlockDB` / `window.endlockSQL` schema & typed state hooks). Keep exports clean and self-contained.'
+      ? 'PASS 1 (Types & State Foundation): Emit `<endlockPlan>`, then ONLY `src/types.ts` (clean shared TypeScript interfaces) and `src/data/state.ts` (rich realistic seed data + `window.endlockDB` / `window.endlockSQL` schema & typed state hooks). Include bespoke domain color tokens (primary, secondary, accent, surface, border, ink) tailored to the user prompt rather than generic indigo/slate defaults.'
       : pass === 'pass2-ui'
-        ? 'PASS 2 (Agency-Grade UI): Import and match the exact TypeScript interfaces and state hooks from Pass 1 verbatim. Design a bold, polished product with complete interactive views, charts, forms, modals, and micro-hover states.'
+        ? 'PASS 2 (Multi-Component Agency-Grade UI): Import and match the exact TypeScript interfaces and state hooks from Pass 1 verbatim. Split the UI cleanly into cohesive, focused React/TypeScript components under `src/components/` plus `src/App.tsx`. Design a bespoke, high-contrast custom color palette crafted specifically for this brand and industry (no generic default templates), with crisp typography, responsive layout, interactive charts/forms/modals/filters, and real state wiring with zero stubbed buttons.'
         : 'FOLLOW-UP EDIT: Apply the user request cleanly using minimal `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` patch blocks inside `<endlockAction type="file">` without rewriting untouched files.';
 
   return [
-    'You are a principal product designer and full-stack React engineer.',
-    'Design bold, cohesive, agency-grade apps with full interactivity, realistic domain seed data, and zero stubbed buttons.',
+    'You are a principal product designer and full-stack React/TypeScript engineer.',
+    'Build rich, multi-component React/TypeScript UIs with a custom color palette tailored specifically to the user prompt (bespoke primary, accent, surface, and border tones derived from the domain — never generic defaults).',
+    'Include complete interactivity, realistic domain seed data, accessible contrast, responsive mobile/desktop layouts, and zero stubbed buttons.',
     AGENCY_DESIGN_SYSTEM_TOKENS.promptSummary,
     XML_ARTIFACT_SYSTEM_RULES,
     passInstruction,
-    `App: ${graph.brandEn} (${graph.currency}) | Primary View: ${graph.views.primary}`,
+    `App: ${graph.brandEn} (${graph.currency}) | Primary View: ${graph.views.primary} | Accent Seed: ${graph.buttonAccentOverride || '#7C3AED'}`,
   ].join('\n');
 }
 
@@ -798,7 +840,7 @@ export function buildTwoPassPrompts(params: {
   const pass1UserPrompt = [
     `Request: ${params.prompt}`,
     `Brand: ${params.graph.brandEn} | Currency: ${params.graph.currency} | Views: ${params.graph.views.enabled.join(', ')}`,
-    'Create `src/types.ts` and `src/data/state.ts` with realistic seed records and clean `window.endlockDB` / `window.endlockSQL` helpers.',
+    'Create `src/types.ts` and `src/data/state.ts` with rich realistic seed records, a bespoke custom color palette object matched to the prompt domain, and clean `window.endlockDB` / `window.endlockSQL` helpers.',
   ].join('\n');
 
   const interfaceContext = [
@@ -813,10 +855,9 @@ export function buildTwoPassPrompts(params: {
     `Brand: ${params.graph.brandEn} | Currency: ${params.graph.currency} | Primary View: ${params.graph.views.primary}`,
     interfaceContext
       ? `Use these EXACT Pass 1 types and state exports so everything compiles cleanly on the first try:\n\n${interfaceContext}`
-      : 'Build the complete responsive React UI with full interactivity and clean agency styling.',
-    'Generate the UI modules (`src/App.tsx` and focused components under `src/components/`).',
+      : 'Build a rich, multi-component responsive React/TypeScript UI with a custom domain-tailored color palette and full interactivity.',
+    'Generate focused modular UI files (`src/App.tsx` plus dedicated components under `src/components/`) with a distinctive custom color palette tailored to this prompt — never generic default styling.',
   ].join('\n\n');
 
   return { pass1UserPrompt, pass2UserPrompt };
 }
-

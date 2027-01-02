@@ -868,4 +868,122 @@ export async function listSavedProjectSummaries(): Promise<StoredProjectSummary[
   return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+/* ---------- Persistent Per-Project IndexedDB Undo Stack (Instant <10ms Undo Edit) ---------- */
 
+export interface ProjectUndoSnapshot {
+  id: string;
+  projectId: string;
+  versionNumber: number;
+  label: string;
+  savedAt: number;
+  files: StudioVfsMap;
+  activePrompt?: string;
+  themeId?: string;
+  graphJson?: string;
+}
+
+const MAX_UNDO_SNAPSHOTS_PER_PROJECT = 12;
+const memoryUndoStacks = new Map<string, ProjectUndoSnapshot[]>();
+
+function undoStorageKey(projectId: string): string {
+  return `undo_stack:${sanitizeProjectId(projectId)}`;
+}
+
+async function readUndoStack(projectId: string): Promise<ProjectUndoSnapshot[]> {
+  const key = undoStorageKey(projectId);
+  const db = await openVfsDatabase();
+  if (db && db.objectStoreNames.contains(ENDLOCK_SESSION_STORE_NAME)) {
+    const stored = await new Promise<ProjectUndoSnapshot[] | null>((resolve) => {
+      try {
+        const tx = db.transaction(ENDLOCK_SESSION_STORE_NAME, 'readonly');
+        const req = tx.objectStore(ENDLOCK_SESSION_STORE_NAME).get(key);
+        req.onsuccess = () => {
+          const val = req.result as { snapshots?: ProjectUndoSnapshot[] } | undefined;
+          resolve(Array.isArray(val?.snapshots) ? val.snapshots : null);
+        };
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (stored) {
+      memoryUndoStacks.set(key, stored);
+      return stored;
+    }
+  }
+  return memoryUndoStacks.get(key) || [];
+}
+
+async function writeUndoStack(projectId: string, snapshots: ProjectUndoSnapshot[]): Promise<void> {
+  const key = undoStorageKey(projectId);
+  const trimmed = snapshots.slice(-MAX_UNDO_SNAPSHOTS_PER_PROJECT);
+  memoryUndoStacks.set(key, trimmed);
+  const db = await openVfsDatabase();
+  if (!db || !db.objectStoreNames.contains(ENDLOCK_SESSION_STORE_NAME)) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(ENDLOCK_SESSION_STORE_NAME, 'readwrite');
+      tx.objectStore(ENDLOCK_SESSION_STORE_NAME).put({
+        sessionKey: key,
+        snapshots: trimmed,
+        updatedAt: Date.now(),
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function pushProjectUndoSnapshot(params: {
+  projectId: string;
+  files: StudioVfsMap;
+  label: string;
+  versionNumber?: number;
+  activePrompt?: string;
+  themeId?: string;
+  graphJson?: string;
+}): Promise<number> {
+  const stack = await readUndoStack(params.projectId);
+  const nextVersion =
+    params.versionNumber ??
+    (stack.length > 0 ? stack[stack.length - 1].versionNumber + 1 : 1);
+  const clonedFiles: StudioVfsMap = {};
+  for (const [k, v] of Object.entries(params.files || {})) {
+    clonedFiles[k] = String(v ?? '');
+  }
+  const snapshot: ProjectUndoSnapshot = {
+    id: `undo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    projectId: sanitizeProjectId(params.projectId),
+    versionNumber: nextVersion,
+    label: String(params.label || 'Edit').slice(0, 90),
+    savedAt: Date.now(),
+    files: clonedFiles,
+    activePrompt: params.activePrompt,
+    themeId: params.themeId,
+    graphJson: params.graphJson,
+  };
+  const nextStack = [...stack, snapshot].slice(-MAX_UNDO_SNAPSHOTS_PER_PROJECT);
+  await writeUndoStack(params.projectId, nextStack);
+  return nextStack.length;
+}
+
+export async function getProjectUndoStackCount(projectId: string): Promise<number> {
+  const stack = await readUndoStack(projectId);
+  return stack.length;
+}
+
+export async function popProjectUndoSnapshot(
+  projectId: string
+): Promise<{ snapshot: ProjectUndoSnapshot | null; remaining: number }> {
+  const stack = await readUndoStack(projectId);
+  if (stack.length === 0) {
+    return { snapshot: null, remaining: 0 };
+  }
+  const snapshot = stack[stack.length - 1];
+  const remainingStack = stack.slice(0, -1);
+  await writeUndoStack(projectId, remainingStack);
+  return { snapshot, remaining: remainingStack.length };
+}

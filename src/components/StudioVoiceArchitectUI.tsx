@@ -216,6 +216,7 @@ export interface LiveHearingTranscriptBarProps {
   lang: StudioLangCode;
   interimText: string;
   pausedForSpeech: boolean;
+  audioLevel?: number;
   onMute: () => void;
   onStopTalking?: () => void;
 }
@@ -224,11 +225,15 @@ export const LiveHearingTranscriptBar: React.FC<LiveHearingTranscriptBarProps> =
   lang,
   interimText,
   pausedForSpeech,
+  audioLevel = 0,
   onMute,
   onStopTalking,
 }) => {
   const labels = getMicStatusLabels(lang);
   const stopLabel = getStopTalkingLabel(lang);
+  const clampedLevel = Math.max(0, Math.min(1, audioLevel));
+  const meterWeights = [0.45, 0.8, 1.0, 0.72, 0.5];
+
   return (
     <div
       className={`mx-3 mb-2 flex items-center gap-2 rounded-xl border px-3 py-2 text-start text-[11.5px] transition ${
@@ -243,14 +248,41 @@ export const LiveHearingTranscriptBar: React.FC<LiveHearingTranscriptBarProps> =
             pausedForSpeech ? 'bg-[#2563EB]' : 'animate-ping bg-emerald-500'
           }`}
         />
-        <SoundwaveEqualizer active={!pausedForSpeech} tone={pausedForSpeech ? 'blue' : 'emerald'} compact />
+        {pausedForSpeech ? (
+          <SoundwaveEqualizer active={false} tone="blue" compact />
+        ) : (
+          <span
+            aria-label="Live microphone input level"
+            className="inline-flex h-3.5 items-end gap-[2px]"
+          >
+            {meterWeights.map((weight, idx) => {
+              const barPct = Math.round(
+                Math.max(22, Math.min(100, (0.18 + clampedLevel * 0.95 * weight) * 100))
+              );
+              const heightClass =
+                barPct >= 82
+                  ? 'h-3.5'
+                  : barPct >= 62
+                    ? 'h-2.5'
+                    : barPct >= 40
+                      ? 'h-2'
+                      : 'h-1.5';
+              return (
+                <span
+                  key={idx}
+                  className={`w-[2.5px] rounded-full bg-gradient-to-t from-emerald-600 to-teal-400 transition-all duration-75 ${heightClass}`}
+                />
+              );
+            })}
+          </span>
+        )}
       </span>
       <span className="min-w-0 flex-1 truncate font-medium">
         {pausedForSpeech
           ? labels.pausedSpeaking
           : interimText
             ? `🎙️ ${labels.hearingYou}: ${interimText}`
-            : labels.livePlaceholder}
+            : `🎙️ ${labels.hearingYou}: ${labels.livePlaceholder}`}
       </span>
       {onStopTalking && (
         <button

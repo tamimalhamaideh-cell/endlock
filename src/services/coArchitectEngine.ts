@@ -7,6 +7,7 @@
 
 import { STUDIO_LOCALE_META, type StudioLangCode } from './i18nEngine';
 import { chatWithOpenRouterFree, isOpenRouterConnected, type OpenRouterFreeModelId } from './openRouterAuth';
+import { ENDLOCK_AI_VOICE_SYSTEM_INSTRUCTIONS } from './voiceArchitectEngine';
 
 export interface ArchitectTurn {
   role: 'user' | 'assistant';
@@ -554,28 +555,65 @@ export async function generateCoArchitectReply(params: {
       ].join('\n')
     : 'No live app context provided.';
 
+  const normalizedTurn = params.userText
+    .trim()
+    .toLowerCase()
+    .replace(/[!.,?؟،¡¿]+/g, '')
+    .trim();
+  const isPureGreeting =
+    normalizedTurn.length > 0 &&
+    normalizedTurn.length <= 36 &&
+    /^(hi|hello|hey|yo|good\s+(morning|afternoon|evening)|how are you|whats up|what's up|مرحبا|مرحباً|أهلا|أهلاً|هلا|سلام|السلام عليكم|كيف حالك|merhaba|selam|nasılsın|bonjour|salut|hola|buenas|hallo|guten tag|privet|привет|здравствуйте|你好|您好|こんにちは|おはよう|नमस्ते|안녕|안녕하세요|hei|moi|cześć|hej|halo|hai|হ্যালো|გამარჯობა|ahoj|pozdrav|bok)$/i.test(
+      normalizedTurn
+    );
+  const isQuickAck =
+    normalizedTurn.length > 0 &&
+    normalizedTurn.length <= 28 &&
+    /^(ok|okay|k|cool|nice|great|awesome|got it|sounds good|alright|perfect|fine|تمام|حسناً|حسنا|ماشي|ممتاز|حلو|جميل|tamam|olur|harika|d'accord|vale|gut|alles klar)$/i.test(
+      normalizedTurn
+    );
+  const isThanks =
+    normalizedTurn.length > 0 &&
+    normalizedTurn.length <= 36 &&
+    /^(thanks|thank you|thx|ty|thanks a lot|appreciate it|شكرا|شكراً|شكرا لك|مشكور|teşekkürler|teşekkür ederim|sağol|merci|gracias|danke|спасибо|谢谢|ありがとう|धन्यवाद|감사합니다)$/i.test(
+      normalizedTurn
+    );
+  const isQuickCasualTurn =
+    isPureGreeting ||
+    isQuickAck ||
+    isThanks ||
+    (normalizedTurn.split(/\s+/).length <= 6 &&
+      /^(who are you|what can you do|can you hear me|do you hear me|are you there|help|من أنت|تسمعني|هل تسمعني|beni duyuyor musun)\b/i.test(
+        normalizedTurn
+      ));
+
   if (isOpenRouterConnected()) {
-    const sysPrompt = [
-      `You are Endlock Studio's elite, opinionated global startup CTO & product designer who can HEAR the user and SEE their live app preview.`,
-      `CRITICAL: Reply 100% fluently in ${meta.englishName} (${meta.nativeName}, code: ${meta.code}).`,
-      `Be globally neutral by default (USD multi-currency) unless the user mentions a specific region or currency.`,
-      contextBlock,
-      wantsLiveEdit
-        ? `The user asked for a live change to their open app. Acknowledge the exact current brand/theme/views you see, explain briefly how this edit will improve the preview, and end with EXACTLY: "${pack.confirmQuestion}"`
-        : [
-            `Structure every response tightly with:`,
-            `1) Acknowledge what you currently see on screen (if a preview is open).`,
-            `2) 2 sharp clarifying questions (audience, monetization, workflow).`,
-            `3) 2–3 high-impact features the user missed.`,
-            `4) 1 respectful UX debate / pushback where you challenge a conversion killer.`,
-            `5) End with EXACTLY this closing line: "${pack.confirmQuestion}"`,
-          ].join('\n'),
-    ].join('\n');
+    const sysPrompt = isQuickCasualTurn
+      ? [
+          ENDLOCK_AI_VOICE_SYSTEM_INSTRUCTIONS,
+          `CRITICAL: Reply 100% fluently in ${meta.englishName} (${meta.nativeName}, code: ${meta.code}).`,
+          `Respond in 1–2 short, warm, natural sentences ONLY. Zero bullet points, zero long explanations, zero sales/CTA closing question, and never mention missing web links.`,
+        ].join('\n')
+      : [
+          ENDLOCK_AI_VOICE_SYSTEM_INSTRUCTIONS,
+          `CRITICAL: Reply 100% fluently in ${meta.englishName} (${meta.nativeName}, code: ${meta.code}).`,
+          `Be globally neutral by default (USD multi-currency) unless the user mentions a specific region or currency.`,
+          contextBlock,
+          wantsLiveEdit
+            ? `The user asked for a live change to their open app. Acknowledge briefly what you see, explain in 1–2 concise sentences how you'll apply the update, and end with EXACTLY: "${pack.confirmQuestion}"`
+            : [
+                `For real product/build ideas, stay natural, crisp, and actionable:`,
+                `1) Briefly acknowledge their idea (or active preview if open).`,
+                `2) Ask 1–2 sharp clarifying questions.`,
+                `3) Suggest 2 high-impact features.`,
+                `4) End with EXACTLY this closing line: "${pack.confirmQuestion}"`,
+              ].join('\n'),
+        ].join('\n');
 
     const remote = await chatWithOpenRouterFree({
       preferredModel: params.preferredModel,
-      maxTokens: 600,
-      temperature: 0.65,
+      maxTokens: isQuickCasualTurn ? 120 : 520,
+      temperature: isQuickCasualTurn ? 0.6 : 0.65,
       messages: [
         { role: 'system', content: sysPrompt },
         ...params.history.slice(-6).map((t) => ({ role: t.role, content: t.text })),
@@ -584,6 +622,13 @@ export async function generateCoArchitectReply(params: {
     });
 
     if (remote.usedRemoteAi && remote.text) {
+      if (isQuickCasualTurn) {
+        return {
+          reply: remote.text.trim(),
+          usedModel: remote.usedModel,
+          usedRemoteAi: true,
+        };
+      }
       const hasQuestion = remote.text.includes(pack.confirmQuestion);
       return {
         reply: hasQuestion ? remote.text : `${remote.text}\n\n${pack.confirmQuestion}`,
@@ -594,37 +639,56 @@ export async function generateCoArchitectReply(params: {
     }
   }
 
-  // Instant <5ms conversational greeting reply (works before OpenRouter login too!)
-  const normalizedGreeting = params.userText
-    .trim()
-    .toLowerCase()
-    .replace(/[!.,?؟،¡¿]+/g, '')
-    .trim();
-  const isPureGreeting =
-    normalizedGreeting.length > 0 &&
-    normalizedGreeting.length <= 36 &&
-    /^(hi|hello|hey|yo|good\s+(morning|afternoon|evening)|مرحبا|مرحباً|أهلا|أهلاً|هلا|سلام|السلام عليكم|merhaba|selam|bonjour|salut|hola|buenas|hallo|guten tag|privet|привет|здравствуйте|你好|您好|こんにちは|おはよう|नमस्ते|안녕|안녕하세요|hei|moi|cześć|hej|halo|hai|হ্যালো|გამარჯობა|ahoj|pozdrav|bok)$/i.test(
-      normalizedGreeting
-    );
-
-  if (isPureGreeting) {
-    const greetingMap: Partial<Record<StudioLangCode, string>> = {
-      en: `Hey! I'm Endlock AI, your live Co-Architect. I can hear you clearly and see your workspace right now. Tell me what app, website, or game you want to build — or say a change you'd like to make!`,
-      ar: `أهلاً بك! أنا Endlock AI، مساعدك المعماري المباشر. أسمعك بوضوح وأرى مشروعك الآن على الشاشة. أخبرني ما التطبيق أو الموقع أو اللعبة التي تريد بناءها أو تعديلها!`,
-      tr: `Merhaba! Ben Endlock AI, canlı yardımcı mimarınım. Seni net duyuyorum ve ekranındaki projeyi görüyorum. Hangi uygulama, web sitesi veya oyunu inşa etmek istersin?`,
-      fr: `Salut ! Je suis Endlock AI, ton co-architecte en direct. Je t'entends parfaitement et je vois ton aperçu. Quelle app, site ou jeu veux-tu créer ?`,
-      es: `¡Hola! Soy Endlock AI, tu co-arquitecto en vivo. Te escucho claramente y veo tu proyecto. ¿Qué app, web o juego quieres construir?`,
-      de: `Hallo! Ich bin Endlock AI, dein Live-Co-Architekt. Ich höre dich klar und sehe deine Vorschau. Welche App, Website oder welches Spiel sollen wir bauen?`,
-      ur: `خوش آمدید! میں Endlock AI ہوں۔ میں آپ کی آواز صاف سن رہا ہوں اور آپ کا پروجیکٹ دیکھ رہا ہوں۔ بتائیں آج کون سی ایپ، ویب سائٹ یا گیم بنائیں؟`,
-      ru: `Привет! Я Endlock AI, твой голосовой архитектор. Я отлично тебя слышу и вижу проект. Какое приложение или игру создадим?`,
-      zh: `你好！我是 Endlock AI 实时架构师。我能清楚地听到你并看到你的预览界面。你想创建什么应用、网站或游戏？`,
-      ja: `こんにちは！Endlock AI です。声もしっかり聞こえていますし、プレビューも見えています。どんなアプリやゲームを作りますか？`,
-      hi: `नमस्ते! मैं Endlock AI हूँ। मैं आपकी आवाज़ साफ़ सुन सकता हूँ और आपका प्रोजेक्ट देख सकता हूँ। बताइए कौन-सा ऐप या गेम बनाएं?`,
-      ko: `안녕하세요! Endlock AI입니다. 목소리가 잘 들리고 현재 프로젝트도 보입니다. 어떤 앱이나 게임을 만들어 볼까요?`,
+  // Instant <5ms warm, crisp replies for greetings, acks, thanks, and quick mic checks
+  if (isThanks) {
+    const thanksMap: Partial<Record<StudioLangCode, string>> = {
+      en: `You're very welcome! Tell me anytime if you want to build or tweak something else.`,
+      ar: `على الرحب والسعة! أخبرني في أي وقت إذا أردت بناء أو تعديل أي شيء.`,
+      tr: `Rica ederim! Başka bir şey inşa etmek veya değiştirmek istersen hemen söyle.`,
+      fr: `Avec plaisir ! Dis-moi quand tu veux créer ou modifier autre chose.`,
+      es: `¡De nada! Avísame cuando quieras construir o ajustar algo más.`,
+      de: `Sehr gern! Sag einfach Bescheid, wenn wir noch etwas bauen oder ändern sollen.`,
     };
-    const reply = greetingMap[params.lang] || greetingMap.en!;
     return {
-      reply,
+      reply: thanksMap[params.lang] || thanksMap.en!,
+      usedModel: 'local-co-architect',
+      usedRemoteAi: false,
+    };
+  }
+
+  if (isQuickAck) {
+    const ackMap: Partial<Record<StudioLangCode, string>> = {
+      en: `Got it! Just say what you'd like to build or change next and I'm on it.`,
+      ar: `تمام! أخبرني بالخطوة القادمة أو التعديل الذي تريده وسأنفذه فوراً.`,
+      tr: `Harika! Sıradaki adımı veya değişikliği söyle, hemen halledeyim.`,
+      fr: `Compris ! Dis-moi la prochaine étape et je m'en occupe.`,
+      es: `¡Listo! Dime qué quieres construir o cambiar ahora y lo hago.`,
+      de: `Verstanden! Sag mir einfach, was wir als Nächstes bauen oder ändern.`,
+    };
+    return {
+      reply: ackMap[params.lang] || ackMap.en!,
+      usedModel: 'local-co-architect',
+      usedRemoteAi: false,
+    };
+  }
+
+  if (isPureGreeting || isQuickCasualTurn) {
+    const greetingMap: Partial<Record<StudioLangCode, string>> = {
+      en: `Hey! I'm Endlock AI and I hear you loud and clear. What would you like to build or tweak today?`,
+      ar: `أهلاً بك! أنا Endlock AI وأسمعك بوضوح تام. ماذا تريد أن نبني أو نعدّل اليوم؟`,
+      tr: `Merhaba! Ben Endlock AI, seni net duyuyorum. Bugün ne inşa edelim?`,
+      fr: `Salut ! Je suis Endlock AI et je t'entends parfaitement. On construit quoi aujourd'hui ?`,
+      es: `¡Hola! Soy Endlock AI y te escucho claro. ¿Qué te gustaría construir hoy?`,
+      de: `Hallo! Ich bin Endlock AI und höre dich klar. Was sollen wir heute bauen?`,
+      ur: `خوش آمدید! میں Endlock AI ہوں اور آپ کی آواز صاف سن رہا ہوں۔ آج کیا بنائیں؟`,
+      ru: `Привет! Я Endlock AI, отлично тебя слышу. Что создадим сегодня?`,
+      zh: `你好！我是 Endlock AI，听得很清楚。今天想做点什么？`,
+      ja: `こんにちは！Endlock AI です。しっかり聞こえています。今日は何を作りますか？`,
+      hi: `नमस्ते! मैं Endlock AI हूँ और आपको साफ़ सुन रहा हूँ। आज क्या बनाएं?`,
+      ko: `안녕하세요! Endlock AI입니다. 잘 들립니다. 오늘 무엇을 만들어 볼까요?`,
+    };
+    return {
+      reply: greetingMap[params.lang] || greetingMap.en!,
       usedModel: 'local-co-architect',
       usedRemoteAi: false,
     };

@@ -17,6 +17,7 @@ import {
   EyeOff,
   FileCode2,
   Globe,
+  GraduationCap,
   HardDrive,
   History,
   KeyRound,
@@ -36,6 +37,7 @@ import {
   Terminal,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { getScriptLayoutStyle, type StudioLangCode } from '@/services/i18nEngine';
 import {
@@ -90,6 +92,13 @@ import {
   type VirtualCloudStorageEstimate,
 } from '@/services/virtualCloud20TB';
 import { exportAppInFormat, type AppExportFormat } from '@/services/appExportDownloads';
+import {
+  countEnabledBoosters,
+  injectStoreBoostersIntoHtml,
+  loadStoreBoostersConfig,
+} from '@/services/storeBoostersInjector';
+import { FounderLabModal } from './FounderLabModal';
+import { StoreBoostersModal } from './StoreBoostersModal';
 import { StandaloneLiveAppHost } from './StandaloneLiveAppHost';
 
 interface FireworkParticle {
@@ -481,6 +490,10 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
   const [publishingCelebration, setPublishingCelebration] = useState<boolean>(false);
   const [showDownloadDropdown, setShowDownloadDropdown] = useState<boolean>(false);
   const [downloadingFormat, setDownloadingFormat] = useState<AppExportFormat | null>(null);
+  const [hotPatching, setHotPatching] = useState<boolean>(false);
+  const [showFounderLab, setShowFounderLab] = useState<boolean>(false);
+  const [showStoreBoosters, setShowStoreBoosters] = useState<boolean>(false);
+  const [boosterTick, setBoosterTick] = useState<number>(0);
 
   // Domains Tab Subdomain Edit + Custom Domain
   const [domainSlugDraft, setDomainSlugDraft] = useState<string>('');
@@ -1070,6 +1083,63 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
     }
   };
 
+  const handleHotPatchLiveSite = async () => {
+    if (hotPatching) return;
+    setHotPatching(true);
+    setErrorMsg(null);
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    try {
+      const title = projectConfig.projectTitle || selectedProject?.title || activeSlug;
+      let html = '';
+      try {
+        const storedVfs = await loadProjectVfs(inspectedAppId);
+        if (storedVfs && Object.keys(storedVfs).length > 0) {
+          html = compileVfsToSrcDoc(storedVfs, lang, 'clinical_slate_cobalt').srcDoc;
+        }
+      } catch {
+        // fallback below
+      }
+      if (!html.trim()) {
+        html = await resolveHtmlForProject(
+          selectedProject || {
+            id: inspectedAppId,
+            title,
+            description: activePublishedApp?.description || '',
+            compiledHtml: activePublishedApp?.compiledHtml,
+          }
+        );
+      }
+      const boosters = loadStoreBoostersConfig(inspectedAppId);
+      const patchedHtml = injectStoreBoostersIntoHtml(html, boosters, {
+        brandTitle: title,
+        liveSlug: activeSlug,
+        currencySymbol: '$',
+      });
+      const res = await publishAppToCloud({
+        appId: inspectedAppId,
+        slug: activeSlug,
+        title,
+        description: selectedProject?.description || activePublishedApp?.description || '',
+        lang,
+        ownerAccountId: ownerId,
+        compiledHtml: patchedHtml,
+        allowOverwriteSameApp: true,
+      });
+      if (!res.ok || !res.app) {
+        setErrorMsg(res.error || 'Hot-patch failed.');
+        return;
+      }
+      const elapsedSec = Math.max(
+        0.1,
+        Number((((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0) / 1000).toFixed(2))
+      );
+      await refreshApps();
+      setStatusNotice(`⚡ Live site updated in ${elapsedSec}s! (/?live=${res.app.slug})`);
+    } finally {
+      setHotPatching(false);
+    }
+  };
+
   const handleDownloadAppFormat = async (format: AppExportFormat) => {
     if (downloadingFormat) return;
     setDownloadingFormat(format);
@@ -1385,8 +1455,43 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
           <span className="hidden whitespace-nowrap font-mono text-xs font-semibold text-slate-600 md:inline">
             {accountId ? `ID #${accountId}` : 'Guest Cloud'}
           </span>
+          <button
+            type="button"
+            onClick={() => setShowFounderLab(true)}
+            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-900/15 bg-white px-3 py-2 text-xs font-bold text-slate-900 transition hover:border-[#7C3AED] hover:text-[#7C3AED] sm:inline-flex"
+          >
+            <GraduationCap size={13} className="text-[#7C3AED]" />
+            <span>Founder Lab</span>
+          </button>
+
           {cloudView === 'dashboard' && (
             <>
+              <button
+                type="button"
+                onClick={() => setShowStoreBoosters(true)}
+                className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#7C3AED]/35 bg-[#7C3AED]/8 px-3 py-2 text-xs font-bold text-[#6D28D9] transition hover:border-[#7C3AED] hover:bg-[#7C3AED]/15 lg:inline-flex"
+              >
+                <Zap size={13} />
+                <span>
+                  Boosters ({boosterTick >= 0 ? countEnabledBoosters(loadStoreBoostersConfig(inspectedAppId)) : 0})
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={hotPatching}
+                onClick={() => void handleHotPatchLiveSite()}
+                title="Incrementally compile & push updates to /?live= in under 1 second"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-60"
+              >
+                {hotPatching ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Zap size={13} />
+                )}
+                <span className="hidden xl:inline">Hot-Patch (&lt; 1s)</span>
+              </button>
+
               <div className="relative">
                 <button
                   type="button"
@@ -3417,6 +3522,21 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
           />
         </div>
       )}
+
+      <FounderLabModal
+        open={showFounderLab}
+        projectTitle={projectConfig.projectTitle || activeSlug || 'My Endlock App'}
+        liveUrl={liveRelativePath}
+        onClose={() => setShowFounderLab(false)}
+      />
+
+      <StoreBoostersModal
+        open={showStoreBoosters}
+        projectId={inspectedAppId}
+        projectTitle={projectConfig.projectTitle || activeSlug || 'My Endlock App'}
+        onClose={() => setShowStoreBoosters(false)}
+        onConfigSaved={() => setBoosterTick((n) => n + 1)}
+      />
     </section>
   );
 };

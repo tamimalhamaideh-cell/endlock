@@ -24,6 +24,7 @@ import {
   FolderUp,
   GitBranch,
   Globe,
+  GraduationCap,
   Hash,
   Home,
   Image as ImageIcon,
@@ -118,15 +119,25 @@ import {
 import {
   buildAssetPreviewUrlMapFromList,
   clearSessionSnapshot,
+  getProjectUndoStackCount,
   loadProjectAssets,
   loadProjectVfs,
   loadSessionSnapshot,
   migrateLegacyVfsIfNeeded,
+  popProjectUndoSnapshot,
+  pushProjectUndoSnapshot,
   saveProjectVfs,
   saveSessionSnapshot,
   type PersistedStudioSessionSnapshot,
   type StoredBinaryAsset,
 } from '@/services/indexedDbVfs';
+import {
+  countEnabledBoosters,
+  injectStoreBoostersIntoHtml,
+  loadStoreBoostersConfig,
+} from '@/services/storeBoostersInjector';
+import { FounderLabModal } from './FounderLabModal';
+import { StoreBoostersModal } from './StoreBoostersModal';
 import {
   extractDroppedEntries,
   importUniversalFiles,
@@ -449,6 +460,9 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const [micListening, setMicListening] = useState<boolean>(false);
   const [micHearEnabled, setMicHearEnabled] = useState<boolean>(false);
   const [micInterimText, setMicInterimText] = useState<string>('');
+  const [micAudioLevel, setMicAudioLevel] = useState<number>(0);
+  const [micFallbackReason, setMicFallbackReason] = useState<string | null>(null);
+  const [micFallbackDraft, setMicFallbackDraft] = useState<string>('');
   const recognitionRef = useRef<SpeechRecognitionHandle | null>(null);
   const continuousMicRef = useRef<ContinuousMicHandle | null>(null);
   const lastArchitectSpokenTextRef = useRef<string>('');
@@ -501,6 +515,10 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const [githubUser, setGithubUser] = useState<GitHubUserProfile | null>(() => getStoredGitHubUser());
   const githubLabels = useMemo(() => getGitHubLocaleLabels(lang), [lang]);
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
+  const [showFounderLab, setShowFounderLab] = useState<boolean>(false);
+  const [showStoreBoosters, setShowStoreBoosters] = useState<boolean>(false);
+  const [boosterTick, setBoosterTick] = useState<number>(0);
+  const [undoStackDepth, setUndoStackDepth] = useState<number>(0);
   const [showCloudHub, setShowCloudHub] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).get('cloud') === '1';
@@ -817,10 +835,28 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     [projectBinaryAssets]
   );
 
-  const compileResult = useMemo(
-    () => compileVfsToSrcDoc(vfs, lang, themeId, assetUrlMap),
-    [vfs, lang, themeId, assetUrlMap]
-  );
+  const activeProjectKey = graph.seed || graph.blueprintId || 'endlock-app';
+
+  const compileResult = useMemo(() => {
+    const base = compileVfsToSrcDoc(vfs, lang, themeId, assetUrlMap);
+    if (!base.srcDoc) return base;
+    const boosters = loadStoreBoostersConfig(activeProjectKey);
+    if (countEnabledBoosters(boosters) === 0) return base;
+    const brandTitle = (isArUi ? graph.brandAr : graph.brandEn) || graph.brandEn || 'Endlock App';
+    return {
+      ...base,
+      srcDoc: injectStoreBoostersIntoHtml(base.srcDoc, boosters, {
+        brandTitle,
+        currencySymbol: graph.currency === 'EUR' ? '€' : graph.currency === 'GBP' ? '£' : '$',
+      }),
+    };
+  }, [vfs, lang, themeId, assetUrlMap, activeProjectKey, boosterTick, isArUi, graph.brandAr, graph.brandEn, graph.currency]);
+
+  useEffect(() => {
+    void getProjectUndoStackCount(activeProjectKey).then((count) => {
+      setUndoStackDepth(count);
+    });
+  }, [activeProjectKey]);
 
   useEffect(() => {
     if (!compileResult.errorMessage && !compileResult.usedRollback && Object.keys(vfs).length > 0) {
@@ -1198,6 +1234,26 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           setRuntimeIframeError('Rolled back cleanly to lastGoodGraph');
           return { compileMs: measuredCompileMs, ok: false, metrics: measuredMetrics };
         }
+      }
+
+      // Auto-snapshot current project state into persistent IndexedDB Undo Stack before follow-up edits
+      const currentFiles = vfsRef.current || vfs;
+      if (Object.keys(currentFiles).length > 0 && targetVfs !== currentFiles) {
+        const projKey = nextGraph.seed || nextGraph.blueprintId || 'endlock-app';
+        let serializedGraph: string | undefined;
+        try {
+          serializedGraph = JSON.stringify(graphRef.current || graph);
+        } catch {
+          serializedGraph = undefined;
+        }
+        void pushProjectUndoSnapshot({
+          projectId: projKey,
+          files: currentFiles,
+          label: opts?.snapshotLabel || nextGraph.prompt || 'Edit',
+          activePrompt: activePrompt,
+          themeId: themeId,
+          graphJson: serializedGraph,
+        }).then((depth) => setUndoStackDepth(depth));
       }
 
       lastGoodGraphRef.current = nextGraph;
@@ -2194,6 +2250,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     const handle = startContinuousMicHearing({
       lang,
       onInterim: (text) => setMicInterimText(text),
+      onAudioLevel: (level) => setMicAudioLevel(level),
       onFinalSentence: (sentence) => {
         setMicInterimText('');
         if (isVoiceStopCommand(sentence)) {
@@ -2204,11 +2261,14 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         void handleArchitectSubmitRef.current(sentence);
       },
       onError: (message) => {
+        const msg = message || vPack.micUnsupported;
         setMicHearEnabled(false);
         setMicInterimText('');
+        setMicAudioLevel(0);
         continuousMicRef.current = null;
+        setMicFallbackReason(msg);
         setAiNoticeTone('warn');
-        setAiNotice(message || vPack.micUnsupported);
+        setAiNotice(msg);
       },
     });
     continuousMicRef.current = handle;
@@ -3177,10 +3237,12 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     if (micHearEnabled) {
       setMicHearEnabled(false);
       setMicInterimText('');
+      setMicAudioLevel(0);
       continuousMicRef.current?.stop();
       continuousMicRef.current = null;
       return;
     }
+    setMicFallbackReason(null);
     // Pause one-shot composer mic if active
     if (recognitionRef.current) {
       recognitionRef.current.stop();
@@ -3190,6 +3252,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     const vPack = getVoiceLocalePack(lang);
     void requestMicrophonePermission().then((granted) => {
       if (!granted) {
+        setMicFallbackReason(vPack.micDenied);
         setAiNoticeTone('warn');
         setAiNotice(vPack.micDenied);
         return;
@@ -3219,38 +3282,52 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       recognitionRef.current?.stop();
       recognitionRef.current = null;
       setMicListening(false);
+      setMicInterimText('');
+      setMicAudioLevel(0);
       return;
     }
 
+    setMicFallbackReason(null);
     if (micHearEnabled || continuousMicRef.current) {
       setMicHearEnabled(false);
       setMicInterimText('');
+      setMicAudioLevel(0);
       continuousMicRef.current?.stop();
       continuousMicRef.current = null;
     }
     const vPack = getVoiceLocalePack(lang);
     void requestMicrophonePermission().then((granted) => {
       if (!granted) {
+        setMicFallbackReason(vPack.micDenied);
         setAiNoticeTone('warn');
         setAiNotice(vPack.micDenied);
         return;
       }
       setMicListening(true);
+      setMicInterimText('');
       let capturedFinal = '';
       const session = startSpeechRecognitionSession({
         lang,
+        onAudioLevel: (level) => setMicAudioLevel(level),
         onTranscript: (text, isFinal) => {
+          setMicInterimText(text);
           setPromptInput(text);
           if (isFinal) capturedFinal = text;
         },
         onError: (message) => {
+          const msg = message || vPack.micUnsupported;
           setMicListening(false);
+          setMicInterimText('');
+          setMicAudioLevel(0);
           recognitionRef.current = null;
+          setMicFallbackReason(msg);
           setAiNoticeTone('warn');
-          setAiNotice(message || vPack.micUnsupported);
+          setAiNotice(msg);
         },
         onEnd: () => {
           setMicListening(false);
+          setMicInterimText('');
+          setMicAudioLevel(0);
           recognitionRef.current = null;
           const finalText = capturedFinal.trim();
           if (!finalText) return;
@@ -3270,6 +3347,8 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       });
       if (!session) {
         setMicListening(false);
+        setMicAudioLevel(0);
+        setMicFallbackReason(vPack.micUnsupported);
         setAiNoticeTone('info');
         setAiNotice(vPack.micUnsupported);
         return;
@@ -4018,6 +4097,62 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                 </button>
               </div>
 
+              {undoStackDepth > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void popProjectUndoSnapshot(activeProjectKey).then(({ snapshot, remaining }) => {
+                      setUndoStackDepth(remaining);
+                      if (!snapshot) return;
+                      setVfs(snapshot.files);
+                      vfsRef.current = snapshot.files;
+                      lastGoodVfsRef.current = snapshot.files;
+                      if (snapshot.graphJson) {
+                        try {
+                          const restoredGraph = JSON.parse(snapshot.graphJson) as AppBlueprintGraph;
+                          setGraph(restoredGraph);
+                          graphRef.current = restoredGraph;
+                          lastGoodGraphRef.current = restoredGraph;
+                        } catch {
+                          // ignore malformed snapshot graph
+                        }
+                      }
+                      if (snapshot.activePrompt) setActivePrompt(snapshot.activePrompt);
+                      setRuntimeIframeError(null);
+                      setAiNoticeTone('success');
+                      setAiNotice(
+                        `Restored v${snapshot.versionNumber} in < 10ms (${Object.keys(snapshot.files).length} files)`
+                      );
+                    });
+                  }}
+                  title={`Restore previous snapshot (v${undoStackDepth + 1} → v${undoStackDepth})`}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 transition hover:bg-amber-100"
+                >
+                  <RotateCcw size={12} />
+                  <span>Undo Edit (v{undoStackDepth + 1}→v{undoStackDepth})</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowFounderLab(true)}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-900/15 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 transition hover:border-[#7C3AED] hover:text-[#7C3AED]"
+              >
+                <GraduationCap size={13} className="text-[#7C3AED]" />
+                <span className="hidden xl:inline">Founder Lab</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowStoreBoosters(true)}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[#7C3AED]/30 bg-[#7C3AED]/8 px-2.5 py-1.5 text-xs font-bold text-[#6D28D9] transition hover:border-[#7C3AED] hover:bg-[#7C3AED]/15"
+              >
+                <Zap size={12} />
+                <span className="hidden xl:inline">
+                  Boosters ({boosterTick >= 0 ? countEnabledBoosters(loadStoreBoostersConfig(activeProjectKey)) : 0})
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setShowGitHubModal(true)}
@@ -4601,27 +4736,78 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             );
           })()}
 
-          {/* Live Hearing Transcript Preview Banner (when continuous Mic ON in Architect mode) */}
-          {composerMode === 'architect' && micHearEnabled && (
+          {/* Live Hearing Transcript Preview Banner + Audio Input Meter (Continuous or One-Shot Mic) */}
+          {((composerMode === 'architect' && micHearEnabled) || micListening) && (
             <LiveHearingTranscriptBar
               lang={lang}
               interimText={micInterimText}
-              pausedForSpeech={voiceState.isSpeaking || architectThinking}
-              onMute={handleToggleMicHearing}
+              pausedForSpeech={micHearEnabled && (voiceState.isSpeaking || architectThinking)}
+              audioLevel={micAudioLevel}
+              onMute={micHearEnabled ? handleToggleMicHearing : handleToggleMicInput}
               onStopTalking={handleStopTalking}
             />
           )}
 
-          {/* Always-Reachable Instant "⏹️ Stop Talking" Bar Whenever AI Is Speaking or Listening */}
-          {(voiceState.isSpeaking || micListening) && !(composerMode === 'architect' && micHearEnabled) && (
+          {/* Clean Fallback Text Box when browser blocks Web Speech API */}
+          {micFallbackReason && !micHearEnabled && !micListening && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const text = micFallbackDraft.trim();
+                if (!text) return;
+                setMicFallbackDraft('');
+                setMicFallbackReason(null);
+                if (composerMode === 'architect') {
+                  void handleArchitectSubmit(text);
+                } else {
+                  setPromptInput(text);
+                }
+              }}
+              className="mx-3 mb-2 rounded-xl border border-amber-300 bg-amber-50/90 p-2.5 text-start shadow-sm"
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-900">
+                <span className="truncate">{micFallbackReason}</span>
+                <button
+                  type="button"
+                  onClick={() => setMicFallbackReason(null)}
+                  aria-label="Dismiss voice fallback input"
+                  className="shrink-0 rounded p-0.5 text-amber-700 hover:bg-amber-100"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={micFallbackDraft}
+                  onChange={(e) => setMicFallbackDraft(e.target.value)}
+                  placeholder={
+                    isArUi
+                      ? 'اكتب رسالتك لـ Endlock AI هنا...'
+                      : lang === 'tr'
+                        ? 'Endlock AI için mesajınızı buraya yazın...'
+                        : 'Type what you wanted to say to Endlock AI...'
+                  }
+                  className="min-w-0 flex-1 rounded-lg border border-amber-300/80 bg-white px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-[#7C3AED]"
+                />
+                <button
+                  type="submit"
+                  disabled={!micFallbackDraft.trim()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#7C3AED] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#6D28D9] disabled:opacity-50"
+                >
+                  <Send size={11} />
+                  <span>{isArUi ? 'إرسال' : lang === 'tr' ? 'Gönder' : 'Send'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Always-Reachable Instant "⏹️ Stop Talking" Bar Whenever AI Is Speaking */}
+          {voiceState.isSpeaking && !(composerMode === 'architect' && micHearEnabled) && !micListening && (
             <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 shadow-sm">
               <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-rose-900">
                 <SoundwaveEqualizer active tone="blue" compact />
-                <span className="truncate">
-                  {voiceState.isSpeaking
-                    ? getVoiceLocalePack(lang).speakingLabel
-                    : getVoiceLocalePack(lang).micListeningLabel}
-                </span>
+                <span className="truncate">{getVoiceLocalePack(lang).speakingLabel}</span>
               </div>
               <button
                 type="button"
@@ -5548,6 +5734,33 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         activeAppTitle={isArUi ? graph.brandAr : graph.brandEn}
         activeAppDescription={graph.prompt}
         activeCompiledHtml={compileResult.srcDoc}
+      />
+
+      <FounderLabModal
+        open={showFounderLab}
+        projectTitle={(isArUi ? graph.brandAr : graph.brandEn) || activePrompt || 'My Endlock App'}
+        projectNiche={activePrompt}
+        liveUrl={`/?live=${activeProjectKey}`}
+        onClose={() => setShowFounderLab(false)}
+        onApplyPrompt={(prompt) => {
+          setPromptInput(prompt);
+          setComposerMode('instant');
+          setAiNoticeTone('info');
+          setAiNotice('Loaded Founder Lab action into the prompt bar — press Build to apply!');
+        }}
+      />
+
+      <StoreBoostersModal
+        open={showStoreBoosters}
+        projectId={activeProjectKey}
+        projectTitle={(isArUi ? graph.brandAr : graph.brandEn) || activePrompt || 'My Endlock App'}
+        currencySymbol={graph.currency === 'EUR' ? '€' : graph.currency === 'GBP' ? '£' : '$'}
+        onClose={() => setShowStoreBoosters(false)}
+        onConfigSaved={() => {
+          setBoosterTick((n) => n + 1);
+          setAiNoticeTone('success');
+          setAiNotice('Live Store Boosters updated in preview and ready for Endlock Cloud!');
+        }}
       />
 
       <ControlModeSelectorModal

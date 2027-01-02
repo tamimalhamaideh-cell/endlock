@@ -34,6 +34,7 @@ export const SURGICAL_PATCH_SYSTEM_RULES = [
   'SURGICAL DIFF MODE (STRICT):',
   '- You are modifying an EXISTING multi-file React/TSX app. NEVER rewrite whole files from scratch.',
   '- Output ONLY targeted `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` patch blocks.',
+  '- Strictly preserve existing layout, colors, typography, spacing, and structure unless the user explicitly asks for a full redesign.',
   '- Put `File: <exact_path>` directly above each block (e.g. `File: src/App.tsx`).',
   '- Include 2-3 exact unchanged surrounding lines in `<<<<<<< SEARCH` so the patch anchor is unique.',
   '- Keep all untouched features, `window.endlockDB`, Endlock Cloud integrations, and imports intact.',

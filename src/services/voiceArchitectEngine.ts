@@ -1212,9 +1212,121 @@ export function isSpeechRecognitionSupported(): boolean {
   return typeof win.SpeechRecognition === 'function' || typeof win.webkitSpeechRecognition === 'function';
 }
 
+/**
+ * Shared system instructions for Endlock AI voice & chat replies.
+ * Ensures crisp, warm, natural 1–2 sentence responses on greetings/quick turns
+ * with zero robotic rambling or excuses about missing web links.
+ */
+export const ENDLOCK_AI_VOICE_SYSTEM_INSTRUCTIONS = [
+  'You are Endlock AI, a warm, sharp, natural voice Co-Architect inside Endlock Studio.',
+  'Reply warmly and directly in 1–2 short, natural sentences on casual greetings (like "Hello", "Ok", "Thanks", "مرحبا") or quick questions.',
+  'Never overthink, never write long monologues or bullet walls for simple turns, and never mention missing, broken, or unavailable web links.',
+  'Speak like a real helpful partner ready to build right away.',
+].join('\n');
+
+export interface MicAudioLevelMonitorHandle {
+  stop: () => void;
+}
+
+/**
+ * Opens an audio input stream via navigator.mediaDevices.getUserMedia({ audio: true })
+ * and emits normalized RMS input levels (0..1) for live waveform meters.
+ * Fails gracefully to null if audio APIs are blocked or unavailable.
+ */
+export function startMicAudioLevelMonitor(
+  onLevel: (level: number) => void
+): MicAudioLevelMonitorHandle | null {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return null;
+  if (!navigator.mediaDevices?.getUserMedia) return null;
+
+  let stopped = false;
+  let rafId: number | null = null;
+  let stream: MediaStream | null = null;
+  let audioCtx: AudioContext | null = null;
+
+  const win = window as unknown as {
+    AudioContext?: typeof AudioContext;
+    webkitAudioContext?: typeof AudioContext;
+  };
+  const AudioCtxCtor = win.AudioContext || win.webkitAudioContext;
+  if (!AudioCtxCtor) return null;
+
+  void navigator.mediaDevices
+    .getUserMedia({ audio: true })
+    .then((mediaStream) => {
+      if (stopped) {
+        mediaStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      stream = mediaStream;
+      try {
+        const ctx = new AudioCtxCtor();
+        audioCtx = ctx;
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
+        }
+        const source = ctx.createMediaStreamSource(mediaStream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 64;
+        analyser.smoothingTimeConstant = 0.7;
+        source.connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+
+        const tick = () => {
+          if (stopped) return;
+          analyser.getByteFrequencyData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) {
+            sum += data[i];
+          }
+          const avg = data.length > 0 ? sum / data.length : 0;
+          const normalized = Math.min(1, Math.max(0, avg / 95));
+          onLevel(normalized);
+          rafId = window.requestAnimationFrame(tick);
+        };
+        rafId = window.requestAnimationFrame(tick);
+      } catch {
+        // Analyser unavailable — keep mic stream cleanup safe
+        mediaStream.getTracks().forEach((track) => track.stop());
+        stream = null;
+        onLevel(0);
+      }
+    })
+    .catch(() => {
+      onLevel(0);
+    });
+
+  return {
+    stop: () => {
+      stopped = true;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (stream) {
+        try {
+          stream.getTracks().forEach((track) => track.stop());
+        } catch {
+          // ignore track cleanup error
+        }
+        stream = null;
+      }
+      if (audioCtx) {
+        try {
+          void audioCtx.close().catch(() => {});
+        } catch {
+          // ignore close error
+        }
+        audioCtx = null;
+      }
+      onLevel(0);
+    },
+  };
+}
+
 export async function requestMicrophonePermission(): Promise<boolean> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-    return true;
+    return isSpeechRecognitionSupported();
   }
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1725,6 +1837,7 @@ export function startSpeechRecognitionSession(params: {
   onTranscript: (text: string, isFinal: boolean) => void;
   onEnd: () => void;
   onError: (message: string) => void;
+  onAudioLevel?: (level: number) => void;
 }): SpeechRecognitionHandle | null {
   const pack = getVoiceLocalePack(params.lang);
   if (!isSpeechRecognitionSupported()) {
@@ -1742,6 +1855,7 @@ export function startSpeechRecognitionSession(params: {
     return null;
   }
 
+  let levelMonitor: MicAudioLevelMonitorHandle | null = null;
   try {
     // Pause TTS while user speaks so microphone doesn't capture the AI voice
     stopSpeaking();
@@ -1749,6 +1863,10 @@ export function startSpeechRecognitionSession(params: {
     recognition.lang = pack.bcp47;
     recognition.interimResults = true;
     recognition.continuous = false;
+
+    if (params.onAudioLevel) {
+      levelMonitor = startMicAudioLevelMonitor(params.onAudioLevel);
+    }
 
     recognition.onresult = (event) => {
       let combined = '';
@@ -1767,20 +1885,28 @@ export function startSpeechRecognitionSession(params: {
 
     recognition.onerror = (ev) => {
       const code = ev?.error || '';
-      if (code === 'not-allowed' || code === 'service-not-allowed') {
-        params.onError(pack.micDenied);
+      if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+        levelMonitor?.stop();
+        levelMonitor = null;
+        params.onError(code === 'audio-capture' ? pack.micUnsupported : pack.micDenied);
       } else if (code !== 'aborted' && code !== 'no-speech') {
+        levelMonitor?.stop();
+        levelMonitor = null;
         params.onError(pack.micUnsupported);
       }
     };
 
     recognition.onend = () => {
+      levelMonitor?.stop();
+      levelMonitor = null;
       params.onEnd();
     };
 
     recognition.start();
     return {
       stop: () => {
+        levelMonitor?.stop();
+        levelMonitor = null;
         try {
           recognition.stop();
         } catch {
@@ -1789,6 +1915,8 @@ export function startSpeechRecognitionSession(params: {
       },
     };
   } catch {
+    levelMonitor?.stop();
+    levelMonitor = null;
     params.onError(pack.micUnsupported);
     return null;
   }
@@ -1803,7 +1931,7 @@ export interface MicHearingLabels {
 
 const MIC_LABELS: Record<StudioLangCode, MicHearingLabels> = {
   en: {
-    hearingYou: 'Hearing You',
+    hearingYou: 'Hearing',
     micMuted: 'Mic Muted',
     pausedSpeaking: 'Paused while AI speaks',
     livePlaceholder: 'Speak naturally — your words appear live and auto-send...',
@@ -1939,6 +2067,7 @@ export function startContinuousMicHearing(params: {
   onFinalSentence: (sentence: string) => void;
   onError: (message: string) => void;
   onActiveChange?: (active: boolean) => void;
+  onAudioLevel?: (level: number) => void;
 }): ContinuousMicHandle | null {
   const pack = getVoiceLocalePack(params.lang);
   if (!isSpeechRecognitionSupported()) {
@@ -1959,9 +2088,23 @@ export function startContinuousMicHearing(params: {
   let stopped = false;
   let paused = false;
   let recognition: MinimalSpeechRecognition | null = null;
+  let levelMonitor: MicAudioLevelMonitorHandle | null = null;
   let restartTimer: number | null = null;
   let finalizeTimer: number | null = null;
   let pendingFinalBuffer = '';
+  let consecutiveStartErrors = 0;
+
+  const stopLevelMonitor = () => {
+    if (levelMonitor) {
+      levelMonitor.stop();
+      levelMonitor = null;
+    }
+  };
+
+  const ensureLevelMonitor = () => {
+    if (!params.onAudioLevel || stopped || paused || levelMonitor) return;
+    levelMonitor = startMicAudioLevelMonitor(params.onAudioLevel);
+  };
 
   const clearTimers = () => {
     if (restartTimer !== null) {
@@ -2012,6 +2155,7 @@ export function startContinuousMicHearing(params: {
 
       inst.onresult = (event) => {
         if (stopped || paused) return;
+        consecutiveStartErrors = 0;
         let interim = '';
         let newlyFinal = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -2036,31 +2180,55 @@ export function startContinuousMicHearing(params: {
 
       inst.onerror = (ev) => {
         const code = ev?.error || '';
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
+        if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
           stopped = true;
           clearTimers();
           destroyInstance();
+          stopLevelMonitor();
           params.onActiveChange?.(false);
-          params.onError(pack.micDenied);
+          params.onError(code === 'audio-capture' ? pack.micUnsupported : pack.micDenied);
+        } else if (code !== 'no-speech' && code !== 'aborted') {
+          consecutiveStartErrors += 1;
         }
       };
 
       inst.onend = () => {
         recognition = null;
         if (!stopped && !paused) {
+          if (consecutiveStartErrors >= 5) {
+            stopped = true;
+            clearTimers();
+            stopLevelMonitor();
+            params.onActiveChange?.(false);
+            params.onError(pack.micUnsupported);
+            return;
+          }
           params.onActiveChange?.(true);
-          restartTimer = window.setTimeout(() => startInstance(), 160);
+          const delay = consecutiveStartErrors > 0 ? 450 : 160;
+          restartTimer = window.setTimeout(() => startInstance(), delay);
         } else {
+          stopLevelMonitor();
           params.onActiveChange?.(false);
         }
       };
 
       recognition = inst;
       inst.start();
+      ensureLevelMonitor();
       params.onActiveChange?.(true);
     } catch {
       recognition = null;
-      params.onActiveChange?.(false);
+      consecutiveStartErrors += 1;
+      if (consecutiveStartErrors >= 4) {
+        stopped = true;
+        stopLevelMonitor();
+        params.onActiveChange?.(false);
+        params.onError(pack.micUnsupported);
+      } else if (!stopped && !paused) {
+        restartTimer = window.setTimeout(() => startInstance(), 320);
+      } else {
+        params.onActiveChange?.(false);
+      }
     }
   };
 
@@ -2072,6 +2240,7 @@ export function startContinuousMicHearing(params: {
       pendingFinalBuffer = '';
       clearTimers();
       destroyInstance();
+      stopLevelMonitor();
       params.onInterim('');
       params.onActiveChange?.(false);
     },
@@ -2082,6 +2251,7 @@ export function startContinuousMicHearing(params: {
         pendingFinalBuffer = '';
         clearTimers();
         destroyInstance();
+        stopLevelMonitor();
         params.onInterim('');
         params.onActiveChange?.(false);
       } else {
