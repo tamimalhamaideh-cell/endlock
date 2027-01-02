@@ -42,7 +42,6 @@ import { StandaloneLiveAppHost } from '@/components/StandaloneLiveAppHost';
 import { STUDIO_LOCALE_META, type StudioLangCode } from '@/services/i18nEngine';
 import { StudioBadgesGrid } from '@/components/StudioBadgesModal';
 import { loadLocalAccount } from '@/services/studioAccountEngine';
-import { exchangeOpenRouterCodeFromUrl } from '@/services/openRouterAuth';
 import { FounderRadarPrivate } from '@/services/FounderRadarPrivate';
 import { OPFSDiskVault } from '@/services/hybridNeuralBrain';
 import { PrecompiledASTCache } from '@/services/appBuildSpeedSuite';
@@ -71,7 +70,6 @@ import {
   extractProjectMapJson,
   generateCode,
   generatePlan,
-  getByokProviderLabel,
   getSelectedModelTier,
   getStoredByokConfig,
   isComplexMultiFeaturePrompt,
@@ -1873,27 +1871,6 @@ export default function App() {
     return raw && raw.trim() ? raw.trim() : null;
   });
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('build');
-
-  // Exchange single-use OpenRouter PKCE ?code= once at root (StrictMode-safe via module guard)
-  useEffect(() => {
-    let active = true;
-    void exchangeOpenRouterCodeFromUrl()
-      .then((res) => {
-        if (!active || !res.connected) return;
-        setHasCompletedOnboarding(true);
-        try {
-          localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
-        } catch {
-          // ignore storage failure
-        }
-      })
-      .catch(() => {
-        // fallback handled inside openRouterAuth
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   // Dedicated Unstoppable Engine (6-stage AAA 3D Game Studio) state
   const [unstoppablePrompt, setUnstoppablePrompt] = useState<string>(UNSTOPPABLE_GENRE_PRESETS[0].prompt);
@@ -6246,13 +6223,7 @@ export default function App() {
           onDeletePublishedProject={deletePublishedProject}
           onQuickPublishSaved={publishProject}
           onOpenSettings={() => setShowSettings(true)}
-          byokProviderLabel={
-            byokConfig
-              ? getByokProviderLabel(byokConfig.provider)
-              : titanMode.unlimited
-              ? titanMode.label
-              : null
-          }
+          byokProviderLabel={titanMode.unlimited ? titanMode.label : null}
           buildCredits={buildCredits}
           onOpenRewardModal={handleOpenRewardModal}
           onOpenFeedback={() => {
@@ -8461,9 +8432,7 @@ export default function App() {
                           NexusHyperBrain · Active
                         </div>
                         <div className="truncate text-[10px] text-slate-500">
-                          {hasExternalByokKey && byokConfig
-                            ? `Local WebGPU + ${getByokProviderLabel(byokConfig.provider)} backup`
-                            : 'Zero-login · 3-Tier Local + Keyless AI'}
+                          Zero-login · Endlock Browser OS · $0 Free
                         </div>
                       </div>
                       <span className="shrink-0 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10.5px] font-semibold text-emerald-700">

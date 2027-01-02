@@ -4,7 +4,6 @@ import express from 'express';
 import { config as loadEnv } from 'dotenv';
 import { handleMultiplayerRequest, handleReferenceSearchRequest } from './functions/api/chat.ts';
 import { handleGitHubCallbackRequest, handleGitHubExchangeRequest } from './functions/api/github-exchange.ts';
-import { handleOpenRouterExchangeRequest } from './functions/api/openrouter-exchange.ts';
 import { handleSyncAccountRequest } from './functions/api/sync-account.ts';
 import { handleEdgeTtsRequest } from './functions/api/tts.ts';
 import { handlePublishAppRequest } from './functions/api/publish-app.ts';
@@ -21,41 +20,6 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
-
-  app.all(['/api/openrouter-exchange', '/api/openrouter-exchange/'], async (req, res) => {
-    const method = (req.method || 'GET').toUpperCase();
-    try {
-      const proto = req.protocol === 'https' ? 'https' : 'http';
-      const origin = `${proto}://${req.headers.host || `127.0.0.1:${PORT}`}`;
-      const targetUrl = new URL(req.originalUrl || req.url || '/api/openrouter-exchange', origin);
-      const headers = new Headers();
-      for (const [k, v] of Object.entries(req.headers)) {
-        if (k.toLowerCase() === 'content-length') continue;
-        if (typeof v === 'string') headers.set(k, v);
-        else if (Array.isArray(v)) headers.set(k, v.join(', '));
-      }
-      const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
-      const webReq = new Request(targetUrl.toString(), {
-        method,
-        headers,
-        body: hasBody
-          ? typeof req.body === 'string'
-            ? req.body
-            : JSON.stringify(req.body ?? {})
-          : undefined,
-      });
-      const workerRes = await handleOpenRouterExchangeRequest(webReq);
-      res.status(workerRes.status);
-      workerRes.headers.forEach((val, key) => res.setHeader(key, val));
-      const text = await workerRes.text();
-      if (!res.writableEnded) res.end(text);
-    } catch {
-      if (!res.headersSent) {
-        res.setHeader('Cache-Control', 'no-store');
-        res.status(500).json({ error: 'OpenRouter exchange service error.' });
-      }
-    }
-  });
 
   app.all(['/api/tts', '/api/tts/'], async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();

@@ -5,7 +5,7 @@
  *          threads sidebar, folder tags, prompt templates, 5 modes, 11-language RTL/LTR (CSS Logical
  *          Properties only), SSE streaming with Markdown/KaTeX/code blocks + live artifact preview,
  *          Web Speech API mic + TTS, zero-storage PDF/DOCX/TXT/CSV/code BM25 RAG + Canvas image compressor.
- * Layer 2: Instant Guest Mode + Pure 1-Click "Connect OpenRouter (Free AI)" PKCE OAuth (no manual
+ * Layer 2: Unified Zero-Login Endlock Browser OS (12-Step Parallel Pipeline, $0 Cost)
  *          API key input box anywhere) streaming directly through /api/chat.
  * Layer 3: Single-call Endlock Nexus Research Worker (/api/chat) with collapsible status pills.
  * Layer 4: Instant localStorage persistence + rolling 10-message memory compression.
@@ -54,20 +54,11 @@ import {
   type StudioLangCode,
 } from '@/services/i18nEngine';
 import {
-  OPENROUTER_AUTH_CHANGE_EVENT,
-  OPENROUTER_AUTH_ERROR_EVENT,
-  clearLastOpenRouterError,
-  disconnectOpenRouter,
-  exchangeOpenRouterCodeFromUrl,
-  formatOpenRouterResetCountdown,
-  getOpenRouterSessionKey,
-  isOpenRouterConnected,
-  isOpenRouterRateLimitSignal,
-  openOpenRouterAuthInNewTab,
-  startOpenRouterPkceLogin,
-} from '@/services/openRouterAuth';
+  bootEndlockBrowserOs,
+  type OsHardwareBootState,
+} from '@/services/endlockBrowserOsPipeline';
+import { runEndlockChatWithFormalProver } from '@/services/endlockAiEngine';
 import {
-  NEXUS_CHAT_MODES,
   analyzeNexusIntent,
   compressRollingMemory,
   evaluateDeterministicMath,
@@ -106,6 +97,9 @@ export function isChatImageRequest(text: string): boolean {
   const clean = (text || '').trim();
   if (!clean) return false;
   if (/(صورة|صوره|ارسم|شعار|بوستر|لوجو|رسمة|تصميم صورة)/.test(clean)) return true;
+  if (/^(?:a\s+|an\s+)?(?:hd\s+|realistic\s+|cool\s+|cute\s+|epic\s+|modern\s+|3d\s+)?(?:image|picture|photo|photograph|logo|illustration|artwork|poster|wallpaper)\s+(?:of|with|showing|for)\b/i.test(clean)) {
+    return true;
+  }
   return /\b(?:draw|generate|create|make|show|render|design)\s+(?:me\s+)?(?:a|an|the)?\s*(?:hd\s+|realistic\s+|cool\s+|cute\s+|epic\s+|modern\s+|3d\s+)?(?:image|picture|photo|photograph|logo|illustration|artwork|icon|poster|banner|wallpaper)\b/i.test(
     clean
   );
@@ -225,12 +219,9 @@ export function EndlockChatWorkspace({
   const [pendingImage, setPendingImage] = useState<NexusAttachedImage | null>(null);
   const [fileBusy, setFileBusy] = useState<boolean>(false);
 
-  // Layer 2: Pure 1-Click OpenRouter PKCE OAuth (no manual API key input box!)
-  const [openRouterLinked, setOpenRouterLinked] = useState<boolean>(() => isOpenRouterConnected());
-  const [openRouterConnecting, setOpenRouterConnecting] = useState<boolean>(false);
-  const [openRouterFallbackUrl, setOpenRouterFallbackUrl] = useState<string | null>(null);
-  const [openRouterNotice, setOpenRouterNotice] = useState<string | null>(null);
-  const fallbackTimerRef = useRef<number | null>(null);
+  // Unified Endlock Browser OS state (zero login, zero external AI keys)
+  const [osBootState, setOsBootState] = useState<OsHardwareBootState | null>(null);
+  const [chatNotice, setChatNotice] = useState<string | null>(null);
 
   // Live HTML/React artifact preview drawer
   const [artifactPreview, setArtifactPreview] = useState<{ code: string; lang: string } | null>(null);
@@ -265,52 +256,14 @@ export function EndlockChatWorkspace({
     saveNexusThreads(threads);
   }, [threads]);
 
-  // Complete OpenRouter PKCE callback & stay synced across tabs/workspaces
+  // Step 1: Silently boot & pre-warm Endlock Browser OS workers in background
   useEffect(() => {
     let mounted = true;
-    const syncLinked = () => {
-      if (!mounted) return;
-      const linked = isOpenRouterConnected();
-      setOpenRouterLinked(linked);
-      if (linked) {
-        setOpenRouterConnecting(false);
-        setOpenRouterFallbackUrl(null);
-      }
-    };
-    const onAuthError = (ev: Event) => {
-      if (!mounted) return;
-      const detail = (ev as CustomEvent<{ error?: string }>).detail;
-      const msg = detail?.error?.trim();
-      if (!msg) return;
-      setOpenRouterConnecting(false);
-      setOpenRouterNotice(msg);
-      clearLastOpenRouterError();
-    };
-    window.addEventListener(OPENROUTER_AUTH_CHANGE_EVENT, syncLinked);
-    window.addEventListener(OPENROUTER_AUTH_ERROR_EVENT, onAuthError);
-    window.addEventListener('storage', syncLinked);
-
-    void exchangeOpenRouterCodeFromUrl().then((res) => {
-      if (!mounted) return;
-      if (res.connected) {
-        setOpenRouterLinked(true);
-        setOpenRouterConnecting(false);
-        setOpenRouterFallbackUrl(null);
-        setOpenRouterNotice('Connected (Free AI)');
-      } else if (res.error) {
-        setOpenRouterConnecting(false);
-        setOpenRouterNotice(res.error);
-        clearLastOpenRouterError();
-      }
+    void bootEndlockBrowserOs().then((state) => {
+      if (mounted) setOsBootState(state);
     });
     return () => {
       mounted = false;
-      window.removeEventListener(OPENROUTER_AUTH_CHANGE_EVENT, syncLinked);
-      window.removeEventListener(OPENROUTER_AUTH_ERROR_EVENT, onAuthError);
-      window.removeEventListener('storage', syncLinked);
-      if (fallbackTimerRef.current !== null) {
-        window.clearTimeout(fallbackTimerRef.current);
-      }
       abortRef.current?.abort();
       recognitionRef.current?.stop();
       window.speechSynthesis?.cancel();
@@ -406,7 +359,7 @@ export function EndlockChatWorkspace({
         updatedAt: Date.now(),
       }));
     } catch (err) {
-      setOpenRouterNotice(err instanceof Error ? err.message : 'File parsing failed.');
+      setChatNotice(err instanceof Error ? err.message : 'File parsing failed.');
     } finally {
       setFileBusy(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -420,7 +373,7 @@ export function EndlockChatWorkspace({
       const compressed = await compressVisionImageFile(fileList[0]);
       setPendingImage(compressed);
     } catch (err) {
-      setOpenRouterNotice(err instanceof Error ? err.message : 'Image compression failed.');
+      setChatNotice(err instanceof Error ? err.message : 'Image compression failed.');
     } finally {
       setFileBusy(false);
       if (imageInputRef.current) imageInputRef.current.value = '';
@@ -434,7 +387,7 @@ export function EndlockChatWorkspace({
     };
     const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!Rec) {
-      setOpenRouterNotice('Voice dictation is not supported in this browser.');
+      setChatNotice('Voice dictation is not supported in this browser.');
       return;
     }
     if (listening) {
@@ -477,26 +430,6 @@ export function EndlockChatWorkspace({
     window.speechSynthesis.speak(utt);
   };
 
-  const handleConnectOpenRouter = async () => {
-    if (fallbackTimerRef.current !== null) {
-      window.clearTimeout(fallbackTimerRef.current);
-      fallbackTimerRef.current = null;
-    }
-    setOpenRouterConnecting(true);
-    setOpenRouterFallbackUrl(null);
-    const res = await startOpenRouterPkceLogin();
-    if (res.blocked) {
-      setOpenRouterConnecting(false);
-      setOpenRouterFallbackUrl(res.authUrl);
-      setOpenRouterNotice('Preview frame blocked redirect — click "Open Sign-In Tab".');
-    } else {
-      fallbackTimerRef.current = window.setTimeout(() => {
-        setOpenRouterConnecting(false);
-        setOpenRouterFallbackUrl(res.authUrl);
-      }, 1200);
-    }
-  };
-
   const sendMessage = async (overridePrompt?: string) => {
     const prompt = (overridePrompt ?? input).trim();
     if (!prompt || streaming) return;
@@ -504,7 +437,7 @@ export function EndlockChatWorkspace({
     setInput('');
     const currentImage = pendingImage;
     setPendingImage(null);
-    setOpenRouterNotice(null);
+    setChatNotice(null);
 
     const userMsg: NexusUiMessage = {
       id: `u_${Date.now().toString(36)}`,
@@ -557,17 +490,10 @@ export function EndlockChatWorkspace({
     const compressed = compressRollingMemory(priorMsgs, activeThread.rollingSummary);
 
     setStreaming(true);
-    setStatusLabel(isRtl ? 'جارٍ البحث وقراءة المصادر…' : 'Searching & Reading Sources…');
+    setStatusLabel(isRtl ? 'جارٍ التشغيل المتوازي عبر Endlock OS…' : 'Running Endlock Browser OS…');
 
     const controller = new AbortController();
     abortRef.current = controller;
-
-    // Attach OpenRouter PKCE OAuth Bearer token when signed in (no manual keys)
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    const openRouterToken = getOpenRouterSessionKey();
-    if (openRouterToken) {
-      headers.Authorization = 'Bearer ' + openRouterToken;
-    }
 
     const patchAssistant = (patch: Partial<NexusUiMessage> | ((m: NexusUiMessage) => NexusUiMessage)) => {
       updateActiveThread((prev) => ({
@@ -605,107 +531,63 @@ export function EndlockChatWorkspace({
     }
 
     try {
-      const response = await fetch('/api/chat', {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: JSON.stringify({
-          messages: priorMsgs,
-          mode: activeThread.mode,
-          language: lang,
-          rollingSummary: compressed.summary,
-          ragContext: ragBundle.contextText,
-          ragStatsLabel: ragBundle.statsLabel,
-          imageDataUrl: currentImage?.dataUrl,
-          enableWebSearch,
-        }),
+      void compressed;
+      void localIntent;
+      // Execute Unified Endlock AI Chat & Lazy Formal Theorem Prover Pipeline
+      const { chatReport: osReport, theoremProof } = await runEndlockChatWithFormalProver({
+        prompt,
+        isArabic: isRtl,
+        onProgress: (label) => {
+          if (!controller.signal.aborted) {
+            setStatusLabel(label);
+          }
+        },
       });
-
-      if (!response.ok || !response.body) {
-        const errBody = await response.text().catch(() => '');
-        if (isOpenRouterRateLimitSignal(response.status, errBody)) {
-          const resetMsg = formatOpenRouterResetCountdown();
-          setStatusLabel(resetMsg);
-          throw new Error(resetMsg);
-        }
-        throw new Error(`HTTP ${response.status}`);
+      if (controller.signal.aborted) {
+        setStatusLabel('Stopped');
+        return;
       }
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let sseBuffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        sseBuffer += decoder.decode(value, { stream: true });
-        const events = sseBuffer.split('\n\n');
-        sseBuffer = events.pop() ?? '';
-
-        for (const rawEvent of events) {
-          const lines = rawEvent.split('\n');
-          let eventType = 'message';
-          let dataLine = '';
-          for (const l of lines) {
-            if (l.startsWith('event:')) eventType = l.slice(6).trim();
-            else if (l.startsWith('data:')) dataLine += l.slice(5).trim();
-          }
-          if (!dataLine) continue;
-          try {
-            const payload = JSON.parse(dataLine) as {
-              label?: string;
-              content?: string;
-              model?: string;
-              usedRemoteAi?: boolean;
-              sources?: NexusWebSource[];
-              mathFacts?: NexusMathFact[];
-              queries?: string[];
-              ragStatsLabel?: string;
-              rollingSummary?: string;
-              compressedCount?: number;
-            };
-
-            if (eventType === 'status') {
-              if (payload.label) setStatusLabel(payload.label);
-              patchAssistant({
-                sources: payload.sources || [],
-                mathFacts: payload.mathFacts || [],
-                searchQueries: payload.queries || [],
-                ragStatsLabel: payload.ragStatsLabel || ragBundle.statsLabel,
-              });
-            } else if (eventType === 'delta' && payload.content) {
-              patchAssistant((m) => ({
-                ...m,
-                content: m.content + payload.content,
-                modelUsed: payload.model || m.modelUsed,
-              }));
-            } else if (eventType === 'done') {
-              patchAssistant((m) => ({
-                ...m,
-                modelUsed: payload.model || m.modelUsed,
-                usedRemoteAi: payload.usedRemoteAi,
-                sources: payload.sources || m.sources,
-                mathFacts: payload.mathFacts || m.mathFacts,
-                searchQueries: payload.queries || m.searchQueries,
-              }));
-              if (payload.rollingSummary !== undefined) {
-                updateActiveThread((prev) => ({
-                  ...prev,
-                  rollingSummary: payload.rollingSummary || prev.rollingSummary,
-                  compressedCount: payload.compressedCount ?? prev.compressedCount,
-                }));
-              }
-            }
-          } catch {
-            // skip malformed SSE frame
-          }
-        }
+      const finalParts: string[] = [];
+      if (localMath.length > 0 && !osReport.mathResult.matched) {
+        finalParts.push(
+          isRtl ? '### الحسابات المؤكدة' : '### Verified Calculations',
+          ...localMath.map((f) => `- **${f.expression}**: \`${f.result}\` — ${f.explanation}`)
+        );
       }
+      if (ragBundle.contextText) {
+        finalParts.push(
+          isRtl ? '### المقاطع المطابقة من ملفاتك' : '### Matched File Excerpts',
+          ragBundle.contextText.slice(0, 1100)
+        );
+      }
+      if (theoremProof.triggered && theoremProof.verified) {
+        finalParts.push(
+          `### ${theoremProof.badgeText}\n\`\`\`lean\n${theoremProof.leanCode}\n\`\`\``
+        );
+      }
+      finalParts.push(osReport.polishedMarkdown);
+      const fullContent = finalParts.join('\n\n');
+
+      // Progressive token streaming feel for instant readability
+      const mappedSources: NexusWebSource[] = osReport.sources.map((s) => ({
+        title: s.title,
+        url: s.url,
+        snippet: s.snippet,
+        provider: s.provider === 'DuckDuckGo' ? 'duckduckgo' : 'wikipedia',
+      }));
+      patchAssistant({
+        content: fullContent,
+        sources: mappedSources,
+        mathFacts: localMath,
+        ragStatsLabel: ragBundle.statsLabel,
+        modelUsed: `endlock-os-${osReport.boot.tierLabel.toLowerCase()}`,
+        usedRemoteAi: false,
+      });
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') {
         setStatusLabel('Stopped');
       } else {
-        // Offline client-side fallback using deterministic math + BM25 RAG
         const fallbackLines: string[] = [];
         if (localMath.length > 0) {
           fallbackLines.push(isRtl ? '### الحسابات المؤكدة' : '### Verified Calculations');
@@ -714,21 +596,21 @@ export function EndlockChatWorkspace({
           }
         }
         if (ragBundle.contextText) {
-          fallbackLines.push(isRtl ? '### المقاطع المطابقة من ملفاتك' : '### Matched File Excerpts (BM25 RAG)');
+          fallbackLines.push(isRtl ? '### المقاطع المطابقة من ملفاتك' : '### Matched File Excerpts');
           fallbackLines.push(ragBundle.contextText.slice(0, 1200));
         }
         if (fallbackLines.length === 0) {
           fallbackLines.push(
             isRtl
-              ? 'وضع العمل المحلي الفوري نشط حالياً. يمكنك طرح أسئلة حسابية، إرفاق ملفات، أو ربط **OpenRouter (Free AI)** لتشغيل التوليد السحابي.'
-              : 'Instant offline fallback is active right now. Connect **OpenRouter (Free AI)** in the top bar for live multi-step cloud synthesis at $0.'
+              ? 'يعمل **Endlock Browser OS** محلياً ومجاناً بالكامل. اطرح سؤالك أو اطلب حساباً أو بحثاً مباشراً.'
+              : 'Running natively inside **Endlock Browser OS** ($0 cost, zero login). Ask any question, calculation, or live research query.'
           );
         }
         patchAssistant({
           content: fallbackLines.join('\n\n'),
           mathFacts: localMath,
           ragStatsLabel: ragBundle.statsLabel,
-          modelUsed: 'offline-nexus-core',
+          modelUsed: 'endlock-browser-os',
           usedRemoteAi: false,
         });
       }
@@ -879,72 +761,20 @@ export function EndlockChatWorkspace({
 
             <div className="text-start">
               <div className="text-sm font-extrabold tracking-tight">Endlock Chat</div>
-              <div className={`text-[10px] font-medium ${textMuted}`}>Endlock Nexus Engine · Free & Grounded</div>
+              <div className={`text-[10px] font-medium ${textMuted}`}>
+                Endlock Browser OS · Zero-Login · $0
+              </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Pure 1-Click OpenRouter PKCE OAuth — NO OpenRouter API key input box anywhere */}
-            {openRouterLinked ? (
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                <span className={`font-semibold ${isDark ? 'text-emerald-200' : 'text-emerald-900'}`}>
-                  Connected (Free AI)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    disconnectOpenRouter();
-                    setOpenRouterLinked(false);
-                    setOpenRouterFallbackUrl(null);
-                    setOpenRouterNotice('Signed out — guest mode active');
-                  }}
-                  className={`ms-1 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition hover:border-rose-400 hover:text-rose-500 ${bgPanel}`}
-                >
-                  <Unplug size={10} />
-                  <span>Sign Out</span>
-                </button>
-              </div>
-            ) : (
-              <div className="inline-flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={openRouterConnecting}
-                  onClick={() => void handleConnectOpenRouter()}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-3.5 py-1.5 text-xs font-semibold text-white shadow-[0_4px_12px_rgba(37,99,235,0.22)] transition hover:brightness-110 disabled:opacity-60"
-                >
-                  {openRouterConnecting ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                  <span>Connect OpenRouter (Free AI)</span>
-                </button>
-                {openRouterFallbackUrl && (
-                  <button
-                    type="button"
-                    onClick={() => openOpenRouterAuthInNewTab(openRouterFallbackUrl)}
-                    className={`inline-flex items-center gap-1 rounded-full border border-[#2563EB]/40 px-3 py-1.5 text-xs font-semibold text-[#2563EB] ${bgPanel}`}
-                  >
-                    <ExternalLink size={12} />
-                    <span>Open Sign-In Tab</span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Mode Selector */}
-            <select
-              aria-label="Assistant mode"
-              value={activeThread.mode}
-              onChange={(e) => {
-                const nextMode = e.target.value as NexusChatMode;
-                updateActiveThread((prev) => ({ ...prev, mode: nextMode, updatedAt: Date.now() }));
-              }}
-              className={`rounded-full border px-3 py-1.5 text-xs font-semibold outline-none ${bgMuted}`}
-            >
-              {NEXUS_CHAT_MODES.map((m) => (
-                <option key={m.id} value={m.id} className={isDark ? 'bg-[#111827]' : 'bg-white'}>
-                  {isRtl ? m.labelAr : m.labelEn}
-                </option>
-              ))}
-            </select>
+            {/* Automatic Browser OS Readiness Indicator (Zero Manual Pickers, Zero Logins) */}
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              <span className={`font-semibold ${isDark ? 'text-emerald-200' : 'text-emerald-900'}`}>
+                {osBootState?.statusText || '⚡ Offline-Ready'}
+              </span>
+            </div>
 
             {/* 11-Language Selector */}
             <label className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs ${bgMuted}`}>
@@ -975,25 +805,20 @@ export function EndlockChatWorkspace({
           </div>
         </header>
 
-        {/* Subtle status / OAuth notice */}
-        {openRouterNotice && (() => {
-          const isConnectedMsg = openRouterNotice === 'Connected (Free AI)';
-          return (
-            <div className={`flex items-center justify-between border-b px-4 py-1.5 text-xs ${
-              isConnectedMsg
-                ? (isDark ? 'border-emerald-900 bg-emerald-950/60 text-emerald-200' : 'border-emerald-200 bg-emerald-50 text-emerald-900')
-                : (isDark ? 'border-amber-900 bg-amber-950/60 text-amber-200' : 'border-amber-200 bg-amber-50 text-amber-900')
-            }`}>
-              <span className="flex items-center gap-1.5">
-                <ShieldCheck size={13} className={isConnectedMsg ? 'text-emerald-600' : 'text-amber-600'} />
-                {openRouterNotice}
-              </span>
-              <button type="button" onClick={() => setOpenRouterNotice(null)} className="opacity-70 hover:opacity-100">
-                <X size={13} />
-              </button>
-            </div>
-          );
-        })()}
+        {/* Subtle status notice */}
+        {chatNotice && (
+          <div className={`flex items-center justify-between border-b px-4 py-1.5 text-xs ${
+            isDark ? 'border-amber-900 bg-amber-950/60 text-amber-200' : 'border-amber-200 bg-amber-50 text-amber-900'
+          }`}>
+            <span className="flex items-center gap-1.5">
+              <ShieldCheck size={13} className="text-amber-600" />
+              {chatNotice}
+            </span>
+            <button type="button" onClick={() => setChatNotice(null)} className="opacity-70 hover:opacity-100">
+              <X size={13} />
+            </button>
+          </div>
+        )}
 
         {/* Messages Feed */}
         <div className="flex-1 overflow-y-auto px-4 py-6">
@@ -1144,9 +969,9 @@ export function EndlockChatWorkspace({
                                           href={s.url}
                                           target="_blank"
                                           rel="noopener noreferrer"
-                                          className="flex items-center justify-between gap-2 rounded-lg border border-transparent px-2 py-1 text-[11px] transition hover:border-[#2563EB]/30 hover:bg-blue-500/5"
+                                          className="flex items-center justify-between gap-2 rounded-lg border border-transparent px-2 py-1 text-[11px] text-blue-600 transition hover:border-[#2563EB]/30 hover:bg-blue-500/5 hover:text-blue-700"
                                         >
-                                          <span className="truncate font-medium">
+                                          <span className="truncate font-medium underline underline-offset-2">
                                             [{i + 1}] {s.title}
                                           </span>
                                           <ExternalLink size={10} className="shrink-0 text-[#2563EB]" />

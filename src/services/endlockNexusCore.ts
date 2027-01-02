@@ -97,13 +97,6 @@ export const NEXUS_CHAT_MODES: NexusModeConfig[] = [
   },
 ];
 
-export const NEXUS_FREE_MODEL_CASCADE = [
-  'qwen/qwen3-coder:free',
-  'meta-llama/llama-3.3-70b-instruct:free',
-  'mistralai/mistral-small-3.1-24b-instruct:free',
-  'google/gemma-3-27b-it:free',
-  'openrouter/free',
-] as const;
 
 export function getNexusModeConfig(mode: NexusChatMode): NexusModeConfig {
   return NEXUS_CHAT_MODES.find((m) => m.id === mode) ?? NEXUS_CHAT_MODES[0];

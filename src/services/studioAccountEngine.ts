@@ -3,7 +3,7 @@
  * 5-Digit Cross-Device Account ID (10000–99999), Cloud/Local Sync & Rewarded Ad-Token Economy
  *
  * Zero frontend env vars (`process.env` / `import.meta.env` never referenced).
- * Zero secrets stored in synced snapshots (only boolean `openRouterConnected`, never API keys).
+ * Zero secrets stored in synced snapshots (zero external AI keys or tokens).
  * Uses `/api/sync-account` (Neon PostgreSQL / Cloudflare KV / bounded preview store)
  * with instant `localStorage` fallback so Laptop ↔ Phone and offline preview both stay snappy.
  */
@@ -115,7 +115,7 @@ export interface StudioAccountProfile {
   updatedAt: number;
   lang: StudioLangCode;
   tokens: number;
-  openRouterConnected: boolean;
+  localEngineReady: boolean;
   appCount: number;
   latestBuildName: string;
   lastSyncStorage: AccountSyncStorage;
@@ -162,7 +162,7 @@ export function loadLocalAccount(): StudioAccountProfile | null {
       updatedAt: Number(parsed.updatedAt) || Date.now(),
       lang: safeLang,
       tokens: Math.max(0, Math.min(9999, Math.round(Number(parsed.tokens ?? INITIAL_FREE_TOKENS)))),
-      openRouterConnected: Boolean(parsed.openRouterConnected),
+      localEngineReady: Boolean(parsed.localEngineReady),
       appCount: Math.max(0, Math.round(Number(parsed.appCount ?? 0))),
       latestBuildName: String(parsed.latestBuildName || ''),
       lastSyncStorage: (parsed.lastSyncStorage as AccountSyncStorage) || 'local',
@@ -265,7 +265,7 @@ export function getOrCreateAccountForEmail(email: string, lang: StudioLangCode):
     updatedAt: now,
     lang,
     tokens: INITIAL_FREE_TOKENS,
-    openRouterConnected: false,
+    localEngineReady: false,
     appCount: 0,
     latestBuildName: '',
     lastSyncStorage: 'local',
@@ -274,7 +274,7 @@ export function getOrCreateAccountForEmail(email: string, lang: StudioLangCode):
   return created;
 }
 
-export function getOrCreateAccountForOpenRouter(lang: StudioLangCode): StudioAccountProfile {
+export function getOrCreateAccountForEndlockOs(lang: StudioLangCode): StudioAccountProfile {
   const safeLang: StudioLangCode = LOCALE_LABELS[lang] ? lang : 'en';
   const existing = loadLocalAccount();
   setGuestModeActive(false);
@@ -282,7 +282,7 @@ export function getOrCreateAccountForOpenRouter(lang: StudioLangCode): StudioAcc
     const updated: StudioAccountProfile = {
       ...existing,
       lang: safeLang,
-      openRouterConnected: true,
+      localEngineReady: true,
       updatedAt: Date.now(),
     };
     saveLocalAccount(updated);
@@ -295,7 +295,7 @@ export function getOrCreateAccountForOpenRouter(lang: StudioLangCode): StudioAcc
     updatedAt: now,
     lang: safeLang,
     tokens: INITIAL_FREE_TOKENS,
-    openRouterConnected: true,
+    localEngineReady: true,
     appCount: 0,
     latestBuildName: '',
     lastSyncStorage: 'local',
@@ -349,7 +349,7 @@ export async function syncAccountToCloud(
         accountId: localProfile.accountId,
         lang: localProfile.lang,
         tokens: localProfile.tokens,
-        openRouterConnected: localProfile.openRouterConnected,
+        localEngineReady: localProfile.localEngineReady,
         appCount: localProfile.appCount,
         latestBuildName: localProfile.latestBuildName,
         snapshot: compactSnapshot,
@@ -414,7 +414,7 @@ export async function restoreAccountFromCloud(accountId: string): Promise<{
           updatedAt: number;
           lang: string;
           tokens: number;
-          openRouterConnected: boolean;
+          localEngineReady: boolean;
           appCount: number;
           latestBuildName: string;
           snapshot: Partial<SyncedStudioSnapshot>;
@@ -433,7 +433,7 @@ export async function restoreAccountFromCloud(accountId: string): Promise<{
           updatedAt: data.record.updatedAt || Date.now(),
           lang: (data.record.lang as StudioLangCode) || (snap.lang as StudioLangCode) || 'en',
           tokens: Math.max(0, Math.round(Number(data.record.tokens ?? INITIAL_FREE_TOKENS))),
-          openRouterConnected: Boolean(data.record.openRouterConnected),
+          localEngineReady: Boolean(data.record.localEngineReady),
           appCount: Math.max(savedApps.length, Number(data.record.appCount ?? 0)),
           latestBuildName: String(data.record.latestBuildName || savedApps[0]?.name || ''),
           lastSyncStorage: storage,
@@ -483,7 +483,7 @@ export async function restoreAccountFromCloud(accountId: string): Promise<{
     account: null,
     snapshot: null,
     storage: 'local',
-    error: `ID #${cleanId} was not found yet. Connect OpenRouter on your first device to create and sync your ID.`,
+    error: `ID #${cleanId} was not found yet. Enter your email on your first device to create and sync your ID.`,
   };
 }
 
@@ -496,7 +496,7 @@ export interface AccountLocaleLabels {
   welcomeStep2Subtitle: string;
   connectTabLabel: string;
   restoreTabLabel: string;
-  continueWithOpenRouter: string;
+  continueWithInstantOs: string;
   openSignInTab: string;
   requiredNote: string;
   enterIdPrompt: string;
@@ -530,10 +530,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Continue',
     backBtn: 'Back',
     welcomeStep2Title: 'Connect Your Account',
-    welcomeStep2Subtitle: 'Sign in with OpenRouter to unlock free cloud AI builds, or restore your existing 5-digit ID.',
+    welcomeStep2Subtitle: 'Sign in with Endlock OS to unlock free cloud AI builds, or restore your existing 5-digit ID.',
     connectTabLabel: 'New Account',
     restoreTabLabel: 'I Have an ID',
-    continueWithOpenRouter: 'Continue with OpenRouter (Free)',
+    continueWithInstantOs: 'Continue with Endlock OS (Free)',
     openSignInTab: 'Open Sign-In Tab',
     requiredNote: 'Required for new accounts. You will receive a unique 5-digit ID automatically for Laptop ↔ Phone sync.',
     enterIdPrompt: 'Enter your 5-digit Account ID (10000–99999)',
@@ -565,10 +565,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'متابعة',
     backBtn: 'رجوع',
     welcomeStep2Title: 'اربط حسابك للمتابعة',
-    welcomeStep2Subtitle: 'سجّل عبر OpenRouter مجاناً لبدء البناء بالذكاء الاصطناعي، أو استعد حسابك برقمك المكون من 5 أرقام.',
+    welcomeStep2Subtitle: 'سجّل عبر Endlock OS مجاناً لبدء البناء بالذكاء الاصطناعي، أو استعد حسابك برقمك المكون من 5 أرقام.',
     connectTabLabel: 'حساب جديد',
     restoreTabLabel: 'لديّ رقم حساب',
-    continueWithOpenRouter: 'المتابعة عبر OpenRouter (مجاني)',
+    continueWithInstantOs: 'المتابعة عبر Endlock OS (مجاني)',
     openSignInTab: 'فتح صفحة الدخول في تبويب جديد',
     requiredNote: 'مطلوب للحسابات الجديدة. ستحصل تلقائياً على رقم حساب من 5 أرقام لمزامنة اللابتوب والجوال.',
     enterIdPrompt: 'أدخل رقم حسابك المكون من 5 أرقام (10000–99999)',
@@ -600,10 +600,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Continuer',
     backBtn: 'Retour',
     welcomeStep2Title: 'Connectez votre compte',
-    welcomeStep2Subtitle: 'Connectez-vous avec OpenRouter ou restaurez votre ID à 5 chiffres.',
+    welcomeStep2Subtitle: 'Connectez-vous avec Endlock OS ou restaurez votre ID à 5 chiffres.',
     connectTabLabel: 'Nouveau compte',
     restoreTabLabel: 'J’ai un ID',
-    continueWithOpenRouter: 'Continuer avec OpenRouter (Gratuit)',
+    continueWithInstantOs: 'Continuer avec Endlock OS (Gratuit)',
     openSignInTab: 'Ouvrir dans un onglet',
     requiredNote: 'Requis pour les nouveaux comptes. Un ID à 5 chiffres est créé automatiquement pour la synchro Ordinateur ↔ Téléphone.',
     enterIdPrompt: 'Entrez votre ID à 5 chiffres (10000–99999)',
@@ -635,10 +635,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Continuar',
     backBtn: 'Atrás',
     welcomeStep2Title: 'Conecta tu cuenta',
-    welcomeStep2Subtitle: 'Inicia sesión con OpenRouter o restaura tu ID de 5 dígitos.',
+    welcomeStep2Subtitle: 'Inicia sesión con Endlock OS o restaura tu ID de 5 dígitos.',
     connectTabLabel: 'Cuenta nueva',
     restoreTabLabel: 'Tengo un ID',
-    continueWithOpenRouter: 'Continuar con OpenRouter (Gratis)',
+    continueWithInstantOs: 'Continuar con Endlock OS (Gratis)',
     openSignInTab: 'Abrir en nueva pestaña',
     requiredNote: 'Obligatorio para cuentas nuevas. Recibirás un ID de 5 dígitos automático para sincronizar PC y móvil.',
     enterIdPrompt: 'Ingresa tu ID de 5 dígitos (10000–99999)',
@@ -670,10 +670,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Weiter',
     backBtn: 'Zurück',
     welcomeStep2Title: 'Konto verbinden',
-    welcomeStep2Subtitle: 'Mit OpenRouter verbinden oder bestehende 5-stellige ID wiederherstellen.',
+    welcomeStep2Subtitle: 'Mit Endlock OS verbinden oder bestehende 5-stellige ID wiederherstellen.',
     connectTabLabel: 'Neues Konto',
     restoreTabLabel: 'Ich habe eine ID',
-    continueWithOpenRouter: 'Mit OpenRouter fortfahren (Gratis)',
+    continueWithInstantOs: 'Mit Endlock OS fortfahren (Gratis)',
     openSignInTab: 'In neuem Tab öffnen',
     requiredNote: 'Erforderlich für neue Konten. Du erhältst automatisch eine 5-stellige ID für Laptop ↔ Handy Sync.',
     enterIdPrompt: '5-stellige Konto-ID eingeben (10000–99999)',
@@ -705,10 +705,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Devam Et',
     backBtn: 'Geri',
     welcomeStep2Title: 'Hesabınızı Bağlayın',
-    welcomeStep2Subtitle: 'OpenRouter ile ücretsiz bağlanın veya mevcut 5 haneli ID’nizi yükleyin.',
+    welcomeStep2Subtitle: 'Endlock OS ile ücretsiz bağlanın veya mevcut 5 haneli ID’nizi yükleyin.',
     connectTabLabel: 'Yeni Hesap',
     restoreTabLabel: 'ID’m Var',
-    continueWithOpenRouter: 'OpenRouter ile Devam Et (Ücretsiz)',
+    continueWithInstantOs: 'Endlock OS ile Devam Et (Ücretsiz)',
     openSignInTab: 'Yeni Sekmede Aç',
     requiredNote: 'Yeni hesaplar için gereklidir. Bilgisayar ↔ Telefon senkronizasyonu için otomatik 5 haneli ID atanır.',
     enterIdPrompt: '5 haneli hesap ID’nizi girin (10000–99999)',
@@ -740,10 +740,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'جاری رکھیں',
     backBtn: 'واپس',
     welcomeStep2Title: 'اپنا اکاؤنٹ منسلک کریں',
-    welcomeStep2Subtitle: 'OpenRouter کے ساتھ مفت سائن ان کریں یا اپنی 5 ہندسوں والی ID بحال کریں۔',
+    welcomeStep2Subtitle: 'Endlock OS کے ساتھ مفت سائن ان کریں یا اپنی 5 ہندسوں والی ID بحال کریں۔',
     connectTabLabel: 'نیا اکاؤنٹ',
     restoreTabLabel: 'میرے پاس ID ہے',
-    continueWithOpenRouter: 'OpenRouter کے ساتھ جاری رکھیں (مفت)',
+    continueWithInstantOs: 'Endlock OS کے ساتھ جاری رکھیں (مفت)',
     openSignInTab: 'نئے ٹیب میں کھولیں',
     requiredNote: 'نئے اکاؤنٹس کے لیے ضروری ہے۔ لیپ ٹاپ ↔ فون سنک کے لیے خودکار 5 ہندسوں والی ID ملے گی۔',
     enterIdPrompt: 'اپنی 5 ہندسوں والی ID درج کریں (10000–99999)',
@@ -775,10 +775,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Продолжить',
     backBtn: 'Назад',
     welcomeStep2Title: 'Подключите аккаунт',
-    welcomeStep2Subtitle: 'Войдите через OpenRouter бесплатно или восстановите свой 5-значный ID.',
+    welcomeStep2Subtitle: 'Войдите через Endlock OS бесплатно или восстановите свой 5-значный ID.',
     connectTabLabel: 'Новый аккаунт',
     restoreTabLabel: 'У меня есть ID',
-    continueWithOpenRouter: 'Продолжить с OpenRouter (Бесплатно)',
+    continueWithInstantOs: 'Продолжить с Endlock OS (Бесплатно)',
     openSignInTab: 'Открыть в новой вкладке',
     requiredNote: 'Нужно для новых аккаунтов. Вы автоматически получите 5-значный ID для синхронизации ПК ↔ Телефон.',
     enterIdPrompt: 'Введите 5-значный ID (10000–99999)',
@@ -810,10 +810,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: '继续',
     backBtn: '返回',
     welcomeStep2Title: '连接您的账户',
-    welcomeStep2Subtitle: '通过 OpenRouter 免费登录，或输入已有的 5 位数字 ID 恢复工作区。',
+    welcomeStep2Subtitle: '通过 Endlock OS 免费登录，或输入已有的 5 位数字 ID 恢复工作区。',
     connectTabLabel: '新账户',
     restoreTabLabel: '我已有 ID',
-    continueWithOpenRouter: '使用 OpenRouter 继续（免费）',
+    continueWithInstantOs: '使用 Endlock OS 继续（免费）',
     openSignInTab: '在新标签页打开登录',
     requiredNote: '新账户必需步骤。系统会自动分配一个 5 位数字 ID 用于电脑 ↔ 手机同步。',
     enterIdPrompt: '输入您的 5 位数字 ID (10000–99999)',
@@ -845,10 +845,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: '次へ',
     backBtn: '戻る',
     welcomeStep2Title: 'アカウントを接続',
-    welcomeStep2Subtitle: 'OpenRouter で無料接続するか、既存の5桁 ID を入力して復元してください。',
+    welcomeStep2Subtitle: 'Endlock OS で無料接続するか、既存の5桁 ID を入力して復元してください。',
     connectTabLabel: '新規アカウント',
     restoreTabLabel: 'ID をお持ちの方',
-    continueWithOpenRouter: 'OpenRouter で続行（無料）',
+    continueWithInstantOs: 'Endlock OS で続行（無料）',
     openSignInTab: '新しいタブで開く',
     requiredNote: '新規アカウントに必要です。PC ↔ スマホ同期用の5桁 ID が自動で発行されます。',
     enterIdPrompt: '5桁のアカウント ID を入力 (10000–99999)',
@@ -880,10 +880,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'आगे बढ़ें',
     backBtn: 'पीछे',
     welcomeStep2Title: 'अपना खाता जोड़ें',
-    welcomeStep2Subtitle: 'OpenRouter से मुफ्त लॉग इन करें या अपनी मौजूदा 5-अंकों की ID से प्रोजेक्ट्स लोड करें।',
+    welcomeStep2Subtitle: 'Endlock OS से मुफ्त लॉग इन करें या अपनी मौजूदा 5-अंकों की ID से प्रोजेक्ट्स लोड करें।',
     connectTabLabel: 'नया खाता',
     restoreTabLabel: 'मेरे पास ID है',
-    continueWithOpenRouter: 'OpenRouter के साथ जारी रखें (मुफ्त)',
+    continueWithInstantOs: 'Endlock OS के साथ जारी रखें (मुफ्त)',
     openSignInTab: 'नए टैब में खोलें',
     requiredNote: 'नए खातों के लिए आवश्यक। लैपटॉप ↔ फ़ोन सिंक के लिए आपको तुरंत 5-अंकों की ID मिलेगी।',
     enterIdPrompt: 'अपनी 5-अंकों की ID दर्ज करें (10000–99999)',
@@ -915,10 +915,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: '계속',
     backBtn: '뒤로',
     welcomeStep2Title: '계정 연결 (선택 사항)',
-    welcomeStep2Subtitle: '이메일 또는 OpenRouter를 연결해 5자리 동기화 ID를 받거나, 게스트 모드로 바로 시작하세요.',
+    welcomeStep2Subtitle: '이메일 또는 Endlock OS를 연결해 5자리 동기화 ID를 받거나, 게스트 모드로 바로 시작하세요.',
     connectTabLabel: '새 계정',
     restoreTabLabel: 'ID가 있습니다',
-    continueWithOpenRouter: 'OpenRouter로 계속 (무료)',
+    continueWithInstantOs: 'Endlock OS로 계속 (무료)',
     openSignInTab: '새 탭에서 로그인 열기',
     requiredNote: '연결 시 노트북 ↔ 휴대폰 동기화용 고유 5자리 ID가 자동 발급됩니다.',
     enterIdPrompt: '5자리 계정 ID 입력 (10000–99999)',
@@ -950,10 +950,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Jatka',
     backBtn: 'Takaisin',
     welcomeStep2Title: 'Yhdistä tili (valinnainen)',
-    welcomeStep2Subtitle: 'Yhdistä sähköposti tai OpenRouter saadaksesi 5-numeroisen synkronointi-ID:n tai jatka vieraana.',
+    welcomeStep2Subtitle: 'Yhdistä sähköposti tai Endlock OS saadaksesi 5-numeroisen synkronointi-ID:n tai jatka vieraana.',
     connectTabLabel: 'Uusi tili',
     restoreTabLabel: 'Minulla on ID',
-    continueWithOpenRouter: 'Jatka OpenRouterilla (Ilmainen)',
+    continueWithInstantOs: 'Jatka Endlock OSilla (Ilmainen)',
     openSignInTab: 'Avaa kirjautuminen välilehdessä',
     requiredNote: 'Yhdistäminen luo automaattisesti 5-numeroisen ID:n laitteiden väliseen synkronointiin.',
     enterIdPrompt: 'Anna 5-numeroinen tilin ID (10000–99999)',
@@ -985,10 +985,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Dalej',
     backBtn: 'Wstecz',
     welcomeStep2Title: 'Połącz konto (opcjonalnie)',
-    welcomeStep2Subtitle: 'Połącz e-mail lub OpenRouter, aby otrzymać 5-cyfrowe ID synchronizacji, lub wejdź jako gość.',
+    welcomeStep2Subtitle: 'Połącz e-mail lub Endlock OS, aby otrzymać 5-cyfrowe ID synchronizacji, lub wejdź jako gość.',
     connectTabLabel: 'Nowe konto',
     restoreTabLabel: 'Mam ID',
-    continueWithOpenRouter: 'Kontynuuj z OpenRouter (Darmowe)',
+    continueWithInstantOs: 'Kontynuuj z Endlock OS (Darmowe)',
     openSignInTab: 'Otwórz logowanie w karcie',
     requiredNote: 'Połączenie automatycznie tworzy 5-cyfrowe ID do synchronizacji Laptop ↔ Telefon.',
     enterIdPrompt: 'Wpisz 5-cyfrowe ID konta (10000–99999)',
@@ -1020,10 +1020,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Lanjutkan',
     backBtn: 'Kembali',
     welcomeStep2Title: 'Hubungkan Akun (Opsional)',
-    welcomeStep2Subtitle: 'Hubungkan email atau OpenRouter untuk ID Sinkronisasi 5 digit, atau lanjut sebagai Tamu.',
+    welcomeStep2Subtitle: 'Hubungkan email atau Endlock OS untuk ID Sinkronisasi 5 digit, atau lanjut sebagai Tamu.',
     connectTabLabel: 'Akun Baru',
     restoreTabLabel: 'Saya Punya ID',
-    continueWithOpenRouter: 'Lanjutkan dengan OpenRouter (Gratis)',
+    continueWithInstantOs: 'Lanjutkan dengan Endlock OS (Gratis)',
     openSignInTab: 'Buka Login di Tab Baru',
     requiredNote: 'Menghubungkan akun otomatis memberi ID 5 digit unik untuk sinkronisasi Laptop ↔ Ponsel.',
     enterIdPrompt: 'Masukkan ID 5 digit Anda (10000–99999)',
@@ -1055,10 +1055,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'এগিয়ে যান',
     backBtn: 'পিছনে',
     welcomeStep2Title: 'অ্যাকাউন্ট যুক্ত করুন (ঐচ্ছিক)',
-    welcomeStep2Subtitle: '৫-সংখ্যার সিঙ্ক ID পেতে ইমেইল বা OpenRouter যুক্ত করুন, অথবা গেস্ট মোডে শুরু করুন।',
+    welcomeStep2Subtitle: '৫-সংখ্যার সিঙ্ক ID পেতে ইমেইল বা Endlock OS যুক্ত করুন, অথবা গেস্ট মোডে শুরু করুন।',
     connectTabLabel: 'নতুন অ্যাকাউন্ট',
     restoreTabLabel: 'আমার ID আছে',
-    continueWithOpenRouter: 'OpenRouter দিয়ে চালিয়ে যান (ফ্রি)',
+    continueWithInstantOs: 'Endlock OS দিয়ে চালিয়ে যান (ফ্রি)',
     openSignInTab: 'নতুন ট্যাবে লগইন খুলুন',
     requiredNote: 'যুক্ত করলে ল্যাপটপ ↔ ফোন সিঙ্কের জন্য স্বয়ংক্রিয় ৫-সংখ্যার ID পাবেন।',
     enterIdPrompt: 'আপনার ৫-সংখ্যার ID দিন (10000–99999)',
@@ -1090,10 +1090,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Doorgaan',
     backBtn: 'Terug',
     welcomeStep2Title: 'Account koppelen (optioneel)',
-    welcomeStep2Subtitle: 'Koppel e-mail of OpenRouter voor een 5-cijferig sync-ID of ga direct verder als gast.',
+    welcomeStep2Subtitle: 'Koppel e-mail of Endlock OS voor een 5-cijferig sync-ID of ga direct verder als gast.',
     connectTabLabel: 'Nieuw account',
     restoreTabLabel: 'Ik heb een ID',
-    continueWithOpenRouter: 'Doorgaan met OpenRouter (Gratis)',
+    continueWithInstantOs: 'Doorgaan met Endlock OS (Gratis)',
     openSignInTab: 'Open inlogscherm in tab',
     requiredNote: 'Koppelen maakt automatisch een 5-cijferig ID aan voor Laptop ↔ Telefoon sync.',
     enterIdPrompt: 'Voer je 5-cijferige ID in (10000–99999)',
@@ -1125,10 +1125,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'გაგრძელება',
     backBtn: 'უკან',
     welcomeStep2Title: 'ანგარიშის დაკავშირება (არასავალდებულო)',
-    welcomeStep2Subtitle: 'დააკავშირე ელფოსტა ან OpenRouter 5-ნიშნა სინქის ID-სთვის ან გააგრძელე სტუმრად.',
+    welcomeStep2Subtitle: 'დააკავშირე ელფოსტა ან Endlock OS 5-ნიშნა სინქის ID-სთვის ან გააგრძელე სტუმრად.',
     connectTabLabel: 'ახალი ანგარიში',
     restoreTabLabel: 'მაქვს ID',
-    continueWithOpenRouter: 'OpenRouter-ით გაგრძელება (უფასო)',
+    continueWithInstantOs: 'Endlock OS-ით გაგრძელება (უფასო)',
     openSignInTab: 'შესვლის გახსნა ახალ ჩანართში',
     requiredNote: 'დაკავშირებით ავტომატურად მიიღებ 5-ნიშნა ID-ს კომპიუტერი ↔ ტელეფონი სინქისთვის.',
     enterIdPrompt: 'შეიყვანე 5-ნიშნა ID (10000–99999)',
@@ -1160,10 +1160,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Pokračovat',
     backBtn: 'Zpět',
     welcomeStep2Title: 'Připojit účet (volitelné)',
-    welcomeStep2Subtitle: 'Připoj e-mail nebo OpenRouter pro 5místné sync ID, nebo pokračuj jako host.',
+    welcomeStep2Subtitle: 'Připoj e-mail nebo Endlock OS pro 5místné sync ID, nebo pokračuj jako host.',
     connectTabLabel: 'Nový účet',
     restoreTabLabel: 'Mám ID',
-    continueWithOpenRouter: 'Pokračovat přes OpenRouter (Zdarma)',
+    continueWithInstantOs: 'Pokračovat přes Endlock OS (Zdarma)',
     openSignInTab: 'Otevřít přihlášení v kartě',
     requiredNote: 'Připojením získáš automaticky 5místné ID pro synchronizaci Notebook ↔ Telefon.',
     enterIdPrompt: 'Zadej své 5místné ID (10000–99999)',
@@ -1195,10 +1195,10 @@ const LOCALE_LABELS: Record<StudioLangCode, AccountLocaleLabels> = {
     continueBtn: 'Nastavi',
     backBtn: 'Natrag',
     welcomeStep2Title: 'Poveži račun (opcionalno)',
-    welcomeStep2Subtitle: 'Poveži e-poštu ili OpenRouter za 5-znamenkasti Sync ID ili nastavi kao gost.',
+    welcomeStep2Subtitle: 'Poveži e-poštu ili Endlock OS za 5-znamenkasti Sync ID ili nastavi kao gost.',
     connectTabLabel: 'Novi račun',
     restoreTabLabel: 'Imam ID',
-    continueWithOpenRouter: 'Nastavi uz OpenRouter (Besplatno)',
+    continueWithInstantOs: 'Nastavi uz Endlock OS (Besplatno)',
     openSignInTab: 'Otvori prijavu u novoj kartici',
     requiredNote: 'Povezivanjem automatski dobivaš 5-znamenkasti ID za sinkronizaciju Laptop ↔ Mobitel.',
     enterIdPrompt: 'Unesi svoj 5-znamenkasti ID (10000–99999)',

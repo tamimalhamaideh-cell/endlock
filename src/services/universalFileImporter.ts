@@ -14,6 +14,8 @@ import {
   type StoredBinaryAsset,
 } from './indexedDbVfs';
 import { unlockStudioBadge } from './studioBadgesEngine';
+import { OPFSDiskVault } from './hybridNeuralBrain';
+import { getMlWeightsOpfsFilename } from './mediaAndAiLab';
 
 export interface UniversalInputEntry {
   file: File;
@@ -689,6 +691,26 @@ export async function exportCleanProjectZip(
     });
     addedPaths.add(cleanAssetPath);
     assetCount += 1;
+  }
+
+  // Include trained Micro-Neural Net weights stored in OPFS if not already in VFS
+  const weightsPath = 'assets/trained-model-weights.json';
+  if (!addedPaths.has(weightsPath)) {
+    try {
+      const weightsData = await OPFSDiskVault.readJson<Record<string, unknown>>(
+        getMlWeightsOpfsFilename(projectId)
+      );
+      if (weightsData) {
+        zip.file(weightsPath, JSON.stringify(weightsData, null, 2), {
+          compression: 'DEFLATE',
+          compressionOptions: { level: 6 },
+        });
+        addedPaths.add(weightsPath);
+        assetCount += 1;
+      }
+    } catch {
+      // ignore if no weights trained for this project
+    }
   }
 
   const blob = await zip.generateAsync({

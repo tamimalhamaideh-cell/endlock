@@ -90,23 +90,35 @@ import {
   type VisualElementOverride,
 } from '@/services/appArchitectBrain';
 import {
-  OPENROUTER_AUTH_CHANGE_EVENT,
-  OPENROUTER_AUTH_ERROR_EVENT,
-  OPENROUTER_QUOTA_EXHAUSTED_EVENT,
-  OPENROUTER_FREE_MODELS,
-  clearLastOpenRouterError,
-  disconnectOpenRouter,
-  enhanceDeltaWithOpenRouterFree,
-  exchangeOpenRouterCodeFromUrl,
-  generateSurgicalPatchWithOpenRouterFree,
-  getSelectedFreeModel,
-  isOpenRouterConnected,
-  openOpenRouterAuthInNewTab,
-  setSelectedFreeModel,
-  startOpenRouterPkceLogin,
-  streamXmlArtifactWithOpenRouterFree,
-  type OpenRouterFreeModelId,
-} from '@/services/openRouterAuth';
+  bootEndlockBrowserOs,
+  type OsHardwareBootState,
+} from '@/services/endlockBrowserOsPipeline';
+import {
+  generateVisualWireframeClarifier,
+  isPromptVagueOrAmbiguous,
+  lockWireframeSpecification,
+  runEndlockAiEngine,
+  type VisualWireframeClarifierState,
+  type WireframeDirectionCard,
+} from '@/services/endlockAiEngine';
+import {
+  buildVirtualBackendInterceptor,
+  runElevenEngineQaPipeline,
+} from '@/services/elevenEngineQaPipeline';
+import {
+  runFiveEnterpriseReliabilityEngines,
+  type EnterpriseReliabilityReport,
+} from '@/services/fiveEnterpriseReliabilityEngines';
+import {
+  buildAutoPatchFromCrashSnapshot,
+  clearCrashSnapshot,
+  decodeCrashSnapshotFromUrl,
+  injectSelfDiagnosticMicroKernelIntoHtml,
+  loadLatestCrashSnapshot,
+  runDspyAutoOptimizer,
+  runThreeSelfEvolvingEngines,
+  type CrashStateSnapshot,
+} from '@/services/threeSelfEvolvingEngines';
 import {
   buildStudioVfsFiles,
   compileVfsToSrcDoc,
@@ -140,6 +152,7 @@ import {
 import { FounderLabModal } from './FounderLabModal';
 import { StoreBoostersModal } from './StoreBoostersModal';
 import { GuidedTourModal } from './GuidedTourModal';
+import { ApiPlaygroundModal } from './ApiPlaygroundModal';
 import {
   extractDroppedEntries,
   importUniversalFiles,
@@ -249,7 +262,6 @@ import {
   calculatePromptTokenCost,
   getAccountLocaleLabels,
   getOrCreateAccountForEmail,
-  getOrCreateAccountForOpenRouter,
   isGuestModeActive,
   loadLocalAccount,
   restoreAccountFromCloud,
@@ -411,7 +423,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   onOpenCloudTab,
 }) => {
   const [lang, setLang] = useState<StudioLangCode>('en');
-  const [themeId, setThemeId] = useState<ExecutiveThemeId>('royal_emerald_gold');
+  const [themeId, setThemeId] = useState<ExecutiveThemeId>('clinical_slate_cobalt');
   const [viewMode, setViewMode] = useState<StudioViewMode>('customer');
   const [viewport, setViewport] = useState<ViewportSize>(() => {
     const pref = getStudioPreferences().defaultViewport;
@@ -444,12 +456,8 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   );
   const [mobilePane, setMobilePane] = useState<MobileDockPane>('chat');
 
-  // OpenRouter 1-Click PKCE (:free) state — zero API key input boxes
-  const [openRouterLinked, setOpenRouterLinked] = useState<boolean>(() => isOpenRouterConnected());
-  const [openRouterConnecting, setOpenRouterConnecting] = useState<boolean>(false);
-  const [openRouterFallbackUrl, setOpenRouterFallbackUrl] = useState<string | null>(null);
-  const openRouterFallbackTimerRef = useRef<number | null>(null);
-  const [freeModelId, setFreeModelId] = useState<OpenRouterFreeModelId>(() => getSelectedFreeModel());
+  // Unified Endlock Browser OS state (zero logins, zero external keys, zero manual pickers)
+  const [osBootState, setOsBootState] = useState<OsHardwareBootState | null>(null);
   const [aiBusy, setAiBusy] = useState<boolean>(false);
   const aiBusyRef = useRef<boolean>(false);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
@@ -520,6 +528,17 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const [showFounderLab, setShowFounderLab] = useState<boolean>(false);
   const [showStoreBoosters, setShowStoreBoosters] = useState<boolean>(false);
   const [showGuidedTour, setShowGuidedTour] = useState<boolean>(false);
+  const [showApiPlayground, setShowApiPlayground] = useState<boolean>(false);
+  const [enterpriseReport, setEnterpriseReport] = useState<EnterpriseReliabilityReport | null>(null);
+  const [wireframeClarifier, setWireframeClarifier] = useState<VisualWireframeClarifierState | null>(null);
+  const [wireframeChoices, setWireframeChoices] = useState<Record<string, string>>({
+    access: 'single_owner',
+    sync: 'local_sql',
+  });
+  const [crashSnapshot, setCrashSnapshot] = useState<CrashStateSnapshot | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return decodeCrashSnapshotFromUrl();
+  });
   const [boosterTick, setBoosterTick] = useState<number>(0);
   const [undoStackDepth, setUndoStackDepth] = useState<number>(0);
   const [showCloudHub, setShowCloudHub] = useState<boolean>(() => {
@@ -565,16 +584,10 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const [guestMode, setGuestMode] = useState<boolean>(
     () => !loadLocalAccount()?.accountId && isGuestModeActive()
   );
-  const [showOnboardingGate, setShowOnboardingGate] = useState<boolean>(() => {
-    if (typeof window !== 'undefined' && window.location.hash.startsWith('#endlock-app=')) {
-      return false;
-    }
-    return !isOpenRouterConnected() && !loadLocalAccount()?.accountId && !isGuestModeActive();
-  });
+  const [showOnboardingGate, setShowOnboardingGate] = useState<boolean>(false);
   const [onboardingInitialStep, setOnboardingInitialStep] = useState<1 | 2>(1);
   const [onboardingInitialTab, setOnboardingInitialTab] = useState<'connect' | 'restore'>('connect');
   const [onboardingOptional, setOnboardingOptional] = useState<boolean>(false);
-  const [accountOpenRouterError, setAccountOpenRouterError] = useState<string | null>(null);
   const [showIdPopover, setShowIdPopover] = useState<boolean>(false);
   const [showAdModal, setShowAdModal] = useState<boolean>(false);
   const [adModalPurpose, setAdModalPurpose] = useState<'tokens' | 'collab-gate'>('tokens');
@@ -620,7 +633,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       synthesizeAppGraph({
         prompt: 'Aurora Specialty Roastery & QR Table Menu',
         lang: 'en',
-        themeId: 'royal_emerald_gold',
+        themeId: 'clinical_slate_cobalt',
         viewMode: 'customer',
         goldenBlueprintId: 'specialty_cafe_qr',
       }),
@@ -632,7 +645,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       buildStudioVfsFiles({
         prompt: initialGraph.prompt,
         lang: 'en',
-        themeId: 'royal_emerald_gold',
+        themeId: 'clinical_slate_cobalt',
         viewMode: 'customer',
         graph: initialGraph,
       }),
@@ -645,7 +658,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const [vfs, setVfs] = useState<StudioVfsMap>(initialVfs);
   const vfsRef = useRef<StudioVfsMap>(initialVfs);
   const lastGoodVfsRef = useRef<StudioVfsMap>(initialVfs);
-  const themeIdRef = useRef<ExecutiveThemeId>('royal_emerald_gold');
+  const themeIdRef = useRef<ExecutiveThemeId>('clinical_slate_cobalt');
   const autoHealStateRef = useRef<{ attempts: number; lastErrorKey: string; healing: boolean }>({
     attempts: 0,
     lastErrorKey: '',
@@ -664,7 +677,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     {
       prompt: initialGraph.prompt,
       lang: 'en',
-      themeId: 'royal_emerald_gold',
+      themeId: 'clinical_slate_cobalt',
       viewMode: 'customer',
       graph: initialGraph,
       vfs: initialVfs,
@@ -843,12 +856,25 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
   const compileResult = useMemo(() => {
     const base = compileVfsToSrcDoc(vfs, lang, themeId, assetUrlMap);
     if (!base.srcDoc) return base;
+    let nextHtml = base.srcDoc;
+    // Step 6: Inject Virtual Backend & API Simulator fetch() interceptor cleanly into preview sandbox
+    const virtualApi = buildVirtualBackendInterceptor(activeProjectKey);
+    const vApiTag = `<script data-endlock-virtual-api="1">${virtualApi.inlineInterceptorScript}</script>`;
+    if (nextHtml.includes('</head>')) {
+      nextHtml = nextHtml.replace('</head>', `${vApiTag}</head>`);
+    } else if (nextHtml.includes('</body>')) {
+      nextHtml = nextHtml.replace('</body>', `${vApiTag}</body>`);
+    }
+    // Step 3 (Self-Evolving Guard): Embed tiny zero-cost Self-Diagnostic Micro-Kernel
+    nextHtml = injectSelfDiagnosticMicroKernelIntoHtml(nextHtml, activeProjectKey);
     const boosters = loadStoreBoostersConfig(activeProjectKey);
-    if (countEnabledBoosters(boosters) === 0) return base;
+    if (countEnabledBoosters(boosters) === 0) {
+      return { ...base, srcDoc: nextHtml };
+    }
     const brandTitle = (isArUi ? graph.brandAr : graph.brandEn) || graph.brandEn || 'Endlock App';
     return {
       ...base,
-      srcDoc: injectStoreBoostersIntoHtml(base.srcDoc, boosters, {
+      srcDoc: injectStoreBoostersIntoHtml(nextHtml, boosters, {
         brandTitle,
         currencySymbol: graph.currency === 'EUR' ? '€' : graph.currency === 'GBP' ? '£' : '$',
       }),
@@ -859,6 +885,10 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     void getProjectUndoStackCount(activeProjectKey).then((count) => {
       setUndoStackDepth(count);
     });
+    const storedCrash = loadLatestCrashSnapshot(activeProjectKey);
+    if (storedCrash) {
+      setCrashSnapshot((prev) => prev || storedCrash);
+    }
   }, [activeProjectKey]);
 
   useEffect(() => {
@@ -1024,7 +1054,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           source: 'random',
           lang: langRef.current,
           ideaCategory: template.category,
-          isOpenRouterConnected: isOpenRouterConnected(),
         });
         const defaultMode = getStudioPreferences().defaultControlMode;
         if (defaultMode === 'full-privilege') {
@@ -1056,7 +1085,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           prompt: rawPrompt,
           source: 'user',
           lang: langRef.current,
-          isOpenRouterConnected: isOpenRouterConnected(),
         });
         setActivePlanTogetherCard(null);
         setHandoffChecklist([]);
@@ -1078,7 +1106,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           userText: rawPrompt,
           mode: 'full',
           targetLang: langRef.current,
-          allowOpenRouter: true,
         });
       }
     }, 120);
@@ -1373,7 +1400,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       userText: string;
       mode: 'full' | 'followup';
       goldenId?: string;
-      allowOpenRouter?: boolean;
       fromRemote?: boolean;
       senderLabel?: string;
       directGraph?: AppBlueprintGraph;
@@ -1388,7 +1414,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       userText: string;
       mode: 'full' | 'followup';
       goldenId?: string;
-      allowOpenRouter?: boolean;
       fromRemote?: boolean;
       senderId?: string;
       senderLabel?: string;
@@ -1479,7 +1504,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       userText: string;
       mode: 'full' | 'followup';
       goldenId?: string;
-      allowOpenRouter?: boolean;
       fromRemote?: boolean;
       senderLabel?: string;
       directGraph?: AppBlueprintGraph;
@@ -1560,156 +1584,78 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           });
           summaryTag = localIsAr ? nextGraph.brandAr : nextGraph.brandEn;
         } else {
-          let remoteDelta = null;
-          const existingFilesCount = Object.keys(vfsRef.current).length;
-
-          // Live XML Artifact Streaming (<endlockArtifact> / <endlockAction>) with token-by-token file opening & instant npm install
-          if (params.allowOpenRouter && openRouterLinked) {
-            let streamCommittedVfs: StudioVfsMap = { ...vfsRef.current };
-            const streamBaseVfs: StudioVfsMap = { ...vfsRef.current };
-            let streamChangedAny = false;
-            const streamInstalledPkgs: string[] = [];
-            let lastChunkFlushMs = 0;
-            const planEntryId = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-            let planEntryCreated = false;
-            let lastPlanFlushMs = 0;
-
-            const xmlRes = await streamXmlArtifactWithOpenRouterFree({
-              prompt: cleanText,
-              mode: params.mode === 'followup' && existingFilesCount > 0 ? 'followup' : 'full',
-              existingFiles: streamBaseVfs,
-              currentGraph: graphRef.current,
-              preferredModel: freeModelId,
-              callbacks: {
-                onArtifactStart: (meta) => {
-                  setAiNoticeTone('info');
-                  setAiNotice(`Streaming artifact: ${meta.title}`);
-                },
-                onPlanOpen: () => {
-                  if (planEntryCreated) return;
-                  planEntryCreated = true;
-                  setFeed((prev) => [
-                    ...prev,
-                    { id: planEntryId, kind: 'plan', text: '', isStreaming: true, collapsed: false },
-                  ]);
-                },
-                onPlanChunk: ({ fullContent }) => {
-                  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-                  if (now - lastPlanFlushMs < 48) return;
-                  lastPlanFlushMs = now;
-                  setFeed((prev) =>
-                    prev.map((item) =>
-                      item.id === planEntryId && item.kind === 'plan'
-                        ? { ...item, text: fullContent, isStreaming: true }
-                        : item
-                    )
-                  );
-                },
-                onPlanClose: ({ content }) => {
-                  setFeed((prev) => {
-                    const exists = prev.some((item) => item.id === planEntryId);
-                    if (!exists) {
-                      return [
-                        ...prev,
-                        { id: planEntryId, kind: 'plan', text: content, isStreaming: false, collapsed: false },
-                      ];
-                    }
-                    return prev.map((item) =>
-                      item.id === planEntryId && item.kind === 'plan'
-                        ? { ...item, text: content, isStreaming: false }
-                        : item
-                    );
-                  });
-                },
-                onFileOpen: ({ filePath }) => {
-                  setActiveFile(filePath as StudioVfsPath);
-                  setActiveTab('code');
-                  setAiNoticeTone('info');
-                  setAiNotice(`Opening & streaming ${filePath}...`);
-                },
-                onFileChunk: ({ filePath, fullContent, isPatch }) => {
-                  if (isPatch) return;
-                  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-                  if (now - lastChunkFlushMs < 48) return;
-                  lastChunkFlushMs = now;
-                  const liveVfs: StudioVfsMap = { ...streamCommittedVfs, [filePath]: fullContent };
-                  setVfs(liveVfs);
-                },
-                onFileClose: ({ filePath, content, isPatch }) => {
-                  const applied = applyStreamedFileToVfs(streamCommittedVfs, filePath, content, isPatch);
-                  if (applied.ok && !applied.blocked) {
-                    streamCommittedVfs = applied.files;
-                    streamChangedAny = true;
-                    setVfs({ ...streamCommittedVfs });
-                    setActiveFile(filePath as StudioVfsPath);
-                  }
-                },
-                onShellCommand: ({ packages }) => {
-                  if (packages.length === 0) return;
-                  registerEsmImportPackages(packages);
-                  streamCommittedVfs = upsertPackageJsonDeps(streamCommittedVfs, packages);
-                  streamChangedAny = true;
-                  for (const pkg of packages) {
-                    if (!streamInstalledPkgs.includes(pkg)) streamInstalledPkgs.push(pkg);
-                  }
-                  setVfs({ ...streamCommittedVfs });
-                  setAiNoticeTone('success');
-                  setAiNotice(`Registered ${packages.join(', ')} -> esm.sh importmap`);
-                },
-                onLockedFileBlocked: (blockedPath) => {
-                  setAiNoticeTone('warn');
-                  setAiNotice(`Protected config file locked: ${blockedPath}`);
-                },
-              },
-            });
-
-            if (xmlRes.usedRemoteAi && streamChangedAny) {
-              const check = compileVfsToSrcDoc(streamCommittedVfs, effectiveLang, themeId);
-              if (!check.errorMessage && !check.usedRollback) {
-                surgicalVfsOverride = streamCommittedVfs;
-                engineLabel = `${xmlRes.usedModel} · xml stream${
-                  streamInstalledPkgs.length > 0 ? ` (+${streamInstalledPkgs.length} pkg)` : ''
-                }`;
-              } else {
-                // Restore safe baseline if streamed output did not compile cleanly
-                setVfs(streamBaseVfs);
-              }
-            }
-          }
-
-          // Surgical Diff & Patch fallback for follow-up edits on existing VFS (3x faster, 3x-5x fewer tokens)
-          if (!surgicalVfsOverride && params.mode === 'followup' && existingFilesCount > 0 && params.allowOpenRouter && openRouterLinked) {
-            const surgicalRes = await generateSurgicalPatchWithOpenRouterFree({
-              prompt: cleanText,
-              existingFiles: vfsRef.current,
-              currentGraph: graphRef.current,
-              preferredModel: freeModelId,
-            });
-            if (surgicalRes.patchResult && surgicalRes.patchResult.ok && surgicalRes.patchResult.appliedCount > 0) {
-              const check = compileVfsToSrcDoc(surgicalRes.patchResult.files, effectiveLang, themeId);
-              if (!check.errorMessage && !check.usedRollback) {
-                surgicalVfsOverride = surgicalRes.patchResult.files;
-                engineLabel = `${surgicalRes.usedModel} · surgical patch`;
-              }
-            }
-          }
-
-          if (!surgicalVfsOverride && params.allowOpenRouter && openRouterLinked) {
-            const aiRes = await enhanceDeltaWithOpenRouterFree({
-              prompt: cleanText,
-              currentGraph: graphRef.current,
-              preferredModel: freeModelId,
-            });
-            remoteDelta = aiRes.delta;
-            if (aiRes.usedRemoteAi) {
-              engineLabel = aiRes.usedModel;
-            } else if (aiRes.fallbackReason) {
+          const remoteDelta = null;
+          // Execute Unified Endlock AI Engine (Browser OS + 5-Industry Ontology Stream-Builder + Lazy Theorem/ML Workers)
+          const aiEngineRes = await runEndlockAiEngine({
+            projectId: graphRef.current.seed || graphRef.current.blueprintId || 'endlock-app',
+            prompt: cleanText,
+            files: vfsRef.current,
+            darkRequested: /\b(dark|night|obsidian|black\s+bg|cyberpunk|neon|ليلي|داكن)\b/i.test(cleanText),
+            onProgress: (label) => {
               setAiNoticeTone('info');
-              setAiNotice(aiRes.fallbackReason);
-            }
-          } else if (!surgicalVfsOverride) {
-            await sleepMs(80);
+              setAiNotice(label);
+            },
+          });
+          const osReport = aiEngineRes.osBuilder;
+          if (Object.keys(aiEngineRes.generatedFilesPatch).length > 0) {
+            surgicalVfsOverride = {
+              ...(surgicalVfsOverride || vfsRef.current),
+              ...aiEngineRes.generatedFilesPatch,
+            };
           }
+          const qaReport = await runElevenEngineQaPipeline({
+            projectId: graphRef.current.seed || graphRef.current.blueprintId || 'endlock-app',
+            prompt: cleanText,
+            files: vfsRef.current,
+            onProgress: (step, label) => {
+              setAiNoticeTone('info');
+              setAiNotice(`QA ${step}/11 · ${label}`);
+            },
+          });
+          const enterpriseRes = await runFiveEnterpriseReliabilityEngines({
+            projectId: graphRef.current.seed || graphRef.current.blueprintId || 'endlock-app',
+            prompt: cleanText,
+            tables: qaReport.step4Database.tables,
+            schemaSql: qaReport.step4Database.schemaSql,
+            endpoints: qaReport.step6VirtualBackend.endpoints,
+            onProgress: (step, label) => {
+              setAiNoticeTone('info');
+              setAiNotice(`Verify ${step}/5 · ${label}`);
+            },
+          });
+          setEnterpriseReport(enterpriseRes);
+          const evolveReport = await runThreeSelfEvolvingEngines({
+            projectId: graphRef.current.seed || graphRef.current.blueprintId || 'endlock-app',
+            files: vfsRef.current,
+            repairLoops: autoHealStateRef.current.attempts,
+            errorPatterns: runtimeIframeError ? [runtimeIframeError] : [],
+            outcome: runtimeIframeError ? 'repaired' : 'passed',
+            onProgress: (step, label) => {
+              setAiNoticeTone('info');
+              setAiNotice(`Evolve ${step}/3 · ${label}`);
+            },
+          });
+          setOsBootState(osReport.boot);
+          engineLabel = `Endlock Browser OS (${osReport.boot.tierLabel} · ${aiEngineRes.totalElapsedMs + qaReport.totalElapsedMs + enterpriseRes.totalElapsedMs + evolveReport.totalElapsedMs}ms · git:${qaReport.step10GitCommit.oid} · api:${enterpriseRes.step5OpenApi.endpoints.length} · gen:${evolveReport.step1Optimizer.generation} · skel:${aiEngineRes.blendedSkeleton.topSubGraphs.length})`;
+          if (aiEngineRes.ontologyReport) {
+            engineLabel += ` · ${aiEngineRes.ontologyReport.totalTables}T/${aiEngineRes.ontologyReport.batchCount}B`;
+          }
+          if (aiEngineRes.mutationReport?.winner?.compiledOk) {
+            engineLabel += ` · mix:${aiEngineRes.mutationReport.winner.candidateId}(${aiEngineRes.mutationReport.winner.score})`;
+          }
+          if (aiEngineRes.theoremProof.verified) {
+            engineLabel += ` · ${aiEngineRes.theoremProof.badgeText}`;
+          }
+          if (aiEngineRes.neuralModel.triggered) {
+            engineLabel += ` · ML(${aiEngineRes.neuralModel.accuracyPct}%)`;
+          }
+          if (osReport.evolutionaryForge.ran) {
+            engineLabel += ` · forge:${osReport.evolutionaryForge.promotedStrategy}`;
+          }
+          if (osReport.zzfxAudio.enabled) {
+            engineLabel += ' · ZzFX';
+          }
+          await sleepMs(20);
 
           if (params.mode === 'full') {
             nextGraph = synthesizeAppGraph({
@@ -1884,13 +1830,12 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               targetLang: nextUp.lang,
               fromRemote: nextUp.senderId !== clientIdRef.current,
               senderLabel: nextUp.senderId === clientIdRef.current ? undefined : 'Friend',
-              allowOpenRouter: true,
             });
           }, 120);
         }
       }
     },
-    [lang, themeId, viewMode, openRouterLinked, freeModelId, commitGraphAndVfs, updateStepsEntry, updatePromptWriterEntry, phoneMode]
+    [lang, themeId, viewMode, commitGraphAndVfs, updateStepsEntry, updatePromptWriterEntry, phoneMode]
   );
 
   useEffect(() => {
@@ -2295,89 +2240,12 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     };
   }, []);
 
-  // Complete OpenRouter PKCE callback, load #endlock-app=... shared URL, or auto-join ?room=...
+  // Step 1: Silently boot Endlock Browser OS workers, load #endlock-app=... shared URL, or auto-join ?room=...
   useEffect(() => {
     let active = true;
-    const transitionToConnectedStudio = (announceNotice?: boolean) => {
-      if (!active) return;
-      const alreadyAssigned =
-        accountRef.current &&
-        accountRef.current.openRouterConnected &&
-        accountRef.current.accountId;
-      const assigned = alreadyAssigned
-        ? accountRef.current!
-        : getOrCreateAccountForOpenRouter(langRef.current);
-      if (!alreadyAssigned) {
-        accountRef.current = assigned;
-        setAccount(assigned);
-      }
-      setOpenRouterLinked(true);
-      setOpenRouterConnecting(false);
-      setOpenRouterFallbackUrl(null);
-      setAccountOpenRouterError(null);
-      setGuestMode(false);
-      setGuestModeActive(false);
-      setShowOnboardingGate(false);
-      setOnboardingOptional(false);
-      if (announceNotice) {
-        setAiNoticeTone('success');
-        setAiNotice(`Connected (Free AI) · ID #${assigned.accountId}`);
-      }
-      if (deferredGreetingTimerRef.current !== null) {
-        window.clearTimeout(deferredGreetingTimerRef.current);
-        deferredGreetingTimerRef.current = null;
-      }
-    };
-
-    const syncLinked = () => {
-      if (!active) return;
-      const linked = isOpenRouterConnected();
-      if (!linked) {
-        setOpenRouterLinked(false);
-        return;
-      }
-      transitionToConnectedStudio(false);
-    };
-    const onAuthError = (ev: Event) => {
-      if (!active) return;
-      const detail = (ev as CustomEvent<{ error?: string }>).detail;
-      const msg = detail?.error?.trim();
-      if (!msg) return;
-      setOpenRouterConnecting(false);
-      setAccountOpenRouterError(msg);
-      setAiNoticeTone('warn');
-      setAiNotice(msg);
-      clearLastOpenRouterError();
-    };
-    const onQuotaExhausted = (ev: Event) => {
-      if (!active) return;
-      const detail = (ev as CustomEvent<{ message?: string }>).detail;
-      const msg = detail?.message?.trim();
-      if (!msg) return;
-      setAiNoticeTone('warn');
-      setAiNotice(msg);
-    };
-    window.addEventListener(OPENROUTER_AUTH_CHANGE_EVENT, syncLinked);
-    window.addEventListener(OPENROUTER_AUTH_ERROR_EVENT, onAuthError);
-    window.addEventListener(OPENROUTER_QUOTA_EXHAUSTED_EVENT, onQuotaExhausted);
-    window.addEventListener('storage', syncLinked);
-
-    void exchangeOpenRouterCodeFromUrl()
-      .then((res) => {
-        if (!active) return;
-        if (res.connected) {
-          transitionToConnectedStudio(true);
-        } else if (res.error) {
-          setOpenRouterConnecting(false);
-          setAccountOpenRouterError(res.error);
-          setAiNoticeTone('warn');
-          setAiNotice(res.error);
-          clearLastOpenRouterError();
-        }
-      })
-      .catch(() => {
-        if (active) setOpenRouterConnecting(false);
-      });
+    void bootEndlockBrowserOs().then((state) => {
+      if (active) setOsBootState(state);
+    });
 
     const syncGitHub = () => {
       if (!active) return;
@@ -2434,14 +2302,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
 
     return () => {
       active = false;
-      window.removeEventListener(OPENROUTER_AUTH_CHANGE_EVENT, syncLinked);
-      window.removeEventListener(OPENROUTER_AUTH_ERROR_EVENT, onAuthError);
       window.removeEventListener(GITHUB_AUTH_CHANGE_EVENT, syncGitHub);
-      window.removeEventListener('storage', syncLinked);
-      if (openRouterFallbackTimerRef.current !== null) {
-        window.clearTimeout(openRouterFallbackTimerRef.current);
-        openRouterFallbackTimerRef.current = null;
-      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -2472,7 +2333,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         activePlan: activePlanTogetherCard ? (activePlanTogetherCard as unknown as Record<string, unknown>) : null,
         handoffChecklist: handoffChecklist as unknown as Array<Record<string, unknown>>,
       };
-      void syncAccountToCloud({ ...account, lang, openRouterConnected: openRouterLinked }, snapshot).then(
+      void syncAccountToCloud({ ...account, lang, localEngineReady: true }, snapshot).then(
         (res) => {
           if (res.storage && res.storage !== account.lastSyncStorage) {
             setAccount((prev) =>
@@ -2506,7 +2367,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     lastControlMode,
     activePlanTogetherCard,
     handoffChecklist,
-    openRouterLinked,
   ]);
 
   // Listen to iframe runtime errors + Silent Auto-Heal (max 2 attempts) + Click-to-Edit element selection events
@@ -2529,20 +2389,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         if (Object.keys(snapshotFiles).length === 0) return;
 
         let candidateFiles: StudioVfsMap | null = null;
-
-        if (isOpenRouterConnected()) {
-          const aiPatch = await generateSurgicalPatchWithOpenRouterFree({
-            prompt: 'Fix preview runtime error cleanly',
-            existingFiles: snapshotFiles,
-            currentGraph: graphRef.current,
-            preferredModel: freeModelId,
-            errorTrace: errorMsg,
-            fileHint,
-          });
-          if (aiPatch.patchResult?.ok && aiPatch.patchResult.appliedCount > 0) {
-            candidateFiles = aiPatch.patchResult.files;
-          }
-        }
 
         if (!candidateFiles) {
           const detPatch = buildDeterministicErrorRepairPatch(
@@ -2593,6 +2439,13 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         void attemptSilentPreviewHeal(errorText, hint);
         return;
       }
+      if (ev.data.type === 'ENDLOCK_CRASH_SNAPSHOT' && ev.data.snapshot) {
+        const snap = ev.data.snapshot as CrashStateSnapshot;
+        if (typeof snap.message === 'string') {
+          setCrashSnapshot(snap);
+        }
+        return;
+      }
       if (ev.data.type === 'ENDLOCK_VISUAL_ISSUE') {
         const issueText = String(ev.data.issue || 'Visual layout issue detected');
         void attemptSilentPreviewHeal(issueText, 'src/App.tsx');
@@ -2628,7 +2481,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         window.clearTimeout(autoHealTimerRef.current);
       }
     };
-  }, [freeModelId, lang]);
+  }, [lang]);
 
   const buildLiveAppContext = useCallback((): ActiveAppContextSnapshot => {
     const activeTheme = getExecutiveTheme(graph.themeId);
@@ -2684,7 +2537,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       userText: cleaned,
       lang,
       history: architectHistory,
-      preferredModel: freeModelId,
       appContext: buildLiveAppContext(),
     });
 
@@ -2767,7 +2619,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       userText: fullPrompt,
       mode: hasBuiltPreview ? 'followup' : 'full',
       targetLang: lang,
-      allowOpenRouter: true,
       promptWriterId,
       narrateStages: true,
     });
@@ -2855,7 +2706,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       source: 'random',
       lang,
       ideaCategory: template.category,
-      isOpenRouterConnected: openRouterLinked,
     });
     setActivePlanTogetherCard(null);
     setHandoffChecklist([]);
@@ -2898,7 +2748,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       prompt: raw,
       source: 'user',
       lang,
-      isOpenRouterConnected: openRouterLinked,
     });
     setActivePlanTogetherCard(null);
     setHandoffChecklist([]);
@@ -2932,7 +2781,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       userText: buildAutonomousExecutionPrompt(plan),
       mode: 'full',
       targetLang: lang,
-      allowOpenRouter: true,
       narrateStages: true,
     });
 
@@ -3061,13 +2909,13 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
           kind: 'architect',
           text: welcomeText,
           lang: targetLang,
-          usedModel: openRouterLinked ? 'Endlock AI' : 'Endlock AI · Local',
+          usedModel: 'Endlock Browser OS',
           ctaLabel: getArchitectLocalePack(targetLang).ctaYes,
           isGreeting: true,
         },
       ];
     });
-  }, [openRouterLinked]);
+  }, []);
 
   // Switching Talk to AI Architect -> Instant Building: silence TTS & stop Mic immediately, keep ALL messages & preview intact
   const handleEnterInstantMode = () => {
@@ -3360,6 +3208,13 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
     const mode: 'full' | 'followup' = hasBuiltPreview ? 'followup' : 'full';
     const isFirst = !firstPromptSeenRef.current;
 
+    // Interactive Visual Wireframe Clarifier for short/vague initial prompts
+    if (!hasBuiltPreview && isPromptVagueOrAmbiguous(cleaned)) {
+      setWireframeClarifier(generateVisualWireframeClarifier(cleaned));
+      return;
+    }
+
+    setWireframeClarifier(null);
     if (roomHandleRef.current) {
       roomHandleRef.current.send({
         kind: 'prompt',
@@ -3374,7 +3229,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
       userText: cleaned,
       mode,
       targetLang: lang,
-      allowOpenRouter: true,
     });
   };
 
@@ -3827,85 +3681,13 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             </button>
           )}
 
-          {/* OpenRouter Free OAuth (Zero Manual Key Input Box) */}
-          {openRouterLinked ? (
-            <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-900">
-              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-              <span className="whitespace-nowrap font-semibold">Connected • Ready</span>
-              <Cpu size={12} className="shrink-0 text-[#2563EB]" />
-              <select
-                aria-label="OpenRouter Free Model"
-                value={freeModelId}
-                onChange={(e) => {
-                  const id = e.target.value as OpenRouterFreeModelId;
-                  setFreeModelId(id);
-                  setSelectedFreeModel(id);
-                }}
-                className="bg-transparent text-[11px] font-semibold text-[#0F172A] outline-none"
-              >
-                {OPENROUTER_FREE_MODELS.map((m) => (
-                  <option key={m.id} value={m.id} className="bg-white text-[#0F172A]">
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => {
-                  disconnectOpenRouter();
-                  setOpenRouterLinked(false);
-                  setOpenRouterFallbackUrl(null);
-                  setAiNoticeTone('info');
-                  setAiNotice('Signed out — using <5ms zero-login local brain');
-                }}
-                className="ms-1 inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-emerald-300/70 bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#0F172A] transition hover:border-rose-300 hover:text-rose-600"
-              >
-                <Unplug size={10} />
-                <span>Sign Out</span>
-              </button>
-            </div>
-          ) : (
-            <div className="inline-flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                disabled={openRouterConnecting}
-                onClick={async () => {
-                  if (openRouterFallbackTimerRef.current !== null) {
-                    window.clearTimeout(openRouterFallbackTimerRef.current);
-                    openRouterFallbackTimerRef.current = null;
-                  }
-                  setOpenRouterConnecting(true);
-                  setOpenRouterFallbackUrl(null);
-                  const res = await startOpenRouterPkceLogin();
-                  if (res.blocked) {
-                    setOpenRouterConnecting(false);
-                    setOpenRouterFallbackUrl(res.authUrl);
-                    setAiNoticeTone('info');
-                    setAiNotice('Preview frame blocked redirect — click "Open Sign-In Tab".');
-                  } else {
-                    openRouterFallbackTimerRef.current = window.setTimeout(() => {
-                      setOpenRouterConnecting(false);
-                      setOpenRouterFallbackUrl(res.authUrl);
-                    }, 1200);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#2563EB]/30 bg-gradient-to-r from-[#2563EB]/8 to-[#7C3AED]/8 px-2.5 py-1.5 text-xs font-semibold text-[#2563EB] transition hover:border-[#7C3AED]/50 disabled:opacity-60"
-              >
-                {openRouterConnecting ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                <span>{openRouterConnecting ? 'Opening…' : 'Sign in with OpenRouter'}</span>
-              </button>
-              {openRouterFallbackUrl && (
-                <button
-                  type="button"
-                  onClick={() => openOpenRouterAuthInNewTab(openRouterFallbackUrl)}
-                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-2.5 py-1.5 text-xs font-semibold text-white"
-                >
-                  <ExternalLink size={11} />
-                  <span>Open Sign-In Tab</span>
-                </button>
-              )}
-            </div>
-          )}
+          {/* Unified Endlock Browser OS Status (Zero Logins, Zero External Keys, Zero Manual Pickers) */}
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-900">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+            <span className="whitespace-nowrap font-semibold">
+              {osBootState?.statusText || '⚡ Offline-Ready'}
+            </span>
+          </div>
 
           {/* Feature 3: Build With a Friend */}
           <button
@@ -4078,6 +3860,16 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               >
                 <Compass size={13} className="text-[#2563EB]" />
                 <span className="hidden xl:inline">Tour</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowApiPlayground(true)}
+                title="OpenAPI 3.1 Playground & Reliability Proofs"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-900/15 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 transition hover:border-[#7C3AED] hover:text-[#7C3AED]"
+              >
+                <ShieldCheck size={13} className="text-[#7C3AED]" />
+                <span className="hidden xl:inline">API</span>
               </button>
 
               <button
@@ -4451,7 +4243,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                             userText: chip.prompt,
                             mode: 'full',
                             targetLang: lang,
-                            allowOpenRouter: true,
                           });
                         }
                       }}
@@ -4621,12 +4412,129 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                       userText: followUpPrompt,
                       mode: 'followup',
                       targetLang: lang,
-                      allowOpenRouter: true,
                     });
                   }}
                 />
               );
             })}
+
+            {wireframeClarifier && (
+              <div className="rounded-2xl border border-[#7C3AED]/30 bg-white p-3.5 shadow-sm space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-black text-slate-900">
+                      Pick a visual layout direction for &ldquo;{wireframeClarifier.originalPrompt}&rdquo;
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Optional quick-pick — tap one wireframe card to lock the architectural spec.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const raw = wireframeClarifier.originalPrompt;
+                      setWireframeClarifier(null);
+                      enqueueOrRunBuild({ userText: raw, mode: 'full', targetLang: lang });
+                    }}
+                    className="shrink-0 rounded-lg border border-slate-900/15 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:border-[#7C3AED] hover:text-[#7C3AED]"
+                  >
+                    Build Directly
+                  </button>
+                </div>
+
+                {/* 2 Rapid Multiple-Choice Option Groups */}
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {wireframeClarifier.choiceGroups.map((group) => (
+                    <div key={group.id} className="rounded-xl border border-slate-900/10 bg-[#F8FAFC] p-2">
+                      <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                        {group.label}
+                      </span>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {group.options.map((opt) => {
+                          const active = (wireframeChoices[group.id] || group.options[0].id) === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                setWireframeChoices((prev) => ({ ...prev, [group.id]: opt.id }))
+                              }
+                              className={`rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
+                                active
+                                  ? 'border-[#7C3AED] bg-[#7C3AED] text-white'
+                                  : 'border-slate-900/15 bg-white text-slate-800 hover:border-[#7C3AED]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* 3 Clickable Visual Wireframe Direction Cards with SVG Layout Thumbnails */}
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {wireframeClarifier.cards.map((card: WireframeDirectionCard) => (
+                    <button
+                      key={card.id}
+                      type="button"
+                      onClick={() => {
+                        const lockedSpec = lockWireframeSpecification(
+                          wireframeClarifier,
+                          card,
+                          wireframeChoices
+                        );
+                        setWireframeClarifier(null);
+                        enqueueOrRunBuild({
+                          userText: lockedSpec,
+                          mode: 'full',
+                          targetLang: lang,
+                        });
+                      }}
+                      className="flex flex-col rounded-xl border border-slate-900/15 bg-white p-2.5 text-left transition hover:border-[#7C3AED] hover:bg-purple-50/30"
+                    >
+                      <svg
+                        viewBox="0 0 120 64"
+                        className="mb-2 h-14 w-full rounded-lg border border-slate-900/10 bg-[#F8FAFC]"
+                        aria-hidden="true"
+                      >
+                        {card.layoutKind === 'sidebar-metrics' ? (
+                          <>
+                            <rect x="4" y="4" width="24" height="56" rx="3" fill="#7C3AED" fillOpacity="0.18" />
+                            <rect x="33" y="4" width="26" height="16" rx="3" fill="#2563EB" fillOpacity="0.18" />
+                            <rect x="63" y="4" width="26" height="16" rx="3" fill="#7C3AED" fillOpacity="0.15" />
+                            <rect x="93" y="4" width="23" height="16" rx="3" fill="#0F172A" fillOpacity="0.12" />
+                            <rect x="33" y="25" width="83" height="35" rx="3" fill="#FFFFFF" stroke="#CBD5E1" />
+                          </>
+                        ) : card.layoutKind === 'topbar-catalog' ? (
+                          <>
+                            <rect x="4" y="4" width="112" height="12" rx="3" fill="#2563EB" fillOpacity="0.2" />
+                            <rect x="4" y="21" width="34" height="39" rx="3" fill="#FFFFFF" stroke="#CBD5E1" />
+                            <rect x="43" y="21" width="34" height="39" rx="3" fill="#FFFFFF" stroke="#CBD5E1" />
+                            <rect x="82" y="21" width="34" height="39" rx="3" fill="#7C3AED" fillOpacity="0.14" />
+                          </>
+                        ) : (
+                          <>
+                            <rect x="4" y="4" width="112" height="10" rx="3" fill="#0F172A" fillOpacity="0.14" />
+                            <rect x="4" y="18" width="112" height="42" rx="4" fill="#7C3AED" fillOpacity="0.1" stroke="#7C3AED" strokeOpacity="0.4" />
+                            <circle cx="42" cy="39" r="9" fill="#7C3AED" fillOpacity="0.6" />
+                            <circle cx="76" cy="36" r="7" fill="#2563EB" fillOpacity="0.6" />
+                          </>
+                        )}
+                      </svg>
+                      <span className="text-[11px] font-black leading-tight text-slate-900">
+                        {card.title}
+                      </span>
+                      <span className="mt-1 text-[10px] leading-snug text-slate-600">
+                        {card.subtitle}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {architectThinking && (
               <div className="inline-flex items-center gap-2 rounded-xl border border-[#2563EB]/25 bg-white px-3.5 py-2.5 text-xs font-medium text-[#2563EB] shadow-sm">
@@ -4637,7 +4545,7 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
             <div ref={feedEndRef} />
           </div>
 
-          {/* Notices (Queued Prompt / Tie-Breaker / OpenRouter / Rollback) */}
+          {/* Notices (Queued Prompt / Tie-Breaker / Rollback) */}
           {(compileResult.usedRollback || compileResult.errorMessage || runtimeIframeError || aiNotice) && (() => {
             const hasRuntimeError = Boolean(
               compileResult.usedRollback || compileResult.errorMessage || runtimeIframeError
@@ -4682,6 +4590,54 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               </div>
             );
           })()}
+
+          {/* 1-Click Production Crash Snapshot & Auto-Patch Guard */}
+          {crashSnapshot && (
+            <div className="mx-4 mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-[#7C3AED]/30 bg-purple-50/70 p-2.5 text-start text-[11px] text-slate-900">
+              <ShieldCheck size={14} className="shrink-0 text-[#7C3AED]" />
+              <div className="min-w-0 flex-1 truncate font-semibold">
+                Crash snapshot captured: {crashSnapshot.message}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const patch = buildAutoPatchFromCrashSnapshot(crashSnapshot, vfsRef.current);
+                  if (patch.patched) {
+                    const nextVfs = { ...vfsRef.current, [patch.filePath]: patch.nextCode };
+                    vfsRef.current = nextVfs;
+                    setVfs(nextVfs);
+                    void saveProjectVfs(activeProjectKey, nextVfs);
+                  }
+                  void runDspyAutoOptimizer({
+                    projectId: activeProjectKey,
+                    fileCount: Object.keys(vfsRef.current).length,
+                    repairLoops: 1,
+                    errorPatterns: [crashSnapshot.message, patch.ruleAdded],
+                    outcome: 'repaired',
+                  });
+                  clearCrashSnapshot(activeProjectKey);
+                  setCrashSnapshot(null);
+                  setRuntimeIframeError(null);
+                  setAiNoticeTone('success');
+                  setAiNotice(patch.summary);
+                }}
+                className="shrink-0 rounded-lg bg-[#7C3AED] px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-[#6D28D9]"
+              >
+                Load Crash Snapshot &amp; Auto-Patch
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss crash snapshot"
+                onClick={() => {
+                  clearCrashSnapshot(activeProjectKey);
+                  setCrashSnapshot(null);
+                }}
+                className="shrink-0 rounded-md p-1 text-slate-600 hover:text-slate-900"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          )}
 
           {/* Live Hearing Transcript Preview Banner + Audio Input Meter (Continuous or One-Shot Mic) */}
           {((composerMode === 'architect' && micHearEnabled) || micListening) && (
@@ -5172,7 +5128,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
                                 userText: chip.prompt,
                                 mode: 'full',
                                 targetLang: lang,
-                                allowOpenRouter: true,
                               });
                             }}
                             className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] shadow-sm transition hover:border-[#2563EB]/50 hover:text-[#2563EB] disabled:opacity-50"
@@ -5500,7 +5455,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
               userText: fixPrompt,
               mode: 'followup',
               targetLang: lang,
-              allowOpenRouter: true,
             });
           }
         }}
@@ -5602,12 +5556,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         initialTab={onboardingInitialTab}
         lang={lang}
         onSelectLang={handleLanguageChange}
-        onStartOpenRouter={async () => {
-          const res = await startOpenRouterPkceLogin();
-          return { blocked: res.blocked, authUrl: res.authUrl };
-        }}
-        onOpenAuthTab={(authUrl) => openOpenRouterAuthInNewTab(authUrl)}
-        openRouterError={accountOpenRouterError}
         onConnectEmail={handleConnectEmail}
         onContinueGuest={handleContinueGuest}
         onRestoreById={handleRestoreAccountById}
@@ -5716,6 +5664,15 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         onClose={() => setShowGuidedTour(false)}
       />
 
+      <ApiPlaygroundModal
+        open={showApiPlayground}
+        projectId={activeProjectKey}
+        prompt={activePrompt || graph.brandEn || 'bookings ledger inventory users'}
+        report={enterpriseReport}
+        onReportGenerated={setEnterpriseReport}
+        onClose={() => setShowApiPlayground(false)}
+      />
+
       <ControlModeSelectorModal
         open={Boolean(pendingControlPlan)}
         lang={lang}
@@ -5728,7 +5685,6 @@ export const EndlockStudioWorkspace: React.FC<EndlockStudioWorkspaceProps> = ({
         open={showStudioSettings}
         onClose={() => {
           setShowStudioSettings(false);
-          setOpenRouterLinked(isOpenRouterConnected());
         }}
         lang={lang}
         onChangeLang={handleLanguageChange}

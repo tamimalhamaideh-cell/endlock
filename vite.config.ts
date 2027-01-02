@@ -7,7 +7,6 @@ import os from 'os';
 import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
 import {handleGitHubCallbackRequest, handleGitHubExchangeRequest} from './functions/api/github-exchange.ts';
-import {handleOpenRouterExchangeRequest} from './functions/api/openrouter-exchange.ts';
 import {handleSyncAccountRequest} from './functions/api/sync-account.ts';
 import {handleEdgeTtsRequest} from './functions/api/tts.ts';
 import {handlePublishAppRequest} from './functions/api/publish-app.ts';
@@ -169,52 +168,6 @@ function devFeedbackPlugin(): Plugin {
         const reqUrl = new URL(req.url || '/', 'http://localhost');
         const pathname = reqUrl.pathname;
         const method = (req.method || 'GET').toUpperCase();
-
-        if (pathname === '/api/openrouter-exchange' || pathname === '/api/openrouter-exchange/') {
-          try {
-            const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
-            const host = String(req.headers.host || 'localhost:3000');
-            const targetUrl = new URL(req.url || pathname, `${proto}://${host}`);
-            const headers = new Headers();
-            for (const [k, v] of Object.entries(req.headers)) {
-              if (k.toLowerCase() === 'content-length') continue;
-              if (typeof v === 'string') headers.set(k, v);
-              else if (Array.isArray(v)) headers.set(k, v.join(', '));
-            }
-            const hasBody = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
-            let bodyText: string | undefined;
-            if (hasBody) {
-              const chunks: Buffer[] = [];
-              let total = 0;
-              for await (const chunk of req) {
-                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                total += buf.length;
-                if (total > 16 * 1024) {
-                  res.statusCode = 400;
-                  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-                  res.setHeader('Cache-Control', 'no-store');
-                  res.end(JSON.stringify({error: 'Invalid or oversized request payload.'}));
-                  return;
-                }
-                chunks.push(buf);
-              }
-              bodyText = Buffer.concat(chunks).toString('utf8');
-            }
-            const workerRes = await handleOpenRouterExchangeRequest(
-              new Request(targetUrl.toString(), {method, headers, body: bodyText})
-            );
-            res.statusCode = workerRes.status;
-            workerRes.headers.forEach((val, key) => res.setHeader(key, val));
-            const outText = await workerRes.text();
-            res.end(outText);
-          } catch {
-            res.statusCode = 500;
-            res.setHeader('Content-Type', 'application/json; charset=utf-8');
-            res.setHeader('Cache-Control', 'no-store');
-            res.end(JSON.stringify({error: 'OpenRouter exchange proxy error.'}));
-          }
-          return;
-        }
 
         if (pathname === '/api/tts' || pathname === '/api/tts/') {
           try {

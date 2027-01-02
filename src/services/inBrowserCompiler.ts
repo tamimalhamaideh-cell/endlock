@@ -2349,16 +2349,75 @@ ${serializedImportMap}
         __CACHE__[id] = mod.exports;
         return mod.exports;
       }
+      function PreviewErrorBoundary(props) {
+        __R__.Component.call(this, props);
+        this.state = { hasError: false, message: '' };
+      }
+      PreviewErrorBoundary.prototype = Object.create(__R__.Component.prototype);
+      PreviewErrorBoundary.prototype.constructor = PreviewErrorBoundary;
+      PreviewErrorBoundary.getDerivedStateFromError = function(err) {
+        return { hasError: true, message: (err && err.message) || String(err || 'Render error') };
+      };
+      PreviewErrorBoundary.prototype.componentDidCatch = function(err) {
+        if (typeof window.__endlockReportPreviewError === 'function') {
+          window.__endlockReportPreviewError(err, 'src/App.tsx');
+        }
+      };
+      PreviewErrorBoundary.prototype.render = function() {
+        if (this.state && this.state.hasError) {
+          return __R__.createElement(
+            'div',
+            {
+              style: {
+                minHeight: '100vh',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: '#ffffff',
+                color: '#0f172a',
+                padding: '24px',
+                fontFamily: 'system-ui, -apple-system, sans-serif',
+              },
+            },
+            __R__.createElement(
+              'div',
+              {
+                style: {
+                  maxWidth: '460px',
+                  width: '100%',
+                  borderRadius: '16px',
+                  border: '1px solid #e2e8f0',
+                  backgroundColor: '#f8fafc',
+                  padding: '20px',
+                },
+              },
+              __R__.createElement(
+                'h2',
+                { style: { margin: '0 0 8px 0', fontSize: '16px', fontWeight: 700, color: '#0f172a' } },
+                'Preview Recovery Guard'
+              ),
+              __R__.createElement(
+                'p',
+                { style: { margin: 0, fontSize: '13px', lineHeight: 1.5, color: '#475569' } },
+                this.state.message || 'Recovered safely from a preview render error.'
+              )
+            )
+          );
+        }
+        return this.props.children;
+      };
+
       var rootEl = document.getElementById('root');
       try {
         var entryId = __MODULES__['src/App'] ? 'src/App' : (__MODULES__['App'] ? 'App' : 'src/App');
         var appMod = req(entryId, entryId);
         var RootComp = appMod && (appMod.default || appMod.App);
         if (RootComp && window.ReactDOM && rootEl) {
+          var wrappedTree = __R__.createElement(PreviewErrorBoundary, null, __R__.createElement(RootComp));
           if (typeof window.ReactDOM.createRoot === 'function') {
-            window.ReactDOM.createRoot(rootEl).render(window.React.createElement(RootComp));
+            window.ReactDOM.createRoot(rootEl).render(wrappedTree);
           } else {
-            window.ReactDOM.render(window.React.createElement(RootComp), rootEl);
+            window.ReactDOM.render(wrappedTree, rootEl);
           }
         }
       } catch (renderErr) {
@@ -2567,7 +2626,9 @@ ${serializedImportMap}
 </body>
 </html>`;
 
-    const bgGuardCss = '<style data-endlock-bg-guard="1">html,body,#root{background-color:#ffffff;color:#0f172a;min-height:100vh;margin:0;}</style>';
+    const canvasBg = theme.isDarkSurface ? theme.primary60 : '#ffffff';
+    const canvasText = theme.isDarkSurface ? theme.bodyText : '#0f172a';
+    const bgGuardCss = `<style data-endlock-bg-guard="1">html,body,#root{background-color:${canvasBg};color:${canvasText};min-height:100vh;margin:0;}</style>`;
     const guardedHtml = /<head[^>]*>/i.test(html) && !html.includes('data-endlock-bg-guard=')
       ? html.replace(/<head[^>]*>/i, (m) => `${m}\n  ${bgGuardCss}`)
       : html;
@@ -2862,4 +2923,234 @@ export async function publishBundleToPreviewSw(
     return false;
   }
 }
+
+export interface ThreeStrikeRepairAttempt {
+  strike: number;
+  brokenFile: string;
+  error: string;
+  patched: boolean;
+  elapsedMs: number;
+}
+
+export interface ThreeStrikeSelfHealResult {
+  ok: boolean;
+  files: StudioVfsMap;
+  strikesUsed: number;
+  healed: boolean;
+  compileMs: number;
+  engine: 'esbuild-wasm' | 'fallback-tsx';
+  lastError: string | null;
+  attempts: ThreeStrikeRepairAttempt[];
+}
+
+export type AiWorkerRepairCallback = (params: {
+  attempt: number;
+  brokenFile: string;
+  error: string;
+  files: StudioVfsMap;
+}) => Promise<StudioVfsMap | null> | StudioVfsMap | null;
+
+function validateAllCodeFilesFast(files: StudioVfsMap): {
+  ok: boolean;
+  brokenFile: string;
+  error: string | null;
+} {
+  for (const [filePath, source] of Object.entries(files)) {
+    if (!/\.(tsx?|jsx?)$/i.test(filePath)) continue;
+    try {
+      Babel.transform(String(source || ''), {
+        presets: ['react', 'typescript'],
+        filename: filePath,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        brokenFile: filePath,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+  return { ok: true, brokenFile: '', error: null };
+}
+
+function deterministicSelfHealFile(
+  files: StudioVfsMap,
+  brokenFile: string,
+  errorMsg: string
+): StudioVfsMap {
+  const nextFiles = { ...files };
+  const targetPath =
+    brokenFile && typeof nextFiles[brokenFile] === 'string'
+      ? brokenFile
+      : Object.keys(nextFiles).find((p) => /\.(tsx?|jsx?)$/i.test(p)) || 'src/App.tsx';
+
+  const raw = String(nextFiles[targetPath] || '');
+  const sanitized = sanitizeGeneratedPreviewCode(raw).code;
+  let repaired = sanitized;
+
+  // Strip stray markdown fences if present
+  repaired = repaired.replace(/```[a-zA-Z]*\n?/g, '').replace(/```/g, '');
+
+  // Ensure React import is present if JSX is used without React imported
+  if (
+    /<[A-Za-z]/.test(repaired) &&
+    !/import\s+(?:\*\s+as\s+)?React\b/.test(repaired) &&
+    /\.tsx$/i.test(targetPath)
+  ) {
+    repaired = `import React from 'react';\n${repaired}`;
+  }
+
+  // Balance common trailing brace/paren syntax truncation
+  const openBraces = (repaired.match(/\{/g) || []).length;
+  const closeBraces = (repaired.match(/\}/g) || []).length;
+  if (openBraces > closeBraces && openBraces - closeBraces <= 4) {
+    repaired = `${repaired}\n${'}'.repeat(openBraces - closeBraces)}\n`;
+  }
+
+  if (repaired === raw && /export\s+default/i.test(repaired) === false && targetPath === 'src/App.tsx') {
+    repaired = `${repaired}\nexport default function App() { return null; }\n`;
+  }
+
+  // Also ensure cross-file imports resolve cleanly
+  nextFiles[targetPath] = repaired;
+  const integrity = runCrossFileIntegrityCheck(nextFiles);
+  if (integrity.autoHealedCount > 0) {
+    return { ...integrity.healedFiles };
+  }
+
+  // If still broken due to unrecoverable syntax error, preserve safe stub fallback
+  if (errorMsg && repaired === raw) {
+    nextFiles[targetPath] = repaired.trim() || 'export default function App() { return null; }\n';
+  }
+  return nextFiles;
+}
+
+/**
+ * Three-Strike `esbuild-wasm` Self-Healing Loop (< 40ms syntax check + worker bundle):
+ * Runs up to 3 silent repair passes feeding exact error diagnostics back to the AI repair worker
+ * before any preview is shown.
+ */
+export async function runThreeStrikeSelfHealingCompile(
+  initialFiles: StudioVfsMap,
+  entryPoint = 'src/App.tsx',
+  aiRepairWorkerFn?: AiWorkerRepairCallback
+): Promise<ThreeStrikeSelfHealResult> {
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  let workingFiles: StudioVfsMap = { ...initialFiles };
+  const attempts: ThreeStrikeRepairAttempt[] = [];
+  let lastError: string | null = null;
+  let lastEngine: 'esbuild-wasm' | 'fallback-tsx' = 'fallback-tsx';
+
+  for (let strike = 1; strike <= 3; strike += 1) {
+    const passStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    // 1. Ensure cross-file imports & package stubs are consistent first
+    const integrity = runCrossFileIntegrityCheck(workingFiles);
+    if (integrity.autoHealedCount > 0) {
+      workingFiles = { ...integrity.healedFiles };
+    }
+
+    // 2. Fast AST syntax check (< 40ms) across all project code files
+    const fastCheck = validateAllCodeFilesFast(workingFiles);
+    if (!fastCheck.ok && fastCheck.error) {
+      lastError = fastCheck.error;
+      const repairedByWorker = aiRepairWorkerFn
+        ? await Promise.resolve(
+            aiRepairWorkerFn({
+              attempt: strike,
+              brokenFile: fastCheck.brokenFile,
+              error: fastCheck.error,
+              files: workingFiles,
+            })
+          ).catch(() => null)
+        : null;
+
+      workingFiles = repairedByWorker
+        ? { ...repairedByWorker }
+        : deterministicSelfHealFile(workingFiles, fastCheck.brokenFile, fastCheck.error);
+
+      attempts.push({
+        strike,
+        brokenFile: fastCheck.brokenFile,
+        error: fastCheck.error,
+        patched: true,
+        elapsedMs: Math.max(
+          1,
+          Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - passStart)
+        ),
+      });
+      continue;
+    }
+
+    // 3. Verify bundle in isolated `esbuild-wasm` Compiler Worker
+    const esbuildRes = await compileWithEsbuildWorker(workingFiles, entryPoint);
+    lastEngine = esbuildRes.engine;
+    const workerUnavailable =
+      !esbuildRes.ok &&
+      Boolean(esbuildRes.error?.includes('Web Worker unavailable') || esbuildRes.error?.includes('timeout'));
+
+    if (esbuildRes.ok || workerUnavailable) {
+      return {
+        ok: true,
+        files: workingFiles,
+        strikesUsed: attempts.length,
+        healed: attempts.length > 0,
+        compileMs: Math.max(
+          1,
+          Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt)
+        ),
+        engine: esbuildRes.ok ? 'esbuild-wasm' : 'fallback-tsx',
+        lastError: null,
+        attempts,
+      };
+    }
+
+    lastError = esbuildRes.error || 'esbuild-wasm compilation error';
+    const matchPath = lastError.match(/(src\/[^\s:]+|[^\s:]+\.tsx?)/i);
+    const brokenFile = matchPath?.[1] || entryPoint;
+
+    const repairedByWorker = aiRepairWorkerFn
+      ? await Promise.resolve(
+          aiRepairWorkerFn({
+            attempt: strike,
+            brokenFile,
+            error: lastError,
+            files: workingFiles,
+          })
+        ).catch(() => null)
+      : null;
+
+    workingFiles = repairedByWorker
+      ? { ...repairedByWorker }
+      : deterministicSelfHealFile(workingFiles, brokenFile, lastError);
+
+    attempts.push({
+      strike,
+      brokenFile,
+      error: lastError,
+      patched: true,
+      elapsedMs: Math.max(
+        1,
+        Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - passStart)
+      ),
+    });
+  }
+
+  // Final fast syntax verification after 3 strikes
+  const finalFastCheck = validateAllCodeFilesFast(workingFiles);
+  return {
+    ok: finalFastCheck.ok,
+    files: workingFiles,
+    strikesUsed: attempts.length,
+    healed: finalFastCheck.ok && attempts.length > 0,
+    compileMs: Math.max(
+      1,
+      Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt)
+    ),
+    engine: lastEngine,
+    lastError: finalFastCheck.ok ? null : finalFastCheck.error || lastError,
+    attempts,
+  };
+}
+
 

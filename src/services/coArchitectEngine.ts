@@ -2,11 +2,10 @@
  * coArchitectEngine.ts — Endlock Studio
  * 11-Language Deep Interactive AI Co-Architect ("Discuss, Suggest, Debate & Auto-Build Prompt")
  * Acts like an elite, opinionated global startup CTO & product designer in ANY of the 11 languages.
- * Powered by OpenRouter :free when connected, with a rich multilingual local engine offline.
+ * Powered by the unified Endlock Browser OS multilingual engine ($0, zero login).
  */
 
 import { STUDIO_LOCALE_META, type StudioLangCode } from './i18nEngine';
-import { chatWithOpenRouterFree, isOpenRouterConnected, type OpenRouterFreeModelId } from './openRouterAuth';
 import { ENDLOCK_AI_VOICE_SYSTEM_INSTRUCTIONS } from './voiceArchitectEngine';
 
 export interface ArchitectTurn {
@@ -528,7 +527,6 @@ export async function generateCoArchitectReply(params: {
   userText: string;
   lang: StudioLangCode;
   history: ArchitectTurn[];
-  preferredModel?: OpenRouterFreeModelId;
   appContext?: ActiveAppContextSnapshot;
 }): Promise<{
   reply: string;
@@ -587,57 +585,9 @@ export async function generateCoArchitectReply(params: {
         normalizedTurn
       ));
 
-  if (isOpenRouterConnected()) {
-    const sysPrompt = isQuickCasualTurn
-      ? [
-          ENDLOCK_AI_VOICE_SYSTEM_INSTRUCTIONS,
-          `CRITICAL: Reply 100% fluently in ${meta.englishName} (${meta.nativeName}, code: ${meta.code}).`,
-          `Respond in 1–2 short, warm, natural sentences ONLY. Zero bullet points, zero long explanations, zero sales/CTA closing question, and never mention missing web links.`,
-        ].join('\n')
-      : [
-          ENDLOCK_AI_VOICE_SYSTEM_INSTRUCTIONS,
-          `CRITICAL: Reply 100% fluently in ${meta.englishName} (${meta.nativeName}, code: ${meta.code}).`,
-          `Be globally neutral by default (USD multi-currency) unless the user mentions a specific region or currency.`,
-          contextBlock,
-          wantsLiveEdit
-            ? `The user asked for a live change to their open app. Acknowledge briefly what you see, explain in 1–2 concise sentences how you'll apply the update, and end with EXACTLY: "${pack.confirmQuestion}"`
-            : [
-                `For real product/build ideas, stay natural, crisp, and actionable:`,
-                `1) Briefly acknowledge their idea (or active preview if open).`,
-                `2) Ask 1–2 sharp clarifying questions.`,
-                `3) Suggest 2 high-impact features.`,
-                `4) End with EXACTLY this closing line: "${pack.confirmQuestion}"`,
-              ].join('\n'),
-        ].join('\n');
-
-    const remote = await chatWithOpenRouterFree({
-      preferredModel: params.preferredModel,
-      maxTokens: isQuickCasualTurn ? 120 : 520,
-      temperature: isQuickCasualTurn ? 0.6 : 0.65,
-      messages: [
-        { role: 'system', content: sysPrompt },
-        ...params.history.slice(-6).map((t) => ({ role: t.role, content: t.text })),
-        { role: 'user', content: params.userText },
-      ],
-    });
-
-    if (remote.usedRemoteAi && remote.text) {
-      if (isQuickCasualTurn) {
-        return {
-          reply: remote.text.trim(),
-          usedModel: remote.usedModel,
-          usedRemoteAi: true,
-        };
-      }
-      const hasQuestion = remote.text.includes(pack.confirmQuestion);
-      return {
-        reply: hasQuestion ? remote.text : `${remote.text}\n\n${pack.confirmQuestion}`,
-        usedModel: remote.usedModel,
-        usedRemoteAi: true,
-        suggestedEditPrompt: wantsLiveEdit ? params.userText.trim() : undefined,
-      };
-    }
-  }
+  void isQuickCasualTurn;
+  void meta;
+  void contextBlock;
 
   // Instant <5ms warm, crisp replies for greetings, acks, thanks, and quick mic checks
   if (isThanks) {

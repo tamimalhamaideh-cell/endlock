@@ -54,18 +54,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Bypass ALL cross-origin requests (fonts.googleapis.com, fonts.gstatic.com, openrouter.ai, esm.sh, cdn.jsdelivr.net, image.pollinations.ai, etc.)
+  // Bypass ALL cross-origin requests (fonts.googleapis.com, fonts.gstatic.com, esm.sh, cdn.jsdelivr.net, image.pollinations.ai, etc.)
   if (url.origin !== self.location.origin) {
     return;
   }
 
-  // Bypass API & internal DB endpoints
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/__endlock_db/')) {
+  // Bypass API, internal DB, and scoped preview endpoints
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/__endlock_db/') ||
+    url.pathname.startsWith('/__preview__/')
+  ) {
     return;
   }
 
-  // HTML page navigations: network-first so deploys always pick up fresh /assets/*.js hashes
-  if (request.mode === 'navigate') {
+  // HTML page navigations (strictly non-static paths): network-first so deploys always pick up fresh /assets/*.js hashes
+  if (request.mode === 'navigate' && !isStaticAssetPath(url.pathname)) {
     event.respondWith(
       fetch(request)
         .then((response) => {

@@ -23438,7 +23438,7 @@ const BABYLON_AAA_KERNEL_SCRIPT = `<script>/* __ENDLOCK_BABYLON_AAA_KERNEL__ */
       version: '7.0.0-zero-key',
       externalApiKeys: 0,
       serverCostUsd: 0,
-      legacyOpenRouterRemoved: true,
+      zeroExternalAiKeys: true,
       legacyCloudAuthRemoved: true,
       layers: { A_ModelCascade: opfsCascade, A_SubgroupAccel: subgroupAccel, B_MCTS: mcts, C_BlueprintGraph: blueprintGraph, D_ASTSynthesizer: astSynth, EF_CouncilAndReflex: reflexCore, G_SwarmMesh: swarmMesh },
       unloadVram: function() { return opfsCascade.unloadVram(); },
@@ -28046,7 +28046,7 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
   var EmbeddedAppAI = {
     version: '7.0.0-zero-key',
     legacyCloudAuthRemoved: true,
-    legacyOpenRouterRemoved: true,
+    zeroExternalAiKeys: true,
     brain: window.BeyondLimitStudioBrain || null,
     ask: function(query, opts) {
       if (window.BeyondLimitStudioBrain && typeof window.BeyondLimitStudioBrain.runSevenLayerPipeline === 'function') {
@@ -29238,7 +29238,7 @@ const ENTERPRISE_APP_KERNEL_SCRIPT = String.raw`<script>/* __ENDLOCK_ENTERPRISE_
   window.EnterpriseAppKernel.audioSpectrumJudge = window.AudioSpectrumAndFoleyJudge;
 
   window.EnterpriseAppKernel.brain = window.BeyondLimitStudioBrain || EmbeddedAppAI;
-  window.EnterpriseAppKernel.legacyOpenRouterRemoved = true;
+  window.EnterpriseAppKernel.zeroExternalAiKeys = true;
   window.EnterpriseAppKernel.legacyCloudAuthRemoved = true;
   window.AppKernel = window.EnterpriseAppKernel;
 })();

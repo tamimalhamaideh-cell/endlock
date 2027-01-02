@@ -1,6 +1,7 @@
 import { exportCleanProjectZip } from './universalFileImporter';
 import { loadProjectVfs, loadSessionSnapshot } from './indexedDbVfs';
 import { sanitizeCloudSlug } from './endlockCloudEngine';
+import { injectSelfDiagnosticMicroKernelIntoHtml } from './threeSelfEvolvingEngines';
 import type { StudioVfsMap } from './inBrowserCompiler';
 
 export type AppExportFormat = 'zip' | 'html' | 'json';
@@ -56,10 +57,11 @@ export async function exportAppInFormat(params: {
   const cleanSlug = sanitizeCloudSlug(params.slug || params.projectTitle || params.projectId);
 
   if (params.format === 'html') {
-    const htmlContent =
+    const rawHtml =
       params.compiledHtml && params.compiledHtml.trim().length > 0
         ? params.compiledHtml
         : `<!doctype html><html><head><meta charset="utf-8"><title>${cleanSlug}</title></head><body><h1>${cleanSlug}</h1></body></html>`;
+    const htmlContent = injectSelfDiagnosticMicroKernelIntoHtml(rawHtml, params.projectId);
     const filename = `${cleanSlug}.html`;
     triggerBlobDownload(
       new Blob([htmlContent], { type: 'text/html;charset=utf-8' }),
@@ -85,7 +87,9 @@ export async function exportAppInFormat(params: {
       exportedAt: new Date().toISOString(),
       fileCount: Object.keys(resolvedVfs).length,
       files: resolvedVfs,
-      compiledHtml: params.compiledHtml || '',
+      compiledHtml: params.compiledHtml
+        ? injectSelfDiagnosticMicroKernelIntoHtml(params.compiledHtml, params.projectId)
+        : '',
     };
     const serialized = JSON.stringify(bundleObj, null, 2);
     const filename = `${cleanSlug}-source-bundle.json`;

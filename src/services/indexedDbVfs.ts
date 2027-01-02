@@ -16,12 +16,24 @@ export const ENDLOCK_SESSION_STORE_NAME = 'session_state';
 export const ENDLOCK_SESSION_KEY = 'active_workspace';
 export const ENDLOCK_SESSION_STORAGE_KEY = 'endlock_active_session_v1';
 const ENDLOCK_ASSET_CACHE_NAME = 'endlock-virtual-cloud-20tb-v1';
+const ENDLOCK_OPFS_CAS_DIR = 'endlock-cas-sha256';
 
 export interface IndexedDbVfsRecord {
   projectId: string;
   filePath: string;
   content: string;
+  sha256?: string;
   updatedAt: number;
+}
+
+export interface CasPoolStats {
+  persistedStorageGranted: boolean | null;
+  opfsAvailable: boolean;
+  uniqueBlobs: number;
+  totalLogicalWrites: number;
+  deduplicatedHits: number;
+  savedBytes: number;
+  virtualCapacityLabel: string;
 }
 
 export interface StoredBinaryAsset {
@@ -36,8 +48,164 @@ export interface StoredBinaryAsset {
 
 const memoryFallbackProjects = new Map<string, Map<string, IndexedDbVfsRecord>>();
 const memoryFallbackAssets = new Map<string, Map<string, StoredBinaryAsset>>();
+const memoryCasBlobPool = new Map<string, string>();
 const assetBlobUrlCache = new Map<string, string>();
 let dbPromise: Promise<IDBDatabase | null> | null = null;
+let persistRequestPromise: Promise<boolean> | null = null;
+let persistedStorageGranted: boolean | null = null;
+let totalCasLogicalWrites = 0;
+let totalCasDeduplicatedHits = 0;
+let totalCasSavedBytes = 0;
+
+/**
+ * Request persistent browser storage once at startup so OPFS / IndexedDB files
+ * survive browser cache pressure across 20TB-class virtual storage pools.
+ */
+export function requestPersistentStorageOnStartup(): Promise<boolean> {
+  if (persistRequestPromise) return persistRequestPromise;
+  if (typeof navigator === 'undefined' || !navigator.storage) {
+    persistedStorageGranted = false;
+    persistRequestPromise = Promise.resolve(false);
+    return persistRequestPromise;
+  }
+  persistRequestPromise = (async () => {
+    try {
+      if (typeof navigator.storage.persisted === 'function') {
+        const already = await navigator.storage.persisted();
+        if (already) {
+          persistedStorageGranted = true;
+          return true;
+        }
+      }
+      if (typeof navigator.storage.persist === 'function') {
+        const granted = await navigator.storage.persist();
+        persistedStorageGranted = Boolean(granted);
+        return Boolean(granted);
+      }
+      persistedStorageGranted = false;
+      return false;
+    } catch {
+      persistedStorageGranted = false;
+      return false;
+    }
+  })();
+  return persistRequestPromise;
+}
+
+if (typeof window !== 'undefined') {
+  void requestPersistentStorageOnStartup();
+}
+
+export async function computeSha256Hex(content: string): Promise<string> {
+  const raw = String(content ?? '');
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+      const encoded = new TextEncoder().encode(raw);
+      const digest = await crypto.subtle.digest('SHA-256', encoded);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // Fallback deterministic 64-hex hash below
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const partA = (h1 >>> 0).toString(16).padStart(8, '0');
+  const partB = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `${partA}${partB}`.repeat(4);
+}
+
+async function getOpfsCasDir(): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return null;
+    const root = await navigator.storage.getDirectory();
+    return await root.getDirectoryHandle(ENDLOCK_OPFS_CAS_DIR, { create: true });
+  } catch {
+    return null;
+  }
+}
+
+export async function writeCasBlob(content: string): Promise<{
+  sha256: string;
+  bytes: number;
+  deduplicated: boolean;
+  backend: 'opfs' | 'memory';
+}> {
+  void requestPersistentStorageOnStartup();
+  const payload = String(content ?? '');
+  const sha256 = await computeSha256Hex(payload);
+  const bytes = payload.length;
+  totalCasLogicalWrites += 1;
+
+  if (memoryCasBlobPool.has(sha256)) {
+    totalCasDeduplicatedHits += 1;
+    totalCasSavedBytes += bytes;
+    return { sha256, bytes, deduplicated: true, backend: 'memory' };
+  }
+
+  const casDir = await getOpfsCasDir();
+  if (casDir) {
+    try {
+      const existingHandle = await casDir.getFileHandle(`${sha256}.blob`).catch(() => null);
+      if (existingHandle) {
+        memoryCasBlobPool.set(sha256, payload);
+        totalCasDeduplicatedHits += 1;
+        totalCasSavedBytes += bytes;
+        return { sha256, bytes, deduplicated: true, backend: 'opfs' };
+      }
+      const handle = await casDir.getFileHandle(`${sha256}.blob`, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(payload);
+      await writable.close();
+      memoryCasBlobPool.set(sha256, payload);
+      return { sha256, bytes, deduplicated: false, backend: 'opfs' };
+    } catch {
+      // Fallback safely to memory CAS map
+    }
+  }
+
+  memoryCasBlobPool.set(sha256, payload);
+  return { sha256, bytes, deduplicated: false, backend: 'memory' };
+}
+
+export async function readCasBlobByHash(sha256: string): Promise<string | null> {
+  const cleanHash = String(sha256 || '').trim();
+  if (!cleanHash) return null;
+  const cached = memoryCasBlobPool.get(cleanHash);
+  if (typeof cached === 'string') return cached;
+
+  const casDir = await getOpfsCasDir();
+  if (!casDir) return null;
+  try {
+    const handle = await casDir.getFileHandle(`${cleanHash}.blob`);
+    const file = await handle.getFile();
+    const text = await file.text();
+    memoryCasBlobPool.set(cleanHash, text);
+    return text;
+  } catch {
+    return null;
+  }
+}
+
+export function getCasPoolStats(): CasPoolStats {
+  return {
+    persistedStorageGranted,
+    opfsAvailable: typeof navigator !== 'undefined' && Boolean(navigator.storage?.getDirectory),
+    uniqueBlobs: memoryCasBlobPool.size,
+    totalLogicalWrites: totalCasLogicalWrites,
+    deduplicatedHits: totalCasDeduplicatedHits,
+    savedBytes: totalCasSavedBytes,
+    virtualCapacityLabel: '20TB Virtual Storage',
+  };
+}
 
 function sanitizeProjectId(raw: string): string {
   const clean = String(raw || 'default').trim().replace(/[^a-zA-Z0-9._:-]/g, '_');
@@ -114,10 +282,13 @@ export async function saveProjectFile(
   const id = sanitizeProjectId(projectId);
   const path = String(filePath || '').trim();
   if (!path) return;
+  const text = String(content ?? '');
+  const casEntry = await writeCasBlob(text).catch(() => null);
   const record: IndexedDbVfsRecord = {
     projectId: id,
     filePath: path,
-    content: String(content ?? ''),
+    content: text,
+    sha256: casEntry?.sha256,
     updatedAt: Date.now(),
   };
 
@@ -143,16 +314,30 @@ export async function saveProjectVfs(projectId: string, files: StudioVfsMap): Pr
   const id = sanitizeProjectId(projectId);
   const entries = Object.entries(files || {});
   const now = Date.now();
+  void requestPersistentStorageOnStartup();
 
   const mem = new Map<string, IndexedDbVfsRecord>();
-  for (const [filePath, content] of entries) {
-    if (!filePath) continue;
-    mem.set(filePath, {
-      projectId: id,
-      filePath,
-      content: String(content ?? ''),
-      updatedAt: now,
-    });
+  const hashedEntries = await Promise.all(
+    entries.map(async ([filePath, content]) => {
+      if (!filePath) return null;
+      const text = String(content ?? '');
+      const cas = await writeCasBlob(text).catch(() => null);
+      return {
+        filePath,
+        record: {
+          projectId: id,
+          filePath,
+          content: text,
+          sha256: cas?.sha256,
+          updatedAt: now,
+        } satisfies IndexedDbVfsRecord,
+      };
+    })
+  );
+
+  for (const item of hashedEntries) {
+    if (!item) continue;
+    mem.set(item.filePath, item.record);
   }
   memoryFallbackProjects.set(id, mem);
 

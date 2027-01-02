@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Cloud,
   Copy,
-  ExternalLink,
   Film,
   Globe,
   Hash,
@@ -39,9 +38,6 @@ interface StudioOnboardingGateProps {
   initialTab?: 'connect' | 'restore';
   lang: StudioLangCode;
   onSelectLang: (lang: StudioLangCode) => void;
-  onStartOpenRouter: () => Promise<{ blocked: boolean; authUrl: string }>;
-  onOpenAuthTab: (authUrl: string) => void;
-  openRouterError: string | null;
   onConnectEmail?: (email: string) => void;
   onContinueGuest?: () => void;
   onRestoreById: (id: string) => Promise<{ ok: boolean; error: string | null }>;
@@ -54,9 +50,6 @@ export const StudioOnboardingGate: React.FC<StudioOnboardingGateProps> = ({
   initialTab = 'connect',
   lang,
   onSelectLang,
-  onStartOpenRouter,
-  onOpenAuthTab,
-  openRouterError,
   onConnectEmail,
   onContinueGuest,
   onRestoreById,
@@ -64,8 +57,6 @@ export const StudioOnboardingGate: React.FC<StudioOnboardingGateProps> = ({
 }) => {
   const [step, setStep] = useState<1 | 2>(initialStep);
   const [tab, setTab] = useState<'connect' | 'restore'>(initialTab);
-  const [connecting, setConnecting] = useState(false);
-  const [fallbackAuthUrl, setFallbackAuthUrl] = useState<string | null>(null);
   const [emailInput, setEmailInput] = useState('');
   const [emailError, setEmailError] = useState<string | null>(null);
   const [idInput, setIdInput] = useState('');
@@ -86,19 +77,6 @@ export const StudioOnboardingGate: React.FC<StudioOnboardingGateProps> = ({
   const labels = getAccountLocaleLabels(safeLang);
   const meta = STUDIO_LOCALE_META[safeLang] || STUDIO_LOCALE_META.en;
   const isRtl = meta.dir === 'rtl';
-
-  const handleConnectClick = async () => {
-    setConnecting(true);
-    setFallbackAuthUrl(null);
-    try {
-      const res = await onStartOpenRouter();
-      if (res.blocked && res.authUrl) {
-        setFallbackAuthUrl(res.authUrl);
-      }
-    } finally {
-      setConnecting(false);
-    }
-  };
 
   const handleEmailSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -242,7 +220,7 @@ export const StudioOnboardingGate: React.FC<StudioOnboardingGateProps> = ({
             </div>
           ) : (
             <div className="mt-5 space-y-4">
-              {/* Two-option switcher: New OpenRouter Account vs Returning 5-Digit ID */}
+              {/* Two-option switcher: Email / Instant Guest vs Returning 5-Digit ID */}
               <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-1">
                 <button
                   type="button"
@@ -284,40 +262,13 @@ export const StudioOnboardingGate: React.FC<StudioOnboardingGateProps> = ({
                     </div>
                     <div className="space-y-1">
                       <div className="text-sm font-bold text-[#0F172A]">
-                        1-Click OpenRouter OAuth (PKCE)
+                        Zero-Login Endlock Browser OS
                       </div>
                       <p className="text-xs leading-relaxed text-slate-600">
                         {labels.requiredNote}
                       </p>
                     </div>
                   </div>
-
-                  {openRouterError && (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
-                      {openRouterError}
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={handleConnectClick}
-                    disabled={connecting}
-                    className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-5 text-sm font-bold text-white shadow-lg transition hover:brightness-105 disabled:opacity-60"
-                  >
-                    {connecting ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
-                    <span>{labels.continueWithOpenRouter}</span>
-                  </button>
-
-                  {fallbackAuthUrl && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenAuthTab(fallbackAuthUrl)}
-                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#2563EB]/40 bg-white px-4 text-xs font-bold text-[#1D4ED8] hover:bg-blue-50"
-                    >
-                      <ExternalLink size={14} />
-                      <span>{labels.openSignInTab}</span>
-                    </button>
-                  )}
 
                   {onConnectEmail && (
                     <form

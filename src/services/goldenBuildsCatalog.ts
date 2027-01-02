@@ -463,7 +463,7 @@ export function matchTopGoldenBuilds(prompt: string, limit = 2): GoldenBuildBlue
 }
 
 /**
- * Compact "5TB Trick" on-demand context injector for OpenRouter (`openrouter/free`).
+ * Compact on-demand context injector for Endlock Browser OS.
  * Keeps prompt size minimal while supplying proven multi-file schema/UI patterns.
  */
 export function buildCompactGoldenPromptContext(prompt: string, limit = 2): string {

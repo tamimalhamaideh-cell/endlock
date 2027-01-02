@@ -101,6 +101,7 @@ import { FounderLabModal } from './FounderLabModal';
 import { StoreBoostersModal } from './StoreBoostersModal';
 import { StandaloneLiveAppHost } from './StandaloneLiveAppHost';
 import { CloudProConsoleTabs, type CloudProEnvironment } from './CloudProConsoleTabs';
+import { PersonalCloudAndTeamPanel } from './PersonalCloudAndTeamPanel';
 
 interface FireworkParticle {
   x: number;
@@ -551,6 +552,7 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
 
   // Settings Tab State
   const [confirmDeletePermanent, setConfirmDeletePermanent] = useState(false);
+  const [confirmDeleteCardSlug, setConfirmDeleteCardSlug] = useState<string | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
 
   // Build merged project catalog across handoff, active prop, saved IndexedDB projects, and published apps
@@ -1380,6 +1382,23 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
     }
   };
 
+  const handleDeleteCardProject = async (app: CloudPublishedApp) => {
+    setSavingSettings(true);
+    setErrorMsg(null);
+    try {
+      const res = await deleteCloudProjectPermanently(app.slug, app.appId, ownerId);
+      if (!res.ok) {
+        setErrorMsg(res.error || 'Could not delete project.');
+        return;
+      }
+      setConfirmDeleteCardSlug(null);
+      setStatusNotice(`Deleted "${app.title || app.slug}" permanently.`);
+      await refreshApps();
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
   const filteredDbRows = useMemo(() => {
     const q = dbSearch.trim().toLowerCase();
     if (!q) return dbRows;
@@ -1847,6 +1866,37 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
                             )}
                             <span>{copiedSlug === app.slug ? copy.copied : copy.copyLink}</span>
                           </button>
+
+                          {confirmDeleteCardSlug === app.slug ? (
+                            <div className="ml-auto inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={savingSettings}
+                                onClick={() => void handleDeleteCardProject(app)}
+                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-60"
+                              >
+                                <Trash2 size={12} />
+                                <span>Confirm Delete</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteCardSlug(null)}
+                                className="inline-flex items-center whitespace-nowrap rounded-lg border border-slate-900/15 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                              >
+                                <span>{copy.cancelBtn}</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCardSlug(app.slug)}
+                              title="Delete Project"
+                              className="ml-auto inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                            >
+                              <Trash2 size={12} />
+                              <span>Delete</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -2406,6 +2456,9 @@ export const EndlockCloudHub: React.FC<EndlockCloudHubProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {/* Personal Cloud Migration Bridge (PGlite -> Supabase/Neon) & Encrypted P2P Team Room */}
+                <PersonalCloudAndTeamPanel appId={inspectedAppId} />
               </div>
             )}
 

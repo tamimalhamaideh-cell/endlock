@@ -671,7 +671,7 @@ export const BeyondLimitStudioBrain = {
       dir,
       externalApiKeys: 0,
       serverCostUsd: 0,
-      legacyOpenRouterRemoved: true,
+      zeroExternalAiKeys: true,
       legacyCloudAuthRemoved: true,
       layerA,
       layerB,

@@ -13,7 +13,6 @@ import {
   Smartphone,
   Sparkles,
   Trash2,
-  Unplug,
   Volume2,
   X,
   Zap,
@@ -24,12 +23,6 @@ import {
   getScriptLayoutStyle,
   type StudioLangCode,
 } from '@/services/i18nEngine';
-import {
-  disconnectOpenRouter,
-  isOpenRouterConnected,
-  openOpenRouterAuthInNewTab,
-  startOpenRouterPkceLogin,
-} from '@/services/openRouterAuth';
 import {
   INITIAL_FREE_TOKENS,
   loadLocalAccount,
@@ -89,8 +82,6 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   const [activeTab, setActiveTab] = useState<SettingsSectionTab>('account');
   const [prefs, setPrefs] = useState<EndlockStudioPreferences>(() => getStudioPreferences());
   const [voiceMode, setLocalVoiceMode] = useState<VoiceGenderMode>(() => getVoiceStateSnapshot().mode);
-  const [openRouterLinked, setOpenRouterLinked] = useState<boolean>(() => isOpenRouterConnected());
-  const [fallbackAuthUrl, setFallbackAuthUrl] = useState<string | null>(null);
   const [localAccount, setLocalAccount] = useState<StudioAccountProfile | null>(
     () => accountProfile ?? loadLocalAccount()
   );
@@ -114,10 +105,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
     if (!open) return;
     setPrefs(getStudioPreferences());
     setLocalVoiceMode(getVoiceStateSnapshot().mode);
-    setOpenRouterLinked(isOpenRouterConnected());
     setLocalAccount(accountProfile ?? loadLocalAccount());
     setFeedbackNotice(null);
-    setFallbackAuthUrl(null);
     void loadStorageStats();
   }, [open, accountProfile, loadStorageStats]);
 
@@ -153,14 +142,10 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
           storage: 'التخزين والذاكرة',
         },
         syncIdTitle: 'معرف المزامنة (5 أرقام)',
-        guestModeText: 'وضع الضيف نشط (10000–99999 متاح عبر البريد أو OpenRouter)',
+        guestModeText: 'وضع الضيف نشط (10000–99999 متاح عبر البريد الإلكتروني)',
         openSyncBtn: 'إعداد المعرف',
-        openRouterTitle: 'اتصال OpenRouter (OAuth بنقرة واحدة)',
-        openRouterConnected: 'متصل بنماذج مجانية ($0)',
-        openRouterDisconnected: 'غير متصل — يعمل بالمحرك المحلي الفوري',
-        connectBtn: 'ربط OpenRouter',
-        disconnectBtn: 'فصل الاتصال',
-        openTabBtn: 'فتح نافذة الربط',
+        osEngineTitle: 'محرك Endlock Browser OS المدمج',
+        osEngineStatus: 'يعمل تلقائياً · مجاني 100% · بدون تسجيل دخول أو مفاتيح',
         tokensTitle: 'الرموز المتبقية',
         tokensSub: '10 عند البدء · +3 لكل إعلان مكافأة',
         refillBtn: 'شحن +3 رموز',
@@ -205,12 +190,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
         syncIdTitle: '5 Haneli Çapraz Cihaz Senkron ID',
         guestModeText: 'Misafir Modu aktif (10000–99999 ID almak için bağlan)',
         openSyncBtn: 'ID Yönet',
-        openRouterTitle: 'OpenRouter OAuth Bağlantısı (Tek Tık)',
-        openRouterConnected: 'Bağlı ($0 Ücretsiz Modeller)',
-        openRouterDisconnected: 'Bağlı değil — yerel motorla anında çalışır',
-        connectBtn: 'OpenRouter Bağla',
-        disconnectBtn: 'Bağlantıyı Kes',
-        openTabBtn: 'Sekmede Aç',
+        osEngineTitle: 'Endlock Browser OS (Yerleşik)',
+        osEngineStatus: 'Otomatik aktif · $0 ücretsiz · giriş veya anahtar gerekmez',
         tokensTitle: 'Kalan Jetonlar',
         tokensSub: '10 başlangıç · +3 ödüllü reklam',
         refillBtn: '+3 Jeton Al',
@@ -254,12 +235,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
       syncIdTitle: '5-Digit Cross-Device Sync ID',
       guestModeText: 'Guest Mode active (10000–99999 Sync ID optional anytime)',
       openSyncBtn: 'Manage Sync ID',
-      openRouterTitle: 'OpenRouter OAuth Connection (1-Click)',
-      openRouterConnected: 'Connected (Free :free Models)',
-      openRouterDisconnected: 'Not connected — running instant local engine',
-      connectBtn: 'Connect OpenRouter',
-      disconnectBtn: 'Disconnect',
-      openTabBtn: 'Open Sign-In Tab',
+      osEngineTitle: 'Endlock Browser OS (Built-In)',
+      osEngineStatus: 'Always active · $0 free · zero logins or external API keys',
       tokensTitle: 'Tokens Remaining',
       tokensSub: '10 start · +3 rewarded ad refill',
       refillBtn: 'Refill +3 Tokens',
@@ -421,62 +398,22 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* OpenRouter 1-Click OAuth Status (NO API Key Input!) */}
+              {/* Unified Endlock Browser OS Status (Zero Logins, Zero External Keys) */}
               <div className="rounded-xl border border-slate-900/15 bg-white p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                      <Sparkles size={14} className="text-[#2563EB]" />
-                      <span>{copy.openRouterTitle}</span>
+                      <Sparkles size={14} className="text-[#7C3AED]" />
+                      <span>{copy.osEngineTitle}</span>
                     </div>
-                    <p
-                      className={`mt-1 text-xs font-semibold ${
-                        openRouterLinked ? 'text-emerald-700' : 'text-slate-600'
-                      }`}
-                    >
-                      {openRouterLinked ? copy.openRouterConnected : copy.openRouterDisconnected}
+                    <p className="mt-1 text-xs font-semibold text-emerald-700">
+                      {copy.osEngineStatus}
                     </p>
                   </div>
-
-                  {openRouterLinked ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        disconnectOpenRouter();
-                        setOpenRouterLinked(false);
-                        setFallbackAuthUrl(null);
-                      }}
-                      className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100"
-                    >
-                      <Unplug size={13} />
-                      <span>{copy.disconnectBtn}</span>
-                    </button>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const res = await startOpenRouterPkceLogin();
-                          if (res.blocked) {
-                            setFallbackAuthUrl(res.authUrl);
-                          }
-                        }}
-                        className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#7C3AED] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#6D28D9]"
-                      >
-                        <Sparkles size={13} />
-                        <span>{copy.connectBtn}</span>
-                      </button>
-                      {fallbackAuthUrl && (
-                        <button
-                          type="button"
-                          onClick={() => openOpenRouterAuthInNewTab(fallbackAuthUrl)}
-                          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#2563EB] px-3.5 py-1.5 text-xs font-semibold text-white"
-                        >
-                          <span>{copy.openTabBtn}</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
+                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                    <span>⚡ Ready</span>
+                  </span>
                 </div>
               </div>
 

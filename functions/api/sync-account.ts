@@ -50,7 +50,7 @@ export interface SyncedAccountRecord {
   updatedAt: number;
   lang: string;
   tokens: number;
-  openRouterConnected: boolean;
+  localEngineReady: boolean;
   appCount: number;
   latestBuildName: string;
   snapshot: Record<string, unknown>;
@@ -138,7 +138,7 @@ async function ensureNeonTable(databaseUrl: string): Promise<void> {
       updated_at BIGINT NOT NULL,
       lang VARCHAR(8) NOT NULL DEFAULT 'en',
       tokens INTEGER NOT NULL DEFAULT 10,
-      openrouter_connected BOOLEAN NOT NULL DEFAULT FALSE,
+      local_engine_ready BOOLEAN NOT NULL DEFAULT TRUE,
       app_count INTEGER NOT NULL DEFAULT 0,
       latest_build_name TEXT NOT NULL DEFAULT '',
       snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb
@@ -156,7 +156,7 @@ async function loadAccountRecord(
     await ensureNeonTable(dbUrl);
     const out = await neonQuery(
       dbUrl,
-      `SELECT account_id, updated_at, lang, tokens, openrouter_connected, app_count, latest_build_name, snapshot_json
+      `SELECT account_id, updated_at, lang, tokens, app_count, latest_build_name, snapshot_json
        FROM endlock_studio_accounts
        WHERE account_id = $1
        LIMIT 1`,
@@ -171,7 +171,7 @@ async function loadAccountRecord(
           updatedAt: Number(row.updated_at || Date.now()),
           lang: String(row.lang || 'en'),
           tokens: Number(row.tokens ?? 10),
-          openRouterConnected: Boolean(row.openrouter_connected),
+          localEngineReady: true,
           appCount: Number(row.app_count ?? 0),
           latestBuildName: String(row.latest_build_name || ''),
           snapshot:
@@ -209,13 +209,12 @@ async function saveAccountRecord(
     const res = await neonQuery(
       dbUrl,
       `INSERT INTO endlock_studio_accounts
-        (account_id, updated_at, lang, tokens, openrouter_connected, app_count, latest_build_name, snapshot_json)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+        (account_id, updated_at, lang, tokens, app_count, latest_build_name, snapshot_json)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
        ON CONFLICT (account_id) DO UPDATE SET
          updated_at = EXCLUDED.updated_at,
          lang = EXCLUDED.lang,
          tokens = EXCLUDED.tokens,
-         openrouter_connected = EXCLUDED.openrouter_connected,
          app_count = EXCLUDED.app_count,
          latest_build_name = EXCLUDED.latest_build_name,
          snapshot_json = EXCLUDED.snapshot_json`,
@@ -224,7 +223,6 @@ async function saveAccountRecord(
         record.updatedAt,
         record.lang,
         record.tokens,
-        record.openRouterConnected,
         record.appCount,
         record.latestBuildName,
         JSON.stringify(record.snapshot),
@@ -358,7 +356,7 @@ export async function handleSyncAccountRequest(
     updatedAt: Date.now(),
     lang: String(parsed.lang || 'en').slice(0, 8),
     tokens: Math.max(0, Math.min(9999, Math.round(Number(parsed.tokens ?? 10)))),
-    openRouterConnected: Boolean(parsed.openRouterConnected),
+    localEngineReady: true,
     appCount: Math.max(0, Math.min(500, Math.round(Number(parsed.appCount ?? 0)))),
     latestBuildName: String(parsed.latestBuildName || '').slice(0, 140),
     snapshot: snapshotObj,

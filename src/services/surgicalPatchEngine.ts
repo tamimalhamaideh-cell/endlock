@@ -1,7 +1,7 @@
 /**
  * Endlock Surgical Diff & Patch Engine
  *
- * Enables 3x faster follow-up edits and 3x–5x token savings on OpenRouter :free models
+ * Enables 3x faster follow-up edits inside Endlock Browser OS
  * by emitting and applying targeted `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` blocks
  * instead of rewriting entire files from scratch, with fuzzy whitespace matching and
  * safe full-file fallback + deterministic local runtime error auto-heal builders.

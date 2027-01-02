@@ -6,7 +6,6 @@
 // ---------------------------------------------------------------------------
 
 import { handleNexusChatRequest } from '../../server/nexusChatHandler.ts';
-import { handleOpenRouterExchangeRequest } from './openrouter-exchange.ts';
 import {
   handleGitHubCallbackRequest,
   handleGitHubExchangeRequest,
@@ -1979,9 +1978,6 @@ export default {
     // 2. API & OAuth Callback Routes
     if (pathname === '/auth/callback' || pathname === '/auth/callback/') {
       return handleGitHubCallbackRequest(request, env);
-    }
-    if (pathname === '/api/openrouter-exchange' || pathname === '/api/openrouter-exchange/') {
-      return handleOpenRouterExchangeRequest(request, env);
     }
     if (pathname === '/api/github-exchange' || pathname === '/api/github-exchange/') {
       return handleGitHubExchangeRequest(request, env);

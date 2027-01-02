@@ -1526,7 +1526,7 @@ export const FounderRadarPrivate = {
         astSynth: { totalLines: astSynth.totalLines, syntaxErrorPct: astSynth.syntaxErrorPct, zatcaReady: astSynth.zatcaQrBase64.length > 10, elapsedMs: astSynth.elapsedMs },
         reflexSample,
         councilPlaytest,
-        legacyOpenRouterRemoved: true,
+        zeroExternalAiKeys: true,
         legacyCloudAuthRemoved: true,
       },
       order,

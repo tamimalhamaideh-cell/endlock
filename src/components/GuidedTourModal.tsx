@@ -61,8 +61,8 @@ const TOUR_COPY: Record<TourLangKey, TourLocaleBundle> = {
         body: 'Type what you want to create—like an online store, booking app, or 3D game—or tap Random Build for a surprise idea.',
       },
       {
-        title: 'Connect AI',
-        body: 'Tap Connect OpenRouter for free cloud coding models, or start building right away with our built-in local engine.',
+        title: 'Instant Browser OS',
+        body: 'No logins or API keys needed—our full parallel Endlock Browser OS runs right in your browser for free.',
       },
       {
         title: 'Live App Preview & Safe Edits',
@@ -100,8 +100,8 @@ const TOUR_COPY: Record<TourLangKey, TourLocaleBundle> = {
         body: 'اكتب ما تريد إنشاءه—مثل متجر إلكتروني أو تطبيق حجوزات أو لعبة ثلاثية الأبعاد—أو اضغط بناء عشوائي للحصول على فكرة جاهزة.',
       },
       {
-        title: 'ربط الذكاء الاصطناعي',
-        body: 'اضغط ربط OpenRouter لاستخدام نماذج البرمجة السحابية المجانية، أو ابدأ فوراً بالمحرك المحلي المدمج.',
+        title: 'نظام متصفح فوري',
+        body: 'بدون تسجيل دخول أو مفاتيح API — يعمل محرك Endlock Browser OS الكامل والمتوازي مجاناً مباشرة داخل متصفحك.',
       },
       {
         title: 'المعاينة الحية والتعديلات الآمنة',
@@ -139,8 +139,8 @@ const TOUR_COPY: Record<TourLangKey, TourLocaleBundle> = {
         body: 'Escribe lo que quieres crear—como una tienda online, app de reservas o juego 3D—o pulsa Construcción aleatoria para una idea sorpresa.',
       },
       {
-        title: 'Conectar IA',
-        body: 'Pulsa Conectar OpenRouter para usar modelos gratuitos en la nube, o empieza ahora mismo con nuestro motor local integrado.',
+        title: 'OS Instantáneo en Navegador',
+        body: 'Sin inicios de sesión ni claves API: todo el motor paralelo Endlock Browser OS funciona gratis en tu navegador.',
       },
       {
         title: 'Vista previa en vivo y cambios seguros',
@@ -178,8 +178,8 @@ const TOUR_COPY: Record<TourLangKey, TourLocaleBundle> = {
         body: 'Décrivez ce que vous voulez créer—boutique en ligne, app de réservation ou jeu 3D—ou appuyez sur Création aléatoire pour une idée surprise.',
       },
       {
-        title: 'Connecter l’IA',
-        body: 'Appuyez sur Connecter OpenRouter pour les modèles cloud gratuits, ou commencez tout de suite avec notre moteur local intégré.',
+        title: 'OS Navigateur Instantané',
+        body: 'Sans connexion ni clé API : tout le moteur parallèle Endlock Browser OS fonctionne gratuitement dans votre navigateur.',
       },
       {
         title: 'Aperçu en direct et retouches sûres',
@@ -217,8 +217,8 @@ const TOUR_COPY: Record<TourLangKey, TourLocaleBundle> = {
         body: 'Beschreibe einfach, was du bauen möchtest—einen Online-Shop, eine Buchungs-App oder ein 3D-Spiel—oder tippe auf Zufälliger Build.',
       },
       {
-        title: 'KI verbinden',
-        body: 'Tippe auf OpenRouter verbinden für kostenlose Cloud-Coding-Modelle oder starte sofort mit unserer integrierten lokalen Engine.',
+        title: 'Sofortiges Browser-OS',
+        body: 'Kein Login und keine API-Keys nötig: Die komplette parallele Endlock Browser OS Engine läuft kostenlos im Browser.',
       },
       {
         title: 'Live-Vorschau & sichere Änderungen',
@@ -256,8 +256,8 @@ const TOUR_COPY: Record<TourLangKey, TourLocaleBundle> = {
         body: 'Напишите, что хотите создать — интернет-магазин, приложение для записи или 3D-игру — или нажмите Случайная сборка.',
       },
       {
-        title: 'Подключить ИИ',
-        body: 'Нажмите Подключить OpenRouter для бесплатных облачных моделей или сразу начните работу на встроенном локальном движке.',
+        title: 'Мгновенная ОС в браузере',
+        body: 'Без входов и API-ключей — весь параллельный движок Endlock Browser OS работает бесплатно прямо в браузере.',
       },
       {
         title: 'Живой предпросмотр и безопасные правки',
@@ -295,8 +295,8 @@ const TOUR_COPY: Record<TourLangKey, TourLocaleBundle> = {
         body: 'Typ wat je wilt bouwen—zoals een webshop, boekingsapp of 3D-game—of tik op Willekeurige build voor een verrassingsidee.',
       },
       {
-        title: 'AI verbinden',
-        body: 'Tik op OpenRouter verbinden voor gratis cloudmodellen, of bouw direct met onze ingebouwde lokale engine.',
+        title: 'Directe Browser-OS',
+        body: 'Geen login of API-sleutels nodig: onze volledige parallelle Endlock Browser OS draait gratis direct in je browser.',
       },
       {
         title: 'Live voorbeeld & veilige wijzigingen',
@@ -334,8 +334,8 @@ const TOUR_COPY: Record<TourLangKey, TourLocaleBundle> = {
         body: '输入你想创建的内容——如在线商店、预约应用或 3D 游戏——或点击随机生成获取惊喜创意。',
       },
       {
-        title: '连接 AI',
-        body: '点击连接 OpenRouter 使用免费云端编程模型，或直接使用内置本地引擎立即开始构建。',
+        title: '即时浏览器操作系统',
+        body: '无需登录或 API 密钥，完整的并行 Endlock Browser OS 直接在浏览器中免费运行。',
       },
       {
         title: '实时预览与安全修改',
@@ -373,8 +373,8 @@ const TOUR_COPY: Record<TourLangKey, TourLocaleBundle> = {
         body: 'ネットショップ、予約アプリ、3Dゲームなど作りたいものを入力するか、ランダム作成でサプライズアイデアを試せます。',
       },
       {
-        title: 'AI を接続',
-        body: 'OpenRouter を接続して無料のクラウドモデルを使うか、内蔵のローカルエンジンですぐに作成を始められます。',
+        title: '高速ブラウザ OS',
+        body: 'ログインも API キーも不要。完全な並列 Endlock Browser OS がブラウザ内で無料で動作します。',
       },
       {
         title: 'ライブプレビューと安全な編集',
@@ -412,8 +412,8 @@ const TOUR_COPY: Record<TourLangKey, TourLocaleBundle> = {
         body: 'Digite o que deseja criar—como uma loja virtual, app de agendamento ou jogo 3D—ou toque em Criação aleatória.',
       },
       {
-        title: 'Conectar IA',
-        body: 'Toque em Conectar OpenRouter para modelos gratuitos na nuvem, ou comece agora mesmo com nosso motor local integrado.',
+        title: 'SO Instantâneo no Navegador',
+        body: 'Sem login nem chaves de API: todo o motor paralelo Endlock Browser OS roda de graça no seu navegador.',
       },
       {
         title: 'Prévia ao vivo e edições seguras',
@@ -451,8 +451,8 @@ const TOUR_COPY: Record<TourLangKey, TourLocaleBundle> = {
         body: 'Scrivi ciò che vuoi creare—come un negozio online, un’app di prenotazione o un gioco 3D—oppure tocca Creazione casuale.',
       },
       {
-        title: 'Collega l’IA',
-        body: 'Tocca Collega OpenRouter per i modelli cloud gratuiti, oppure inizia subito con il nostro motore locale integrato.',
+        title: 'OS Istantaneo nel Browser',
+        body: 'Nessun login o chiave API: l’intero motore parallelo Endlock Browser OS gira gratis direttamente nel browser.',
       },
       {
         title: 'Anteprima live e modifiche sicure',

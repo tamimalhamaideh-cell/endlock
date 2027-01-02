@@ -35,8 +35,6 @@ export class AppErrorBoundary extends React.Component<
   private handleResetAndContinue = (): void => {
     try {
       const keysToClear = [
-        'openrouter_code_verifier',
-        'endlock_openrouter_pkce_verifier',
         'endlock_sessions',
         'endlock_studio_autosave_v1',
       ];

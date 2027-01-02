@@ -750,45 +750,6 @@ export function applyFollowUpDelta(
   };
 }
 
-/* ---------- Verified OpenRouter :free Priority Cascade ---------- */
-
-export const OPENROUTER_PRIORITY_FREE_MODELS = [
-  'qwen/qwen3-coder:free',
-  'meta-llama/llama-3.3-70b-instruct:free',
-  'mistralai/mistral-small-3.1-24b-instruct:free',
-  'google/gemma-3-27b-it:free',
-  'openrouter/free',
-] as const;
-
-export type OpenRouterPriorityFreeModelId = (typeof OPENROUTER_PRIORITY_FREE_MODELS)[number];
-
-/**
- * Always builds a deduplicated waterfall trying the preferred model first,
- * then verified active coding/reasoning :free models, and ALWAYS ends with
- * OpenRouter's official dynamic auto-router (`openrouter/free`) as the
- * guaranteed cloud fallback before ever touching the <5ms local brain.
- */
-export function buildOpenRouterFreeCascade(preferred?: string): OpenRouterPriorityFreeModelId[] {
-  const cascade: OpenRouterPriorityFreeModelId[] = [];
-  if (
-    preferred &&
-    (OPENROUTER_PRIORITY_FREE_MODELS as readonly string[]).includes(preferred) &&
-    preferred !== 'openrouter/free'
-  ) {
-    cascade.push(preferred as OpenRouterPriorityFreeModelId);
-  }
-  for (const modelId of OPENROUTER_PRIORITY_FREE_MODELS) {
-    if (modelId === 'openrouter/free') continue;
-    if (!cascade.includes(modelId)) {
-      cascade.push(modelId);
-    }
-  }
-  // Always keep official dynamic free auto-router as the final guaranteed cloud tier
-  if (!cascade.includes('openrouter/free')) {
-    cascade.push('openrouter/free');
-  }
-  return cascade;
-}
 
 /* ---------- Lean High-Creativity Prompt & Smart 2-Pass Build Pipeline ---------- */
 

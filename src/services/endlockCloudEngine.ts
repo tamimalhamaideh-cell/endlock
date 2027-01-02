@@ -1,5 +1,6 @@
 import type { StudioLangCode } from './i18nEngine';
 import { unlockStudioBadge } from './studioBadgesEngine';
+import { deleteProjectAssets, deleteProjectVfs } from './indexedDbVfs';
 
 export type CloudCollectionName = 'orders' | 'bookings' | 'users' | 'items';
 export const CLOUD_COLLECTIONS: CloudCollectionName[] = ['orders', 'bookings', 'users', 'items'];
@@ -1130,6 +1131,13 @@ export async function deleteCloudProjectPermanently(
     } catch {
       // ignore storage cleanup errors
     }
+  }
+
+  try {
+    await deleteProjectVfs(appId);
+    await deleteProjectAssets(appId);
+  } catch {
+    // ignore indexedDb VFS cleanup errors
   }
 
   return { ok: true };

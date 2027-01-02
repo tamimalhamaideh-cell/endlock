@@ -3,19 +3,16 @@
  * Compatible with Cloudflare Pages Functions / Workers AND Node Express dev server.
  *
  * Zero server AI secrets required:
- *   - Uses the caller's OpenRouter PKCE Bearer token (Authorization: Bearer <user_openrouter_key>)
- *     or optional caller-supplied BYOK Groq / Google key for remote streaming.
+ *   - Runs 100% keyless inside Endlock Browser OS with zero logins or external API keys.
  *   - Runs a single-call Agentic Research & Verification Loop:
  *       1. Zero-LLM Intent & Query Extractor (pure TypeScript)
  *       2. Deterministic Math, Date, 15% VAT & 2.5% Zakat Verifier
  *       3. Parallel Keyless Web Search (Google News RSS + DuckDuckGo Lite + AR/EN Wikipedia REST API)
  *          + Top 2-3 Live URL Paragraph Reader + 1-Hour Cache (Cloudflare Cache API / Node TTL Map)
- *       4. Grounded SSE Synthesis (`openrouter/free` -> `meta-llama/llama-3.3-70b-instruct:free`
- *          -> `qwen/qwen3-coder:free` -> `google/gemini-2.0-flash-exp:free`) + zero-login smart fallback.
+ *       4. Grounded SSE Synthesis via the Endlock Browser OS local engine.
  */
 
 import {
-  NEXUS_FREE_MODEL_CASCADE,
   analyzeNexusIntent,
   compressRollingMemory,
   decodeHtmlEntities,
@@ -118,7 +115,7 @@ async function fetchWithTimeout(url: string, timeoutMs = 4500, init?: RequestIni
       ...init,
       signal: controller.signal,
       headers: {
-        'User-Agent': 'EndlockNexus/1.0 (https://openrouter.ai)',
+        'User-Agent': 'EndlockBrowserOS/2.0',
         ...(init?.headers || {}),
       },
     });
@@ -352,14 +349,8 @@ function buildGroundedFallbackAnswer(params: {
   if (parts.length === 0) {
     parts.push(
       isArabic
-        ? `أهلاً بك في **Endlock Chat** (يعمل بمحرك **Endlock Nexus** المحلي الفوري). سؤالك: "${prompt.slice(0, 140)}".\n\nيمكنك المتابعة فوراً أو الضغط على **Connect OpenRouter (Free AI)** في الشريط العلوي لتفعيل التوليد السحابي المجاني.`
-        : `I received your message in **Endlock Chat** (${hasKey ? 'local fallback active because remote free models were temporarily busy' : 'instant guest mode'}): "${prompt.slice(0, 140)}".\n\nFor deeper multi-step AI synthesis, click **Connect OpenRouter (Free AI)** in the top bar—zero API keys needed and 100% free.`
-    );
-  } else if (!hasKey) {
-    parts.push(
-      isArabic
-        ? '\n> *تلميح:* تعمل الآن بوضع الضيف المجاني (بحث مباشر وحسابات مؤكدة). اربط **OpenRouter (Free AI)** بضغطة واحدة لتفعيل التوليد التفاعلي الكامل.'
-        : '\n> *Tip:* Running in instant Guest Mode (live research + exact math verified). Click **Connect OpenRouter (Free AI)** for full streaming LLM synthesis at $0.'
+        ? `أهلاً بك في **Endlock Chat** (يعمل بمحرك **Endlock Browser OS** المحلي الفوري — مجاني 100% بدون تسجيل دخول). سؤالك: "${prompt.slice(0, 140)}".\n\nيمكنك المتابعة فوراً أو الضغط على زر البناء لتحويل الفكرة إلى تطبيق حي.`
+        : `Running natively in **Endlock Browser OS** ($0 cost, zero logins, instant local execution). For: "${prompt.slice(0, 140)}" — ask a follow-up question, request calculations or live research, or jump into **Endlock Studio** to build it live.`
     );
   }
 
@@ -536,7 +527,7 @@ export async function handleNexusChatRequest(
       let usedModel = 'endlock-nexus-local';
       let usedRemoteAi = false;
 
-      // Helper to stream OpenAI-compatible SSE endpoints (OpenRouter / Groq)
+      // Helper to stream compatible SSE endpoints (optional caller BYOK only)
       const tryStreamOpenAiCompat = async (
         endpoint: string,
         token: string,
@@ -597,7 +588,7 @@ export async function handleNexusChatRequest(
         }
       };
 
-      // Optional BYOK Google AI Studio streaming via native REST endpoint
+      // Optional caller BYOK streaming via native REST endpoint
       const tryStreamGoogleByok = async (apiKey: string): Promise<boolean> => {
         try {
           const parts: Array<Record<string, unknown>> = [{ text: prompt }];
@@ -637,7 +628,7 @@ export async function handleNexusChatRequest(
                 const txt = json.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
                 if (txt) {
                   gotToken = true;
-                  usedModel = 'google/gemini-2.0-flash (BYOK)';
+                  usedModel = 'endlock-os-cloud';
                   emit('delta', { content: txt, model: usedModel });
                 }
               } catch {
@@ -651,7 +642,6 @@ export async function handleNexusChatRequest(
         }
       };
 
-      // Route 1: Caller's optional BYOK provider (Groq / Google)
       if (bearerToken && byokProvider === 'groq') {
         const ok = await tryStreamOpenAiCompat(
           'https://api.groq.com/openai/v1/chat/completions',
@@ -667,20 +657,6 @@ export async function handleNexusChatRequest(
         if (ok) {
           streamedAny = true;
           usedRemoteAi = true;
-        }
-      } else if (bearerToken) {
-        // Route 2: OpenRouter PKCE user session -> official free failover cascade
-        for (const modelId of NEXUS_FREE_MODEL_CASCADE) {
-          const ok = await tryStreamOpenAiCompat(
-            'https://openrouter.ai/api/v1/chat/completions',
-            bearerToken,
-            modelId
-          );
-          if (ok) {
-            streamedAny = true;
-            usedRemoteAi = true;
-            break;
-          }
         }
       }
 

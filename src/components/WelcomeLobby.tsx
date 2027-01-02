@@ -33,10 +33,6 @@ import {
   type StoredProjectSummary,
 } from '@/services/indexedDbVfs';
 import {
-  isOpenRouterConnected,
-  startOpenRouterPkceLogin,
-} from '@/services/openRouterAuth';
-import {
   getOrCreateAccountForEmail,
   loadLocalAccount,
 } from '@/services/studioAccountEngine';
@@ -160,7 +156,6 @@ export const WelcomeLobby: React.FC<WelcomeLobbyProps> = ({
   const [ideaInput, setIdeaInput] = useState<string>('');
   const [projects, setProjects] = useState<StoredProjectSummary[]>([]);
   const [loadingProjects, setLoadingProjects] = useState<boolean>(true);
-  const [connected, setConnected] = useState<boolean>(() => isOpenRouterConnected());
   const [accountId, setAccountId] = useState<string | null>(() => loadLocalAccount()?.accountId || null);
   const [showEmailForm, setShowEmailForm] = useState<boolean>(false);
   const [emailInput, setEmailInput] = useState<string>('');
@@ -514,11 +509,7 @@ export const WelcomeLobby: React.FC<WelcomeLobbyProps> = ({
           >
             <KeyRound size={13} className="text-[#2563EB]" />
             <span className="hidden lg:inline">
-              {accountId
-                ? `ID #${accountId}`
-                : connected
-                  ? copy.connectedLabel
-                  : copy.connectBtn}
+              {accountId ? `ID #${accountId}` : copy.connectBtn}
             </span>
           </button>
 
@@ -619,16 +610,6 @@ export const WelcomeLobby: React.FC<WelcomeLobbyProps> = ({
                 {copy.saveEmailBtn}
               </button>
             </form>
-            <button
-              type="button"
-              onClick={() => {
-                setConnected(true);
-                void startOpenRouterPkceLogin();
-              }}
-              className="rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-            >
-              OpenRouter Free Sign-In
-            </button>
           </div>
         </div>
       )}
@@ -928,7 +909,6 @@ export const WelcomeLobby: React.FC<WelcomeLobbyProps> = ({
         open={showSettingsModal}
         onClose={() => {
           setShowSettingsModal(false);
-          setConnected(isOpenRouterConnected());
           setAccountId(loadLocalAccount()?.accountId || null);
         }}
         lang={lang}

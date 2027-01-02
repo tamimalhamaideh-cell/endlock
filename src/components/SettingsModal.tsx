@@ -7,21 +7,11 @@ import {
   HardDrive,
   Languages,
   CheckCircle2,
-  KeyRound,
   ShieldCheck,
-  Infinity as InfinityIcon,
 } from 'lucide-react';
 import { useLanguage, LANGUAGES } from '@/i18n/LanguageContext';
 import { formatCredits, getStoredBuildCredits } from '@/utils/buildCredits';
 import { HybridNeuralBrain, HYBRID_11_LOCALES, NeuralHardwareGovernor } from '@/services/hybridNeuralBrain';
-import {
-  activateTitanLicenseKey,
-  getTitanModeState,
-  issueTitanLicenseKey,
-  resetTitanModeToFree,
-  subscribeTitanMode,
-  type TitanModeState,
-} from '@/services/titanModeGate';
 
 interface SettingsModalProps {
   open: boolean;
@@ -33,8 +23,6 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   const { t, language, setLanguage, dir } = useLanguage();
   const isAr = language === 'ar';
   const [buildCredits, setBuildCredits] = useState(() => getStoredBuildCredits());
-  const [titanMode, setTitanMode] = useState<TitanModeState>(() => getTitanModeState());
-  const [titanFeedback, setTitanFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [brainStatus, setBrainStatus] = useState<{ tier: string; opfsSupported: boolean }>(() => {
     const cached = NeuralHardwareGovernor.getCachedProfile();
     return { tier: cached.tier, opfsSupported: cached.opfsSupported };
@@ -43,40 +31,16 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
   useEffect(() => {
     if (!open) return;
     setBuildCredits(getStoredBuildCredits());
-    const current = getTitanModeState();
-    setTitanMode(current);
-    setTitanFeedback(null);
     const cached = NeuralHardwareGovernor.getCachedProfile();
     setBrainStatus({ tier: cached.tier, opfsSupported: cached.opfsSupported });
     void HybridNeuralBrain.getStatus()
       .then(next => setBrainStatus({ tier: next.tier, opfsSupported: next.opfsSupported }))
       .catch(() => {});
-    return subscribeTitanMode(() => {
-      setTitanMode(getTitanModeState());
-    });
   }, [open]);
 
   if (!open) return null;
 
   const isWebGpuActive = brainStatus.tier === 'webgpu-neural';
-
-  const handleQuickSwitchTier = (tier: 'free' | 'pro' | 'agency') => {
-    if (tier === 'free') {
-      const next = resetTitanModeToFree();
-      setTitanMode(next);
-      setTitanFeedback({
-        ok: true,
-        text: isAr
-          ? 'تم التبديل إلى الوضع المجاني (10 بناءات يومية + إعلانات المكافآت).'
-          : 'Switched to Zero-Key / Free Mode (10 daily builds + rewarded ad refills).',
-      });
-      return;
-    }
-    const generatedKey = issueTitanLicenseKey(tier, 'workstation');
-    const res = activateTitanLicenseKey(generatedKey);
-    setTitanMode(res.state);
-    setTitanFeedback({ ok: res.valid, text: res.message });
-  };
 
   return (
     <div
@@ -101,98 +65,37 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
             <h2 className="text-base font-bold text-slate-900">{t.settings.aiConfig}</h2>
             <p className="truncate text-[11px] text-slate-500">{t.settings.zeroKeys}</p>
           </div>
-          {titanMode.unlimited ? (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-600 px-2.5 py-1 text-[10px] font-bold text-white">
-              <InfinityIcon size={11} />
-              {titanMode.label}
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenRewardModal?.();
-              }}
-              className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold tabular-nums text-emerald-700 ring-1 ring-emerald-200 transition-colors hover:bg-emerald-100"
-            >
-              {formatCredits(buildCredits)} {t.credits.freeBuildsLabel}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenRewardModal?.();
+            }}
+            className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold tabular-nums text-emerald-700 ring-1 ring-emerald-200 transition-colors hover:bg-emerald-100"
+          >
+            {formatCredits(buildCredits)} {t.credits.freeBuildsLabel}
+          </button>
         </div>
 
-        {/* TitanEngine Mode Gate (Zero-Key Quick Mode Switcher) */}
+        {/* Automatic Endlock Browser OS Card (Zero Manual Engine Pickers, Zero External Keys) */}
         <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <KeyRound size={15} className="text-indigo-600" />
+              <Zap size={15} className="text-indigo-600" />
               <h3 className="text-xs font-bold text-slate-900">
-                {isAr ? 'بوابة وضع محرك تايتن (TitanEngine Mode Gate)' : 'TitanEngine Mode Gate'}
+                {isAr ? 'نظام Endlock Browser OS المدمج' : 'Endlock Browser OS (Built-In)'}
               </h3>
             </div>
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                titanMode.unlimited
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-emerald-100 text-emerald-800'
-              }`}
-            >
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
               <ShieldCheck size={10} />
-              {titanMode.label} · {titanMode.priceLabel}
+              {isAr ? 'تلقائي · مجاني $0' : 'Automatic · $0 Free'}
             </span>
           </div>
-
           <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
             {isAr
-              ? 'تعمل جميع الأوضاع فوراً بدون إدخال أي مفاتيح API يدوية.'
-              : 'Switch engine modes seamlessly with zero manual API key entry.'}
+              ? 'يعمل المحرك المدمج تلقائياً حسب مواصفات جهازك بدون أي اختيار يدوي أو مفاتيح API خارجية.'
+              : 'Hardware-profiled AI and WebWorker compilation run automatically with zero manual engine selection or external API keys.'}
           </p>
-
-          <div className="mt-3 grid grid-cols-3 gap-2">
-            {[
-              {
-                id: 'free' as const,
-                title: isAr ? 'مجاني' : 'Zero-Key Free',
-                sub: isAr ? '10 يومياً · +3/إعلان' : '10 daily · +3/ad',
-              },
-              {
-                id: 'pro' as const,
-                title: 'Pro Unlimited',
-                sub: '$0 Free-Only Active',
-              },
-              {
-                id: 'agency' as const,
-                title: 'Agency Studio',
-                sub: 'Team Mode',
-              },
-            ].map(card => {
-              const active = titanMode.tier === card.id;
-              return (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={() => handleQuickSwitchTier(card.id)}
-                  className={`flex flex-col items-start rounded-lg border px-2.5 py-2 text-start transition-all ${
-                    active
-                      ? 'border-indigo-500 bg-white ring-1 ring-indigo-500/30 shadow-2xs'
-                      : 'border-slate-200 bg-white/80 hover:border-indigo-300 hover:bg-white'
-                  }`}
-                >
-                  <span className="text-[11px] font-bold text-slate-900">{card.title}</span>
-                  <span className="mt-0.5 text-[10px] font-semibold tabular-nums text-indigo-700">{card.sub}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {titanFeedback && (
-            <p
-              className={`mt-2 text-[11px] font-semibold ${
-                titanFeedback.ok ? 'text-emerald-700' : 'text-rose-600'
-              }`}
-            >
-              {titanFeedback.text}
-            </p>
-          )}
         </div>
 
         {/* 2-Layer In-Browser Hybrid Brain Status Card */}
@@ -204,7 +107,7 @@ export function SettingsModal({ open, onClose, onOpenRewardModal }: SettingsModa
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-bold text-slate-900">
-                  {isAr ? 'العقل الهجين المحلي (طبقتان)' : '2-Layer Local Hybrid Brain'}
+                  {isAr ? 'المعالج المحلي المدمج' : 'In-Browser Endlock Runtime'}
                 </p>
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
                   <CheckCircle2 size={10} />

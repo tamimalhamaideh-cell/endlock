@@ -360,7 +360,7 @@ export async function exchangeGitHubCodeFromUrl(): Promise<{
   const params = new URLSearchParams(window.location.search);
   const code = params.get('code');
   const ghFlag = params.get('github_oauth') || params.get('provider');
-  // Only handle direct URL callback when tagged for GitHub or when OpenRouter isn't claiming ?code=
+  // Only handle direct URL callback when tagged for GitHub OAuth
   if (!code || (ghFlag !== 'github' && params.get('state')?.length !== 48)) {
     return { connected: Boolean(getStoredGitHubUser()), user: getStoredGitHubUser(), error: null };
   }

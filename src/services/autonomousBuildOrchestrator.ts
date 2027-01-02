@@ -310,10 +310,10 @@ export function selectZeroCostEnginesAndEstimate(prompt: string): {
       why: 'Multi-tenant live saving, cross-tab sync, and automatic IndexedDB persistence.',
     },
     {
-      id: 'openrouter-free',
-      label: 'OpenRouter (:free) AI Brain',
+      id: 'endlock-browser-os',
+      label: 'Full Endlock Browser OS (12-Step Parallel Engine)',
       cost: '$0 Free',
-      why: 'Zero-cost PKCE AI model routing when connected (with <5ms local fallback).',
+      why: 'Zero-login in-browser WebWorker pipeline with instant local compilation and research.',
     },
   ];
 
@@ -370,7 +370,7 @@ export function selectZeroCostEnginesAndEstimate(prompt: string): {
 
 export function detectUserActionChecklist(
   prompt: string,
-  opts: { isOpenRouterConnected?: boolean; lang?: StudioLangCode } = {}
+  opts: { lang?: StudioLangCode } = {}
 ): UserActionChecklistItem[] {
   const p = String(prompt || '').toLowerCase();
   const isAr = opts.lang === 'ar' || opts.lang === 'ur';
@@ -412,22 +412,6 @@ export function detectUserActionChecklist(
     });
   }
 
-  if (!opts.isOpenRouterConnected) {
-    items.push({
-      id: 'openrouter-signin',
-      title: isAr ? 'ربط حساب OpenRouter المجاني (اختياري)' : 'Connect your free OpenRouter account (optional)',
-      steps: isAr
-        ? [
-            'اضغط زر OpenRouter في الشريط العلوي لتسجيل الدخول بنقرة واحدة بدون بطاقة بنكية.',
-            'يتيح لك ذلك نماذج الذكاء الاصطناعي المجانية (:free) مباشرة في التوليد.',
-          ]
-        : [
-            'Click Connect OpenRouter in the header for 1-click free PKCE sign-in (no card needed).',
-            'Unlocks free live LLM streaming (:free models) alongside the built-in local engine.',
-          ],
-      estimatedTime: '30 sec',
-    });
-  }
 
   if (/\bgithub\b|\brepo\b|\bdeploy\b|\bpublish\b/.test(p)) {
     items.push({
@@ -472,7 +456,6 @@ export function buildCoFounderPlan(params: {
   source: 'random' | 'user';
   lang: StudioLangCode;
   ideaCategory?: AutonomousBuildPlan['ideaCategory'];
-  isOpenRouterConnected?: boolean;
 }): AutonomousBuildPlan {
   const selection = selectZeroCostEnginesAndEstimate(params.prompt);
   const freeEnginesList = selection.engines
@@ -535,7 +518,6 @@ export function buildCoFounderPlan(params: {
     spokenAnnouncement,
     confirmationQuestion,
     userActionChecklist: detectUserActionChecklist(params.prompt, {
-      isOpenRouterConnected: params.isOpenRouterConnected,
       lang: params.lang,
     }),
   };
